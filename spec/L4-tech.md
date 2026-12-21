@@ -36,6 +36,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 
 | Piece | Choice | Status |
 | --- | --- | --- |
+| Deployment shape | local daemon, one developer, one machine | decided (D10) |
 | Language | Rust, edition 2024 | decided (D1) |
 | Async runtime | Tokio | tentative |
 | HTTP server | Axum over Hyper | tentative |

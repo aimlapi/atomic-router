@@ -38,6 +38,7 @@ flowchart LR
 - **The router is the only place formats meet.** Translation exists only here.
 - **Coding agents are the first-class client** (Claude Code, Codex, Cursor, OpenCode, …), but
   any OpenAI- or Anthropic-shaped client is the same kind of actor.
-- **One operator** — the router is local. Whether it serves a team is open (Q1).
+- **One developer, one workstation.** atomic-router is a local daemon for a single operator
+  on the machine where the agents run; no multi-tenant sharing (D10, Q1).
 - **Upstream surfaces are open**: what decision models are (Q2), what tools are (Q3), what
   realtime means (Q9), what media means (Q10).

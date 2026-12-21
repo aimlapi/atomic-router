@@ -163,3 +163,20 @@ keeps answers short and specific.
 
 **Cost.** Interview turns are slow and serial; the ledger must be pruned as answers shift the
 questions.
+
+---
+
+## D10 — Local daemon for one developer on one machine
+
+*2026-12-21*
+
+**Decision.** atomic-router runs as a local daemon for a single developer on the machine where
+their agents run. No multi-tenancy, no shared-server mode, no team accounts. (Q1 = A.)
+
+**Why.** The first-class client is a coding agent on a developer's workstation; the promise is
+that prompts, keys and spend records never leave the machine. Existing local routers validate
+the niche (research: [llm-router-prior-art](./research/2026-12-21-llm-router-prior-art.md)).
+
+**Cost.** No team features by construction: a shared deployment would need its own design
+(tenancy, auth, storage) rather than a config flag. Keep the door open by not baking
+single-user assumptions into shapes, not by building for teams now.

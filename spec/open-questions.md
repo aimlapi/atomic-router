@@ -17,8 +17,8 @@ the reason.
 
 | ID | Question | Why it matters | Status |
 | --- | --- | --- | --- |
-| Q1 | Who runs atomic-router — one developer's machine, a shared team gateway, or both? | Scope boundary: auth, tenancy, storage, UI, bind address (L0, L1, L2, Q14) | asked |
-| Q2 | What are "decision models" — what decisions does the router actually make with a model? | Routing policy layer, catalog, request flow (L0, L2, L3) | open |
+| Q1 | Who runs atomic-router — one developer's machine, a shared team gateway, or both? | Scope boundary: auth, tenancy, storage, UI, bind address (L0, L1, L2, Q14) | answered — A: local daemon, one developer, one machine (D10) |
+| Q2 | What are "decision models" — what decisions does the router actually make with a model? | Routing policy layer, catalog, request flow (L0, L2, L3) | asked |
 | Q3 | What does "a provider exposes tools" mean — tool definitions merged into LLM requests, routed tool traffic, hosted MCP, all of it? | New surface + provider contract (L0, L2, L4) | open |
 | Q4 | Provider module contract: what does a module export (WIT world), which wire formats can it speak, what does a call look like, how do streams cross the boundary? | `provider_host`, catalog, both flows, L4 shapes (L2, L3, L4) | open |
 | Q5 | Control plane: config file only, CLI, local admin HTTP API, web UI — what exists? | `control`, config, operator UX (L1, L2) | open |
@@ -30,7 +30,7 @@ the reason.
 | Q11 | What is the first vertical slice (MVP order)? | What gets built first, after the interview | open |
 | Q12 | Observability: what is recorded per request, where does it live, what can the operator query? Budgets, rate limits? | `telemetry`, `store` (L2, L4) | open |
 | Q13 | Config and state: formats, file locations, hot reload? | `config`, `store`, `control` (L1, L2, L4) | open |
-| Q14 | Client authentication: do clients use keys issued by the router, or pass provider keys through? Bind address? | ingress, security (L1, L2) | open |
+| Q14 | Client authentication: do clients use keys issued by the router, or pass provider keys through? What does the router bind to (loopback only)? | ingress, security (L1, L2) | open |
 | Q15 | Naming and distribution: binary name, crate names, install path, platforms? | Packaging, repo identity | open |
 | Q16 | What else is extensible besides providers — routing policies, translators, middleware? | Scope of the wasm host (L1, L2) | open |
 | Q17 | Concurrency: provider instance pooling, long-lived streams, backpressure? | provider_host, L4 | open |

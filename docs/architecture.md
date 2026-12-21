@@ -8,9 +8,10 @@ explains them; if the two disagree, the diagram is intent and the prose is a bug
 
 ## 0. The shape in one sentence
 
-One process with three planes — a **data plane** that speaks every client's native format, a
-**control plane** that the operator drives, and a **provider host** that runs WebAssembly
-provider modules — with **passthrough first** and **Switchyard** as the only translator.
+One process on one developer's machine (D10), with three planes — a **data plane** that speaks
+every client's native format, a **control plane** that the operator drives, and a **provider
+host** that runs WebAssembly provider modules — with **passthrough first** and **Switchyard**
+as the only translator.
 
 ## 1. Layers
 

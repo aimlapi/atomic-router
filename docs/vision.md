@@ -106,7 +106,7 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
 
 ## 6. Where it sits — and what it is not
 
-- **Not a hosted gateway / SaaS.** Local-first; one operator. (Team/server use: open question.)
+- **Not a hosted gateway / SaaS.** Local-first: one developer, one machine, one process (D10). No tenancy, no shared-server mode.
 - **Not an agent framework.** It routes and translates; it does not run agents.
 - **Not an SDK.** Clients keep talking their native formats to a local endpoint.
 - **Not a model provider.** It has no models of its own; it has providers.

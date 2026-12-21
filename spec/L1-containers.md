@@ -25,8 +25,9 @@ flowchart TB
 
 ## Annotations
 
-- **One binary, one process.** The data plane, control plane and wasm host share the process
-  (D1); nothing here is a sidecar.
+- **One binary, one process, one machine.** The data plane, control plane and wasm host share
+  the process (D1) on one developer's workstation (D10); nothing here is a sidecar. It binds
+  the loopback interface (Q14).
 - **Provider modules are the extension unit.** One `.wasm` per provider, loaded into the
   provider host; it is both the connector and the catalog entry (D3).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
