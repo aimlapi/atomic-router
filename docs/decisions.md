@@ -328,3 +328,23 @@ aimlapi Dynamic Router pattern becomes a client-side loop, not router machinery.
 **Cost.** No buckets, confidence floor or default-bucket fallback out of the box; a client
 implements them. How `routing` picks among providers serving the same model stays plain and is
 still open — Q29.
+
+---
+
+## D18 — Same-name models form a fallback chain; provider model tables; operator aliases
+
+*2026-12-21*
+
+**Decision.** Every provider module defines the table of models it serves. The router reads
+those tables and, for each bare model name, dynamically builds a fallback chain across the
+providers that serve it: the first answers, and on failure the next one in the chain does.
+When a provider names a model incorrectly, the operator can pick the right alias for it
+themselves, so the model joins the proper fallback chain. (Q29.)
+
+**Why.** A name is the unit a client knows (D14); more than one provider serving it is a
+chance for resilience, not a conflict. Aliases are the escape hatch for provider naming drift
+without hard-coding a model identity table in the router.
+
+**Cost.** The chain's order is not yet defined — Q30. Aliasing is operator work, and an
+un-aliased misnamed model silently sits in a chain of its own. Fallback still needs its
+failure semantics (Q19).

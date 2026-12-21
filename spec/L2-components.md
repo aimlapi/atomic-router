@@ -9,7 +9,7 @@ flowchart LR
     routing["routing<br/>target selection · policy"]
     translation["translation<br/>wire format ↔ normalized<br/>Switchyard codecs"]
     provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
-    catalog["catalog<br/>models by name → providers<br/>tools · capabilities · prices"]
+    catalog["catalog<br/>models by name → fallback chains<br/>tools · capabilities · prices"]
     control["control<br/>CLI · admin API"]
     config["config<br/>load · validate"]
     store[("store<br/>local persistence")]
@@ -50,10 +50,10 @@ flowchart LR
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
-| `routing` | picks the provider that serves the named model | bytes, formats |
+| `routing` | walks the fallback chain for the named model, first provider first (D18) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, normalized calls, streams, timeouts | wire formats, policy |
-| `catalog` | models by bare name, each with the providers that serve it; tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
+| `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
 | `control` | operator operations: providers, config, catalog, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | loading and validating configuration | owning runtime state |
@@ -62,7 +62,7 @@ flowchart LR
 ## Open
 
 - What a provider module declares and how it is called — Q4.
-- How routing picks among the providers that serve the same model name — Q29.
+- What orders a same-name fallback chain — Q30.
 - Where provider key values live and how the module receives them — Q6.
 - The exact WIT world and stream shape at the normalized boundary — Q25.
-- How a bare name matches across providers, and whether a caller can pin a provider — Q26.
+- Whether a caller can pin a provider — Q26.

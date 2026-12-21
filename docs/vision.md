@@ -88,6 +88,9 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
 - **Someone adds a provider.** They drop `acme.wasm` into the providers directory. It declares
   its models and tools; they appear in the catalog; clients can address them. No build of the
   router happened.
+- **Two providers serve the same model name.** The router builds a fallback chain across
+  them. If one provider misnames the model, the operator sets the right alias and it joins the
+  chain (D18).
 - **A coding agent hits its budget.** The router has per-agent spend records; the operator sees
   and caps it. (Mechanism: open — see `spec/open-questions.md`.)
 - **An image or a realtime session.** Same ingress, same provider modules, different API shape.

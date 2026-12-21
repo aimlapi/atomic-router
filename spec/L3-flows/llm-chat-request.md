@@ -25,8 +25,8 @@ sequenceDiagram
     T-->>I: normalized request (Switchyard)
     I->>R: target(identity, model name)
     R->>Cat: lookup model name
-    Cat-->>R: providers that serve it
-    R->>R: pick provider (policy)
+    Cat-->>R: fallback chain — providers serving it, in order
+    R->>R: take the first provider
     R-->>I: target — provider · model
 
     I->>H: normalized request
@@ -51,10 +51,11 @@ schema.
 ## Failure paths
 
 - The provider's own answer — success or error — is what the client gets (D16).
-- Upstream timeout, retry, fallback — TBD Q19.
+- The first provider in the fallback chain fails → the next one in the chain answers (D18);
+  retries and timeouts — TBD Q19.
 - Provider module trap / missing capability — TBD Q19.
 
 ## Open
 
-- Q19 (failure) · Q25 (WIT world, stream shape) · Q26 (provider pinning) · Q29 (how routing
-  picks among providers).
+- Q19 (failure) · Q25 (WIT world, stream shape) · Q26 (provider pinning) · Q30 (fallback
+  chain order).

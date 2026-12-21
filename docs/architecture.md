@@ -40,10 +40,10 @@ as the only translator.
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
-| `routing` | target selection: which provider serves the named model, per policy | bytes, formats |
+| `routing` | walks the fallback chain for the named model, first provider first (D18) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
-| `catalog` | models by bare name, each with the providers that serve it; tools, capabilities, prices | serving requests |
+| `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices | serving requests |
 | `control` | operator operations (CLI + admin API): providers, config, catalog, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | loading and validating configuration | owning runtime state |
@@ -87,8 +87,8 @@ Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 
 1. A client sends a request in its native format to `ingress`.
 2. `ingress` detects the wire format; any key the protocol requires is accepted (D15).
-3. `routing` reads `catalog` for the providers that serve the requested model name and picks
-   one (policy — Q29).
+3. `routing` reads `catalog` for the fallback chain of the requested model name — every
+   provider that serves it, in order — and takes the first (D18; the order is Q30).
 4. `translation` decodes the client's wire format into the normalized request (Switchyard).
 5. `provider_host` invokes the provider module with the normalized request; the module calls
    the provider in its own wire format and returns a normalized `LlmResponseStream`.
