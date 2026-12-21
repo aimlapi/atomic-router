@@ -69,7 +69,8 @@ Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 ## 4. The provider model
 
 A provider module is a WebAssembly component typed by a WIT world the router defines
-(D3). It is the connector, and it is the catalog entry.
+(D3). It is the connector, and it is the catalog entry — and it is the **only** extension
+point: routing, translation and telemetry are built-in code (D23).
 
 - **Declares**: the models it offers, the tools it exposes, the capabilities and the prices.
   `catalog` is built from these declarations. It declares no wire formats — a module never

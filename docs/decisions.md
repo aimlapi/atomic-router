@@ -423,3 +423,18 @@ provider from always being tried first.
 **Cost.** A single transient 429 fails over instead of retrying — a provider with a high
 error rate silently costs more (the next-cheapest is used). The timeout value and the
 reliability signal are still open (Q37, Q38).
+
+---
+
+## D23 — Only providers are wasm modules
+
+*2026-12-21*
+
+**Decision.** Provider modules are the only extension point (Q16 = A). Routing, translation
+and telemetry are built-in code; the wasm host exists to add providers — models and tools.
+
+**Why.** One extension kind to define, document and secure. The deep kernel is written once
+in Rust; a wasm plugin system for policies or translators would be a second contract to keep.
+
+**Cost.** A custom routing policy or translator means a change to the router. If that day
+comes, it is a new decision, not a config flag.

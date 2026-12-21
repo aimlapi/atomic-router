@@ -32,6 +32,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | Model id | bare name (e.g. `claude-sonnet-5.5`); one name may be served by several providers | decided (D14) |
 | Request validation | none in the router beyond what routing needs (the model name); the provider answers error or success | decided (D16) |
 | Admin API | local HTTP surface for every operator action — no CLI | decided (D19); shape open — Q31 |
+| Extensibility | only provider modules are wasm; routing, translation, telemetry are built-in | decided (D23) |
 | Provider descriptor | models, tools, capabilities, prices (per surface), credentials it needs | open — Q25 |
 | Client credentials | any key the client's protocol requires (or a default); no router-issued keys | decided (D15) |
 | Discovery | model listing + tool catalog expose ALL accumulated models and tools | decided (D15) |

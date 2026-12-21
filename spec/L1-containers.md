@@ -30,8 +30,9 @@ flowchart TB
   the loopback interface only; any key the protocol requires is accepted (D15).
 - **The router holds the provider keys.** Provider modules declare the credentials they need;
   the router accumulates the values and uses them on the client's behalf (D15, Q6).
-- **Provider modules are the extension unit.** One `.wasm` per provider, loaded into the
-  provider host; it is both the connector and the catalog entry (D3).
+- **Provider modules are the only extension unit.** One `.wasm` per provider, loaded into the
+  provider host; it is both the connector and the catalog entry (D3). Routing, translation
+  and telemetry are built-in code — no other plugin kind exists (D23).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
   not to modules.
 - **One local database is the state** (D20): providers, keys, aliases, records. It is written
