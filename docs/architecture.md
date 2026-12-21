@@ -56,12 +56,13 @@ Invariants — the boundaries that must not leak:
 
 1. **Only `translation` imports Switchyard.** An upgrade touches one module.
 2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane.
-3. **`routing` is pure policy.** It selects targets from `catalog` facts; it never touches
-   bytes, formats, or the network.
+3. **`routing` is policy, not transport.** It reads `catalog` facts, and when a policy names a
+   decision model it asks `provider_host` to judge; it never sees bytes or wire formats.
 4. **No wire format crosses the wasm boundary.** Provider modules receive the normalized
-   request and return a normalized stream (D13); whether same-format requests skip the codecs
-   is Q7.
-5. **Every request ends in `telemetry`** — passthrough included, if passthrough survives Q7.
+   request and return a normalized stream (D13).
+5. **Every request ends in `telemetry`** — passthrough included.
+6. **The router is transparent.** It validates nothing beyond what routing needs, rewrites
+   nothing, and returns the provider module's answer — error or success — as it is (D16).
 
 Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 
@@ -123,7 +124,8 @@ whether it gets its own subsystem.
 
 ## 8. Failure, observability, security
 
-- **Failure semantics** — retries, fallback targets and timeouts are open (Q19).
+- **Failure semantics** — the provider's own answer (error or success) is returned as it is
+  (D16); retries, fallback targets and timeouts are open (Q19).
 - **Observability** — every request produces a record (cost, latency, model, format, passthrough
   or translated). Content and destination: open (Q12).
 - **Security** — provider modules run sandboxed in the host with default-deny capabilities

@@ -101,8 +101,10 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
    sandboxed in the router's Wasmtime host and gets only the capabilities it is granted.
 3. **Format-agnostic by construction.** Switchyard is the translation core; the router never
    hand-rolls a wire format.
-4. **Passthrough by default.** Translate only when crossing formats or changing the body.
-   (Mechanism under the normalized boundary: Q7.)
+4. **Passthrough by default.** The router is a transparent pipe: it validates nothing beyond
+   what routing needs, rewrites nothing, and returns whatever the provider answers — error or
+   success. Translate only when crossing formats; anything a module exposes is reachable
+   through the router API without the router learning its schema (D16).
 5. **Everything an agent needs.** LLM, tools, media, realtime, decision models are first-class
    surfaces of one router, not plugins of a chat proxy.
 6. **The spec is diagrams.** Layered, editable, diffable; the diagram is the contract. Prose
@@ -123,6 +125,8 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
   never silently guessed in code.
 - **The boundary is the format.** Clients speak their native wire format; provider modules
   speak the normalized model. Only the router knows translation exists.
+- **A transparent pipe.** The router routes; the provider decides. No validation, no rewriting,
+  no schema the router has to learn (D16).
 - **One owner per concern.** One module owns Switchyard types; one owns wasm; one owns bytes
   online. Boundaries do not leak.
 - **Append, never rewrite.** Decisions (`docs/decisions.md`) and research (`docs/research/`) are

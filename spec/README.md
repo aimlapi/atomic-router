@@ -45,6 +45,7 @@ change idea → pick layer (table above) → edit diagram → (unknown? ask → 
 - **Provider** — an upstream service; reached through a **provider module**.
 - **Provider module** — a WebAssembly component that carries the whole connector and declares
   its models and tools.
-- **Passthrough** — forwarding bytes in the client's own wire format with no parse/rebuild.
+- **Passthrough** — the router as a transparent pipe: it validates nothing beyond what routing
+  needs and returns whatever the provider module answers, error or success (D16).
 - **Surface** — a class of agent need: LLM, tools, media, realtime, decision models.
 - **Component** — a module inside the `atomic-router` binary (L2).

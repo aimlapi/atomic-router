@@ -45,19 +45,21 @@ sequenceDiagram
 A policy that names a decision model judges the request first — its own flow:
 [router-judgement.md](./router-judgement.md).
 
-## Passthrough
+## Passthrough (D16)
 
-Under the normalized boundary a request is decoded once and encoded once; whether a
-same-format request takes a cheaper path (a codec-level identity round-trip, or raw bytes for
-a module that speaks a wire format natively) is **Q7**.
+Passthrough is the router's posture, not a lane: it validates nothing beyond what routing
+needs, rewrites nothing, and returns whatever the provider module answers — success or error.
+Anything a module exposes is reachable through the router API without the router learning its
+schema.
 
 ## Failure paths
 
-- Upstream error, timeout, retry, fallback — TBD Q19.
+- The provider's own answer — success or error — is what the client gets (D16).
+- Upstream timeout, retry, fallback — TBD Q19.
 - Provider module trap / missing capability — TBD Q19.
 
 ## Open
 
-- Q7 (passthrough) · Q19 (failure) · Q21 (does translation also modify the body?) · Q24
-  (route-table payload) · Q25 (WIT world, stream shape) · Q26 (provider pinning) · Q27 (how
-  judged routing is addressed).
+- Q19 (failure) · Q24 (route-table payload) · Q25 (WIT world, stream shape) · Q26 (provider
+  pinning) · Q27 (how judged routing is addressed) · Q28 (validating the router's own policy
+  payload).

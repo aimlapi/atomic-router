@@ -75,7 +75,8 @@ common path. It is the brief's "passthrough requests to providers".
 **Cost.** Two paths to test and observe; passthrough requests must still produce telemetry.
 
 *Amended by D13:* the wasm boundary is normalized, so passthrough is no longer raw bytes by
-construction — the fast path is Q7.
+construction. *Answered by D16:* passthrough is the router's posture — it validates nothing
+beyond what routing needs and returns whatever the provider answers.
 
 ---
 
@@ -286,3 +287,22 @@ serves is there. The keys live in one place — the router — not in every agen
 **Cost.** No per-client access control or per-client budgets (a key is not an identity);
 anything on the loopback can spend. The module's credential declaration is part of the
 provider contract (Q25), and where the key values live is Q6.
+
+---
+
+## D16 — The router is transparent: no validation of its own
+
+*2026-12-21*
+
+**Decision.** The router does not validate request bodies. It reads only what routing needs
+(the model name), routes the request to the provider module, and returns whatever the
+provider answers — an error or a success. Anything a provider module exposes is reachable
+through the router API without the router learning its schema. (Q7; closes Q21: the router
+modifies nothing beyond format translation.)
+
+**Why.** Anything can be exposed through the router very easily: a new surface or a
+provider-specific parameter costs the router nothing. Errors stay the provider's own.
+
+**Cost.** No early validation, no router-made friendly errors: a malformed request costs an
+upstream call and returns the provider's error. The router's own policy payload (buckets,
+route table) still needs some validation — Q28.

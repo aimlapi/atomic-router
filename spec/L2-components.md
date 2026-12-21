@@ -40,16 +40,17 @@ flowchart LR
 3. **`routing` is policy, not transport.** It reads `catalog` facts, and when a policy names a
    decision model it asks `provider_host` to judge; it never sees bytes or wire formats.
 4. **No wire format crosses the wasm boundary.** A provider module receives a normalized
-   request and returns a normalized stream (D13). Whether same-format requests skip the codecs
-   — passthrough — is Q7.
-5. **Every request is recorded by `telemetry`** — passthrough included, if passthrough survives.
+   request and returns a normalized stream (D13).
+5. **Every request is recorded by `telemetry`** — passthrough included.
 6. **`control` is the only writer of configuration**; `config` only loads and validates.
+7. **The router is transparent.** It checks nothing it does not need to route, rewrites
+   nothing, and returns the provider module's answer — error or success — as it is (D16).
 
 ## Components
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy |
+| `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
 | `routing` | picks the provider that serves the named model; asks a decision model to judge a bucket | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, normalized calls, streams, timeouts | wire formats, policy |
