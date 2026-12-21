@@ -13,11 +13,11 @@ flowchart LR
     router["atomic-router<br/>local · single binary"]
 
     subgraph upstream["Upstream providers"]
-        llm["LLM APIs"]
-        media["Media models"]
-        rt["Real-time models"]
-        tools["Tool services"]
-        decision["Decision models<br/>TBD Q2"]
+        llm["LLM APIs<br/>chat · responses · messages"]
+        decision["Decision models<br/>System One · /v1/decisions"]
+        media["Media models<br/>image · video · audio · speech · OCR"]
+        rt["Real-time models<br/>OpenAI Realtime · GPT-Live · Gemini Live"]
+        tools["Tool services<br/>catalog · run · runs"]
     end
 
     agents -->|"its native API format"| router
@@ -40,5 +40,16 @@ flowchart LR
   any OpenAI- or Anthropic-shaped client is the same kind of actor.
 - **One developer, one workstation.** atomic-router is a local daemon for a single operator
   on the machine where the agents run; no multi-tenant sharing (D10, Q1).
-- **Upstream surfaces are open**: what decision models are (Q2), what tools are (Q3), what
-  realtime means (Q9), what media means (Q10).
+- **Upstream surfaces** — semantics from aimlapi
+  ([research](../docs/research/2026-12-21-aimlapi-surface-map.md)), D11–D12:
+  - **Decision models** — System One-style models that answer typed questions with calibrated
+    probabilities (`choice`, `confidence`, `probabilities`), served at `/v1/decisions`. A
+    surface clients can call *and* the judge `routing` asks when a policy names one
+    ([router-judgement flow](./L3-flows/router-judgement.md)).
+  - **Tools** — a catalog + run surface: a manifest (function-callable name, description,
+    JSON-Schema `input_schema`, execution `sync|async`, pricing), exported as a
+    function-calling definition per dialect and run sync or async.
+  - **Real-time models** — WebSocket sessions relayed in the provider's own protocol at
+    SDK-derived paths; no unified realtime protocol in v1.
+  - **Media models** — image generation/editing, video (submit → poll), audio, TTS/STT,
+    embeddings, OCR: some synchronous, some async.

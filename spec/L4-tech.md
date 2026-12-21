@@ -15,6 +15,16 @@ Facts the layers above rely on: wire formats, shapes, storage, versions. Status:
 Source: `switchyard-translation` (research [switchyard](../docs/research/2026-12-21-switchyard.md)).
 Whether "bedrock converse" is a client-facing format or only an outbound one is Q8.
 
+## Surfaces (aimlapi semantics, D11–D12)
+
+| Surface | Wire shape | Mode |
+| --- | --- | --- |
+| LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages (Switchyard) | streaming |
+| Decision models | System One: `state` + typed `questions` (a `choice` over options) → `choice`, `confidence` 0–1, `probabilities`; `POST /v1/decisions` | sync |
+| Tools | manifest: `id`, function-callable `name`, `description`, `input_schema` (JSON Schema 2020-12), `output_schema?`, `annotations`, `execution: sync\|async`, `pricing` | sync run or async run |
+| Media | images (generate/edit), video (submit → poll), audio, TTS, STT, embeddings, OCR | sync or submit → retrieve |
+| Realtime | WebSocket in the provider-native protocol (OpenAI Realtime, GPT-Live, Gemini Live) at SDK-derived paths | live session |
+
 ## Shapes
 
 | Shape | Definition | Status |
@@ -22,7 +32,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | Provider descriptor | wire formats, models, tools, capabilities, prices | open — Q4 |
 | Invoke call | request in, stream out, credentials in | open — Q4 |
 | Request record | identity, model, provider, format, passthrough/translated, latency, cost | open — Q12 |
-| Routing policy | how target is chosen | open — Q2 |
+| Routing policy | `decision_model`, `buckets[{name, when, models}]`, `default_bucket`, `min_confidence`, `force_bucket`, `ladder` (aimlapi Dynamic Router) | open — Q24 |
 
 ## Storage
 

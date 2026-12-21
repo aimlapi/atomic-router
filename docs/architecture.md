@@ -80,7 +80,8 @@ Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 
 1. A client sends a request in its native format to `ingress`.
 2. `ingress` detects the wire format, authenticates, and asks `routing` for a target.
-3. `routing` reads `catalog` and picks `(provider, model)`.
+3. `routing` reads `catalog` and picks `(provider, model)`. If the policy names a decision
+   model, it first asks it to pick a bucket ([judged routing](../spec/L3-flows/router-judgement.md)).
 4. If the client format is one the target provider module speaks, **passthrough**: bytes go to
    `provider_host`, the module sends them upstream, the stream comes back untouched.
 5. Otherwise **translate**: `translation` converts `client format → provider format` via
@@ -94,14 +95,16 @@ Model naming/addressing, the routing policy vocabulary, retries and fallbacks ar
 
 | Surface | What the router does | Status |
 | --- | --- | --- |
-| **LLM chat** | routes + translates/passes through chat completions, responses, messages; streams | core, drawn at flow level |
-| **Tools** | how a provider's tools are exposed and called (merge into request? host tool traffic? MCP?) | open — Q3 |
-| **Media models** | image/audio/video endpoints; sync vs async jobs | open — Q10 |
-| **Realtime models** | WebSocket / streaming sessions | open — Q9 |
-| **Decision models** | what decisions a model makes in the path (target selection? guardrails?) | open — Q2 |
+| **LLM chat** | routes + translates/passes through chat completions, responses, messages; streams | core, flow drawn |
+| **Decision models** | System One models (`state` + typed `questions` → `choice`, `confidence`, `probabilities`): a client surface, and the judge of judged routing (`routing` asks `provider_host`) | D11, flow drawn |
+| **Tools** | catalog + run surface: manifest (function-callable name, description, JSON-Schema `input_schema`, `execution: sync\|async`, pricing), definitions per function-calling dialect, runs | D12; flow not drawn — Q23 |
+| **Media models** | images (generate/edit), video (submit → poll), audio, TTS, STT, embeddings, OCR | D12; flow not drawn |
+| **Realtime models** | WebSocket sessions relayed in the provider's own protocol at SDK-derived paths | D12; flow not drawn |
 
-All five are meant to ride the **same** ingress → routing → provider_host pipe; the open
-questions decide the shapes, not whether they get their own subsystem.
+The semantics of all five come from aimlapi
+([research](./research/2026-12-21-aimlapi-surface-map.md)). All five ride the **same**
+ingress → routing → provider_host pipe; what is still open is the shape of each flow, not
+whether it gets its own subsystem.
 
 ## 7. State and configuration
 

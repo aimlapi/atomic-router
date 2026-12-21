@@ -180,3 +180,47 @@ the niche (research: [llm-router-prior-art](./research/2026-12-21-llm-router-pri
 **Cost.** No team features by construction: a shared deployment would need its own design
 (tenancy, auth, storage) rather than a config flag. Keep the door open by not baking
 single-user assumptions into shapes, not by building for teams now.
+
+---
+
+## D11 — Decision models: System One judges, and a surface
+
+*2026-12-21*
+
+**Decision.** "Decision model" means what it means in aimlapi: a System One-style model that
+answers typed questions with calibrated probabilities — `state` + `questions` (a `choice`
+over options) in, `choice` + `confidence` (0–1) + `probabilities` out — served at
+`/v1/decisions`. It is both a client-callable surface and the judge `routing` asks when a
+policy names one: one choice question whose options are the policy's buckets (`name`,
+`when`); the request runs on the first model of the chosen bucket that can take it; low
+confidence or a failed judgement falls back to the default bucket (aimlapi's Dynamic Router
+pattern, Q2 = C).
+
+**Why.** It is the domain meaning already in production (research:
+[aimlapi-surface-map](./research/2026-12-21-aimlapi-surface-map.md)). One primitive — a
+choice among described options with a calibrated confidence — serves spam filters,
+classification ladders and model tiering with no new machinery.
+
+**Cost.** A judgement sits before every judged request: it needs a deadline, a breaker and a
+measured confidence floor per decision model. A chat model is not a decision model.
+
+---
+
+## D12 — Surface semantics come from aimlapi
+
+*2026-12-21*
+
+**Decision.** The five surfaces keep aimlapi's shapes. **Tools** are a catalog + run surface:
+a manifest (`id`, function-callable `name`, `description`, JSON-Schema `input_schema`,
+`execution: sync|async`, `pricing`), definitions rendered per function-calling dialect, sync
+runs or async runs with stop/feedback. **Media** are the image / video / audio / speech /
+embedding / OCR endpoint families, sync or submit → retrieve. **Realtime** is WebSocket
+sessions relayed in the provider's own protocol at SDK-derived paths (OpenAI Realtime,
+GPT-Live, Gemini Live) — no unified protocol in v1.
+
+**Why.** "Everything an agent needs" is aimlapi's list, and its shapes are proven in
+production; clients reuse the same SDKs and mental model (research:
+[aimlapi-surface-map](./research/2026-12-21-aimlapi-surface-map.md)).
+
+**Cost.** We inherit aimlapi's quirks — per-protocol realtime relaying, many media endpoint
+families — and must keep up as they change.

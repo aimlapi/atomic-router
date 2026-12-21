@@ -23,7 +23,7 @@ sequenceDiagram
     R->>Cat: lookup model
     Cat-->>R: provider · model · supported wire formats
     R-->>I: target
-    Note over R: policy vocabulary and decision models — TBD Q2
+    Note over R: judged policy — see router-judgement.md
 
     alt client format is spoken by the target provider
         Note over I,H: passthrough — body is not parsed
@@ -51,6 +51,9 @@ sequenceDiagram
     I-)Tel: request record
 ```
 
+A policy that names a decision model judges the request first — its own flow:
+[router-judgement.md](./router-judgement.md).
+
 ## Failure paths
 
 - Upstream error, timeout, retry, fallback — TBD Q19.
@@ -58,5 +61,5 @@ sequenceDiagram
 
 ## Open
 
-- Q2 (routing policy, decision models) · Q7 (passthrough rule) · Q8 (routes, model naming) ·
-  Q9 (streaming/realtime) · Q19 (failure) · Q21 (does translation also modify the body?).
+- Q7 (passthrough rule) · Q8 (routes, model naming) · Q19 (failure) · Q21 (does translation
+  also modify the body?) · Q24 (route-table payload).
