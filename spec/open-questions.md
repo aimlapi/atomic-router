@@ -39,7 +39,7 @@ the reason.
 | Q20 | Testing: provider conformance kit, golden-stream fixtures? | Verification loop | open |
 | Q21 | Does the router modify requests beyond format translation (param mapping, system prompts, max_tokens normalization)? | Boundary of `translation` (L2, L3) | answered — no: the router validates and rewrites nothing beyond routing (D16) |
 | Q22 | What does "atomic" in atomic-router commit to? | Identity, naming, pitch | open |
-| Q23 | Do tool runs go through the router (catalog + run, sync/async, like aimlapi's tools service), or are tools only declared for function calling in model requests? | `tools` surface: flow, provider contract (L2, L3) — D15: agents pick up ALL exposed tools | open |
+| Q23 | Do tool runs go through the router (catalog + run, sync/async, like aimlapi's tools service), or are tools only declared for function calling in model requests? | `tools` surface: flow, provider contract (L2, L3) — D15: agents pick up ALL exposed tools | asked |
 | Q24 | Judged routing payload: adopt aimlapi's `router` request object verbatim (`decision_model`, `buckets[{name, when, models}]`, `default_bucket`, `min_confidence`, `force_bucket`, `ladder`), or a router-level policy config? | request schema, `routing` flow (L3, L4) | answered — moot: no judged routing (D17) |
 | Q25 | The WIT world at the normalized boundary: the exact types (mirror of `LlmRequest`/`LlmResponseStream`, decisions, tool runs, media), how a stream crosses (WASI 0.3 streams of events), cancellation and deadlines. | `provider_host`, every flow, L4 (L2, L3, L4) | open |
 | Q26 | With bare names (D14): can a caller pin a provider instead of letting the fallback chain decide? (Matching is exact name; aliases fix drift — D18.) | routing (L2, L3) | open |
