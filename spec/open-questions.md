@@ -35,7 +35,7 @@ the reason.
 | Q16 | What else is extensible besides providers — routing policies, translators, middleware? | Scope of the wasm host (L1, L2) | open |
 | Q17 | Concurrency: provider instance pooling, long-lived streams, backpressure? | provider_host, L4 | open |
 | Q18 | Is caching / dedup in scope? | telemetry, store (L2, L4) | open |
-| Q19 | Failure semantics: retries, fallback targets, timeouts, upstream 429/5xx, module traps? | routing, both flows (L2, L3) | open |
+| Q19 | Failure semantics: retries, fallback targets, timeouts, upstream 429/5xx, module traps? | routing, both flows (L2, L3) | asked |
 | Q20 | Testing: provider conformance kit, golden-stream fixtures? | Verification loop | open |
 | Q21 | Does the router modify requests beyond format translation (param mapping, system prompts, max_tokens normalization)? | Boundary of `translation` (L2, L3) | answered — no: the router validates and rewrites nothing beyond routing (D16) |
 | Q22 | What does "atomic" in atomic-router commit to? | Identity, naming, pitch | open |
