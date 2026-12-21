@@ -48,8 +48,7 @@ flowchart LR
   ([research](../docs/research/2026-12-21-aimlapi-surface-map.md)), D11–D12:
   - **Decision models** — System One-style models that answer typed questions with calibrated
     probabilities (`choice`, `confidence`, `probabilities`), served at `/v1/decisions`. A
-    surface clients can call *and* the judge `routing` asks when a policy names one
-    ([router-judgement flow](./L3-flows/router-judgement.md)).
+    surface clients can call like any other model; the router never uses them to route (D17).
   - **Tools** — a catalog + run surface: a manifest (function-callable name, description,
     JSON-Schema `input_schema`, execution `sync|async`, pricing), exported as a
     function-calling definition per dialect and run sync or async.

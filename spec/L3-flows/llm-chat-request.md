@@ -28,7 +28,6 @@ sequenceDiagram
     Cat-->>R: providers that serve it
     R->>R: pick provider (policy)
     R-->>I: target — provider · model
-    Note over R: judged policy — see router-judgement.md
 
     I->>H: normalized request
     H->>P: invoke(normalized request, credentials)
@@ -41,9 +40,6 @@ sequenceDiagram
     I-->>C: stream in client format
     I-)Tel: request record
 ```
-
-A policy that names a decision model judges the request first — its own flow:
-[router-judgement.md](./router-judgement.md).
 
 ## Passthrough (D16)
 
@@ -60,6 +56,5 @@ schema.
 
 ## Open
 
-- Q19 (failure) · Q24 (route-table payload) · Q25 (WIT world, stream shape) · Q26 (provider
-  pinning) · Q27 (how judged routing is addressed) · Q28 (validating the router's own policy
-  payload).
+- Q19 (failure) · Q25 (WIT world, stream shape) · Q26 (provider pinning) · Q29 (how routing
+  picks among providers).

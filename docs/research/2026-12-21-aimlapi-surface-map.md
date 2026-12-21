@@ -79,7 +79,8 @@ From `ENDPOINT_PATH_MAP` (`backend/libs/core/v1/src/api/endpoints/index.const.ts
 
 - **Decision models** are both a client surface (`/v1/decisions`) and the judge of routing
   (D11): a System One choice question over the policy's buckets; confidence floor and default
-  bucket on low confidence or failure.
+  bucket on low confidence or failure. *(D17: in atomic-router they are a surface only — the
+  router does not use them to route.)*
 - **Tools** are a catalog + run surface with a manifest (D12); whether atomic-router hosts
   runs the way aimlapi's tools service does is still open (Q23).
 - **Media** are endpoint families with sync or submit → retrieve shapes (D12); **realtime**

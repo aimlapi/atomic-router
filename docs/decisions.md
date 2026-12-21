@@ -208,6 +208,8 @@ classification ladders and model tiering with no new machinery.
 **Cost.** A judgement sits before every judged request: it needs a deadline, a breaker and a
 measured confidence floor per decision model. A chat model is not a decision model.
 
+*Amended by D17:* decision models are a surface only — the router never asks them to route.
+
 ---
 
 ## D12 — Surface semantics come from aimlapi
@@ -306,3 +308,23 @@ provider-specific parameter costs the router nothing. Errors stay the provider's
 **Cost.** No early validation, no router-made friendly errors: a malformed request costs an
 upstream call and returns the provider's error. The router's own policy payload (buckets,
 route table) still needs some validation — Q28.
+
+---
+
+## D17 — Decision models are a surface, not a judge inside the router
+
+*2026-12-21*
+
+**Decision.** atomic-router never calls a decision model to route. A decision model is just
+another model exposed through the decisions API (`/v1/decisions`): a client calls it when it
+wants a judgement. `routing` does not ask one, there is no router-owned route table of
+buckets, no `decision_model` field, and no judged-routing flow. (Q27; amends D11; closes Q24,
+Q28 as moot.)
+
+**Why.** The router routes and is transparent (D16); it holds no policy that spends on the
+caller's behalf. A client that wants a judgement calls the decisions surface itself — the
+aimlapi Dynamic Router pattern becomes a client-side loop, not router machinery.
+
+**Cost.** No buckets, confidence floor or default-bucket fallback out of the box; a client
+implements them. How `routing` picks among providers serving the same model stays plain and is
+still open — Q29.

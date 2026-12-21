@@ -56,8 +56,8 @@ Invariants — the boundaries that must not leak:
 
 1. **Only `translation` imports Switchyard.** An upgrade touches one module.
 2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane.
-3. **`routing` is policy, not transport.** It reads `catalog` facts, and when a policy names a
-   decision model it asks `provider_host` to judge; it never sees bytes or wire formats.
+3. **`routing` is policy, not transport.** It reads `catalog` facts and returns a target; it
+   never sees bytes or wire formats.
 4. **No wire format crosses the wasm boundary.** Provider modules receive the normalized
    request and return a normalized stream (D13).
 5. **Every request ends in `telemetry`** — passthrough included.
@@ -88,8 +88,7 @@ Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 1. A client sends a request in its native format to `ingress`.
 2. `ingress` detects the wire format; any key the protocol requires is accepted (D15).
 3. `routing` reads `catalog` for the providers that serve the requested model name and picks
-   one (policy). If the policy names a decision model, it first asks it to pick a bucket
-   ([judged routing](../spec/L3-flows/router-judgement.md)).
+   one (policy — Q29).
 4. `translation` decodes the client's wire format into the normalized request (Switchyard).
 5. `provider_host` invokes the provider module with the normalized request; the module calls
    the provider in its own wire format and returns a normalized `LlmResponseStream`.
@@ -104,7 +103,7 @@ Model naming/addressing, the routing policy vocabulary, retries and fallbacks ar
 | Surface | What the router does | Status |
 | --- | --- | --- |
 | **LLM chat** | routes + translates/passes through chat completions, responses, messages; streams | core, flow drawn |
-| **Decision models** | System One models (`state` + typed `questions` → `choice`, `confidence`, `probabilities`): a client surface, and the judge of judged routing (`routing` asks `provider_host`) | D11, flow drawn |
+| **Decision models** | System One models (`state` + typed `questions` → `choice`, `confidence`, `probabilities`): a client surface like any other model — the router does not use them to route | D11, D17 |
 | **Tools** | catalog + run surface: manifest (function-callable name, description, JSON-Schema `input_schema`, `execution: sync\|async`, pricing), definitions per function-calling dialect, runs | D12; flow not drawn — Q23 |
 | **Media models** | images (generate/edit), video (submit → poll), audio, TTS, STT, embeddings, OCR | D12; flow not drawn |
 | **Realtime models** | WebSocket sessions relayed in the provider's own protocol at SDK-derived paths | D12; flow not drawn |

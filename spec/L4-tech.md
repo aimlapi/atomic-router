@@ -38,7 +38,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
 | Tool run | manifest input in → result or async handle out | open — Q23, Q25 |
 | Request record | identity, model, provider, format, passthrough/translated, latency, cost | open — Q12 |
-| Routing policy | `decision_model`, `buckets[{name, when, models}]`, `default_bucket`, `min_confidence`, `force_bucket`, `ladder` (aimlapi Dynamic Router) | open — Q24 |
+| Routing policy | how `routing` picks among providers that serve the same model name | open — Q29 |
 
 ## Storage
 
