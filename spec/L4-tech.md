@@ -30,7 +30,9 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | Shape | Definition | Status |
 | --- | --- | --- |
 | Model id | bare name (e.g. `claude-sonnet-5.5`); one name may be served by several providers | decided (D14) |
-| Provider descriptor | models, tools, capabilities, prices (per surface) | open — Q25 |
+| Provider descriptor | models, tools, capabilities, prices (per surface), credentials it needs | open — Q25 |
+| Client credentials | any key the client's protocol requires (or a default); no router-issued keys | decided (D15) |
+| Discovery | model listing + tool catalog expose ALL accumulated models and tools | decided (D15) |
 | LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized, mirrored in WIT | decided (D13) |
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
 | Tool run | manifest input in → result or async handle out | open — Q23, Q25 |
@@ -42,7 +44,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | What | Where | Format | Status |
 | --- | --- | --- | --- |
 | Config | TBD Q13 | TBD Q13 | open |
-| Secrets | TBD Q6 | TBD Q6 | open |
+| Secrets | provider keys declared by provider modules (D15); where: TBD Q6 | TBD Q6 | open |
 | Records | TBD Q12 | TBD Q12 | open |
 
 ## Stack

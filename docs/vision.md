@@ -45,6 +45,9 @@ wire format, one provider, or one modality.
   the default.
 - **Everything an agent needs, through the same pipes.** LLM chat, tool traffic, media models,
   realtime sessions, decision models.
+- **Zero-setup clients.** The provider module declares the keys it needs; the router owns the
+  values and spends them for the client. An agent points at the router with any key its
+  protocol demands and immediately sees every model and tool the router has accumulated.
 - **The spec is diagrams.** The design lives in layered Mermaid diagrams under `spec/`. A change
   starts by editing the diagram, not the code.
 

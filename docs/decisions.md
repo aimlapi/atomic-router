@@ -267,3 +267,22 @@ are an account/billing concept, the router has no vendor to bill.
 
 **Cost.** Needs a matching rule (what makes two providers' models the same model) and a way
 for a caller to pin a provider — Q26. Name collisions become a routing concern.
+
+---
+
+## D15 — The router owns the provider keys; clients need no real key; everything is discoverable
+
+*2026-12-21*
+
+**Decision.** Provider modules declare the credentials they need; the router accumulates the
+key values and uses them on the client's behalf (Q14). Clients bring no provider keys and
+there is no router-issued key to manage: the loopback listener accepts any key the client's
+protocol requires (or a default when the protocol sends none). An agent pointed at the router
+picks up **all** models and tools the router has accumulated — the catalog is exposed whole.
+
+**Why.** Zero setup: point the agent at the base URL with any token and everything the router
+serves is there. The keys live in one place — the router — not in every agent's config.
+
+**Cost.** No per-client access control or per-client budgets (a key is not an identity);
+anything on the loopback can spend. The module's credential declaration is part of the
+provider contract (Q25), and where the key values live is Q6.

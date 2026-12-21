@@ -27,7 +27,9 @@ flowchart TB
 
 - **One binary, one process, one machine.** The data plane, control plane and wasm host share
   the process (D1) on one developer's workstation (D10); nothing here is a sidecar. It binds
-  the loopback interface (Q14).
+  the loopback interface only; any key the protocol requires is accepted (D15).
+- **The router holds the provider keys.** Provider modules declare the credentials they need;
+  the router accumulates the values and uses them on the client's behalf (D15, Q6).
 - **Provider modules are the extension unit.** One `.wasm` per provider, loaded into the
   provider host; it is both the connector and the catalog entry (D3).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,

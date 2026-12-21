@@ -38,6 +38,10 @@ flowchart LR
 - **The router is the only place formats meet.** Translation exists only here.
 - **Coding agents are the first-class client** (Claude Code, Codex, Cursor, OpenCode, …), but
   any OpenAI- or Anthropic-shaped client is the same kind of actor.
+- **Zero-setup clients (D15).** A client points at the router with any key its protocol
+  requires (or a default) — no router-issued key to manage. The router owns the provider keys
+  its modules declare and spends them on the client's behalf. An agent pointed here picks up
+  **all** models and tools the router exposes.
 - **One developer, one workstation.** atomic-router is a local daemon for a single operator
   on the machine where the agents run; no multi-tenant sharing (D10, Q1).
 - **Upstream surfaces** — semantics from aimlapi

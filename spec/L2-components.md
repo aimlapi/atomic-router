@@ -5,7 +5,7 @@ C4 *component* level.
 
 ```mermaid
 flowchart LR
-    ingress["ingress<br/>listeners · client auth<br/>wire-format detection"]
+    ingress["ingress<br/>listeners · wire-format detection<br/>any key accepted (D15)"]
     routing["routing<br/>target selection · policy"]
     translation["translation<br/>wire format ↔ normalized<br/>Switchyard codecs"]
     provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
@@ -49,11 +49,11 @@ flowchart LR
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
+| `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy |
 | `routing` | picks the provider that serves the named model; asks a decision model to judge a bucket | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, normalized calls, streams, timeouts | wire formats, policy |
-| `catalog` | models by bare name, each with the providers that serve it; tools, capabilities, prices | serving requests |
+| `catalog` | models by bare name, each with the providers that serve it; tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
 | `control` | operator operations: providers, config, catalog, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | loading and validating configuration | owning runtime state |
@@ -63,7 +63,7 @@ flowchart LR
 
 - What a provider module declares and how it is called — Q4.
 - The shape of a judged policy — buckets, confidence floor, default bucket — Q24.
-- Whether `ingress` exposes the router's own auth scheme or just forwards client keys — Q14.
+- Where provider key values live and how the module receives them — Q6.
 - The exact WIT world and stream shape at the normalized boundary — Q25.
 - How a bare name matches across providers, and whether a caller can pin a provider — Q26.
 - How a client asks for judged routing — Q27.

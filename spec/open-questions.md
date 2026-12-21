@@ -22,7 +22,7 @@ the reason.
 | Q3 | What does "a provider exposes tools" mean — tool definitions merged into LLM requests, routed tool traffic, hosted MCP, all of it? | New surface + provider contract (L0, L2, L4) | answered — catalog + run surface; manifest (input_schema, sync\|async, pricing), definitions per dialect (D12; aimlapi Agent Tools) |
 | Q4 | Provider module contract: what does a module export (WIT world), which wire formats can it speak, what does a call look like, how do streams cross the boundary? | `provider_host`, catalog, both flows, L4 shapes (L2, L3, L4) | answered — B: Switchyard-normalized boundary, no wire formats cross (D13) |
 | Q5 | Control plane: config file only, CLI, local admin HTTP API, web UI — what exists? | `control`, config, operator UX (L1, L2) | open |
-| Q6 | Secrets: where do provider keys live, and how are they handed to a wasm module? | config/store, provider_host, sandbox boundary (L1, L2, L4) | open |
+| Q6 | Secrets: a provider module declares which keys it needs (D15) — where do the key values live, and how are they handed to the module? | config/store, provider_host, sandbox boundary (L1, L2, L4) | open |
 | Q7 | With the normalized boundary (D13), what is "passthrough": a codec-level identity round-trip when client format == provider format, a raw-bytes path for modules that speak a wire format natively, or dropped? | Request flow, fidelity promise (D4 amended, L3) | open |
 | Q8 | How are models addressed and routed across providers — routes exposed, naming syntax (`provider/model`?), route table? | ingress, routing, catalog (L2, L3) | answered — B: bare model names; catalog maps name → providers; routing picks the provider (D14) |
 | Q9 | What are "real-time models" concretely, and what does the router do with them (WebSocket proxy, format translation)? | New flow (L0, L3, L4) | answered — WebSocket relay in the provider-native protocol at SDK-derived paths, no unified protocol in v1 (D12; aimlapi ADR 0017–0019) |
@@ -30,7 +30,7 @@ the reason.
 | Q11 | What is the first vertical slice (MVP order)? | What gets built first, after the interview | open |
 | Q12 | Observability: what is recorded per request, where does it live, what can the operator query? Budgets, rate limits? | `telemetry`, `store` (L2, L4) | open |
 | Q13 | Config and state: formats, file locations, hot reload? | `config`, `store`, `control` (L1, L2, L4) | open |
-| Q14 | Client authentication: do clients use keys issued by the router, or pass provider keys through? What does the router bind to (loopback only)? | ingress, security (L1, L2) | asked |
+| Q14 | Client authentication: do clients use keys issued by the router, or pass provider keys through? What does the router bind to (loopback only)? | ingress, security (L1, L2) | answered — no client auth: any key (or a default) accepted; router owns provider keys declared by the modules; agents see ALL models and tools (D15) |
 | Q15 | Naming and distribution: binary name, crate names, install path, platforms? | Packaging, repo identity | open |
 | Q16 | What else is extensible besides providers — routing policies, translators, middleware? | Scope of the wasm host (L1, L2) | open |
 | Q17 | Concurrency: provider instance pooling, long-lived streams, backpressure? | provider_host, L4 | open |
@@ -39,7 +39,7 @@ the reason.
 | Q20 | Testing: provider conformance kit, golden-stream fixtures? | Verification loop | open |
 | Q21 | Does the router modify requests beyond format translation (param mapping, system prompts, max_tokens normalization)? | Boundary of `translation` (L2, L3) | open |
 | Q22 | What does "atomic" in atomic-router commit to? | Identity, naming, pitch | open |
-| Q23 | Do tool runs go through the router (catalog + run, sync/async, like aimlapi's tools service), or are tools only declared for function calling in model requests? | `tools` surface: flow, provider contract (L2, L3) | open |
+| Q23 | Do tool runs go through the router (catalog + run, sync/async, like aimlapi's tools service), or are tools only declared for function calling in model requests? | `tools` surface: flow, provider contract (L2, L3) — D15: agents pick up ALL exposed tools | open |
 | Q24 | Judged routing payload: adopt aimlapi's `router` request object verbatim (`decision_model`, `buckets[{name, when, models}]`, `default_bucket`, `min_confidence`, `force_bucket`, `ladder`), or a router-level policy config? | request schema, `routing` flow (L3, L4) | open |
 | Q25 | The WIT world at the normalized boundary: the exact types (mirror of `LlmRequest`/`LlmResponseStream`, decisions, tool runs, media), how a stream crosses (WASI 0.3 streams of events), cancellation and deadlines. | `provider_host`, every flow, L4 (L2, L3, L4) | open |
 | Q26 | With bare names (D14): what makes two providers' models the same model (exact name match, aliases), and can a caller pin a provider? | catalog matching, routing (L2, L4) | open |

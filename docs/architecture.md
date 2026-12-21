@@ -85,7 +85,7 @@ A provider module is a WebAssembly component typed by a WIT world the router def
 Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 
 1. A client sends a request in its native format to `ingress`.
-2. `ingress` detects the wire format and authenticates.
+2. `ingress` detects the wire format; any key the protocol requires is accepted (D15).
 3. `routing` reads `catalog` for the providers that serve the requested model name and picks
    one (policy). If the policy names a decision model, it first asks it to pick a bucket
    ([judged routing](../spec/L3-flows/router-judgement.md)).
@@ -127,7 +127,9 @@ whether it gets its own subsystem.
 - **Observability** — every request produces a record (cost, latency, model, format, passthrough
   or translated). Content and destination: open (Q12).
 - **Security** — provider modules run sandboxed in the host with default-deny capabilities
-  (D3). Client authentication, key handling and bind address are open (Q6, Q14).
+  (D3). The router owns the provider keys its modules declare and uses them on the client's
+  behalf; the loopback listener accepts any key the protocol requires (D15). Where the key
+  values live is open (Q6).
 
 ## 9. Tech stack
 
