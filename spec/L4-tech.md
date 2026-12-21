@@ -29,6 +29,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 
 | Shape | Definition | Status |
 | --- | --- | --- |
+| Model id | bare name (e.g. `claude-sonnet-5.5`); one name may be served by several providers | decided (D14) |
 | Provider descriptor | models, tools, capabilities, prices (per surface) | open — Q25 |
 | LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized, mirrored in WIT | decided (D13) |
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |

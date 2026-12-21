@@ -1,7 +1,7 @@
 # Flow — LLM chat request
 
 - **Trigger.** A client sends a chat request (`/v1/chat/completions`, `/v1/responses`,
-  `/v1/messages`, … — the exact route table is Q8) to `ingress`.
+  `/v1/messages`, …) to `ingress`.
 - **Preconditions.** Configuration loaded; at least one provider module registered.
 - **Boundary.** Normalized (D13): the client's wire format is decoded at the edge; a provider
   module never sees it.
@@ -23,10 +23,11 @@ sequenceDiagram
     I->>I: detect wire format · authenticate
     I->>T: decode(client wire format)
     T-->>I: normalized request (Switchyard)
-    I->>R: target(identity, model)
-    R->>Cat: lookup model
-    Cat-->>R: provider · model
-    R-->>I: target
+    I->>R: target(identity, model name)
+    R->>Cat: lookup model name
+    Cat-->>R: providers that serve it
+    R->>R: pick provider (policy)
+    R-->>I: target — provider · model
     Note over R: judged policy — see router-judgement.md
 
     I->>H: normalized request
@@ -57,5 +58,6 @@ a module that speaks a wire format natively) is **Q7**.
 
 ## Open
 
-- Q7 (passthrough) · Q8 (routes, model naming) · Q19 (failure) · Q21 (does translation also
-  modify the body?) · Q24 (route-table payload) · Q25 (WIT world, stream shape).
+- Q7 (passthrough) · Q19 (failure) · Q21 (does translation also modify the body?) · Q24
+  (route-table payload) · Q25 (WIT world, stream shape) · Q26 (provider pinning) · Q27 (how
+  judged routing is addressed).

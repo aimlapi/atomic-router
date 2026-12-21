@@ -24,7 +24,7 @@ the reason.
 | Q5 | Control plane: config file only, CLI, local admin HTTP API, web UI — what exists? | `control`, config, operator UX (L1, L2) | open |
 | Q6 | Secrets: where do provider keys live, and how are they handed to a wasm module? | config/store, provider_host, sandbox boundary (L1, L2, L4) | open |
 | Q7 | With the normalized boundary (D13), what is "passthrough": a codec-level identity round-trip when client format == provider format, a raw-bytes path for modules that speak a wire format natively, or dropped? | Request flow, fidelity promise (D4 amended, L3) | open |
-| Q8 | How are models addressed and routed across providers — routes exposed, naming syntax (`provider/model`?), route table? | ingress, routing, catalog (L2, L3) | asked |
+| Q8 | How are models addressed and routed across providers — routes exposed, naming syntax (`provider/model`?), route table? | ingress, routing, catalog (L2, L3) | answered — B: bare model names; catalog maps name → providers; routing picks the provider (D14) |
 | Q9 | What are "real-time models" concretely, and what does the router do with them (WebSocket proxy, format translation)? | New flow (L0, L3, L4) | answered — WebSocket relay in the provider-native protocol at SDK-derived paths, no unified protocol in v1 (D12; aimlapi ADR 0017–0019) |
 | Q10 | What are "media models" concretely (image, audio, video) — sync endpoints or async jobs, polling, webhooks? | New flow (L0, L3, L4) | answered — image gen/edit, video submit → poll, audio, TTS/STT, embeddings, OCR; sync or async (D12; aimlapi endpoint map) |
 | Q11 | What is the first vertical slice (MVP order)? | What gets built first, after the interview | open |
@@ -42,3 +42,5 @@ the reason.
 | Q23 | Do tool runs go through the router (catalog + run, sync/async, like aimlapi's tools service), or are tools only declared for function calling in model requests? | `tools` surface: flow, provider contract (L2, L3) | open |
 | Q24 | Judged routing payload: adopt aimlapi's `router` request object verbatim (`decision_model`, `buckets[{name, when, models}]`, `default_bucket`, `min_confidence`, `force_bucket`, `ladder`), or a router-level policy config? | request schema, `routing` flow (L3, L4) | open |
 | Q25 | The WIT world at the normalized boundary: the exact types (mirror of `LlmRequest`/`LlmResponseStream`, decisions, tool runs, media), how a stream crosses (WASI 0.3 streams of events), cancellation and deadlines. | `provider_host`, every flow, L4 (L2, L3, L4) | open |
+| Q26 | With bare names (D14): what makes two providers' models the same model (exact name match, aliases), and can a caller pin a provider? | catalog matching, routing (L2, L4) | open |
+| Q27 | With bare names (D14), how does a client ask for judged routing — a reserved model name carrying the route table in the body, or an operator-configured policy? | routing addressing, request schema (L3, L4) | open |

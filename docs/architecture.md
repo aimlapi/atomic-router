@@ -40,14 +40,17 @@ as the only translator.
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
-| `routing` | target selection: which provider and model, per policy | bytes, formats |
+| `routing` | target selection: which provider serves the named model, per policy | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
-| `catalog` | the union of models, tools, capabilities and prices exported by providers | serving requests |
+| `catalog` | models by bare name, each with the providers that serve it; tools, capabilities, prices | serving requests |
 | `control` | operator operations (CLI + admin API): providers, config, catalog, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | loading and validating configuration | owning runtime state |
 | `store` | local persistence | business logic |
+
+Model ids are bare names (D14): `catalog` maps a name to every provider module that serves
+it, and `routing` chooses among them.
 
 Invariants — the boundaries that must not leak:
 
@@ -83,8 +86,9 @@ Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 
 1. A client sends a request in its native format to `ingress`.
 2. `ingress` detects the wire format and authenticates.
-3. `routing` reads `catalog` and picks `(provider, model)`. If the policy names a decision
-   model, it first asks it to pick a bucket ([judged routing](../spec/L3-flows/router-judgement.md)).
+3. `routing` reads `catalog` for the providers that serve the requested model name and picks
+   one (policy). If the policy names a decision model, it first asks it to pick a bucket
+   ([judged routing](../spec/L3-flows/router-judgement.md)).
 4. `translation` decodes the client's wire format into the normalized request (Switchyard).
 5. `provider_host` invokes the provider module with the normalized request; the module calls
    the provider in its own wire format and returns a normalized `LlmResponseStream`.

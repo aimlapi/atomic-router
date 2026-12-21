@@ -9,7 +9,7 @@ flowchart LR
     routing["routing<br/>target selection · policy"]
     translation["translation<br/>wire format ↔ normalized<br/>Switchyard codecs"]
     provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
-    catalog["catalog<br/>models · tools · capabilities · prices"]
+    catalog["catalog<br/>models by name → providers<br/>tools · capabilities · prices"]
     control["control<br/>CLI · admin API"]
     config["config<br/>load · validate"]
     store[("store<br/>local persistence")]
@@ -50,10 +50,10 @@ flowchart LR
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
-| `routing` | target selection per policy; asks a decision model to judge a bucket | bytes, formats |
+| `routing` | picks the provider that serves the named model; asks a decision model to judge a bucket | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, normalized calls, streams, timeouts | wire formats, policy |
-| `catalog` | union of models, tools, capabilities, prices declared by providers | serving requests |
+| `catalog` | models by bare name, each with the providers that serve it; tools, capabilities, prices | serving requests |
 | `control` | operator operations: providers, config, catalog, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | loading and validating configuration | owning runtime state |
@@ -65,3 +65,5 @@ flowchart LR
 - The shape of a judged policy — buckets, confidence floor, default bucket — Q24.
 - Whether `ingress` exposes the router's own auth scheme or just forwards client keys — Q14.
 - The exact WIT world and stream shape at the normalized boundary — Q25.
+- How a bare name matches across providers, and whether a caller can pin a provider — Q26.
+- How a client asks for judged routing — Q27.

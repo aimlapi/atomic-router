@@ -249,3 +249,21 @@ already carries tools, streaming events, usage and stop reasons.
 **Cost.** Amends D4: passthrough is no longer raw bytes by construction — it is a codec-level
 identity round-trip or a raw path yet to be defined (Q7). Provider authors target the WIT /
 normalized types, not their provider's JSON.
+
+---
+
+## D14 — Models are addressed by bare name; routing picks the provider
+
+*2026-12-21*
+
+**Decision.** A client names a model by a bare name — `claude-sonnet-5.5`, not
+`anthropic/claude-sonnet-5.5` (Q8 = B). Provider modules declare model names; `catalog` maps
+a name to every provider module that serves it; `routing` picks the provider among them
+(policy and, when a bucket is judged, the decision model — D11).
+
+**Why.** The caller wants a model, not a vendor; a local router is the one that knows which
+provider can serve it, at what price and health. Unlike aimlapi, whose `<vendor>/<slug>` ids
+are an account/billing concept, the router has no vendor to bill.
+
+**Cost.** Needs a matching rule (what makes two providers' models the same model) and a way
+for a caller to pin a provider — Q26. Name collisions become a routing concern.
