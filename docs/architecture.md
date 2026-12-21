@@ -40,7 +40,7 @@ as the only translator.
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
-| `routing` | walks the fallback chain for the named model, first provider first (D18) | bytes, formats |
+| `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices | serving requests |
@@ -88,7 +88,8 @@ Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 1. A client sends a request in its native format to `ingress`.
 2. `ingress` detects the wire format; any key the protocol requires is accepted (D15).
 3. `routing` reads `catalog` for the fallback chain of the requested model name — every
-   provider that serves it, in order — and takes the first (D18; the order is Q30).
+   provider that serves it, cheapest first, possibly re-ordered by reliability — and takes
+   the first (D18, D22).
 4. `translation` decodes the client's wire format into the normalized request (Switchyard).
 5. `provider_host` invokes the provider module with the normalized request; the module calls
    the provider in its own wire format and returns a normalized `LlmResponseStream`.
@@ -123,8 +124,10 @@ whether it gets its own subsystem.
 
 ## 8. Failure, observability, security
 
-- **Failure semantics** — the provider's own answer (error or success) is returned as it is
-  (D16); retries, fallback targets and timeouts are open (Q19).
+- **Failure semantics** — fail over immediately: any upstream error or timeout moves to the
+  next provider in the price-sorted chain; no retries within a provider; one configurable
+  default timeout (D22). If the whole chain fails, the last provider's own answer is returned
+  as it is (D16).
 - **Observability** — every request produces a record (cost, latency, model, format, passthrough
   or translated). Content and destination: open (Q12).
 - **Security** — provider modules run sandboxed in the host with default-deny capabilities

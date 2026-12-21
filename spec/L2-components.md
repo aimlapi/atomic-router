@@ -51,7 +51,7 @@ flowchart LR
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
-| `routing` | walks the fallback chain for the named model, first provider first (D18) | bytes, formats |
+| `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, normalized calls, streams, tool runs, timeouts | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
@@ -63,7 +63,8 @@ flowchart LR
 ## Open
 
 - What a provider module declares and how it is called — Q4.
-- What orders a same-name fallback chain — Q30.
+- Reliability-aware re-ordering of the chain — Q37.
+- The default timeout and whether it is configurable — Q38.
 - Where provider key values live and how the module receives them — Q6.
 - The exact WIT world and stream shape at the normalized boundary — Q25.
 - Whether a caller can pin a provider — Q26.

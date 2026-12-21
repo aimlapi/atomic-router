@@ -33,4 +33,4 @@ sequenceDiagram
 ## Open
 
 - The tool API's routes and shapes, sync result vs async handle — Q36.
-- Failure paths — Q19. Timeouts — Q19.
+- Failure paths: the tool's error is the provider's answer (D16); timeouts — Q38.

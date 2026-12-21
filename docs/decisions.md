@@ -403,3 +403,23 @@ that declares the tool implements it.
 tool error, timeout, loop limit — are still open (Q19, Q34). How a request opts into
 resolution is Q34; a CLI-style direct tool run is undecided (Q35); the tool API's routes are
 Q36.
+
+---
+
+## D22 — Fail over immediately; the chain is sorted by price; prices come from provider modules
+
+*2026-12-21*
+
+**Decision.** On any upstream error or timeout the router moves to the next provider in the
+fallback chain at once — no retries within a provider, one configurable default timeout
+(Q19 = A). The fallback chain is **sorted by price by default**: price data is available from
+the provider's module. The chain may be re-arranged when a provider's reliability drops
+(Q30; "possibly" — the signal is Q37).
+
+**Why.** Cheapest-first is the obvious default for a router that knows prices; failing over at
+once keeps latency honest; no retry machinery to tune. Reliability re-ordering keeps a flaky
+provider from always being tried first.
+
+**Cost.** A single transient 429 fails over instead of retrying — a provider with a high
+error rate silently costs more (the next-cheapest is used). The timeout value and the
+reliability signal are still open (Q37, Q38).

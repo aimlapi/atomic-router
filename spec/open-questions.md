@@ -35,7 +35,7 @@ the reason.
 | Q16 | What else is extensible besides providers — routing policies, translators, middleware? | Scope of the wasm host (L1, L2) | open |
 | Q17 | Concurrency: provider instance pooling, long-lived streams, backpressure? | provider_host, L4 | open |
 | Q18 | Is caching / dedup in scope? | telemetry, store (L2, L4) | open |
-| Q19 | Failure semantics: retries, fallback targets, timeouts, upstream 429/5xx, module traps? | routing, both flows (L2, L3) | asked |
+| Q19 | Failure semantics: retries, fallback targets, timeouts, upstream 429/5xx, module traps? | routing, both flows (L2, L3) | answered — A: fail over immediately on any error or timeout, no retries, one configurable default timeout; chain sorted by price by default (D22) |
 | Q20 | Testing: provider conformance kit, golden-stream fixtures? | Verification loop | open |
 | Q21 | Does the router modify requests beyond format translation (param mapping, system prompts, max_tokens normalization)? | Boundary of `translation` (L2, L3) | answered — no: the router validates and rewrites nothing beyond routing (D16) |
 | Q22 | What does "atomic" in atomic-router commit to? | Identity, naming, pitch | open |
@@ -46,10 +46,12 @@ the reason.
 | Q27 | With bare names (D14), how does a client ask for judged routing — a reserved model name carrying the route table in the body, or an operator-configured policy? | routing addressing, request schema (L3, L4) | answered — no judged routing: decision models are just the decisions API surface (D17) |
 | Q28 | If the router validates nothing (D16), what validates the router's own policy payload — buckets / route table — before spend (aimlapi refuses a malformed config before any judgement)? | routing, request schema (L3, L4) | answered — moot: no router-owned policy payload (D17) |
 | Q29 | When several providers serve the same model name (D14), how does routing pick one — configured priority, price, health, round-robin? | routing, flow (L2, L3) | answered — providers list their models; the router builds a fallback chain across same-name models; operator aliases fix misnamed models (D18) |
-| Q30 | What orders a same-name fallback chain — provider config order, catalog order, observed health/latency, or cheapest first? | routing, flow (L2, L3) | open |
+| Q30 | What orders a same-name fallback chain — provider config order, catalog order, observed health/latency, or cheapest first? | routing, flow (L2, L3) | answered — sorted by price by default (prices from the provider module), possibly re-arranged when reliability drops (D22) |
 | Q31 | The admin HTTP API: what are its endpoints/resources (providers, keys, aliases, catalog, records), request shapes, port, and does it need auth (loopback)? | `control`, L4 (L2, L4) | open |
 | Q32 | Boot settings: if there is no config file (D20), how does the router learn its listen addresses, database path and anything else it needs to start — flags, env vars, defaults? | `config`, L4 (L1, L2) | open |
 | Q33 | The database engine and schema: SQLite (which crate), redb, sled? One file where? What tables? | `store`, L4 (L1, L4) | open |
 | Q34 | Router-side tool resolution: how does a request opt in, how does the loop work (run every tool call, feed results back, repeat until none), what are the limits, and which wire formats does it cover? | `tools` flow, request schema (L3, L4) | open |
 | Q35 | The "router as a CLI" idea for tools: should an agent be able to run a tool directly from the command line / as a simple command outside a model request? (person: undecided) | `tools` surface (L3) | open |
 | Q36 | The tool API shape: routes for the catalog (list/search), `run`, runs (async handles, stop, feedback) — adopt aimlapi's `/v1/tools` set? | `tools` surface, ingress (L3, L4) | open |
+| Q37 | Reliability-aware re-ordering of the fallback chain (D22 "possibly"): what signal (error rate, latency), over what window, and in scope for v1? | routing (L2, L3) | open |
+| Q38 | The default timeout: what value, global or per-provider/per-model, configured where? | routing, config (L4) | open |

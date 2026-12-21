@@ -47,4 +47,4 @@ sequenceDiagram
 ## Open
 
 - How the router is asked to resolve tools, and the loop's limits — Q34.
-- Failure paths (a tool errors mid-loop) — Q19.
+- Failure paths (a tool errors mid-loop) — Q19/D22: the error is returned; no retry.

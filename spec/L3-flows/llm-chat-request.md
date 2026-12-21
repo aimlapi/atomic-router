@@ -50,12 +50,12 @@ schema.
 
 ## Failure paths
 
-- The provider's own answer — success or error — is what the client gets (D16).
-- The first provider in the fallback chain fails → the next one in the chain answers (D18);
-  retries and timeouts — TBD Q19.
-- Provider module trap / missing capability — TBD Q19.
+- **Fail over immediately** (D22): any upstream error or timeout moves to the next provider in
+  the fallback chain; no retries within a provider. One configurable default timeout (Q38).
+- If the whole chain fails, the last provider's own error is what the client gets (D16).
+- A provider module trap or missing capability counts as a failure like any other.
 
 ## Open
 
-- Q19 (failure) · Q25 (WIT world, stream shape) · Q26 (provider pinning) · Q30 (fallback
-  chain order).
+- Q25 (WIT world, stream shape) · Q26 (provider pinning) · Q37 (reliability re-ordering) ·
+  Q38 (the default timeout).
