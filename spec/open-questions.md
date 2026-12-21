@@ -32,7 +32,7 @@ the reason.
 | Q13 | Config and state: formats, file locations, hot reload? | `config`, `store`, `control` (L1, L2, L4) | answered — B: one local database holds everything, written only through the admin API; no config file (D20) |
 | Q14 | Client authentication: do clients use keys issued by the router, or pass provider keys through? What does the router bind to (loopback only)? | ingress, security (L1, L2) | answered — no client auth: any key (or a default) accepted; router owns provider keys declared by the modules; agents see ALL models and tools (D15) |
 | Q15 | Naming and distribution: binary name, crate names, install path, platforms? | Packaging, repo identity | open |
-| Q16 | What else is extensible besides providers — routing policies, translators, middleware? | Scope of the wasm host (L1, L2) | open |
+| Q16 | What else is extensible besides providers — routing policies, translators, middleware? | Scope of the wasm host (L1, L2) | asked |
 | Q17 | Concurrency: provider instance pooling, long-lived streams, backpressure? | provider_host, L4 | open |
 | Q18 | Is caching / dedup in scope? | telemetry, store (L2, L4) | open |
 | Q19 | Failure semantics: retries, fallback targets, timeouts, upstream 429/5xx, module traps? | routing, both flows (L2, L3) | answered — A: fail over immediately on any error or timeout, no retries, one configurable default timeout; chain sorted by price by default (D22) |
