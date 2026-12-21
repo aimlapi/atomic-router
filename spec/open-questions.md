@@ -24,7 +24,7 @@ the reason.
 | Q5 | Control plane: config file only, CLI, local admin HTTP API, web UI — what exists? | `control`, config, operator UX (L1, L2) | open |
 | Q6 | Secrets: where do provider keys live, and how are they handed to a wasm module? | config/store, provider_host, sandbox boundary (L1, L2, L4) | open |
 | Q7 | With the normalized boundary (D13), what is "passthrough": a codec-level identity round-trip when client format == provider format, a raw-bytes path for modules that speak a wire format natively, or dropped? | Request flow, fidelity promise (D4 amended, L3) | open |
-| Q8 | How are models addressed and routed across providers — routes exposed, naming syntax (`provider/model`?), route table? | ingress, routing, catalog (L2, L3) | open |
+| Q8 | How are models addressed and routed across providers — routes exposed, naming syntax (`provider/model`?), route table? | ingress, routing, catalog (L2, L3) | asked |
 | Q9 | What are "real-time models" concretely, and what does the router do with them (WebSocket proxy, format translation)? | New flow (L0, L3, L4) | answered — WebSocket relay in the provider-native protocol at SDK-derived paths, no unified protocol in v1 (D12; aimlapi ADR 0017–0019) |
 | Q10 | What are "media models" concretely (image, audio, video) — sync endpoints or async jobs, polling, webhooks? | New flow (L0, L3, L4) | answered — image gen/edit, video submit → poll, audio, TTS/STT, embeddings, OCR; sync or async (D12; aimlapi endpoint map) |
 | Q11 | What is the first vertical slice (MVP order)? | What gets built first, after the interview | open |
