@@ -11,8 +11,8 @@ flowchart LR
     provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
     catalog["catalog<br/>models by name → fallback chains<br/>tools · capabilities · prices"]
     control["control<br/>admin HTTP API"]
-    config["config<br/>load · validate"]
-    store[("store<br/>local persistence")]
+    config["config<br/>boot settings (flags · env)"]
+    store[("store<br/>local database<br/>providers · keys · aliases · records")]
     telemetry["telemetry<br/>records · cost · traces"]
 
     ingress -->|"ask target"| routing
@@ -24,7 +24,7 @@ flowchart LR
     provider_host -->|"invoke · stream"| modules["provider modules"]
     control -->|"load · unload · configure"| provider_host
     control --> catalog
-    control --> config
+    control -->|"writes"| store
     config --> store
     ingress --> telemetry
     provider_host --> telemetry
@@ -41,7 +41,8 @@ flowchart LR
 4. **No wire format crosses the wasm boundary.** A provider module receives a normalized
    request and returns a normalized stream (D13).
 5. **Every request is recorded by `telemetry`** — passthrough included.
-6. **`control` is the only writer of configuration**; `config` only loads and validates.
+6. **`control` is the only writer of the database**; `config` only reads boot settings
+   (flags/env); `store` is the only module that touches the database.
 7. **The router is transparent.** It checks nothing it does not need to route, rewrites
    nothing, and returns the provider module's answer — error or success — as it is (D16).
 
@@ -54,10 +55,10 @@ flowchart LR
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, normalized calls, streams, timeouts | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
-| `control` | operator operations over the admin HTTP API: providers, config, catalog, aliases, records | the data path |
+| `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
-| `config` | loading and validating configuration | owning runtime state |
-| `store` | local persistence | business logic |
+| `config` | boot settings from flags/env: listen addresses, database path | owning runtime state |
+| `store` | the local database — one store for providers, keys, aliases, records (D20) | business logic |
 
 ## Open
 
@@ -67,3 +68,5 @@ flowchart LR
 - The exact WIT world and stream shape at the normalized boundary — Q25.
 - Whether a caller can pin a provider — Q26.
 - The admin API's shape — endpoints, request shapes, port, auth — Q31.
+- Boot settings — how the router learns its port and database path — Q32.
+- The database engine — Q33.

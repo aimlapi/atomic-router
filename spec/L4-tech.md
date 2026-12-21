@@ -44,11 +44,14 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 
 ## Storage
 
-| What | Where | Format | Status |
-| --- | --- | --- | --- |
-| Config | TBD Q13 | TBD Q13 | open |
-| Secrets | provider keys declared by provider modules (D15); where: TBD Q6 | TBD Q6 | open |
-| Records | TBD Q12 | TBD Q12 | open |
+One local database holds everything (D20): providers, provider keys (declared by the modules,
+D15), aliases, records. Written only through the admin API; no hand-edited config file.
+
+| What | Where | Status |
+| --- | --- | --- |
+| Providers · keys · aliases · records | the local database | decided (D20) |
+| Boot settings: listen addresses, database path | flags/env | open — Q32 |
+| Database engine and schema | TBD | open — Q33 |
 
 ## Stack
 

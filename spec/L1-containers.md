@@ -12,7 +12,7 @@ flowchart TB
         ingress["data plane<br/>client listeners"]
         control["control plane<br/>operator operations"]
         host["provider host<br/>Wasmtime"]
-        state[("local state<br/>config · secrets · records<br/>TBD Q13 Q6")]
+        state[("local database<br/>providers · keys · aliases · records")]
         ingress --> host
         control --> host
         control --> state
@@ -34,8 +34,8 @@ flowchart TB
   provider host; it is both the connector and the catalog entry (D3).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
   not to modules.
-- **Local state is the only persistence.** What is stored and in what form is open (Q13, Q6,
-  Q12).
+- **One local database is the state** (D20): providers, keys, aliases, records. It is written
+  only through the admin API — no hand-edited config file.
 - **Data plane and control plane are separate listeners** so operator traffic can never block
   agent traffic.
 - **The operator's door is a local admin HTTP API only — no CLI** (D19): every operator action

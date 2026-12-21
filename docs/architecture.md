@@ -33,7 +33,7 @@ as the only translator.
 - **Clients** — coding agents, apps, SDKs. They speak a native API format to the router's
   data plane and never see a router-specific protocol.
 - **Upstream providers** — reached by the provider modules in the provider's own wire format.
-- **Local state** — configuration, secrets, records. Location and format: open (Q13, Q6).
+- **Local state** — one local database (D20): providers, keys, aliases, records.
 
 ## 3. Components and invariants (L2)
 
@@ -44,10 +44,10 @@ as the only translator.
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices | serving requests |
-| `control` | operator operations over the local admin HTTP API: providers, config, catalog, aliases, records | the data path |
+| `control` | operator operations over the local admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
-| `config` | loading and validating configuration | owning runtime state |
-| `store` | local persistence | business logic |
+| `config` | boot settings from flags/env: listen addresses, database path | owning runtime state |
+| `store` | the local database — one store for providers, keys, aliases, records (D20) | business logic |
 
 Model ids are bare names (D14): `catalog` maps a name to every provider module that serves
 it, and `routing` chooses among them.
@@ -115,11 +115,11 @@ whether it gets its own subsystem.
 
 ## 7. State and configuration
 
-- Configuration, secrets and records are local. Format, location, and whether configuration
-  hot-reloads: open (Q13, Q6).
-- `control` is the only writer of configuration; `config` loads and validates it; `store`
-  persists records.
-- Nothing is decided about the storage engine yet (L4 will carry it).
+- **One local database holds everything** (D20): providers, provider keys, aliases, records.
+  It is written only through the admin API — there is no hand-edited config file.
+- `control` is the only writer; `store` is the only module that touches the database; `config`
+  reads boot settings (flags/env — Q32).
+- The database engine is still open (Q33).
 
 ## 8. Failure, observability, security
 

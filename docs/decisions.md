@@ -364,3 +364,21 @@ extra to build or keep in sync.
 
 **Cost.** A script has to curl it; no shell ergonomics out of the box. The API's shape,
 port and auth are still open — Q31.
+
+---
+
+## D20 — One local database is the state; the admin API is the only writer
+
+*2026-12-21*
+
+**Decision.** Everything the router keeps lives in one local database (Q13 = B): providers,
+provider keys, aliases, records. It is written only through the admin API — there is no
+hand-edited config file. Boot settings (listen addresses, database path) come from flags/env
+(Q32); the database engine is still open (Q33).
+
+**Why.** One store, one writer, one source of truth: the admin API acts on the running router,
+so a change is live without file-watching or reload semantics. Nothing to hand-edit or get
+wrong on disk.
+
+**Cost.** Richer admin surface to build first; a bootstrapping path still needs flags/env.
+The database engine and schema are our problem now (Q33).
