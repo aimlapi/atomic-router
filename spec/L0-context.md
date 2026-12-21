@@ -43,7 +43,8 @@ flowchart LR
   its modules declare and spends them on the client's behalf. An agent pointed here picks up
   **all** models and tools the router exposes.
 - **One developer, one workstation.** atomic-router is a local daemon for a single operator
-  on the machine where the agents run; no multi-tenant sharing (D10, Q1).
+  on the machine where the agents run; no multi-tenant sharing (D10, Q1). The operator's door
+  is a local admin HTTP API, not a CLI (D19).
 - **Upstream surfaces** — semantics from aimlapi
   ([research](../docs/research/2026-12-21-aimlapi-surface-map.md)), D11–D12:
   - **Decision models** — System One-style models that answer typed questions with calibrated

@@ -44,7 +44,7 @@ as the only translator.
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices | serving requests |
-| `control` | operator operations (CLI + admin API): providers, config, catalog, records | the data path |
+| `control` | operator operations over the local admin HTTP API: providers, config, catalog, aliases, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | loading and validating configuration | owning runtime state |
 | `store` | local persistence | business logic |

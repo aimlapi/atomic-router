@@ -348,3 +348,19 @@ without hard-coding a model identity table in the router.
 **Cost.** The chain's order is not yet defined — Q30. Aliasing is operator work, and an
 un-aliased misnamed model silently sits in a chain of its own. Fallback still needs its
 failure semantics (Q19).
+
+---
+
+## D19 — The control plane is a local admin HTTP API, no CLI
+
+*2026-12-21*
+
+**Decision.** The operator drives atomic-router through a local admin HTTP API on the
+control-plane listener. No CLI ships. Every operator action — providers, keys, aliases,
+catalog, records — is an HTTP call. (Q5 = B, without the CLI.)
+
+**Why.** One surface to document, script and call from anywhere — including agents. Nothing
+extra to build or keep in sync.
+
+**Cost.** A script has to curl it; no shell ergonomics out of the box. The API's shape,
+port and auth are still open — Q31.

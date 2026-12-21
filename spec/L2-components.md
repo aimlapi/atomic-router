@@ -10,7 +10,7 @@ flowchart LR
     translation["translation<br/>wire format ↔ normalized<br/>Switchyard codecs"]
     provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
     catalog["catalog<br/>models by name → fallback chains<br/>tools · capabilities · prices"]
-    control["control<br/>CLI · admin API"]
+    control["control<br/>admin HTTP API"]
     config["config<br/>load · validate"]
     store[("store<br/>local persistence")]
     telemetry["telemetry<br/>records · cost · traces"]
@@ -54,7 +54,7 @@ flowchart LR
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, normalized calls, streams, timeouts | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
-| `control` | operator operations: providers, config, catalog, records | the data path |
+| `control` | operator operations over the admin HTTP API: providers, config, catalog, aliases, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | loading and validating configuration | owning runtime state |
 | `store` | local persistence | business logic |
@@ -66,3 +66,4 @@ flowchart LR
 - Where provider key values live and how the module receives them — Q6.
 - The exact WIT world and stream shape at the normalized boundary — Q25.
 - Whether a caller can pin a provider — Q26.
+- The admin API's shape — endpoints, request shapes, port, auth — Q31.

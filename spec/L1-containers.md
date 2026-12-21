@@ -6,7 +6,7 @@ C4 *container* level.
 ```mermaid
 flowchart TB
     clients["Clients<br/>agents · apps"] -->|"HTTP · SSE · WebSocket"| ingress
-    operator["Operator"] -->|"CLI · admin HTTP"| control
+    operator["Operator"] -->|"admin HTTP"| control
 
     subgraph proc["atomic-router — one process"]
         ingress["data plane<br/>client listeners"]
@@ -38,5 +38,7 @@ flowchart TB
   Q12).
 - **Data plane and control plane are separate listeners** so operator traffic can never block
   agent traffic.
+- **The operator's door is a local admin HTTP API only — no CLI** (D19): every operator action
+  (providers, keys, aliases, catalog, records) is an HTTP call on the control-plane listener.
 - Open: realtime sessions may need a WebSocket path — drawn as a protocol on the client edge,
   its mechanics are Q9.
