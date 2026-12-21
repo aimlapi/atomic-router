@@ -41,7 +41,7 @@ as the only translator.
 | --- | --- | --- |
 | `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
 | `routing` | target selection: which provider and model, per policy | bytes, formats |
-| `translation` | all Switchyard types; request/stream conversion between wire formats | network, policy, wasm |
+| `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
 | `catalog` | the union of models, tools, capabilities and prices exported by providers | serving requests |
 | `control` | operator operations (CLI + admin API): providers, config, catalog, records | the data path |
@@ -55,8 +55,10 @@ Invariants — the boundaries that must not leak:
 2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane.
 3. **`routing` is pure policy.** It selects targets from `catalog` facts; it never touches
    bytes, formats, or the network.
-4. **Passthrough bypasses `translation`.** No parsing happens on the fast path.
-5. **Every request ends in `telemetry`** — including passthrough.
+4. **No wire format crosses the wasm boundary.** Provider modules receive the normalized
+   request and return a normalized stream (D13); whether same-format requests skip the codecs
+   is Q7.
+5. **Every request ends in `telemetry`** — passthrough included, if passthrough survives Q7.
 
 Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 
@@ -65,28 +67,29 @@ Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 A provider module is a WebAssembly component typed by a WIT world the router defines
 (D3). It is the connector, and it is the catalog entry.
 
-- **Declares**: the wire format(s) it speaks, the models it offers, the tools it exposes, the
-  capabilities and the prices. `catalog` is built from these declarations.
-- **Invoked**: the router hands it a request in one of the formats the module declared,
-  together with credentials, and receives a response or a stream of bytes.
+- **Declares**: the models it offers, the tools it exposes, the capabilities and the prices.
+  `catalog` is built from these declarations. It declares no wire formats — a module never
+  sees one (D13).
+- **Invoked**: the router hands it the normalized request — Switchyard's `LlmRequest` for
+  chat, typed equivalents for the other surfaces — together with credentials, and receives a
+  normalized stream (`LlmResponseStream` for chat).
 - **Sandboxed**: it reaches the network only through the capability granted by the host
   (`wasi:http`); it sees only the configuration routed to it.
-- **Open**: the exact WIT interface, the streaming shape, and whether the boundary carries raw
-  wire bytes or Switchyard normalized types — Q4.
+- **Open**: the exact WIT world and how streams cross — Q25.
 
 ## 5. Request lifecycle (LLM)
 
 Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 
 1. A client sends a request in its native format to `ingress`.
-2. `ingress` detects the wire format, authenticates, and asks `routing` for a target.
+2. `ingress` detects the wire format and authenticates.
 3. `routing` reads `catalog` and picks `(provider, model)`. If the policy names a decision
    model, it first asks it to pick a bucket ([judged routing](../spec/L3-flows/router-judgement.md)).
-4. If the client format is one the target provider module speaks, **passthrough**: bytes go to
-   `provider_host`, the module sends them upstream, the stream comes back untouched.
-5. Otherwise **translate**: `translation` converts `client format → provider format` via
-   Switchyard, `provider_host` invokes the module, and the response stream is translated back.
-6. `telemetry` records the exchange either way.
+4. `translation` decodes the client's wire format into the normalized request (Switchyard).
+5. `provider_host` invokes the provider module with the normalized request; the module calls
+   the provider in its own wire format and returns a normalized `LlmResponseStream`.
+6. `translation` encodes the normalized stream back into the client's wire format.
+7. `telemetry` records the exchange.
 
 Model naming/addressing, the routing policy vocabulary, retries and fallbacks are open
 (Q8, Q2, Q19).

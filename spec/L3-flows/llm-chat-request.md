@@ -3,15 +3,17 @@
 - **Trigger.** A client sends a chat request (`/v1/chat/completions`, `/v1/responses`,
   `/v1/messages`, … — the exact route table is Q8) to `ingress`.
 - **Preconditions.** Configuration loaded; at least one provider module registered.
+- **Boundary.** Normalized (D13): the client's wire format is decoded at the edge; a provider
+  module never sees it.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant C as Client
     participant I as ingress
+    participant T as translation
     participant R as routing
     participant Cat as catalog
-    participant T as translation
     participant H as provider_host
     participant P as provider module
     participant U as Upstream API
@@ -19,40 +21,34 @@ sequenceDiagram
 
     C->>I: request in its native wire format
     I->>I: detect wire format · authenticate
+    I->>T: decode(client wire format)
+    T-->>I: normalized request (Switchyard)
     I->>R: target(identity, model)
     R->>Cat: lookup model
-    Cat-->>R: provider · model · supported wire formats
+    Cat-->>R: provider · model
     R-->>I: target
     Note over R: judged policy — see router-judgement.md
 
-    alt client format is spoken by the target provider
-        Note over I,H: passthrough — body is not parsed
-        I->>H: raw request bytes
-        H->>P: invoke(bytes, credentials)
-        P->>U: provider wire request
-        U-->>P: response stream
-        P-->>H: stream chunks
-        H-->>I: stream chunks
-        I-->>C: stream, untouched
-    else formats differ
-        I->>T: request + from/to formats
-        T-->>I: translated request
-        I->>H: translated bytes
-        H->>P: invoke(bytes, credentials)
-        P->>U: provider wire request
-        U-->>P: response stream
-        P-->>H: stream chunks
-        H->>T: provider-format stream
-        T-->>H: client-format stream
-        H-->>I: stream chunks
-        I-->>C: stream in client format
-    end
-
+    I->>H: normalized request
+    H->>P: invoke(normalized request, credentials)
+    P->>U: provider's own wire
+    U-->>P: provider response stream
+    P-->>H: normalized LlmResponseStream
+    H-->>I: normalized stream
+    I->>T: encode(client wire format)
+    T-->>I: client-format stream
+    I-->>C: stream in client format
     I-)Tel: request record
 ```
 
 A policy that names a decision model judges the request first — its own flow:
 [router-judgement.md](./router-judgement.md).
+
+## Passthrough
+
+Under the normalized boundary a request is decoded once and encoded once; whether a
+same-format request takes a cheaper path (a codec-level identity round-trip, or raw bytes for
+a module that speaks a wire format natively) is **Q7**.
 
 ## Failure paths
 
@@ -61,5 +57,5 @@ A policy that names a decision model judges the request first — its own flow:
 
 ## Open
 
-- Q7 (passthrough rule) · Q8 (routes, model naming) · Q19 (failure) · Q21 (does translation
-  also modify the body?) · Q24 (route-table payload).
+- Q7 (passthrough) · Q8 (routes, model naming) · Q19 (failure) · Q21 (does translation also
+  modify the body?) · Q24 (route-table payload) · Q25 (WIT world, stream shape).

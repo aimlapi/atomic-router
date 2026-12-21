@@ -74,6 +74,9 @@ common path. It is the brief's "passthrough requests to providers".
 
 **Cost.** Two paths to test and observe; passthrough requests must still produce telemetry.
 
+*Amended by D13:* the wasm boundary is normalized, so passthrough is no longer raw bytes by
+construction — the fast path is Q7.
+
 ---
 
 ## D5 — Documentation layout
@@ -224,3 +227,25 @@ production; clients reuse the same SDKs and mental model (research:
 
 **Cost.** We inherit aimlapi's quirks — per-protocol realtime relaying, many media endpoint
 families — and must keep up as they change.
+
+---
+
+## D13 — The provider boundary is Switchyard-normalized, not wire bytes
+
+*2026-12-21*
+
+**Decision.** A provider module never sees a wire format. It receives Switchyard's normalized
+model and returns a normalized stream — `LlmRequest` in, `LlmResponseStream` out, the
+`RoutedLlmClient` shape — mirrored in the WIT world that types the component. The other
+surfaces take their normalized equivalents in the same WIT world (decisions: `state` + typed
+`questions`; tool run: manifest input; media: typed per family). Wire formats live only at the
+router's edges: `translation` decodes the client's format into the normalized request and
+encodes the normalized stream back. (Q4 = B.)
+
+**Why.** One contract for every client format and every provider; a module knows no wire
+format; Switchyard's codecs are used for everything the router touches; the normalized model
+already carries tools, streaming events, usage and stop reasons.
+
+**Cost.** Amends D4: passthrough is no longer raw bytes by construction — it is a codec-level
+identity round-trip or a raw path yet to be defined (Q7). Provider authors target the WIT /
+normalized types, not their provider's JSON.

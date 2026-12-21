@@ -29,8 +29,10 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 
 | Shape | Definition | Status |
 | --- | --- | --- |
-| Provider descriptor | wire formats, models, tools, capabilities, prices | open — Q4 |
-| Invoke call | request in, stream out, credentials in | open — Q4 |
+| Provider descriptor | models, tools, capabilities, prices (per surface) | open — Q25 |
+| LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized, mirrored in WIT | decided (D13) |
+| Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
+| Tool run | manifest input in → result or async handle out | open — Q23, Q25 |
 | Request record | identity, model, provider, format, passthrough/translated, latency, cost | open — Q12 |
 | Routing policy | `decision_model`, `buckets[{name, when, models}]`, `default_bucket`, `min_confidence`, `force_bucket`, `ladder` (aimlapi Dynamic Router) | open — Q24 |
 
@@ -52,6 +54,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | HTTP server | Axum over Hyper | tentative |
 | Wasm host | `wasmtime` 52 + `wasmtime-wasi` 52 (WASI 0.3 async) | decided (D3) |
 | Wasm tooling | `wit-bindgen` 0.64, `cargo-component` 0.21 | decided (D3) |
+| Wasm boundary | Switchyard-normalized model mirrored in WIT — no wire formats cross | decided (D13) |
 | Formats + routing | `switchyard-libsy` / `-protocol` / `-translation` 0.5.x | decided (D2) |
 | Serialization | serde / serde_json | tentative |
 

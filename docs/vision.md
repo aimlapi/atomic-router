@@ -80,8 +80,8 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
 ### Illustrative journeys (target state)
 
 - **An agent asks for a completion.** Claude Code sends an Anthropic Messages request to the
-  router. The router picks the target, and either forwards the bytes as Anthropic Messages
-  (passthrough) or translates them to the provider's format and translates the stream back.
+  router. The router decodes it with Switchyard, picks the target, asks the provider module for
+  the completion in the normalized model, and encodes the stream back into Anthropic Messages.
 - **Someone adds a provider.** They drop `acme.wasm` into the providers directory. It declares
   its models and tools; they appear in the catalog; clients can address them. No build of the
   router happened.
@@ -98,7 +98,8 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
    sandboxed in the router's Wasmtime host and gets only the capabilities it is granted.
 3. **Format-agnostic by construction.** Switchyard is the translation core; the router never
    hand-rolls a wire format.
-4. **Passthrough by default.** Fidelity beats normalization. Translate only when crossing.
+4. **Passthrough by default.** Translate only when crossing formats or changing the body.
+   (Mechanism under the normalized boundary: Q7.)
 5. **Everything an agent needs.** LLM, tools, media, realtime, decision models are first-class
    surfaces of one router, not plugins of a chat proxy.
 6. **The spec is diagrams.** Layered, editable, diffable; the diagram is the contract. Prose
@@ -117,8 +118,8 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
 - **Draw it before you build it.** If a behaviour is not in a diagram, it is not designed.
 - **Unknown ≠ undesigned.** Unknowns are drawn as `TBD`, numbered in the ledger, and asked —
   never silently guessed in code.
-- **The boundary is the format.** Clients and providers each speak their own native wire format;
-  only the router knows translation exists.
+- **The boundary is the format.** Clients speak their native wire format; provider modules
+  speak the normalized model. Only the router knows translation exists.
 - **One owner per concern.** One module owns Switchyard types; one owns wasm; one owns bytes
   online. Boundaries do not leak.
 - **Append, never rewrite.** Decisions (`docs/decisions.md`) and research (`docs/research/`) are
