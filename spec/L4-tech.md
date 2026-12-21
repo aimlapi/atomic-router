@@ -37,7 +37,8 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | Discovery | model listing + tool catalog expose ALL accumulated models and tools | decided (D15) |
 | LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized, mirrored in WIT | decided (D13) |
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
-| Tool run | manifest input in → result or async handle out | open — Q23, Q25 |
+| Tool run | manifest input in → result or async handle out | decided (D21) |
+| Tool resolution | the router executes tool calls in a model response and feeds the results back to the model | decided (D21); mechanics open — Q34 |
 | Request record | identity, model, provider, format, passthrough/translated, latency, cost | open — Q12 |
 | Routing policy | fallback chain across the providers that serve the same model name, plus operator aliases for misnamed models | decided (D18); chain order open — Q30 |
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |

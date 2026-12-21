@@ -15,3 +15,5 @@ One sequence diagram per flow, one file per trigger. A flow file has:
 | [llm-chat-request.md](./llm-chat-request.md) | a client sends a chat request in any supported wire format |
 | [provider-load.md](./provider-load.md) | process start, or an operator adds/removes a provider module |
 | [catalog-discovery.md](./catalog-discovery.md) | an agent pointed at the router asks for its models and tools |
+| [tool-run.md](./tool-run.md) | a caller lists the tool catalog or runs a tool by name |
+| [tool-resolution.md](./tool-resolution.md) | the router resolves a model's tool calls itself |

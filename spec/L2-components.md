@@ -53,7 +53,7 @@ flowchart LR
 | `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
 | `routing` | walks the fallback chain for the named model, first provider first (D18) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
-| `provider_host` | wasm lifecycle, normalized calls, streams, timeouts | wire formats, policy |
+| `provider_host` | wasm lifecycle, normalized calls, streams, tool runs, timeouts | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
 | `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |

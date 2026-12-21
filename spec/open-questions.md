@@ -39,7 +39,7 @@ the reason.
 | Q20 | Testing: provider conformance kit, golden-stream fixtures? | Verification loop | open |
 | Q21 | Does the router modify requests beyond format translation (param mapping, system prompts, max_tokens normalization)? | Boundary of `translation` (L2, L3) | answered — no: the router validates and rewrites nothing beyond routing (D16) |
 | Q22 | What does "atomic" in atomic-router commit to? | Identity, naming, pitch | open |
-| Q23 | Do tool runs go through the router (catalog + run, sync/async, like aimlapi's tools service), or are tools only declared for function calling in model requests? | `tools` surface: flow, provider contract (L2, L3) — D15: agents pick up ALL exposed tools | asked |
+| Q23 | Do tool runs go through the router (catalog + run, sync/async, like aimlapi's tools service), or are tools only declared for function calling in model requests? | `tools` surface: flow, provider contract (L2, L3) — D15: agents pick up ALL exposed tools | answered — A: router runs tools (catalog + run, sync/async) and resolves tool calls in model requests (D21) |
 | Q24 | Judged routing payload: adopt aimlapi's `router` request object verbatim (`decision_model`, `buckets[{name, when, models}]`, `default_bucket`, `min_confidence`, `force_bucket`, `ladder`), or a router-level policy config? | request schema, `routing` flow (L3, L4) | answered — moot: no judged routing (D17) |
 | Q25 | The WIT world at the normalized boundary: the exact types (mirror of `LlmRequest`/`LlmResponseStream`, decisions, tool runs, media), how a stream crosses (WASI 0.3 streams of events), cancellation and deadlines. | `provider_host`, every flow, L4 (L2, L3, L4) | open |
 | Q26 | With bare names (D14): can a caller pin a provider instead of letting the fallback chain decide? (Matching is exact name; aliases fix drift — D18.) | routing (L2, L3) | open |
@@ -50,3 +50,6 @@ the reason.
 | Q31 | The admin HTTP API: what are its endpoints/resources (providers, keys, aliases, catalog, records), request shapes, port, and does it need auth (loopback)? | `control`, L4 (L2, L4) | open |
 | Q32 | Boot settings: if there is no config file (D20), how does the router learn its listen addresses, database path and anything else it needs to start — flags, env vars, defaults? | `config`, L4 (L1, L2) | open |
 | Q33 | The database engine and schema: SQLite (which crate), redb, sled? One file where? What tables? | `store`, L4 (L1, L4) | open |
+| Q34 | Router-side tool resolution: how does a request opt in, how does the loop work (run every tool call, feed results back, repeat until none), what are the limits, and which wire formats does it cover? | `tools` flow, request schema (L3, L4) | open |
+| Q35 | The "router as a CLI" idea for tools: should an agent be able to run a tool directly from the command line / as a simple command outside a model request? (person: undecided) | `tools` surface (L3) | open |
+| Q36 | The tool API shape: routes for the catalog (list/search), `run`, runs (async handles, stop, feedback) — adopt aimlapi's `/v1/tools` set? | `tools` surface, ingress (L3, L4) | open |

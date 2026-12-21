@@ -91,6 +91,8 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
 - **Two providers serve the same model name.** The router builds a fallback chain across
   them. If one provider misnames the model, the operator sets the right alias and it joins the
   chain (D18).
+- **An agent calls a tool by name.** The router runs it and puts the result back into the tool
+  call results (D21).
 - **A coding agent hits its budget.** The router has per-agent spend records; the operator sees
   and caps it. (Mechanism: open — see `spec/open-questions.md`.)
 - **An image or a realtime session.** Same ingress, same provider modules, different API shape.

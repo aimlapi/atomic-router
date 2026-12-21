@@ -52,7 +52,9 @@ flowchart LR
     surface clients can call like any other model; the router never uses them to route (D17).
   - **Tools** — a catalog + run surface: a manifest (function-callable name, description,
     JSON-Schema `input_schema`, execution `sync|async`, pricing), exported as a
-    function-calling definition per dialect and run sync or async.
+    function-calling definition per dialect and run sync or async. The router runs them
+    (D21), and can resolve a model's tool calls itself: run the tool by name and feed the
+    result back ([tool flows](./L3-flows/README.md)).
   - **Real-time models** — WebSocket sessions relayed in the provider's own protocol at
     SDK-derived paths; no unified realtime protocol in v1.
   - **Media models** — image generation/editing, video (submit → poll), audio, TTS/STT,

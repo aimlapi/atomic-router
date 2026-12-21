@@ -104,7 +104,7 @@ Model naming/addressing, the routing policy vocabulary, retries and fallbacks ar
 | --- | --- | --- |
 | **LLM chat** | routes + translates/passes through chat completions, responses, messages; streams | core, flow drawn |
 | **Decision models** | System One models (`state` + typed `questions` → `choice`, `confidence`, `probabilities`): a client surface like any other model — the router does not use them to route | D11, D17 |
-| **Tools** | catalog + run surface: manifest (function-callable name, description, JSON-Schema `input_schema`, `execution: sync\|async`, pricing), definitions per function-calling dialect, runs | D12; flow not drawn — Q23 |
+| **Tools** | catalog + run surface: manifest (function-callable name, description, JSON-Schema `input_schema`, `execution: sync\|async`, pricing), definitions per function-calling dialect, runs; the router also resolves a model's tool calls itself (run by name, feed the result back) | D12, D21; flows drawn |
 | **Media models** | images (generate/edit), video (submit → poll), audio, TTS, STT, embeddings, OCR | D12; flow not drawn |
 | **Realtime models** | WebSocket sessions relayed in the provider's own protocol at SDK-derived paths | D12; flow not drawn |
 

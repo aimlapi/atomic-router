@@ -382,3 +382,24 @@ wrong on disk.
 
 **Cost.** Richer admin surface to build first; a bootstrapping path still needs flags/env.
 The database engine and schema are our problem now (Q33).
+
+---
+
+## D21 — The router runs tools, and resolves tool calls itself
+
+*2026-12-21*
+
+**Decision.** Tools are a run surface, not just definitions (Q23 = A): the catalog is exposed,
+the provider module implements each tool's `run`, and the router returns a sync result or an
+async run handle. On top of that, the router can resolve tool calls itself: an agent's model
+request carries tool names in its tool calls, the router runs them and puts the results back
+into the tool-call results, looping until the answer has no more tool calls.
+
+**Why.** The agent does not have to know where a tool lives — it calls a tool name, the
+router resolves it from the catalog (D15: all tools are visible). The same provider module
+that declares the tool implements it.
+
+**Cost.** A router-side model→tool→model loop must be bounded, and its failure paths —
+tool error, timeout, loop limit — are still open (Q19, Q34). How a request opts into
+resolution is Q34; a CLI-style direct tool run is undecided (Q35); the tool API's routes are
+Q36.
