@@ -1,0 +1,138 @@
+# atomic-router — Architecture
+
+*Target-state design, 2026-12-21. It is incomplete by construction: the gaps are tracked in
+[`spec/open-questions.md`](../spec/open-questions.md).*
+
+**The diagrams in [`spec/`](../spec/README.md) are normative.** This document is the prose that
+explains them; if the two disagree, the diagram is intent and the prose is a bug.
+
+## 0. The shape in one sentence
+
+One process with three planes — a **data plane** that speaks every client's native format, a
+**control plane** that the operator drives, and a **provider host** that runs WebAssembly
+provider modules — with **passthrough first** and **Switchyard** as the only translator.
+
+## 1. Layers
+
+| Layer | File | Answers |
+| --- | --- | --- |
+| L0 context | [`spec/L0-context.md`](../spec/L0-context.md) | Who talks to the router, and what it talks to. |
+| L1 containers | [`spec/L1-containers.md`](../spec/L1-containers.md) | What runs: the process, its planes, wasm modules, local state. |
+| L2 components | [`spec/L2-components.md`](../spec/L2-components.md) | The modules inside the binary, their edges, and their invariants. |
+| L3 flows | [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
+| L4 tech | [`spec/L4-tech.md`](../spec/L4-tech.md) | Data shapes, formats, storage, versions. |
+
+## 2. Containers (L1)
+
+- **`atomic-router`** — one binary, one process. Contains the data plane, the control plane,
+  the provider host (Wasmtime), and the local state it reads and writes.
+- **Provider modules** — `*.wasm` components, one per provider, loaded into the provider host.
+  A module is the whole connector: auth, request building, streaming, error mapping; and it
+  declares what it offers — models, tools, capabilities, prices.
+- **Clients** — coding agents, apps, SDKs. They speak a native API format to the router's
+  data plane and never see a router-specific protocol.
+- **Upstream providers** — reached by the provider modules in the provider's own wire format.
+- **Local state** — configuration, secrets, records. Location and format: open (Q13, Q6).
+
+## 3. Components and invariants (L2)
+
+| Component | Owns | Never does |
+| --- | --- | --- |
+| `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
+| `routing` | target selection: which provider and model, per policy | bytes, formats |
+| `translation` | all Switchyard types; request/stream conversion between wire formats | network, policy, wasm |
+| `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
+| `catalog` | the union of models, tools, capabilities and prices exported by providers | serving requests |
+| `control` | operator operations (CLI + admin API): providers, config, catalog, records | the data path |
+| `telemetry` | request records, cost, traces | blocking a request |
+| `config` | loading and validating configuration | owning runtime state |
+| `store` | local persistence | business logic |
+
+Invariants — the boundaries that must not leak:
+
+1. **Only `translation` imports Switchyard.** An upgrade touches one module.
+2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane.
+3. **`routing` is pure policy.** It selects targets from `catalog` facts; it never touches
+   bytes, formats, or the network.
+4. **Passthrough bypasses `translation`.** No parsing happens on the fast path.
+5. **Every request ends in `telemetry`** — including passthrough.
+
+Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
+
+## 4. The provider model
+
+A provider module is a WebAssembly component typed by a WIT world the router defines
+(D3). It is the connector, and it is the catalog entry.
+
+- **Declares**: the wire format(s) it speaks, the models it offers, the tools it exposes, the
+  capabilities and the prices. `catalog` is built from these declarations.
+- **Invoked**: the router hands it a request in one of the formats the module declared,
+  together with credentials, and receives a response or a stream of bytes.
+- **Sandboxed**: it reaches the network only through the capability granted by the host
+  (`wasi:http`); it sees only the configuration routed to it.
+- **Open**: the exact WIT interface, the streaming shape, and whether the boundary carries raw
+  wire bytes or Switchyard normalized types — Q4.
+
+## 5. Request lifecycle (LLM)
+
+Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
+
+1. A client sends a request in its native format to `ingress`.
+2. `ingress` detects the wire format, authenticates, and asks `routing` for a target.
+3. `routing` reads `catalog` and picks `(provider, model)`.
+4. If the client format is one the target provider module speaks, **passthrough**: bytes go to
+   `provider_host`, the module sends them upstream, the stream comes back untouched.
+5. Otherwise **translate**: `translation` converts `client format → provider format` via
+   Switchyard, `provider_host` invokes the module, and the response stream is translated back.
+6. `telemetry` records the exchange either way.
+
+Model naming/addressing, the routing policy vocabulary, retries and fallbacks are open
+(Q8, Q2, Q19).
+
+## 6. Surfaces and modalities
+
+| Surface | What the router does | Status |
+| --- | --- | --- |
+| **LLM chat** | routes + translates/passes through chat completions, responses, messages; streams | core, drawn at flow level |
+| **Tools** | how a provider's tools are exposed and called (merge into request? host tool traffic? MCP?) | open — Q3 |
+| **Media models** | image/audio/video endpoints; sync vs async jobs | open — Q10 |
+| **Realtime models** | WebSocket / streaming sessions | open — Q9 |
+| **Decision models** | what decisions a model makes in the path (target selection? guardrails?) | open — Q2 |
+
+All five are meant to ride the **same** ingress → routing → provider_host pipe; the open
+questions decide the shapes, not whether they get their own subsystem.
+
+## 7. State and configuration
+
+- Configuration, secrets and records are local. Format, location, and whether configuration
+  hot-reloads: open (Q13, Q6).
+- `control` is the only writer of configuration; `config` loads and validates it; `store`
+  persists records.
+- Nothing is decided about the storage engine yet (L4 will carry it).
+
+## 8. Failure, observability, security
+
+- **Failure semantics** — retries, fallback targets and timeouts are open (Q19).
+- **Observability** — every request produces a record (cost, latency, model, format, passthrough
+  or translated). Content and destination: open (Q12).
+- **Security** — provider modules run sandboxed in the host with default-deny capabilities
+  (D3). Client authentication, key handling and bind address are open (Q6, Q14).
+
+## 9. Tech stack
+
+| Piece | Choice | Status |
+| --- | --- | --- |
+| Language | Rust, edition 2024 | decided (D1) |
+| Async runtime | Tokio | assumed |
+| HTTP server | Axum over Hyper | provisional |
+| Wasm host | `wasmtime` 52 + `wasmtime-wasi` 52 (WASI 0.3, async) | decided (D3) |
+| Wasm tooling | `wit-bindgen` 0.64, `cargo-component` 0.21 | decided (D3) |
+| API formats + routing | `switchyard-libsy` / `-protocol` / `-translation` 0.5.x | decided (D2) |
+| Serialization | serde / serde_json | assumed |
+
+Version policy: pin exact versions for `wasmtime` and `switchyard-*`; bump deliberately.
+
+## 10. Deliberately not designed yet
+
+Everything in [`spec/open-questions.md`](../spec/open-questions.md). That file is the backlog
+of the design: the interview closes it top-down, and each answer lands in the owning diagram.

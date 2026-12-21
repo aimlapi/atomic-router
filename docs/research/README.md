@@ -1,0 +1,14 @@
+# Research
+
+Dated notes. One file per question. Notes are append-only: a newer note supersedes an older
+one, the old one stays.
+
+Every note ends with **what it means for atomic-router** and its sources.
+
+| Date | Note | Question |
+| --- | --- | --- |
+| 2026-12-21 | [switchyard.md](./2026-12-21-switchyard.md) | What does NVIDIA Switchyard give us, and what is its shape? |
+| 2026-12-21 | [wasm-provider-runtime.md](./2026-12-21-wasm-provider-runtime.md) | What runtime should host provider modules, and what does the toolchain look like? |
+| 2026-12-21 | [llm-router-prior-art.md](./2026-12-21-llm-router-prior-art.md) | What do existing LLM routers do, and where is the gap? |
+| 2026-12-21 | [agentic-repo-setup.md](./2026-12-21-agentic-repo-setup.md) | How should a repo be set up for efficient agentic development? |
+| 2026-12-21 | [spec-as-diagrams.md](./2026-12-21-spec-as-diagrams.md) | What prior art exists for spec-driven development and diagram-as-spec? |

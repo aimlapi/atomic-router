@@ -1,0 +1,41 @@
+# Open questions — the gap ledger
+
+Every gap in the spec is a numbered question here. The `interview` skill closes them one per
+turn: it picks the **least-specified, highest-blast-radius** open question, asks it, and writes
+the answer straight into the owning diagram (plus an ADR when it is a decision).
+
+**Ranking rule.** Least specified × largest blast radius. A question whose answer can move a
+higher layer (L0–L2) comes before one that only moves L3 or L4. Within a layer, prefer the
+question the most other questions depend on.
+
+**Statuses.** `open` → `asked` (the question is with the person) → `answered` (the answer is
+in the spec; row records where).
+
+**Rules.** Never delete a row — mark it `answered` and say where the answer landed. When an
+answer reveals new gaps, add new rows. If an entry is no longer real, mark it `answered` with
+the reason.
+
+| ID | Question | Why it matters | Status |
+| --- | --- | --- | --- |
+| Q1 | Who runs atomic-router — one developer's machine, a shared team gateway, or both? | Scope boundary: auth, tenancy, storage, UI, bind address (L0, L1, L2, Q14) | asked |
+| Q2 | What are "decision models" — what decisions does the router actually make with a model? | Routing policy layer, catalog, request flow (L0, L2, L3) | open |
+| Q3 | What does "a provider exposes tools" mean — tool definitions merged into LLM requests, routed tool traffic, hosted MCP, all of it? | New surface + provider contract (L0, L2, L4) | open |
+| Q4 | Provider module contract: what does a module export (WIT world), which wire formats can it speak, what does a call look like, how do streams cross the boundary? | `provider_host`, catalog, both flows, L4 shapes (L2, L3, L4) | open |
+| Q5 | Control plane: config file only, CLI, local admin HTTP API, web UI — what exists? | `control`, config, operator UX (L1, L2) | open |
+| Q6 | Secrets: where do provider keys live, and how are they handed to a wasm module? | config/store, provider_host, sandbox boundary (L1, L2, L4) | open |
+| Q7 | What is the exact rule for passthrough vs translation? | Request flow, fidelity promise (D4, L3) | open |
+| Q8 | How are models addressed and routed across providers — routes exposed, naming syntax (`provider/model`?), route table? | ingress, routing, catalog (L2, L3) | open |
+| Q9 | What are "real-time models" concretely, and what does the router do with them (WebSocket proxy, format translation)? | New flow (L0, L3, L4) | open |
+| Q10 | What are "media models" concretely (image, audio, video) — sync endpoints or async jobs, polling, webhooks? | New flow (L0, L3, L4) | open |
+| Q11 | What is the first vertical slice (MVP order)? | What gets built first, after the interview | open |
+| Q12 | Observability: what is recorded per request, where does it live, what can the operator query? Budgets, rate limits? | `telemetry`, `store` (L2, L4) | open |
+| Q13 | Config and state: formats, file locations, hot reload? | `config`, `store`, `control` (L1, L2, L4) | open |
+| Q14 | Client authentication: do clients use keys issued by the router, or pass provider keys through? Bind address? | ingress, security (L1, L2) | open |
+| Q15 | Naming and distribution: binary name, crate names, install path, platforms? | Packaging, repo identity | open |
+| Q16 | What else is extensible besides providers — routing policies, translators, middleware? | Scope of the wasm host (L1, L2) | open |
+| Q17 | Concurrency: provider instance pooling, long-lived streams, backpressure? | provider_host, L4 | open |
+| Q18 | Is caching / dedup in scope? | telemetry, store (L2, L4) | open |
+| Q19 | Failure semantics: retries, fallback targets, timeouts, upstream 429/5xx, module traps? | routing, both flows (L2, L3) | open |
+| Q20 | Testing: provider conformance kit, golden-stream fixtures? | Verification loop | open |
+| Q21 | Does the router modify requests beyond format translation (param mapping, system prompts, max_tokens normalization)? | Boundary of `translation` (L2, L3) | open |
+| Q22 | What does "atomic" in atomic-router commit to? | Identity, naming, pitch | open |

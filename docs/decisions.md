@@ -1,0 +1,165 @@
+# atomic-router — Decisions
+
+The ADR log. Append-only: an entry is never edited once written; a later entry supersedes it
+and says so. One entry per decision, numbered `D1`, `D2`, … Statements of intent live here;
+`spec/` is where the mechanism is drawn.
+
+Format: **Decision** (what), **Why**, **Cost** (what it gives up), **Refs**.
+
+---
+
+## D1 — Rust, one binary, modular
+
+*2026-12-21*
+
+**Decision.** atomic-router is written in Rust and ships as a single binary with modular
+internal crates. No runtime dependency beyond the binary itself; extensions are wasm modules,
+not services.
+
+**Why.** One artifact to install and run on the machine where agents run. In-process wasm
+host, native async, and Switchyard itself is Rust. Module boundaries in a workspace keep the
+ownership rules (one owner per concern) enforceable.
+
+**Cost.** Rust build times and the wasm guest toolchain; we take on async-Rust complexity.
+
+---
+
+## D2 — Switchyard is the API-format library
+
+*2026-12-21*
+
+**Decision.** Use NVIDIA NeMo Switchyard as a library — `switchyard-libsy` (model pool, routing
+algorithms), `switchyard-protocol` (normalized conversation/stream types), and
+`switchyard-translation` (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages,
+Bedrock Converse) — pinned to an exact `0.5.x` version. Not `switchyard-server`. All Switchyard
+types are confined to one adapter module.
+
+**Why.** Stream translation across four wire formats is the hardest commodity part; Switchyard
+already does it (research: [switchyard](./research/2026-12-21-switchyard.md)). Embedding the
+crates keeps us a single binary and leaves listeners and policy to us.
+
+**Cost.** 0.x with low download counts and a fast-moving API; upgrades may hurt. Pinning and
+containing the types in one module is the mitigation.
+
+---
+
+## D3 — Providers are WebAssembly components
+
+*2026-12-21*
+
+**Decision.** Every provider is a WebAssembly component running in the router's in-process
+Wasmtime host (component model, WASI 0.3 async), typed by a WIT world we define. The module
+contains the entire connector and exports its models and tools.
+
+**Why.** A new provider is a dropped-in `.wasm`, not a PR + release; providers are
+sandboxed by default-deny capabilities; provider authors can use any language that targets
+the component model. WASI 0.3's native async is what makes streaming across the boundary
+practical (research: [wasm-provider-runtime](./research/2026-12-21-wasm-provider-runtime.md)).
+
+**Cost.** Wasmtime version churn, `cargo-component` tooling lag, cold-start and backpressure
+work; we own the WIT contract and its evolution.
+
+---
+
+## D4 — Passthrough first, translate on crossing
+
+*2026-12-21*
+
+**Decision.** When the client's wire format is the provider's wire format and nothing has to
+change, request and response bytes go through untouched. Switchyard translation applies only
+when crossing formats (or when a policy needs to modify the body).
+
+**Why.** Fidelity: provider-specific fields survive. Latency: no parse-and-rebuild on the
+common path. It is the brief's "passthrough requests to providers".
+
+**Cost.** Two paths to test and observe; passthrough requests must still produce telemetry.
+
+---
+
+## D5 — Documentation layout
+
+*2026-12-21*
+
+**Decision.** Knowledge lives in four places, one purpose each:
+[`docs/vision.md`](./vision.md) (target picture),
+[`docs/research/`](./research/README.md) (dated, append-only research notes + index),
+[`docs/decisions.md`](./decisions.md) (this append-only ADR log),
+[`docs/architecture.md`](./architecture.md) (narrative design linking to `spec/`).
+The diagram spec lives in [`spec/`](../spec/README.md).
+
+**Why.** Each doc answers one question and is loaded on demand; nothing is inlined into the
+always-loaded instructions (research: [agentic-repo-setup](./research/2026-12-21-agentic-repo-setup.md)).
+
+**Cost.** More files to keep linked; the link map is the maintenance burden.
+
+---
+
+## D6 — AGENTS.md is the instruction file; CLAUDE.md imports it
+
+*2026-12-21*
+
+**Decision.** `AGENTS.md` is the only instruction file and holds rules only: non-negotiables,
+where things live, change flow, skills, commands. No repository tour, no restating docs.
+`CLAUDE.md` is a single `@AGENTS.md` import. Everything deeper is linked, not inlined.
+
+**Why.** AGENTS.md is the cross-agent standard; Claude Code reads only `CLAUDE.md` when both
+exist and follows the import when it is there. Context files raise cost >20% without
+generally raising success, and repo overviews are the unhelpful part — instructions are the
+part that works (research: [agentic-repo-setup](./research/2026-12-21-agentic-repo-setup.md)).
+
+**Cost.** Agents must follow links to learn the system; a stale link hurts more than a
+verbose file would.
+
+---
+
+## D7 — Skills are the unit of repeatable workflow
+
+*2026-12-21*
+
+**Decision.** Any workflow we want agents to run the same way lives as an Agent Skill:
+canonical at `.agents/skills/<name>/SKILL.md` (read by Cursor/Codex/Copilot), with
+`.claude/skills/<name>` symlinked to it so Claude Code loads the same file. First two:
+`interview` and `change`.
+
+**Why.** Progressive disclosure: only the name + description sit in every session; the body
+loads on invocation (research: [agentic-repo-setup](./research/2026-12-21-agentic-repo-setup.md)).
+One source file serves every agent.
+
+**Cost.** Two paths (real dir + symlink) must stay in sync; skill descriptions consume context.
+
+---
+
+## D8 — The spec is layered diagrams; every change starts at a diagram
+
+*2026-12-21*
+
+**Decision.** The source of truth for the design is `spec/`: Mermaid diagrams in five layers —
+L0 context, L1 containers, L2 components, L3 flows (one sequence per flow), L4 tech/data.
+Any change begins by editing the diagram of the layer it touches; code follows the diagram.
+`docs/architecture.md` is narrative that links to `spec/`; where they disagree, the diagram
+is intent.
+
+**Why.** Spec-driven development whose core is a diagram is reviewable at a glance where
+markdown specs are walls of text (research: [spec-as-diagrams](./research/2026-12-21-spec-as-diagrams.md));
+the C4 zoom levels give a change a natural home; a diagram is text, so it diffs and renders.
+
+**Cost.** Discipline: every behaviour must be drawable; a diagram that lags the code is a bug.
+
+---
+
+## D9 — Gap interview is a skill; gaps live in a ledger
+
+*2026-12-21*
+
+**Decision.** Undecided points are recorded in `spec/open-questions.md` (open / answered) and
+closed by the `interview` skill: one question per turn, the least-specified and
+highest-blast-radius gap first; every answer is written into the owning diagram immediately,
+plus an ADR when it is a real decision.
+
+**Why.** The spec is worth only what its unknowns are honest about; the interview pattern is
+the recommended way to turn "not thought through" into a written spec (research:
+[agentic-repo-setup](./research/2026-12-21-agentic-repo-setup.md)). One question at a time
+keeps answers short and specific.
+
+**Cost.** Interview turns are slow and serial; the ledger must be pruned as answers shift the
+questions.

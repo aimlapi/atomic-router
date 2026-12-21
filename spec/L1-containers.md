@@ -1,0 +1,39 @@
+# L1 — Containers
+
+What runs. One process, its planes, the wasm modules it hosts, the local state it owns.
+C4 *container* level.
+
+```mermaid
+flowchart TB
+    clients["Clients<br/>agents · apps"] -->|"HTTP · SSE · WebSocket"| ingress
+    operator["Operator"] -->|"CLI · admin HTTP"| control
+
+    subgraph proc["atomic-router — one process"]
+        ingress["data plane<br/>client listeners"]
+        control["control plane<br/>operator operations"]
+        host["provider host<br/>Wasmtime"]
+        state[("local state<br/>config · secrets · records<br/>TBD Q13 Q6")]
+        ingress --> host
+        control --> host
+        control --> state
+        ingress -.->|"records"| state
+    end
+
+    mods["provider modules<br/>*.wasm components"] -.->|"loaded into"| host
+    host -->|"provider's native wire format"| upstream["Upstream provider APIs"]
+```
+
+## Annotations
+
+- **One binary, one process.** The data plane, control plane and wasm host share the process
+  (D1); nothing here is a sidecar.
+- **Provider modules are the extension unit.** One `.wasm` per provider, loaded into the
+  provider host; it is both the connector and the catalog entry (D3).
+- **The provider host is the only code that runs wasm.** Everything else talks to the host,
+  not to modules.
+- **Local state is the only persistence.** What is stored and in what form is open (Q13, Q6,
+  Q12).
+- **Data plane and control plane are separate listeners** so operator traffic can never block
+  agent traffic.
+- Open: realtime sessions may need a WebSocket path — drawn as a protocol on the client edge,
+  its mechanics are Q9.
