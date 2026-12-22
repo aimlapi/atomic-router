@@ -58,7 +58,7 @@ the reason.
 | Q39 | The SQLite schema: which tables (providers, declared settings, aliases, records...), and where does the database file live? | `store`, L4 (L1, L4) | open |
 | Q40 | A value a module declares: what shape (name, type, required, default), how is it validated and stored? | provider contract, `store` (L4) | open |
 | Q41 | Budgets and rate limits: are they in scope (per key, per agent, global), or are request records (D25) all there is? | `telemetry`, `store` (L2, L4) | open |
-| Q42 | The MCP surface: which MCP revision, transport (stdio, HTTP, SSE), how tools are named, how tool search works, and how the standardised models appear as MCP tools. | `mcp`, L4 (L2, L3, L4) | open |
+| Q42 | The MCP surface: which MCP revision, transport (stdio, HTTP, SSE), how tools are named, how tool search works, and how the standardised models appear as MCP tools. | `mcp`, L4 (L2, L3, L4) | asked |
 | Q43 | Opaque calls: the exact envelope of the single-in/single-out generic call — how the target (model, tool, kind) is addressed, input/output shape, errors. | `mcp`, provider contract (L3, L4) | open |
 | Q44 | MCP admin tools: which operations exactly, and how parity with the admin HTTP API is kept. | `mcp`, `control` (L2, L3) | open |
 | Q45 | Realtime protocol coverage: which families in v1 (OpenAI Realtime, Gemini Live, Grok Live) and how much of the realtime API surface is first-class. | realtime surface (L3, L4) | open |
