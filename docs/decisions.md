@@ -885,3 +885,18 @@ repo file keeps the default plugin list reviewable instead of buried in code.
 **Cost.** Two places to keep in step: the repo's default config and the settings the code
 reads (Q66). Whether anything beyond listen addresses, database path and default plugins lives
 in it is still open — Q66.
+
+---
+
+## D46 — Three listeners: data plane, MCP plane, admin API
+
+*2026-12-21*
+
+**Decision.** The router binds three separate listeners, each on its own port: the **data
+plane** (the standardised APIs), the **MCP plane** (Streamable HTTP) and the **admin API**
+(REST under `/api/v1/admin`) (Q55). Default port numbers are still open — Q67.
+
+**Why.** Each face has its own traffic shape (streaming responses, long-lived MCP sessions,
+operator calls) — separate listeners so one can never block another.
+
+**Cost.** Three ports to configure and remember (the boot settings file holds them, D45).

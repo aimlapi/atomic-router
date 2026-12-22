@@ -52,8 +52,8 @@ flowchart TB
   settings, aliases, records. All configuration is dynamic — changing a value there hot-swaps
   it; there are no config files for configuration (files may only declare defaults). One small
   boot settings file is read once at start (D33).
-- **Data plane and control plane are separate listeners** so operator traffic can never block
-  agent traffic.
+- **Three listeners (D46):** the data plane, the MCP plane and the admin API each have their
+  own listener and port, so no traffic can block another face.
 - **The operator's door is a local admin HTTP API only — no CLI** (D19) — plus the MCP admin
   tools that mirror it (D27). It is REST over the state under `/api/v1/admin` (D34, D37):
   every admin operation is an annotated Rust function from which one macro generates both
