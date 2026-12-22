@@ -383,6 +383,9 @@ wrong on disk.
 **Cost.** Richer admin surface to build first; a bootstrapping path still needs flags/env.
 The database engine and schema are our problem now (Q33).
 
+*Amended by D24:* the database is SQLite, and settings are dynamic — the operator sets them in
+the database and they hot-swap; config files only declare defaults.
+
 ---
 
 ## D21 — The router runs tools, and resolves tool calls itself
@@ -438,3 +441,21 @@ in Rust; a wasm plugin system for policies or translators would be a second cont
 
 **Cost.** A custom routing policy or translator means a change to the router. If that day
 comes, it is a new decision, not a config flag.
+
+---
+
+## D24 — Settings are declared by the module, live in SQLite, and are dynamic (hot-swappable)
+
+*2026-12-21*
+
+**Decision.** A provider module declares the values it needs — API keys and every other
+setting. The operator sets those variables in the local SQLite database. All configuring is
+done through the database and is dynamic: changing a value takes effect without a restart
+(hot-swap). This holds for everything, not only API keys. There are no config files for
+configuration — config files may only declare defaults. (Q6; answers Q33: SQLite.)
+
+**Why.** One place for state and settings; a change is live; nothing to reload and no file
+to hand-edit.
+
+**Cost.** The declared-value shape (name, type, required, default) and validation are still
+open (Q40), as is the schema (Q39). Anyone who can write the database can change the config.

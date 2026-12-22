@@ -33,7 +33,8 @@ as the only translator.
 - **Clients** — coding agents, apps, SDKs. They speak a native API format to the router's
   data plane and never see a router-specific protocol.
 - **Upstream providers** — reached by the provider modules in the provider's own wire format.
-- **Local state** — one local database (D20): providers, keys, aliases, records.
+- **Local state** — one local SQLite database (D20, D24): providers, keys, settings, aliases,
+  records.
 
 ## 3. Components and invariants (L2)
 
@@ -47,7 +48,7 @@ as the only translator.
 | `control` | operator operations over the local admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
 | `config` | boot settings from flags/env: listen addresses, database path | owning runtime state |
-| `store` | the local database — one store for providers, keys, aliases, records (D20) | business logic |
+| `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
 
 Model ids are bare names (D14): `catalog` maps a name to every provider module that serves
 it, and `routing` chooses among them.
@@ -72,9 +73,9 @@ A provider module is a WebAssembly component typed by a WIT world the router def
 (D3). It is the connector, and it is the catalog entry — and it is the **only** extension
 point: routing, translation and telemetry are built-in code (D23).
 
-- **Declares**: the models it offers, the tools it exposes, the capabilities and the prices.
-  `catalog` is built from these declarations. It declares no wire formats — a module never
-  sees one (D13).
+- **Declares**: the models it offers, the tools it exposes, the capabilities and the prices,
+  and the settings it needs (keys included). `catalog` is built from these declarations. It
+  declares no wire formats — a module never sees one (D13).
 - **Invoked**: the router hands it the normalized request — Switchyard's `LlmRequest` for
   chat, typed equivalents for the other surfaces — together with credentials, and receives a
   normalized stream (`LlmResponseStream` for chat).
@@ -117,11 +118,13 @@ whether it gets its own subsystem.
 
 ## 7. State and configuration
 
-- **One local database holds everything** (D20): providers, provider keys, aliases, records.
-  It is written only through the admin API — there is no hand-edited config file.
-- `control` is the only writer; `store` is the only module that touches the database; `config`
-  reads boot settings (flags/env — Q32).
-- The database engine is still open (Q33).
+- **One local SQLite database holds everything** (D20, D24): providers, provider keys and
+  settings, aliases, records.
+- **All configuration lives in the database and is dynamic** (D24): a module declares the
+  values it needs; the operator sets them in SQLite; a change hot-swaps without a restart.
+  There are no config files for configuration — files, if any, only declare defaults.
+- `control` writes; `store` is the only module that touches the database; `config` reads boot
+  settings (flags/env — Q32). The schema is still open (Q39).
 
 ## 8. Failure, observability, security
 

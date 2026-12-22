@@ -46,20 +46,23 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 
 ## Storage
 
-One local database holds everything (D20): providers, provider keys (declared by the modules,
-D15), aliases, records. Written only through the admin API; no hand-edited config file.
+One local SQLite database holds everything (D20, D24): providers, provider keys and settings
+(declared by the modules — D15), aliases, records. Configuration is dynamic — changing a value
+in the database hot-swaps it. No config files for configuration; they may only declare defaults.
 
 | What | Where | Status |
 | --- | --- | --- |
-| Providers · keys · aliases · records | the local database | decided (D20) |
+| Providers · keys · settings · aliases · records | the SQLite database | decided (D20, D24) |
 | Boot settings: listen addresses, database path | flags/env | open — Q32 |
-| Database engine and schema | TBD | open — Q33 |
+| Schema | TBD | open — Q39 |
+| A module's declared value (name, type, required, default) | TBD | open — Q40 |
 
 ## Stack
 
 | Piece | Choice | Status |
 | --- | --- | --- |
 | Deployment shape | local daemon, one developer, one machine | decided (D10) |
+| Database | SQLite | decided (D24) |
 | Language | Rust, edition 2024 | decided (D1) |
 | Async runtime | Tokio | tentative |
 | HTTP server | Axum over Hyper | tentative |

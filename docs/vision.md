@@ -48,6 +48,8 @@ wire format, one provider, or one modality.
 - **Zero-setup clients.** The provider module declares the keys it needs; the router owns the
   values and spends them for the client. An agent points at the router with any key its
   protocol demands and immediately sees every model and tool the router has accumulated.
+- **One live database.** All settings — keys included — live in the local SQLite database and
+  take effect when changed; config files, if any, only declare defaults (D24).
 - **The spec is diagrams.** The design lives in layered Mermaid diagrams under `spec/`. A change
   starts by editing the diagram, not the code.
 

@@ -12,7 +12,7 @@ flowchart LR
     catalog["catalog<br/>models by name → fallback chains<br/>tools · capabilities · prices"]
     control["control<br/>admin HTTP API"]
     config["config<br/>boot settings (flags · env)"]
-    store[("store<br/>local database<br/>providers · keys · aliases · records")]
+    store[("store<br/>SQLite database<br/>providers · keys · settings · aliases · records")]
     telemetry["telemetry<br/>records · cost · traces"]
 
     ingress -->|"ask target"| routing
@@ -53,12 +53,12 @@ flowchart LR
 | `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
 | `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
-| `provider_host` | wasm lifecycle, normalized calls, streams, tool runs, timeouts | wire formats, policy |
+| `provider_host` | wasm lifecycle, normalized calls, streams, tool runs, timeouts; supplies the settings a module declares from `store` (D24) | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
 | `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | request records, cost, traces | blocking a request |
-| `config` | boot settings from flags/env: listen addresses, database path | owning runtime state |
-| `store` | the local database — one store for providers, keys, aliases, records (D20) | business logic |
+| `config` | boot settings from flags/env: listen addresses, database path; optional defaults files | owning runtime state |
+| `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
 
 ## Open
 
@@ -70,4 +70,5 @@ flowchart LR
 - Whether a caller can pin a provider — Q26.
 - The admin API's shape — endpoints, request shapes, port, auth — Q31.
 - Boot settings — how the router learns its port and database path — Q32.
-- The database engine — Q33.
+- The SQLite schema — Q39.
+- The shape of a value a module declares (name, type, required, default) — Q40.

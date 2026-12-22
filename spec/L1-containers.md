@@ -12,7 +12,7 @@ flowchart TB
         ingress["data plane<br/>client listeners"]
         control["control plane<br/>operator operations"]
         host["provider host<br/>Wasmtime"]
-        state[("local database<br/>providers · keys · aliases · records")]
+        state[("SQLite database<br/>providers · keys · settings · aliases · records")]
         ingress --> host
         control --> host
         control --> state
@@ -35,8 +35,9 @@ flowchart TB
   and telemetry are built-in code — no other plugin kind exists (D23).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
   not to modules.
-- **One local database is the state** (D20): providers, keys, aliases, records. It is written
-  only through the admin API — no hand-edited config file.
+- **One SQLite database is the state and the settings** (D20, D24): providers, keys, any
+  settings, aliases, records. All configuration is dynamic — changing a value there hot-swaps
+  it; there are no config files for configuration (files may only declare defaults).
 - **Data plane and control plane are separate listeners** so operator traffic can never block
   agent traffic.
 - **The operator's door is a local admin HTTP API only — no CLI** (D19): every operator action
