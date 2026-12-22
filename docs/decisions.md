@@ -654,3 +654,22 @@ format and location are still open — Q54.
 exists; a file is the quietest place for them. One read, no reload semantics.
 
 **Cost.** A file the operator must find (its path is Q54); a wrong path fails boot.
+
+---
+
+## D34 — The admin API is REST resources under a prefix, with room for a web UI
+
+*2026-12-21*
+
+**Decision.** The admin HTTP API is REST resources over the state, under a path prefix
+(`/<prefix>/plugins`, `/<prefix>/settings`, `/<prefix>/aliases`, `/<prefix>/models`,
+`/<prefix>/tools`, `/<prefix>/records`): install a plugin by id, list/remove plugins, get and
+run through settings, aliases, catalog, records. The prefix leaves room to serve a web UI
+alongside it later (Q31 = A).
+
+**Why.** One resource per thing the operator thinks about; a prefix means a future UI can live
+on the same surface without a second server. Scriptable with curl, and the MCP admin tools
+(D27) mirror the same resources.
+
+**Cost.** A prefix name to pick; whether the admin API has its own listener and port is still
+open — Q55.
