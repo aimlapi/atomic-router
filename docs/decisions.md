@@ -691,3 +691,25 @@ router's catalog is next; the provider's built-ins last. No per-request opt-in t
 
 **Cost.** Name collisions now carry semantics; a model that "means" the provider's built-in
 but names a catalog tool gets ours. The loop's limits are still open — Q56.
+
+---
+
+## D36 — Embeddings are configurable; embeddings and `/v1/models` are standardised API surfaces
+
+*2026-12-21*
+
+**Decision.** Embeddings for the semantic tool search (D28) are configurable (Q47): either a
+small **local embedding model, downloaded lazily** — never packed into the binary — or a
+**provider module's embedding model**. A provider module that serves embeddings exposes them a
+standard way so there is a compatible API to call them. Embedding models are a
+**standardised API surface** (OpenAI embeddings API), not only MCP. And every model name —
+LLMs and embedding models — is exposed through an **OpenAI `/v1/models`-compatible listing**
+(or the equivalent standard), so an agent pointed at the router fetches the model list
+itself.
+
+**Why.** An agent should discover what the router has without being told (D15). Embeddings
+should be an ordinary model surface. A lazy local model means search works with no provider
+configured; a provider's model means better quality when it exists.
+
+**Cost.** A lazy download is a first-run network dependency to explain (Q57). The index's
+place and rebuild policy are still open — Q58.

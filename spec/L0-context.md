@@ -38,9 +38,12 @@ flowchart LR
 - **Two faces to agents (D26, D27).** *Standardised APIs* — LLM chat (OpenAI Chat Completions,
   OpenAI Responses, Anthropic Messages — exactly, via Switchyard), realtime (OpenAI Realtime
   first; Gemini Live, Grok Live), decisions (Typesafe Decisions API), TTS/STT (OpenAI audio
-  spec). *An MCP server* — everything without a spec (media, tools) and the standardised
-  models too, as MCP tools. The router is an MCP server with a handful of protocols
-  implemented first-class.
+  spec), embeddings (OpenAI embeddings API — D36). *An MCP server* — everything without a
+  spec (media, tools) and the standardised models too, as MCP tools. The router is an MCP
+  server with a handful of protocols implemented first-class.
+- **Every model is listable (D36).** All model names — LLMs and embedding models — are served
+  through an OpenAI `/v1/models`-compatible listing (or the equivalent standard), so an agent
+  pointed at the router fetches the model list itself.
 - **Opaque where there is no spec.** Media (video, images, sound) and tools have no spec and
   none is invented: routed opaquely, unvalidated, single request in → single response out.
   The provider module encapsulates any multi-step conversation (upload, ids, polls).

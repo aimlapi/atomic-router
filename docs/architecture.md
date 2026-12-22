@@ -117,7 +117,8 @@ Model naming/addressing, the routing policy vocabulary, retries and fallbacks ar
 **Standardised APIs** — the spec adopted exactly, first-class routes:
 LLM chat (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages — Switchyard);
 realtime (OpenAI Realtime first; Gemini Live, Grok Live); decision models (Typesafe Decisions
-API); TTS/STT (OpenAI audio spec).
+API); TTS/STT (OpenAI audio spec); embeddings (OpenAI embeddings API, D36). All model names
+are listable through an OpenAI `/v1/models`-compatible listing so agents fetch them (D36).
 
 **The MCP server** — everything without a spec, plus the standardised models too, as MCP
 tools: media models, tools, and router-admin tools with feature parity with the admin HTTP

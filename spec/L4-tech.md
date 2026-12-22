@@ -26,9 +26,10 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Real-time | OpenAI Realtime first; Gemini Live, Grok Live | standardised API (WebSocket) |
 | Decision models | Typesafe Decisions API (System One): `state` + typed `questions` → `choice`, `confidence`, `probabilities` | standardised API (`POST /v1/decisions`) |
 | TTS / STT | OpenAI audio spec | standardised API |
+| Embeddings | OpenAI embeddings API (`/v1/embeddings`); a provider module's embedding model or a small local model (lazily downloaded) | standardised API (D36) |
 | Media (video, images, sound) | none — **opaque** | MCP tools: single request in → single response out; the module encapsulates multi-step |
 | Tools | none — **opaque** | MCP tools: manifest + run (D21), exposed as an MCP tool |
-| Standardised models | — | also exposed as MCP tools |
+| Standardised models | — | also exposed as MCP tools; all names listed via OpenAI `/v1/models`-compatible listing (D36) |
 | Router administration | — | MCP tools, feature parity with the admin HTTP API |
 | Tool search | `search_tool(query)`: full-text (SQLite FTS5 / BM25) + semantic (Vamana graph index — the improved HNSW) over tool definitions and provider text | MCP tool |
 | MCP transport | Streamable HTTP (JSON-RPC 2.0) on the loopback, one endpoint | decided (D32); tool naming open — Q53 |
@@ -52,7 +53,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Request record | model, provider, wire format, status, latency, tokens, cost, error — no content; one row per request; read via the admin API | decided (D25) |
 | Routing policy | fallback chain across the providers that serve the same model name, **sorted by price by default** (prices come from the provider module), possibly re-ordered when reliability drops; fail over on the first error or timeout, no retries, one configurable default timeout; operator aliases for misnamed models | decided (D18, D22); reliability re-ordering open — Q37; timeout value open — Q38 |
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |
-| Tool search | `search_tool(query)` — hybrid: full-text (SQLite FTS5 / BM25) + semantic (Vamana / DiskANN graph index over embeddings) on tool definitions and provider text | decided (D28); embeddings open — Q47; ranking merge open — Q48 |
+| Tool search | `search_tool(query)` — hybrid: full-text (SQLite FTS5 / BM25) + semantic (Vamana / DiskANN graph index over embeddings) on tool definitions and provider text | decided (D28); embeddings: configurable, local (lazy download) or a provider module's embedding model (D36); ranking merge open — Q48 |
 | Opaque call | manifest `name`, `description`, `input_schema` (JSON Schema → the MCP tool's `inputSchema`); JSON input (binary via URL or base64) → JSON/text output as MCP content | decided (D30); manifest details open — Q50 |
 | Plugin id | `github:<org>/<repo>:<release-tag>:<release-asset-name>` — a release asset that must be a compiled `.wasm` component; one release can carry several plugins | decided (D31) |
 | Wasm isolation | default-deny WASI, per-request outbound-host allowlist, epoch preemption with a per-invocation CPU budget (structured abort kind), per-instance memory limit | decided (D31); numbers and host declaration open — Q52 |
