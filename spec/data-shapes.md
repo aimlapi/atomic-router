@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D105). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D110). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -53,7 +53,7 @@ CREATE TABLE models (
   price         TEXT NOT NULL,     -- effective JSON price
   price_source  TEXT NOT NULL,     -- 'plugin' | 'operator'
   sort_price    REAL NOT NULL,     -- USD per canonical call; sentinel 1e30 = no rule (sorts last)
-  refreshed_at  INTEGER NOT NULL,
+  refreshed_at  INTEGER NOT NULL,  -- unix ms of the last describe/refresh that wrote this row (= plugins.described_at at that write); operator price edits do not change it (D109)
   PRIMARY KEY (plugin_key, surface, declared_name)
 );
 CREATE INDEX models_name ON models(name);
@@ -71,7 +71,7 @@ CREATE TABLE entries (
   price         TEXT NOT NULL,
   price_source  TEXT NOT NULL,
   sort_price    REAL NOT NULL,     -- USD per `{calls: 1}`; sentinel 1e30 = no rule (D86)
-  refreshed_at  INTEGER NOT NULL,
+  refreshed_at  INTEGER NOT NULL,  -- unix ms of the last describe/refresh that wrote this row (= plugins.described_at at that write); operator price edits do not change it (D109)
   PRIMARY KEY (plugin_key, kind, local_name)
 );
 
@@ -128,7 +128,7 @@ CREATE TABLE request_attempts (
   kind           TEXT NOT NULL,         -- 'model' | 'tool' | 'media' (D105)
   plugin_id      TEXT,                  -- installed id observed at attempt time (no FK)
   provider_model TEXT,                  -- declared name for kind=model
-  entry          TEXT,                  -- manifest.name (plugin-local) for kind=tool, never mcp_name (D90)
+  entry          TEXT,                  -- manifest.name (plugin-local) for kind=tool|media, never mcp_name (D90)
   status         TEXT NOT NULL,         -- ok|error|timeout|cancelled
   http_status    INTEGER,
   latency_ms     INTEGER NOT NULL,
@@ -147,7 +147,15 @@ CREATE INDEX request_attempts_request ON request_attempts(request_id);
 Request-level columns aggregate the attempt rows: `requests.tokens_in`, `tokens_out`,
 `cached_tokens_in` and `cost_usd` are the sums over its `request_attempts` rows;
 `attempts` is the number of attempt rows; `status`, `http_status`, `error_code` and
-`error_message` are the terminal outcome (D105).
+`error_message` are the terminal outcome (D105). Column semantics (D109):
+`request_attempts.http_status` is the `status` of a returned `provider-error` and NULL
+otherwise (success, timeout, trap, protocol failure, cancel); `requests.http_status` is
+the HTTP status returned to the client (101 for an upgraded realtime session; NULL for
+`mcp_tool`); `error_code` is the router error `code` (the kind name, the provider's `code`
+for `provider_error`, `"cancelled"` for cancelled) and NULL on success. `models.refreshed_at`
+and `entries.refreshed_at` are the unix ms of the last successful describe/refresh that
+wrote the row (the `plugins.described_at` value at that write); operator price edits leave
+them unchanged.
 
 Retention: `[telemetry] retention_days = 30` (0 = keep forever); delete `requests` older
 than the window (attempts cascade) at boot and every 24 h (D68).
@@ -223,7 +231,7 @@ retention_days = 30        # 0 = keep forever
 | `decision_ms`, `embedding_ms`, `audio_ms` | the whole attempt of that complete-only surface |
 | `tool_run_ms`, `media_ms` | the whole opaque attempt for `surface = tool` / `media` |
 | `realtime_idle_s`, `realtime_max_s` | realtime after open: max gap between events / total session |
-| `describe_ms`, `install_ms` | one `describe()` call / one `install()` hook call |
+| `describe_ms`, `install_ms` | `describe_ms`: one `describe()` call. `install_ms`: one install operation — the GitHub asset fetch (if any) plus the `install()` hook call, one shared budget (D99, D109) |
 
 Queue wait counts only against `total_ms`, never against an attempt deadline; an attempt
 deadline starts when the invocation acquires an instance — except a realtime open, whose
@@ -313,16 +321,16 @@ status. The complete closed set of kinds:
 | `unsupported_media_type` | 415 | wrong content type |
 | `unauthorized` | 401 | missing/wrong admin bearer token (REST admin only, D79) |
 | `unknown_model` | 404 | no canonical model or alias by that name for the requested surface (after lazy refresh) |
-| `not_found` | 404 | unknown route, record, plugin, alias, model row or undeclared setting |
+| `not_found` | 404 | unknown route, record, plugin, alias, model row, tool row (admin price ops) or undeclared setting |
 | `method_not_allowed` | 405 | wrong method on a known route |
 | `configuration_error` | 400 | final failure is a missing required setting (module `provider-error` status 400, code `missing_setting`, message `<setting>`) |
 | `conflict` | 409 | a registered `mcp_name` or a plugin `slug` already belongs to another plugin, two entries of one descriptor normalize to the same `mcp_name`, or an `mcp_name` normalizes to a reserved router name (`search_tool`, `admin_*`) (D64, D86, D105); alias shadowing is legal (D72) |
 | `invalid_descriptor` | 400 | install/refresh descriptor validation failed (D84, D99) |
 | `invalid_skill` | 400 | install/refresh skill validation failed (D84, D99) |
-| `install_failed` | 502 | fetch, validation, describe or install-hook failure (admin op; `details.stage`) |
+| `install_failed` | 502 | install-time fetch, describe or install-hook failure (admin op only; `details.stage`) |
 | `overloaded` | 503 | `max_realtime_sessions` reached (`details.limit` = `"max_realtime_sessions"`, D105) |
 | `chain_exhausted` | 502 | every target failed before commit and the last failure was a module protocol failure (no more specific kind) |
-| `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: a `[timeouts]` key, D105) |
+| `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: an attempt deadline, see details, D105) |
 | `wasm_trap` | 502 | module trapped, exceeded `cpu_budget_ms`, or ran out of memory |
 | `provider_error` | provider status | the provider's own error, message unchanged (D16) |
 | `internal` | 500 | router bug |
@@ -340,8 +348,8 @@ event with code `timeout` for `idle_ms` / `total_ms`, no failover.
 **`details` shapes** (object; omitted when none): `configuration_error {plugin_id,
 setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_found
 {resource, id}`; `conflict {mcp_name?|slug?}`; `invalid_descriptor` / `invalid_skill
-{errors: [string]}`; `install_failed {stage: "fetch"|"validate"|"describe"|"install"}`;
-`overloaded {limit: string}` (value `"max_realtime_sessions"`); `timeout {deadline}` (one of the `[timeouts]` keys: `first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`, D105).
+{errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"}`;
+`overloaded {limit: string}` (value `"max_realtime_sessions"`); `timeout {deadline}` (one of the attempt deadline keys: `first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
 
 Per-listener envelopes:
 
@@ -359,6 +367,10 @@ Per-listener envelopes:
   Anthropic `event: error\ndata: {"type":"error","error":{"type":"api_error","message":"…"}}\n\n`;
   Realtime server event `{"type":"error","error":{"type":"server_error","code":"…","message":"…"}}`
   then WebSocket close 1011.
+- **P0 stubs** (`ingress`, `mcp`, `control` until their phases; D107): unknown path → 404,
+  wrong method on a known path → 405, body in the listener's envelope — OpenAI (`ingress`),
+  admin `{"error":{"code":"…","message":"…"}}` (`control`), and JSON-RPC
+  `{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"…"}}` (`mcp`).
 
 ## 5. Data-plane route table (D76, D91, D92)
 
@@ -453,9 +465,9 @@ the previous page), exclusive under that order (D105).
 | --- | --- | --- | --- |
 | 1 | `admin_plugins_list` | GET `/plugins` | — → `{"items":[Plugin]}` |
 | 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`) |
-| 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm"}` → `Plugin` (status may be `incompatible`) |
+| 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm", "settings"?: {<name>: <string>}}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107) |
 | 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}` | — → `{"removed":true}` (data dir removed too) |
-| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` |
+| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`) |
 | 6 | `admin_settings_list` | GET `/settings` | query `plugin_id?`, `reveal?` (bool, default false) → `{"items":[Setting]}` |
 | 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102) |
 | 8 | `admin_aliases_list` | GET `/aliases` | — → `{"items":[Alias]}` |
@@ -471,15 +483,27 @@ the previous page), exclusive under that order (D105).
 | 18 | `admin_records_list` | GET `/records` | query `limit?` (1..500, default 50), `before?` (cursor `"<started_at>:<id>"`, exclusive), `model?`, `kind?`, `status?` → `{"items":[Record]}` (ordered `started_at DESC, id DESC`) |
 | 19 | `admin_records_get` | GET `/records/{id}` | — → `{"request":Record,"attempts":[Attempt]}` |
 
-Unknown plugin/alias/model/tool/record row or undeclared setting → 404 `not_found`; bad
-query or body values → 400 `invalid_request`; install/refresh failures per D84/D99
-(`invalid_descriptor`, `invalid_skill`, `install_failed`); duplicate `mcp_name`/`slug`,
-same-descriptor `mcp_name` collision or a reserved router name → 409 `conflict`. Refresh on
-an `incompatible` plugin returns the record unchanged (200); refresh on an `error` plugin
-that now describes successfully sets `status = active` and clears `status_error` (D99, D105).
-An alias whose target model disappears (remove/refresh) stays stored and resolves to
-`unknown_model` 404 until removed or re-pointed; setting a new alias still requires an
-existing canonical target (D105).
+Fixed list orders (D109): `admin_plugins_list` by `plugin_key` ascending;
+`admin_settings_list` by `plugin_key`, then `name`; `admin_aliases_list` by `alias`;
+`admin_models_list` by `name`, ties `plugin_key`, `surface`, `declared_name`;
+`admin_records_get` `attempts` by `attempt_index` ascending.
+
+`admin_plugins_install`'s optional `settings` map is validated like `admin_settings_set`
+against the described settings (unknown name or bad kind → 400 `invalid_request`,
+`details.field`) and written in the pre-hook transaction; an `incompatible` install ignores
+it, a failed fresh install discards it, a failed update restores the previous values
+(D107). Unknown plugin/alias/model/tool/record row or undeclared setting → 404 `not_found`;
+bad query or body values → 400 `invalid_request`; descriptor/skill validation failures on
+install or refresh → 400 `invalid_descriptor` / `invalid_skill`; duplicate `mcp_name`/`slug`,
+same-descriptor `mcp_name` collision or a reserved router name → 409 `conflict`;
+`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`).
+On refresh, a describe trap/timeout returns 200 `Plugin` with `status = error` (last good
+catalog and `described_at` kept, D109); validation failures set `status = error` and return
+400/409. Refresh on an `incompatible` plugin returns the record unchanged (200); refresh on
+an `error` plugin that now describes successfully sets `status = active` and clears
+`status_error` (D99, D105). An alias whose target model disappears (remove/refresh) stays
+stored and resolves to `unknown_model` 404 until removed or re-pointed; setting a new alias
+still requires an existing canonical target (D105).
 
 **`#[admin_op]` macro contract** (D37, D63, D93; `crates/control-macros`):
 `#[admin_op(mcp = "admin_plugins_get", method = "GET", path = "/plugins/{plugin_id}")]`
@@ -550,8 +574,9 @@ response (the 101 for realtime included). When a `requests` row is written its `
 the header; otherwise the header is a fresh UUIDv7 with no row. Admin REST responses and
 other MCP methods carry no `X-Request-Id`. No prompt or response content is stored;
 `error_message` is ≤ 512 chars and never contains a secret. A full `telemetry_queue`
-(1024) drops the record, never blocks a request, and logs a WARN plus increments the drop
-counter (D55, D89).
+(1024) drops the record, never blocks a request, increments the drop counter, and logs the
+WARN line `telemetry drop: queue full dropped=<n>` (`n` = total records dropped since
+start; D55, D89, D109).
 
 ## 9. Defaults at a glance
 

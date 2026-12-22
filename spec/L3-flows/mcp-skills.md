@@ -13,14 +13,19 @@ sequenceDiagram
 
     A->>M: initialize — reads server instructions (D47)
     A->>M: skills/list
-    M->>Cat: bundled skills (router) + plugin skills from descriptors
+    M->>M: bundled skills (router, embedded in the binary, D104)
+    M->>Cat: plugin skills (skills table)
     Cat-->>M: names, descriptions, root URIs
     M-->>A: skills list — root uri skill://<owner>/<skill>
     A->>M: skills/get({"uri":"skill://<owner>/<skill>"})
     M-->>A: manifest — name, description, files[{path, uri}]
     A->>M: resources/read(skill://<owner>/<skill>/SKILL.md)
-    M->>Cat: file contents
-    Cat-->>M: SKILL.md body (+ other files on demand)
+    alt owner is router (bundled)
+        M->>M: embedded SKILL.md
+    else plugin skill
+        M->>Cat: file contents
+        Cat-->>M: SKILL.md body (+ other files on demand)
+    end
     M-->>A: resource contents
 ```
 

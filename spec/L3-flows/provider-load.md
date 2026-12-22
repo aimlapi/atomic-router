@@ -43,7 +43,7 @@ sequenceDiagram
         Ctl->>S: module copied; persist plugin record status=incompatible (contract, status_error, hosts='[]', described_at=0; no catalog rows, no hook); return Plugin
     else valid descriptor (invalid_descriptor / invalid_skill → 400 rollback)
         Ctl->>S: one transaction — plugin record (active, described_at) + settings descriptors + catalog rows
-        Ctl->>H: install() (install_ms; sees declared defaults, D87)
+        Ctl->>H: install() (install_ms; sees install settings else declared defaults, D87, D107)
         H->>P: install()
         alt install ok
             P-->>Ctl: ok → plugin active
@@ -69,13 +69,15 @@ sequenceDiagram
   `atomic-router:provider@0.1.0`, D84)**: install copies the module, persists a plugin record
   with `status = 'incompatible'`, `status_error` set, `hosts = '[]'`, `described_at = 0`,
   no catalog rows, `install()` not run; reinstall (update) replaces it. **Invalid
-  descriptor/skill**: 400 `invalid_descriptor` / `invalid_skill` (`details.errors`); on
-  install, rollback and nothing persisted; on refresh (admin or lazy) the last good catalog
-  and `described_at` stay, `status = 'error'` with `status_error`, and the admin refresh
-  returns the 400 (D84, D99). **Describe trap/timeout**: install fails `install_failed`
-  (stage `describe`), rollback; refresh marks `status = error` and keeps the last good
-  catalog (D77, D81, D84). A successful refresh sets `status = active` and clears
-  `status_error` (D99).
+  descriptor/skill**: 400 `invalid_descriptor` / `invalid_skill` (`details.errors`), or 409
+  `conflict` for a reserved name / same-descriptor `mcp_name` collision; on install,
+  rollback and nothing persisted; on refresh (admin or lazy) the last good catalog and
+  `described_at` stay, `status = 'error'` with `status_error`, and the admin refresh
+  returns the 400/409 (D84, D99, D108). **Describe trap/timeout**: install fails
+  `install_failed` (stage `describe`), rollback; refresh marks `status = error` and keeps
+  the last good catalog (lazy), and an admin refresh returns 200 `Plugin` with
+  `status = error` (D77, D81, D84, D109). A successful refresh sets `status = active` and
+  clears `status_error` (D99).
 - **Install hook fails or traps/timeouts**: rollback, `install_failed` (stage `install`)
   (D77, D82); on an update the previous record, module and catalog rows are restored and
   child rows, setting values, data dir and operator prices keep their state (D99).

@@ -2187,6 +2187,15 @@ per superseded/amended clause:
 | D94 test doubles, harness, fixtures, named-test coverage | D98 |
 | D94/D75 remaining pins (`getrandom`, `tracing-subscriber`, `tempfile`, `axum multipart`, toolchain `1.100.1`) | D106 |
 | D28/D50 semantic-search half | D70 (already stated in D70) |
+| D82 "bad values" (no validation rules) | D101 (boot config validation is total) |
+| D88 "realtime passes the session object and events verbatim" | D100 + D108 (no session object; events verbatim) |
+| D95 "No other spelling is used" | D105 (`mimeType` exception) |
+| D103 "Realtime passes session JSON verbatim" | D108 (OpenAI Realtime events verbatim; D100 removed the session) |
+| D105 "`not_found` covers ... model rows, undeclared settings" (omits tool rows) | D109 (unknown admin tool row is `not_found`; an MCP tool name is `-32602`) |
+| D84 "descriptor rules → invalid_descriptor" covering skill counts / `mcp_name` collisions | D108 (skill count/size → `invalid_skill`; `mcp_name` conflicts → `conflict` 409) |
+| D93 `admin_plugins_install` body `{"source"}` | D107 (optional `settings` map, written pre-hook) |
+| D98 test doubles (per-test `upstream_url`, plugin-wide `behavior`, fixture recipe) | D107 (install settings, chat-only `behavior` + response queue, feature-built fixture) |
+| D99 `install_ms` bound on the GitHub fetch and refresh validation outcome | D109 (`install_ms` shared with the hook; refresh describe trap/timeout → 200 `Plugin` `status = error`) |
 
 **Why.** Review #3 M-19/M-20: later ADRs changed earlier rules without naming them, so a
 reader following a D56/D57/D59/D77 citation saw the superseded rule as current, and D70's
@@ -2484,7 +2493,7 @@ here (amends D70 and D86; D86's text is unchanged):
 *2026-12-23*
 
 **Decision.** Small rules settled so `spec/data-shapes.md` has no ambiguity (amends D68,
-D72 and D86 where they meet these cases):
+D72, D86 and D95 where they meet these cases):
 
 - **`conflict` 409** covers: a registered `mcp_name` or plugin `slug` belonging to another
   plugin; two entries of one descriptor normalizing to the same `mcp_name` (validation
@@ -2561,3 +2570,181 @@ and `axum multipart` were backed only by a research note or another ADR, and the
 architectural §14 did not cite `spec-closeout-additions`.
 
 **Cost.** Three small crates and one feature pinned in the ADR log; no new decision.
+
+---
+
+## D107 — Test doubles and harness: install settings, incompatible fixture, scripted upstream, conformance host
+
+*2026-12-23*
+
+**Decision.** Closes the review-#4 test-double seam in `spec/implementation-plan.md`
+(amends D98/D99):
+
+- **Install request settings (B-1).** `admin_plugins_install` accepts an optional `settings`
+  map beside `source`: `{"source": "…", "settings"?: {"<name>": "<string value>"}}`. The
+  values are validated against the described descriptor's settings (unknown name or bad
+  kind → 400 `invalid_request`, `details.field`) and written in the same pre-hook
+  transaction as the plugin record, descriptors and catalog rows, so a fresh install's
+  `install()` sees them through `get-setting` (else the declared default or `none`). They
+  obey the normal rollback: a fresh install that fails discards them; an update that fails
+  restores the previous values. An `incompatible` install ignores the map. Every
+  test-plugin install passes its per-test `upstream_url`
+  (`http://127.0.0.1:<port>/t/<id>`) this way; the declared default
+  `http://127.0.0.1:18080` is never relied on.
+- **`incompatible.wasm` fixture (B-2).** `test-plugin` gains a cargo feature `incompatible`
+  (default off): when on, `describe().contract` returns `"atomic-router:provider@0.2.0"`
+  while the module is still compiled against the 0.1.0 WIT package (the describe-string
+  mismatch branch of D84). The fixture is built and committed in P1 (not P6) by
+  `cargo component build --release -p atomic-router-test-plugin --features incompatible &&
+  cp target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
+  crates/conformance/fixtures/wasm/incompatible.wasm`; step 4's normal build then restores
+  the good plugin wasm. No new source file: the feature lives in the existing
+  `crates/test-plugin/src/lib.rs` + `Cargo.toml`.
+- **Per-test response queue and chat-only `behavior` (M-5).** The fake upstream's response
+  table is a per-test, per-surface queue of canned responses behind a mutex (default: the
+  surface's canned envelope); a test scripts sequences (e.g. chat `tool_call` then final
+  text) and overrides one surface (e.g. a `tool` opaque response with `is_error: true`).
+  `behavior` overrides apply to `surface = chat` only; every other surface (including
+  `tool` and `media`) always forwards to the response table. The `missing_setting` check
+  runs for every `invoke`.
+- **Conformance kit host (M-6).** `conformance::run(path)` starts an in-process stub HTTP
+  server on `127.0.0.1:0` and a static settings snapshot: every `url`-kind setting →
+  `http://127.0.0.1:<port>/kit`; every other required setting → a kind-valid placeholder
+  (`secret`/`string` `"conformance"`, `bool` `"true"`, `number` `"1"`); optional settings
+  absent (defaults apply). The stub serves under `/kit`: `GET /kit/install` 200 `{}`,
+  `POST /kit/chat` a canned chat event stream, `POST /kit/tool` a canned
+  `atomic-router.opaque.response/v1`, other surfaces their canned envelopes (the test
+  plugin's `hosts: ["127.0.0.1"]` allows it). Checks: contract predicate, descriptor
+  validation (`shared::validate`), `describe`, `install`, a chat stream (a fixed
+  `atomic-router.chat.request/v1` with one user message and `stream: true`, events valid
+  ending in `finish`), an opaque tool call (`surface = tool`, `entry` = the first tool
+  entry's manifest name, arguments `{}`), an error return (a chat invoke with every
+  required setting omitted → `provider-error`; the test plugin returns `missing_setting`;
+  a plugin with no required settings passes on a valid result), and budgets.
+- **P1 operator price (M-7).** `p1_install_update_keeps_state` writes the operator price
+  directly through `store` on the `test-chat` model row (`price` + `price_source =
+  'operator'`); the price admin ops land in P4.
+- **Realtime path (N-8).** The test plugin opens realtime with `ws-connect` to
+  `{upstream_url}/realtime` (the canonical token, scheme `ws`, no POST); the fake
+  upstream's `GET /realtime` accepts it.
+- **Harness and verification (N-18, N-21, N-22).** `p2_unknown_model` sets
+  `refresh_min_interval_ms = 0` (a harness override). `rust-toolchain.toml` pins channel
+  `1.100.1` with `components = ["rustfmt", "clippy"]`; the two guest crates
+  (`atomic-router-provider-sdk`, `atomic-router-test-plugin`) build for `wasm32-wasip2`
+  only, so host commands exclude them (`--exclude …`) and step 4 builds them. The P0
+  stubs answer 404/405 with their listener's envelope: OpenAI for `ingress`, admin
+  `{"error":{…}}` for `control`, and JSON-RPC
+  `{"jsonrpc":"2.0","id":null,"error":{"code":-32601,"message":"…"}}` for `mcp`.
+
+**Why.** Review #4 B-1, B-2, M-5, M-6, M-7, N-8, N-18, N-21, N-22: a fresh test-plugin
+install could not reach the per-test fake upstream, the incompatible fixture had no
+producer or phase, one plugin-wide `behavior` could not stage the P3 tool loop, the kit had
+no host environment, and the P1 test had no price writer.
+
+**Cost.** One optional field on `admin_plugins_install`, one cargo feature, one stub server
+in the kit; no new source file.
+
+---
+
+## D108 — Provider contract clarifications: conflict kinds, realtime wording, extensions, validation rules
+
+*2026-12-23*
+
+**Decision.** `spec/provider-contract.md` corrected (amends the D88/D103 wording and
+D84/D86/D105 details):
+
+- **Conflict vs invalid_descriptor (M-1).** Descriptor rules → `invalid_descriptor` 400,
+  skill rules → `invalid_skill` 400, both with `details.errors`; the two `mcp_name`
+  conflict rules (reserved router name; same-descriptor collision) fail with `conflict`
+  409 and `details.mcp_name`. On refresh the same kinds apply (admin refresh returns 400
+  or 409).
+- **Realtime wording (M-2).** "Realtime passes the session object/session JSON verbatim"
+  is replaced by "Realtime passes OpenAI Realtime events verbatim" (D100 removed the
+  session object); `extensions` still excludes realtime and opaque calls. D88's clause is
+  pointed at D100 by D96.
+- **Streaming `extensions` (N-15).** Unknown top-level client fields are re-emitted on the
+  non-streaming response object and, for a stream, on every emitted SSE event/chunk
+  object.
+- **`start` event (N-19).** `chat.event/v1` `start` (canonical model name) is synthesized
+  by `translation` from the routing canonical name; the module does not emit it (a
+  module-emitted `start` is ignored).
+- **Skill limits (N-14).** ≤ 16 skills per descriptor, ≤ 32 files and ≤ 128 KiB per skill
+  are skill rules → `invalid_skill` 400; model/entry/setting/host counts stay
+  `invalid_descriptor`.
+- **Host allowlist (N-20).** A bare host and `host:port` entry for the same hostname may
+  not both appear (a bare host matches every port); two distinct `host:port` entries for
+  one hostname are allowed.
+- **Hygiene (N-1, N-3).** Review-round id `MJ-18` removed; the `log` doc comment moved
+  onto `log`.
+
+**Why.** Review #4 M-1, M-2, N-1, N-3, N-14, N-15, N-19, N-20: one violation had two
+error kinds, the extensions paragraph still described a removed session object, and four
+rule ambiguities.
+
+**Cost.** No shape changes.
+
+---
+
+## D109 — Refresh outcome, install_ms budget, record and admin semantics
+
+*2026-12-23*
+
+**Decision.**
+
+- **Admin refresh outcome (M-3).** `admin_plugins_refresh` returns 200 `Plugin` for a
+  describe trap/timeout (the record has `status = 'error'` with `status_error`, the last
+  good catalog and `described_at` kept), exactly like a lazy refresh; validation failures
+  return 400 `invalid_descriptor`/`invalid_skill` and a `mcp_name` conflict 409, also with
+  `status = 'error'`. `install_failed` 502 is install-only (`details.stage` ∈ `fetch`,
+  `describe`, `install`; the `validate` stage is dropped).
+- **`install_ms` scope (M-4).** `install_ms` bounds one install operation: the GitHub asset
+  fetch (if any) and the `install()` hook call share the one budget.
+- **Record column semantics (N-12, N-13).** `request_attempts.http_status` is the
+  `provider-error.status` when the attempt failed with a provider error, else NULL.
+  `requests.http_status` is the HTTP status returned to the client (101 for an upgraded
+  realtime session; NULL for `mcp_tool`). `error_code` is the router error `code` (the
+  kind, the provider's code for `provider_error`, `"cancelled"` for cancelled), NULL on
+  success. `models.refreshed_at` / `entries.refreshed_at` are the unix ms of the last
+  successful describe/refresh that wrote the row (the `plugins.described_at` value at that
+  write); operator price edits leave them unchanged.
+- **`not_found` includes a tool row (N-5).** Unknown admin tool rows (`admin_tools_set_price`
+  / `reset_price`) are 404 `not_found`; an unknown MCP tool *name* stays JSON-RPC `-32602`
+  (D105's sentence meant the name, not a catalog row).
+- **`timeout.details.deadline` (N-7).** The permitted values are the ten attempt deadlines
+  listed in D105; `describe_ms`/`install_ms` are not `timeout` deadlines (they surface as
+  `install_failed` stage `describe` on install, `status = error` on refresh).
+- **`request_attempts.entry` comment (N-6)** covers `kind = tool|media`.
+- **Admin orderings (N-11).** `admin_plugins_list`: `plugin_key` ascending;
+  `admin_settings_list`: `plugin_key`, then `name`; `admin_aliases_list`: `alias`;
+  `admin_models_list`: `name`, ties `plugin_key, surface, declared_name`;
+  `admin_records_get` `attempts`: `attempt_index` ascending.
+- **Telemetry drop counter reader (N-16).** The WARN line is
+  `telemetry drop: queue full dropped=<n>` where `n` is the running total dropped since
+  start; `p6_telemetry_drop` asserts the line on stderr and that the request still
+  answers.
+- **`p6_boot_default_plugin` seam (N-17).** `atomic_router::boot_default_plugins(ids,
+  fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>, …)` in `crates/atomic-router/src/lib.rs`
+  takes the fetcher; the unit test passes a fake closure.
+
+**Why.** Review #4 M-3, M-4, N-5, N-6, N-7, N-11, N-12, N-13, N-16, N-17: the refresh
+response, the install budget and ten shape details were ambiguous.
+
+**Cost.** No new admin op or field; one log line format.
+
+---
+
+## D110 — Documentation consistency after D106
+
+*2026-12-23*
+
+**Decision.** Mechanical fixes, no rule change: document headers name the full log
+(`D1–D110`; `data-shapes.md` D79–D110); the canonical path is
+`shared::settings::SettingsSource` (D102's heading abbreviates it); the `mcp-skills`
+diagram reads bundled skills from the binary and plugin skills from the `skills` table
+(D104); D96 gains the missing rows (D82→D101, D88/D103 session wording→D100 and D108,
+D95→D105, D105 `not_found` wording→D109) and D105's preamble names D95.
+
+**Why.** Review #4 N-2, N-4, N-9, N-10: stale header bounds, one path spelled two ways and
+one diagram attributing bundled skills to `catalog`.
+
+**Cost.** None.

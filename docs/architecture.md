@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D105. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D110. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -142,8 +142,9 @@ built from these declarations.
   type, call `describe()`, validate the descriptor (`invalid_descriptor` / `invalid_skill`
   roll back; wrong contract persists `status = 'incompatible'`, D84), copy to
   `plugins/<slug>/module.wasm`, write record (`active`, `described_at`), settings
-  descriptors and catalog rows in one transaction, call `install()` once (it sees declared
-  defaults on a fresh install, D87); a failing hook rolls the install back (D48, D77). Each
+  descriptors and catalog rows in one transaction, call `install()` once (it sees the install
+  request's `settings` values if given, else declared defaults on a fresh install, D87,
+  D107); a failing hook rolls the install back (D48, D77). Each
   plugin gets a private data directory `plugins/<slug>/data/`, the only WASI preopen
   (`/data`).
 - **Update** = reinstall under the same key with a new tag: replace record/module, keep the
@@ -160,8 +161,9 @@ built from these declarations.
   `described_at` is older than `refresh_min_interval_ms = 10000`, single flight, retry
   once; `tools/list` and `search_tool` never refresh). Failure — trap, timeout or
   validation — sets `status = 'error'` with `status_error` and keeps the last good catalog
-  and `described_at`; an admin refresh returns 400 `invalid_descriptor` / `invalid_skill`
-  on validation failure.
+  and `described_at`; an admin refresh returns 200 `Plugin` with `status = 'error'` on a
+  describe trap/timeout, and 400 `invalid_descriptor` / `invalid_skill` (409 `conflict`) on
+  validation failure (D99, D108, D109).
 
 ### 5.4 Sandbox
 
@@ -171,7 +173,7 @@ stdio, no sockets. Outbound HTTP and WebSocket only through the host calls (`htt
 `ws-connect`), the target host matching the descriptor's `hosts` allowlist (no port =
 any port on that host; with port = exact). Every `describe()`, `install()` and `invoke()`
 runs with `cpu_budget_ms = 5000` on Wasmtime epochs (structured abort) and `memory_mib =
-256` per instance, bounded by `describe_ms` / `install_ms` / the surface deadline (D82).
+256` per instance, bounded by `describe_ms` / `install_ms` (one install operation incl. the GitHub fetch, D109) / the surface deadline (D82).
 `max_instances = 64` is the global cap on concurrently executing instances across plugins;
 extra invocations wait in one global FIFO queue (queue wait counts only against `total_ms`; a realtime open is the exception: `first_event_ms` starts at the invoke call and includes queue wait, D100)
 and `max_realtime_sessions = 16` sessions pin an instance each (boot validation:
@@ -285,7 +287,7 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 - **Settings are dynamic** (D24, D73): a module declares the values it needs; the operator
   sets them in the database (`admin_settings_set`); a change hot-swaps without a restart.
   An invocation sees the settings snapshot taken at its start; new invocations see the new
-  value. The snapshot comes from `shared::SettingsSource`, implemented by `store` and
+  value. The snapshot comes from `shared::settings::SettingsSource`, implemented by `store` and
   injected at the composition root (D102). The boot settings file is the only configuration
   file (D24, D71).
 - **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
@@ -373,7 +375,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 
 | Piece | Choice | Status |
 | --- | --- | --- |
-| Language | Rust, edition 2024 (toolchain `1.100.1` pinned in `rust-toolchain.toml`) | decided (D1, D75, D94, D106) |
+| Language | Rust, edition 2024 (toolchain `1.100.1` pinned in `rust-toolchain.toml` with `rustfmt` and `clippy` components) | decided (D1, D75, D94, D106, D107) |
 | Async runtime | `tokio` 1.55.0 | decided (D75) |
 | HTTP server | `axum` 0.8.9 (`ws`, `multipart` features), `tokio-tungstenite` 0.30.0 | decided (D75, D106) |
 | HTTP client | `reqwest` 0.13.5 (rustls) | decided (D75) |
@@ -396,7 +398,7 @@ deliberately.
 
 Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0–P6), test
 doubles, named test cases, fixture format and verification order:
-[`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98). No code exists
+[`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). No code exists
 yet; `AGENTS.md` carries the commands once P0 lands.
 
 ## 16. Open questions

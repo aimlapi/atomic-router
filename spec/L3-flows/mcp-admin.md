@@ -40,8 +40,10 @@ sequenceDiagram
 - Shapes, path keys, list wrapper (`{"items":[...]}`), flat MCP arguments and error
   `details`: `data-shapes.md` §6 (D93). A `RouterError` over REST is the admin envelope with
   its HTTP status; over MCP it is `CallToolResult{isError:true}` with the same error JSON
-  text (D81). Lifecycle failures: `invalid_descriptor`, `invalid_skill`, `install_failed`;
-  a wrong-contract install returns the `incompatible` plugin record (D84).
+  text (D81). Lifecycle failures: `invalid_descriptor`, `invalid_skill`, `install_failed`,
+  `conflict` 409; an admin refresh whose describe traps/times out returns the `Plugin` with
+  `status = error` (200, D109); a wrong-contract install returns the `incompatible` plugin
+  record (D84).
 - Resource nouns are canonical: **plugins, settings, aliases, models, tools, records**
   (D54). Settings of kind `secret` are masked unless `reveal=true`.
 - Admin operations are not written to `requests` (D68).

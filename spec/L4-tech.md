@@ -75,7 +75,7 @@ D45, D71, D82).
 | Piece | Choice | Status |
 | --- | --- | --- |
 | Deployment shape | local daemon, one developer, one machine | decided (D10) |
-| Language | Rust, edition 2024, toolchain 1.100.1 | decided (D1, D75, D94, D106) |
+| Language | Rust, edition 2024, toolchain 1.100.1 (`rust-toolchain.toml`: `rustfmt`, `clippy` components) | decided (D1, D75, D94, D106, D107) |
 | Async runtime | `tokio` 1.55.0 | decided (D75) |
 | HTTP server | `axum` 0.8.9 (`ws`, `multipart`), `tokio-tungstenite` 0.30.0 | decided (D75, D106) |
 | HTTP client | `reqwest` 0.13.5 (rustls) | decided (D75) |

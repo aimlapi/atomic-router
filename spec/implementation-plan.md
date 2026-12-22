@@ -1,6 +1,6 @@
 # Implementation plan — workspace, phases, verification
 
-How v1 gets built (D78, D94, D97, D98). No code exists yet; this is the exact boundary an
+How v1 gets built (D78, D94, D97, D98, D107, D109). No code exists yet; this is the exact boundary an
 implementer can start from. After P0 the commands below exist and run.
 
 ## Workspace layout
@@ -27,7 +27,7 @@ Workspace members: the 16 crates below — all exist as buildable stubs from P0;
 | `crates/shared` | `atomic-router-shared` | `RouterError` + envelopes, surface/wire-format/kind enums, ids (UUIDv7), `price`/`sort_price`, naming/slug normalization, `validate` (D84 descriptor rules, D97), `settings::SettingsSource` (D102) | cross-cutting |
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
 | `crates/conformance` | `atomic-router-conformance` | provider conformance kit: runs the contract matrix against any `.wasm` plugin | tests |
-| `crates/test-plugin` | `atomic-router-test-plugin` | a small Rust wasm provider module used by integration tests (behavior matrix below) | test double |
+| `crates/test-plugin` | `atomic-router-test-plugin` | a small Rust wasm provider module used by integration tests (behavior matrix and `incompatible` feature below) | test double |
 
 ### File manifest (repository-relative, exact)
 
@@ -158,13 +158,13 @@ phase leaves the workspace building and `cargo test --workspace` green.
 
 | phase | files created or modified | checkpoint |
 | --- | --- | --- |
-| **P0 skeleton** | root `Cargo.toml` (16 members), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all eight files); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets`; `p0_*` tests green |
-| **P1 provider host + install** | `wit/provider.wit`, `crates/provider-sdk/**`, `crates/provider-host/**` (engine, bindings, pool, invoke, host_api, lib), `crates/test-plugin/**`, `crates/control-macros/**`, `crates/control/{auth.rs,router.rs,plugins.rs,settings.rs}`, `crates/catalog/{snapshot.rs,ingest.rs,lib.rs}`, `crates/shared/{error.rs,naming.rs}`, `crates/store/{plugins.rs,settings.rs}`, `crates/atomic-router/tests/{p1_install.rs,support/mod.rs}` | install the test plugin; models/entries/settings in DB and `admin_plugins_get`; settings writable via the admin REST API |
+| **P0 skeleton** | root `Cargo.toml` (16 members), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all eight files); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets` (host crates, see Verification); `p0_*` tests green |
+| **P1 provider host + install** | `wit/provider.wit`, `crates/provider-sdk/**`, `crates/provider-host/**` (engine, bindings, pool, invoke, host_api, lib), `crates/test-plugin/**`, `crates/control-macros/**`, `crates/control/{auth.rs,router.rs,plugins.rs,settings.rs}`, `crates/catalog/{snapshot.rs,ingest.rs,lib.rs}`, `crates/shared/{error.rs,naming.rs}`, `crates/store/{plugins.rs,settings.rs}`, `crates/atomic-router/tests/{p1_install.rs,support/mod.rs}`, `crates/conformance/fixtures/wasm/incompatible.wasm` | install the test plugin; models/entries/settings in DB and `admin_plugins_get`; settings writable via the admin REST API; the `incompatible.wasm` fixture committed |
 | **P2 chat vertical** | `crates/translation/{lib.rs,chat.rs,errors.rs,extensions.rs,tools.rs}`, `crates/routing/**`, `crates/catalog/{refresh.rs,lib.rs}`, `crates/ingress/{lib.rs,routes.rs,chat.rs,attempts.rs,errors.rs,models.rs}`, `crates/telemetry/{lib.rs,cost.rs,writer.rs}`, `crates/provider-host/src/invoke.rs`, `crates/atomic-router/tests/p2_chat.rs` | a chat stream through `test-plugin`, failover across two local plugins, request + attempt rows, lazy refresh |
 | **P3 three chat formats + tool resolution** | `crates/translation/{chat.rs,tools.rs,extensions.rs}`, `crates/ingress/{tool_loop.rs,routes.rs}`, `crates/conformance/fixtures/{openai_chat,openai_responses,anthropic_messages}/*.json`, `crates/atomic-router/tests/p3_tools.rs` | tool loop with the test plugin's tool; golden stream fixtures |
 | **P4 MCP + admin** | `crates/mcp/**`, `crates/control/**` (all ops, `router.rs`, `auth.rs`), `crates/control-macros/src/lib.rs`, `crates/catalog/{search.rs,refresh.rs,lib.rs}`, `crates/atomic-router/tests/{p4_mcp_admin.rs,workspace_deps.rs}` | an MCP client calls a tool, searches, installs a plugin, edits a price; REST/MCP parity; allowlist test |
 | **P5 remaining surfaces** | `crates/translation/{decisions.rs,audio.rs,embedding.rs}`, `crates/ingress/{routes.rs,surfaces.rs,realtime.rs}`, `crates/provider-host/{invoke.rs,realtime.rs}`, `crates/atomic-router/tests/p5_surfaces.rs` | one request per surface; realtime open/close/rejects with the test plugin |
-| **P6 skills + lifecycle polish** | `skills/atomic-router/SKILL.md`, `skills/add-a-plugin/SKILL.md`, `crates/mcp/{skills.rs,lib.rs}`, `crates/telemetry/src/prune.rs`, `crates/conformance/**` (kit + fixtures + `wasm/incompatible.wasm`), `crates/atomic-router/src/lib.rs` (boot defaults), `crates/atomic-router/tests/p6_lifecycle.rs` | full suite + conformance against `test-plugin` |
+| **P6 skills + lifecycle polish** | `skills/atomic-router/SKILL.md`, `skills/add-a-plugin/SKILL.md`, `crates/mcp/{skills.rs,lib.rs}`, `crates/telemetry/src/prune.rs`, `crates/conformance/**` (kit + JSON fixtures; `wasm/incompatible.wasm` is P1's), `crates/atomic-router/src/lib.rs` (boot defaults), `crates/atomic-router/tests/p6_lifecycle.rs` | full suite + conformance against `test-plugin` |
 
 ## Test doubles and harness
 
@@ -178,37 +178,45 @@ phase leaves the workspace building and `cargo test --workspace` green.
 1) and media `image` (price `calls` 0.01 per 1); skill `test-skill`; hosts
 `["127.0.0.1"]`; settings: `upstream_url` (url, default `http://127.0.0.1:18080`),
 `api_key` (secret, required, no default), `behavior` (string, default `ok`), `tool_name`
-(string, default `""`). `describe()` needs no settings and no network. `install()` calls
-`GET {upstream_url}/install` via `http-fetch` and fails on a non-200. `invoke` first checks
-the required `api_key`: unset/none → returns
-`provider-error{status:400, code:"missing_setting", message:"api_key"}` (the
-`missing_setting` behaviour); else it forwards the normalized envelope to
-`POST {upstream_url}/{surface}` (canonical token: `/chat`, `/realtime`, `/decision`,
-`/audio_tts`, `/audio_stt`, `/embedding`, `/tool`, `/media`) and returns the fake
-upstream's response. `behavior` overrides: `ok` (normal), `error`
-(`provider-error{status:500,code:"upstream_error"}`), `timeout` (blocks until cancelled;
-tests set `first_event_ms = 100`), `trap` (`unreachable!()`), `bad_payload` (invalid
-envelope bytes), `stream_error` (one `text_delta` then `finish` with error), `tool_call`
-(one `tool_call` named by `tool_name`).
+(string, default `""`). A cargo feature `incompatible` (default off) makes `describe()`
+return `contract = "atomic-router:provider@0.2.0"` while the module is still compiled
+against the 0.1.0 WIT package (the `incompatible.wasm` fixture, D107). `describe()` needs
+no settings and no network. `install()` calls `GET {upstream_url}/install` via
+`http-fetch` and fails on a non-200. `invoke` first checks the required `api_key`:
+unset/none → returns `provider-error{status:400, code:"missing_setting",
+message:"api_key"}` (the `missing_setting` behaviour, any surface); else it forwards: for
+every surface except realtime it sends `POST {upstream_url}/{surface}` with the canonical
+token (`/chat`, `/decision`, `/audio_tts`, `/audio_stt`, `/embedding`, `/tool`, `/media`)
+and returns the fake upstream's response; for `surface = realtime` it opens `ws-connect` to
+`{upstream_url}/realtime` with the scheme changed to `ws` (canonical token `realtime`, no
+POST) and relays the session. `behavior` overrides apply to `surface = chat` only: `ok`
+(normal), `error` (`provider-error{status:500,code:"upstream_error"}`), `timeout` (blocks
+until cancelled; tests set `first_event_ms = 100`), `trap` (`unreachable!()`), `bad_payload`
+(invalid envelope bytes), `stream_error` (one `text_delta` then `finish` with error),
+`tool_call` (one `tool_call` named by `tool_name`). All other surfaces always forward to
+the fake upstream's response table.
 
 **Fake upstream** (`crates/atomic-router/tests/support/mod.rs`): one shared axum server per
 test binary, bound once on `127.0.0.1:0` (OS-assigned port) via `OnceLock`. Each test
-registers a base path `/t/<id>` and sets the test plugin's `upstream_url` to
-`http://127.0.0.1:<port>/t/<id>`; each base path has its own response table behind a
-mutex (no shared mutable state across parallel tests). Under its base path it serves:
-`GET /install` → 200 `{}` (500 toggles hook failure); `POST /{surface}` for the canonical
-tokens (`chat`, `decision`, `embedding`, `audio_tts`, `audio_stt`, `tool`, `media`) → a
-canned envelope named for the surface (`atomic-router.chat.response/v1`,
+registers a base path `/t/<id>` and passes the test plugin's `upstream_url`
+(`http://127.0.0.1:<port>/t/<id>`) in `admin_plugins_install`'s `settings` map (D107); each
+base path has its own response table behind a mutex — per surface a queue of canned
+responses (default: the canned envelope for that surface), so a test scripts a sequence
+(e.g. chat `tool_call` then final text), overrides one surface (e.g. a `tool` opaque
+response with `is_error: true`) and inspects the received payloads. Under its base path it
+serves: `GET /install` → 200 `{}` (500 toggles hook failure); `POST /{surface}` for the
+canonical tokens (`chat`, `decision`, `embedding`, `audio_tts`, `audio_stt`, `tool`,
+`media`) → the scripted response for that surface (`atomic-router.chat.response/v1`,
 `atomic-router.decision.response/v1`, `atomic-router.embedding.response/v1`,
 `atomic-router.audio_tts.response/v1`, `atomic-router.audio_stt.response/v1`, and
-`atomic-router.opaque.response/v1` for `tool` and `media`) or a chat event stream, and
-records the received payload for assertions; `GET /realtime` accepts the module's WS. It
-also serves `GET /org/repo/releases/download/<tag>/<asset>` → the test-plugin wasm for the
-GitHub fetch override below.
+`atomic-router.opaque.response/v1` for `tool` and `media`) or a chat event stream;
+`GET /realtime` accepts the module's WS. It also serves
+`GET /org/repo/releases/download/<tag>/<asset>` → the test-plugin wasm for the GitHub
+fetch override below.
 
 **GitHub fetch (D99).** A GitHub asset is fetched with `GET
 https://github.com/<org>/<repo>/releases/download/<tag>/<asset>` (redirects followed,
-bounded by `install_ms`, ≤ `max_plugin_bytes`). `ATOMIC_ROUTER_GITHUB_BASE_URL` replaces
+bounded by `install_ms` — shared with that install's hook call (D109) — ≤ `max_plugin_bytes`). `ATOMIC_ROUTER_GITHUB_BASE_URL` replaces
 the `https://github.com` prefix; the harness sets it to the fake upstream's base URL, so
 `p1_install_update_keeps_state` installs a `github:` plugin offline.
 
@@ -216,7 +224,7 @@ the `https://github.com` prefix; the harness sets it to the fake upstream's base
 (`tempfile`), writes `config.toml` with `[listen] data = "127.0.0.1:0"`,
 `mcp = "127.0.0.1:0"`, `admin = "127.0.0.1:0"`, a temp `[database] path`, and per-test
 overrides written as the same valid schema keys (e.g. `tool_rounds = 1`, `total_ms`,
-`first_event_ms`); sets `ATOMIC_ROUTER_GITHUB_BASE_URL` for the child; spawns
+`first_event_ms`, `refresh_min_interval_ms = 0`); sets `ATOMIC_ROUTER_GITHUB_BASE_URL` for the child; spawns
 `<repo>/target/debug/atomic-router --config <path>` (paths resolved from
 `CARGO_MANIFEST_DIR/../..`); reads **stderr** until the line
 `listening data=<addr> mcp=<addr> admin=<addr>` appears (logged once after all boot work,
@@ -232,15 +240,20 @@ document per case; `<wire_format>` ∈ `openai_chat`, `openai_responses`,
 `{"provider_response": {…}, "client_response": {…}}`; stream case
 `{"provider_events": [chat.event/v1…], "client_sse": "<exact bytes>"}`. File names:
 `request_<case>.json`, `response_<case>.json`, `stream_<case>.json` (cases above).
-`fixtures/wasm/incompatible.wasm` is the test-plugin source built against the 0.1.0 WIT
-package with descriptor `contract = "atomic-router:provider@0.2.0"` — the describe-string
-mismatch branch of D84 (the stored `contract` is that string; the type-check branch stores
-`""`).
+`fixtures/wasm/incompatible.wasm` is the test-plugin source built with the cargo feature
+`incompatible` against the 0.1.0 WIT package (descriptor `contract =
+"atomic-router:provider@0.2.0"`) — the describe-string mismatch branch of D84 (the stored
+`contract` is that string; the type-check branch stores `""`). P1 creates and commits it:
+`cargo component build --release -p atomic-router-test-plugin --features incompatible &&
+cp target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
+crates/conformance/fixtures/wasm/incompatible.wasm` (step 4 then rebuilds the good plugin
+wasm).
 
 ## Test plan — named cases
 
 **P0** `p0_boot_first_run` (first boot writes config at the effective path, DB at
-`user_version` 1, token 64 hex mode 0600, readiness line after boot; 404/405 envelopes);
+`user_version` 1, token 64 hex mode 0600, readiness line after boot; 404/405 per-listener
+envelopes — OpenAI (data), admin, JSON-RPC `-32601` (MCP), D107);
 `p0_config_unknown_key_rejected` (`[refresh]` → exit non-zero naming the key);
 `p0_config_invalid_value_rejected` (zero timeout, `max_realtime_sessions > max_instances` →
 exit non-zero naming the key, D101); `p0_config_paths_bootstrap` (`~` expansion, relative
@@ -248,37 +261,44 @@ DB path, `--config` absent file writes default there, port 0 binds);
 `p0_store_migrations_cascade` (migration idempotent; children cascade on `plugin_key`
 delete).
 
-**P1** `p1_install_local_test_plugin` (row active, `described_at` set, catalog rows and
+**P1** `p1_install_local_test_plugin` (installed with `settings: {"upstream_url":
+"http://127.0.0.1:<port>/t/<id>"}`; row active, `described_at` set, catalog rows and
 settings descriptors present); `p1_install_incompatible_record` (fixture wasm → Plugin
 `status = incompatible`, `contract` string, `described_at = 0`, `hosts = '[]'`, module
 copied, no catalog rows; reinstall same key replaces it); `p1_install_hook_failure_rolls_back`
-(`/install` 500 → 502 `install_failed` stage `install`, nothing persisted);
-`p1_install_update_keeps_state` (github: plugin via the fake upstream; new tag same key:
-id changes, settings value, operator price and data dir survive);
-`p1_install_update_hook_failure_rolls_back` (hook 500 on update restores the previous
-record/module/catalog, keeps child rows/settings/data dir, `install_failed` stage
-`install`); `p1_remove_deletes_all`; `p1_descriptor_validation` (unit table: every D84
-rule → `invalid_descriptor` / `invalid_skill`).
+(install with `settings.upstream_url` → `/install` 500 → 502 `install_failed` stage
+`install`, nothing persisted, request settings included);
+`p1_install_update_keeps_state` (github: plugin via the fake upstream; the operator price
+is written directly through `store` on the `test-chat` model row — `price` and
+`price_source = 'operator'`; new tag same key: id changes, settings value, operator price
+and data dir survive); `p1_install_update_hook_failure_rolls_back` (hook 500 on update
+restores the previous record/module/catalog, keeps child rows/settings/data dir,
+`install_failed` stage `install`); `p1_remove_deletes_all`;
+`p1_descriptor_validation` (unit table: every D84 rule → `invalid_descriptor` /
+`invalid_skill`).
 
 **P2** `p2_chat_stream_openai` (SSE deltas, `X-Request-Id`, one request + one attempt row
-with cost; settings `api_key`/`behavior`/`upstream_url` set via the admin REST API);
+with cost; `upstream_url` passed at install, settings `api_key`/`behavior` set via the
+admin REST API);
 `p2_failover_before_commit` (first `error`, second `ok`: two attempts, second answers);
 `p2_post_commit_error` (`stream_error`: error event, no failover); `p2_attempt_timeout`
 (`timeout` → `timeout` 504, failover if next target exists); `p2_missing_setting` (no
 `api_key` → 400 `configuration_error` details); `p2_unknown_model` (404 + header, one lazy
-refresh retried); `p2_total_deadline` (config `total_ms` short → 504 `timeout` deadline
+refresh retried; harness `refresh_min_interval_ms = 0`); `p2_total_deadline` (config `total_ms` short → 504 `timeout` deadline
 `total_ms`); `p2_http_errors` (413 `payload_too_large`, 415 `unsupported_media_type`, 405
 `method_not_allowed`, 404 `not_found` envelopes); `p2_models_listing` (`/v1/models`
 OpenAI and Anthropic shapes, dedup, order by `id`, empty `first_id`/`last_id` null).
 
 **P3** `p3_golden_chat_formats` (all fixture request/response/stream cases); `p3_extensions`
-(unknown top-level client field re-emitted on the response of the same route; nested
-unknowns dropped); `p3_catalog_tools_merged` (client `tools: []` → upstream sees catalog
-entries in `mcp_name` order; client-declared same name not replaced); `p3_tool_loop_two_rounds`
-(model tool call → tool attempt via `surface = tool`, `entry = manifest.name`, full opaque
-envelope; tool-call events suppressed; `tool_rounds = 1`); `p3_tool_loop_client_shadow`;
-`p3_tool_loop_limit_five`; `p3_tool_error_result` (`is_error` result fed back);
-`p3_media_entry_uses_media_ms` (attempt `kind = media`, `surface = media`).
+(unknown top-level client field re-emitted on the response of the same route — and on
+every chunk when streaming — nested unknowns dropped); `p3_catalog_tools_merged` (client
+`tools: []` → upstream sees catalog entries in `mcp_name` order; client-declared same name
+not replaced); `p3_tool_loop_two_rounds` (chat response queue: `tool_call` then final
+text; model tool call → tool attempt via `surface = tool`, `entry = manifest.name`, full
+opaque envelope; tool-call events suppressed; `tool_rounds = 1`); `p3_tool_loop_client_shadow`;
+`p3_tool_loop_limit_five` (`behavior = tool_call` on chat only); `p3_tool_error_result`
+(chat queue: `tool_call` then final text; the `tool` response has `is_error: true` and is
+fed back); `p3_media_entry_uses_media_ms` (attempt `kind = media`, `surface = media`).
 
 **P4** `p4_admin_rest_auth` (no/wrong token 401, token ok); `p4_admin_all_ops_parity` (all
 19 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
@@ -304,18 +324,35 @@ event + close 1011, one attempt row per attempted target);
 
 **P6** `p6_bundled_skills` (list/get by URI, `resources/read`, plugin skill by slug;
 bundled skills not rows in `skills`); `p6_boot_default_plugin` (unit with fake fetcher:
-missing key installed, present key skipped, failure warns and boot continues);
-`p6_retention_prune` (old requests removed, attempts cascade, 0 keeps);
-`p6_telemetry_drop` (full queue increments drop counter and logs WARN);
-`p6_conformance_against_test_plugin` (the kit passes).
+calls `atomic_router::boot_default_plugins(ids, &fetch, …)` in `crates/atomic-router/src/lib.rs`
+with `fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>` — missing key installed, present key
+skipped, failure warns and boot continues); `p6_retention_prune` (old requests removed,
+attempts cascade, 0 keeps); `p6_telemetry_drop` (full queue still answers; stderr carries
+the WARN line `telemetry drop: queue full dropped=1`); `p6_conformance_against_test_plugin`
+(the kit passes).
 
 **Provider conformance kit** (`atomic-router-conformance`): given a `.wasm`, checks the
 contract predicate, descriptor validation (`shared::validate`), `describe`, `install`, a
-chat stream (fixtures compared via `translation`), an opaque tool call, an error return,
-and that it stays within budgets. CLI: `cargo run -p atomic-router-conformance -- <plugin.wasm>`
-(or `--plugin <path>`) prints one line per check and exits 0 when all pass, 1 otherwise;
-library entry `conformance::run(path) -> Report`; `tests/run_test_plugin.rs` calls the
-library on the built test-plugin wasm.
+chat stream, an opaque tool call, an error return, and that it stays within budgets. Host
+environment: the kit starts an in-process stub HTTP server on `127.0.0.1:0` and supplies a
+static settings snapshot to `provider_host` — every `url`-kind setting →
+`http://127.0.0.1:<port>/kit`, every other required setting → a kind-valid placeholder
+(`secret`/`string` `"conformance"`, `bool` `"true"`, `number` `"1"`), optional settings
+absent (defaults apply). The stub serves under `/kit`: `GET /kit/install` → 200 `{}`,
+`POST /kit/chat` → a canned chat event stream, `POST /kit/tool` → a canned
+`atomic-router.opaque.response/v1`, other surfaces their canned envelopes (the test
+plugin's `hosts: ["127.0.0.1"]` allows it). Checks: a chat stream for a fixed
+`atomic-router.chat.request/v1` (one user message, `stream: true`) whose events are valid
+`chat.event/v1` and end in `finish` (fixtures compared via `translation`); an opaque tool
+call (`surface = tool`, `entry` = the first tool entry's manifest name, arguments `{}`);
+an error return — a chat invoke with every required setting omitted from the snapshot →
+`provider-error` (the test plugin returns `missing_setting`; a plugin with no required
+settings passes on a valid result); budgets (`describe_ms`, `install_ms`,
+`first_event_ms`, `cpu_budget_ms`, `memory_mib`). CLI:
+`cargo run -p atomic-router-conformance -- <plugin.wasm>` (or `--plugin <path>`) prints
+one line per check and exits 0 when all pass, 1 otherwise; library entry
+`conformance::run(path) -> Report`; `tests/run_test_plugin.rs` calls the library on the
+built test-plugin wasm.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 
@@ -325,15 +362,19 @@ Run in this order; steps 4–6 need crates that land in later phases (noted per 
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace -- -D warnings
-cargo check --workspace --all-targets
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
 cargo component build --release -p atomic-router-test-plugin   # P1+ → target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
-cargo test --workspace
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
 cargo test -p atomic-router-conformance
 ```
 
-Per phase: **P0** runs steps 1–3 and `cargo test --workspace` (p0 tests only); **P1–P5**
-run step 4 before `cargo test --workspace` (integration tests and the kit read the built
-wasm); **P6** runs all six (step 5 already includes the conformance test; step 6 runs the
-kit on its own). `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the integration
-tests.
+`rust-toolchain.toml` pins channel `1.100.1` with `components = ["rustfmt", "clippy"]`.
+The two guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`) build only
+for `wasm32-wasip2` via step 4; steps 2, 3 and 5 exclude them (step 1 formats all sources).
+Per phase: **P0** runs steps 1–3 and the workspace test (p0 tests only); **P1–P5** run
+step 4 before step 5 (integration tests and the kit read the built wasm); **P6** runs all
+six (step 5 already includes the conformance test; step 6 runs the kit on its own). P1
+also builds and commits `crates/conformance/fixtures/wasm/incompatible.wasm` with the
+`incompatible` recipe above. `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the
+integration tests.

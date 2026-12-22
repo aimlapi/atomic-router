@@ -1,7 +1,7 @@
 # Provider contract — the WIT world and the payloads
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
-versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104, D105. File in the implementation:
+versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104, D105, D108, D109. File in the implementation:
 `wit/provider.wit`.
 
 ## The WIT world
@@ -36,11 +36,11 @@ interface host-api {
   /// The calling plugin's own setting value: operator value, else default, else none.
   get-setting: func(name: string) -> option<string>;
   /// Outbound HTTP; the host enforces the descriptor's `hosts` allowlist.
-  /// `log` writes one line to the router's tracing log at this level (stderr), tagged
-  /// with the calling plugin (D105).
   http-fetch: func(request: http-request) -> result<http-response, string>;
   /// Outbound WebSocket (realtime upstream); same allowlist.
   ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
+  /// Writes one line to the router's tracing log at this level (stderr), tagged
+  /// with the calling plugin (D105).
   log: func(level: log-level, message: string);
   now-ms: func() -> u64;
 }
@@ -151,7 +151,8 @@ world provider {
 - `describe()` must work with no settings set (no network required); `install()` may read
   settings and call the network and must tolerate `none` for every setting (D87); `invoke()`
   is the only call that serves traffic. All three run with `cpu_budget_ms = 5000`,
-  `memory_mib = 256` and their own deadline: `describe_ms`, `install_ms` (D82); `invoke`
+  `memory_mib = 256` and their own deadline: `describe_ms`, `install_ms` (one install
+  operation incl. the GitHub fetch, D82, D109); `invoke`
   deadlines are in `spec/data-shapes.md` §2.
 - Host calls are scoped to the calling plugin: settings are that plugin's own; HTTP and WS
   URLs must have a host listed in `hosts` — an entry without a port matches that host on
@@ -168,7 +169,7 @@ Money is USD. Every `usage` object is
 `{"input_tokens": u32, "output_tokens": u32, "cached_input_tokens": u32, "measures": {string: number}}`;
 measures may be absent, and opaque calls report only `measures`.
 
-**Token convention** (D85, MJ-18): `input_tokens` is uncached input, `cached_input_tokens`
+**Token convention** (D85): `input_tokens` is uncached input, `cached_input_tokens`
 is cached input; total prompt tokens = `input_tokens + cached_input_tokens`; `output_tokens`
 includes reasoning tokens. Modules normalize to this convention. Cost = Σ usage[measure] ×
 rate / per over the effective price rules (no subtraction).
@@ -183,14 +184,15 @@ rate / per over the effective price rules (no subtraction).
 | tool, media | `measures.calls` = 1 |
 | realtime | host-measured session seconds (D83, D100); the module reports no usage block |
 
-**`extensions`** (D60, D88, D103): the five translated normalized request envelopes —
+**`extensions`** (D60, D88, D103, D108): the five translated normalized request envelopes —
 chat, decision, embedding, audio_tts, audio_stt — carry an optional
 `"extensions": { "<unknown top-level client field>": "<value>" }` object, omitted when
 empty. The router always encodes the response back into the client's own wire format, so
 unknown top-level fields are re-emitted on the response to the request that carried them
-(there is no cross-format response path); nested unknowns are dropped. Realtime passes
-session JSON verbatim and the opaque envelope carries only `arguments`; neither has
-`extensions`.
+(there is no cross-format response path); nested unknowns are dropped. A non-streamed
+response re-emits them on the response JSON object; a streamed response repeats them on
+every emitted SSE event/chunk object. Realtime passes OpenAI Realtime events verbatim and
+the opaque envelope carries only `arguments`; neither has `extensions`.
 
 ### chat (`surface = chat`)
 
@@ -258,7 +260,9 @@ envelope in order, ending with one `finish` event:
 
 `complete` returns `chat.response/v1`; there is no `response` stream event. Translation maps
 every wire format's SSE/JSON stream to and from these events; a wire format's error partway
-through a stream is a `finish` with `reason = "error"` and the error object.
+through a stream is a `finish` with `reason = "error"` and the error object. The `start`
+event is synthesized by `translation` from the request's canonical model name; the module
+does not emit it (a module-emitted `start` is ignored) (D108).
 
 ### decision (`surface = decision`)
 
@@ -315,10 +319,12 @@ Both are **complete-only** in v1 (D85): no stream result.
 `install()` is called once after the module is copied to
 `<managed_dir>/plugins/<slug>/module.wasm` and the plugin record, settings descriptors
 (with defaults) and catalog rows are written, before the plugin becomes active. It may
-read settings through `get-setting` — on a fresh install the declared default or `none`
-(no operator values exist yet); on reinstall an operator value if set, else the default or
-`none` — and must tolerate `none` for every setting. It may use `http-fetch` / `ws-connect`;
-it is bounded by `install_ms` and the standard CPU/memory budget. Returning
+read settings through `get-setting` — on a fresh install the values supplied in the
+install request's `settings` map (D107) if any, else the declared default or `none`; on
+reinstall an operator value if set, else the default or `none` — and must tolerate `none`
+for every setting. It may use `http-fetch` / `ws-connect`; it is bounded by `install_ms`
+(shared with the GitHub asset fetch of the same install, D109) and the standard
+CPU/memory budget. Returning
 `ok(install-report)` activates the plugin; returning `provider-error` (or a trap/timeout)
 rolls the install back (record, catalog rows, module, new data dir) and the operation
 returns `install_failed`. Reinstalling runs `install` again; the existing
@@ -352,22 +358,26 @@ The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
 D85); `catalog` stores serialized JSON text, and `mcp` parses it into the object
 `inputSchema`. `skill-file.contents` is a UTF-8 string.
 
-## Validation at install and refresh (D84, D99)
+## Validation at install and refresh (D84, D99, D108)
 
-Violations of any rule fail the install or refresh: descriptor rules → `invalid_descriptor`
-400, skill rules → `invalid_skill` 400, both with `details.errors` listing the violations.
-On install nothing is persisted (rollback). On refresh (admin or lazy) the last good
-catalog and `described_at` stay, `status = 'error'` with `status_error`, and the admin
-refresh returns the 400 error (D99). Wrong contract → `status = 'incompatible'` record
-(above); describe trap/timeout → `install_failed` (stage `describe`).
+Violations of any descriptor or skill rule fail the install or refresh: descriptor rules →
+`invalid_descriptor` 400, skill rules → `invalid_skill` 400, both with `details.errors`
+listing the violations. The two `mcp_name` conflict rules (a reserved router name; a
+same-descriptor `mcp_name` collision) are the exception: they fail with `conflict` 409 and
+`details.mcp_name` (D86, D105). On install nothing is persisted (rollback). On refresh
+(admin or lazy) a failure keeps the last good catalog and `described_at`, sets
+`status = 'error'` with `status_error`; the admin refresh returns the error (400 or 409),
+except that a describe trap/timeout returns 200 `Plugin` with `status = 'error'`
+(D99, D109). Wrong contract → `status = 'incompatible'` record (above); on install a
+describe trap/timeout → `install_failed` (stage `describe`).
 
 | item | rule |
 | --- | --- |
-| counts | ≤ 256 models, ≤ 1024 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |
+| counts | ≤ 256 models, ≤ 1024 entries, ≤ 64 settings, ≤ 64 hosts |
 | model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set |
 | entry | `kind` in `tool\|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; normalized `mcp_name`s unique across all entries of the descriptor (D105); `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
 | price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0` |
 | setting | name non-empty and unique; kind in the closed set; `default`, if present, validates as its kind |
-| skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter |
-| host | `hostname[:port]`; ASCII `[a-z0-9.-]` hostname, no scheme, path or wildcard; port 1–65535; unique; no port matches any port on that host |
-| reserved names | a registered `mcp_name` normalizing to `search_tool` or an `admin_*` name fails install with `conflict` 409 (D86); so does a same-descriptor `mcp_name` collision (D105) |
+| skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter; ≤ 16 skills per descriptor; ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |
+| host | `hostname[:port]`; ASCII `[a-z0-9.-]` hostname, no scheme, path or wildcard; port 1–65535; unique; a bare host and a `host:port` entry for the same hostname may not both appear (a bare host matches every port); two distinct `host:port` entries for one hostname are allowed |
+| reserved names | a registered `mcp_name` normalizing to `search_tool` or an `admin_*` name fails install or refresh with `conflict` 409 (D86); so does a same-descriptor `mcp_name` collision (D105) |
