@@ -149,6 +149,8 @@ the C4 zoom levels give a change a natural home; a diagram is text, so it diffs 
 
 **Cost.** Discipline: every behaviour must be drawable; a diagram that lags the code is a bug.
 
+*Superseded by D51:* diagrams are best-effort documentation, kept up to date — not a gate.
+
 ---
 
 ## D9 — Gap interview is a skill; gaps live in a ledger
@@ -966,3 +968,56 @@ default works with no provider configured, downloaded only when a search first n
 
 **Cost.** The first search in a fresh install waits for a download. The default model's name
 and size are to be picked when the code lands.
+
+---
+
+## D51 — Diagrams are best-effort documentation, not a gate
+
+*2026-12-21*
+
+**Decision.** Drop the diagram-first requirement (supersedes D8). The `spec/` layers and their
+Mermaid diagrams stay as documentation — best-effort, always kept up to date — but a change no
+longer starts at, or waits for, a diagram. The ADRs, the research notes, the vision and the
+architecture are the record.
+
+**Why.** The diagram gate slowed changes without adding truth. Diagrams are a reading aid;
+code, decisions and docs are the source.
+
+**Cost.** Diagrams can lag if nobody updates them; "always kept up to date" is a norm, not a
+gate.
+
+---
+
+## D52 — Any agent, any protocol, any model
+
+*2026-12-21*
+
+**Decision.** One of the router's goals: any agent can speak any protocol with any model —
+Claude Code (Anthropic Messages) talking to DeepSeek through Switchyard, for example. The
+client's wire format never limits which model or provider is reachable.
+
+**Why.** The agent picks its protocol for convenience; the router is the one place where
+formats meet (D2, D26).
+
+**Cost.** Every supported client format has to translate to every provider's format —
+Switchyard's codecs carry this.
+
+---
+
+## D53 — Prices are the plugin's: it creates its model table, writes defaults to the database, the user can edit them
+
+*2026-12-21*
+
+**Decision.** A provider plugin creates the table of the models it serves and defines the
+correct pricing shape in it. Pricing is hard and provider-specific: LLMs charge for input,
+output and cached tokens, but also for native tool calling and for different modalities;
+media models charge by resolution, seconds, quality, references and much more. The plugin
+exposes its price to the router (so usage is reported and cost calculated correctly) and to
+the user. Its default prices are written to the router's database, and the **user can edit
+them** — e.g. a personal discount from a provider. Prices live in the router.
+
+**Why.** The plugin knows its own billing; the database copy lets the operator correct a
+price locally without touching the plugin.
+
+**Cost.** Every plugin carries a price model, and cost reporting must follow the shapes the
+plugins declare.

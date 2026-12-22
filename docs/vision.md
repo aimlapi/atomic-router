@@ -68,8 +68,16 @@ expose: models, tools, prices, the settings they need.
 - **A skill store (D41, D47).** Agent Skills (`SKILL.md`) over the standard MCP Skills
   extension — the router's own and the ones plugins bundle — with the MCP `instructions` field
   nudging every agent to read them.
-- **The spec is diagrams (D8).** The design lives in layered Mermaid diagrams under `spec/`;
-  a change starts by editing the diagram, not the code.
+- **Any agent, any protocol, any model (D52).** The point of translation: Claude Code on
+  Anthropic Messages can talk to DeepSeek through Switchyard — a client's wire format never
+  limits which model is reachable.
+- **Pricing is the plugin's (D53).** A provider plugin creates the table of its models with the
+  pricing shape it needs — tokens in/out/cached, native tool calls, modalities, resolution,
+  seconds, references… — writes the defaults to the router's database so the user can edit
+  them (a personal discount), and exposes prices so usage cost is computed correctly.
+- **Docs live with the code (D51).** Decisions are ADRs, unknowns are a ledger, research is
+  dated — and the layered diagrams under `spec/` are a best-effort reading aid, always kept
+  up to date.
 
 ## 4. Target picture
 
@@ -144,7 +152,8 @@ The same picture as the normative system-context layer:
 7. **Plugins from GitHub releases or a local file, isolated hard.** (D29, D31, D40).
 8. **Infinite scale.** Millions of plugins, billions of tools, and a search that finds the
    right one (D27, D28, D29).
-9. **The spec is diagrams.** Layered, editable, diffable; the diagram is the contract (D8).
+9. **Docs live with the code.** ADRs, dated research, vision, architecture — with diagrams as
+   a best-effort reading aid kept current (D51).
 
 ## 6. Where it sits — and what it is not
 
@@ -156,7 +165,8 @@ The same picture as the normative system-context layer:
 
 ## 7. Design principles
 
-- **Draw it before you build it.** If a behaviour is not in a diagram, it is not designed.
+- **Write it down.** Decisions as ADRs, unknowns in the ledger, docs kept true; diagrams are a
+  best-effort reading aid (D51).
 - **Unknown ≠ undesigned.** Unknowns are drawn as `TBD` and numbered in the ledger.
 - **The boundary is the normalized model.** Clients speak their wire format; provider modules
   get the normalized model or an opaque payload; only the router knows translation exists.

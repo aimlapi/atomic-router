@@ -1,36 +1,29 @@
 ---
 name: change
-description: The diagram-first change flow for atomic-router — edit the Mermaid spec diagram of the layer the change touches before any code, get it settled, then implement to match. Use whenever behaviour, a module boundary, a flow, a data shape or technology in atomic-router is about to change.
+description: The change flow for atomic-router — make the change, record the decision as an ADR, keep the docs and best-effort diagrams true, update the gap ledger. Use whenever behaviour, a module boundary, a flow, a data shape or technology in atomic-router is about to change.
 ---
 
-# Change — diagram first
+# Change
 
-The spec in `spec/` is normative. A change is not ready to implement until its diagram shows
-the end state.
+Docs live with the code. The layered diagrams in `spec/` are best-effort documentation, kept
+up to date (D51) — not a gate.
 
 ## Flow
 
-1. **Classify.** Use the layer table in `spec/README.md`. Name the highest layer the change
-   touches: L0 context · L1 containers · L2 components · L3 flow · L4 tech.
-2. **Edit the diagram first.** Open `spec/<layer>` (a flow is its own file in `spec/L3-flows/`).
-   - Name nodes with the code's names.
-   - One concern per diagram; never duplicate a diagram.
-   - Needs an answer nobody gave → add a row to `spec/open-questions.md` and run the
-     `interview` skill; do not guess. If you must proceed, draw `TBD Q<n>`.
-3. **Cascade down.** If the edit changes a lower layer, edit that diagram too, in order.
-4. **Stop and confirm.** Show the person the diagram diff. No code until the diagram is settled.
-5. **Implement to match.** Every node and edge has code; nothing beyond the diagram does.
-6. **Finish.**
-   - Update `docs/architecture.md` if the prose now lies.
-   - Add an ADR to `docs/decisions.md` if a choice was made (append-only).
-   - Add a dated note in `docs/research/` if you had to learn something.
-   - Close and open rows in `spec/open-questions.md`.
-   - Commit diagram + code + docs together, message naming the layer.
+1. **Do the work.** Implement the change.
+2. **Record the decision.** If you chose something (a trade-off, a new rule, a new shape),
+   append an ADR to `docs/decisions.md` — never edit an old entry.
+3. **Keep the docs true.** If `docs/architecture.md`, `docs/vision.md` or `spec/` now lies, fix
+   it in the same change. `spec/` layers (L0 context → L1 containers → L2 components → L3
+   flows → L4 tech) and their Mermaid diagrams are a reading aid, kept current.
+4. **Blocked by an unknown.** Add a row to `spec/open-questions.md` and run the `interview`
+   skill; do not guess. Write `TBD Q<n>` where the docs would have said something.
+5. **Ledger.** Close what this change answers; add what it opens.
+6. **Commit** code + docs together, message naming the area.
 
 ## Checklist
 
-- [ ] The diagram diff exists and came first.
-- [ ] Lower layers are consistent with it.
-- [ ] No `TBD` left unlisted in `spec/open-questions.md`.
 - [ ] ADR written if a decision was made; no old entry edited.
-- [ ] `docs/architecture.md` is still true.
+- [ ] `docs/architecture.md` and `docs/vision.md` still true.
+- [ ] `spec/` layers / diagrams kept in step with the change (best-effort).
+- [ ] `spec/open-questions.md` updated.

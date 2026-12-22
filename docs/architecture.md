@@ -1,7 +1,8 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D50. The diagrams in [`spec/`](../spec/README.md)
-are normative; this document explains them — where they disagree, the diagram is intent.*
+*Consolidated 2026-12-21 from decisions D1–D53. The `spec/` layers and diagrams are a
+best-effort reading aid kept up to date (D51); this document and
+[`decisions.md`](./decisions.md) are the record.*
 
 ## 0. The shape in one sentence
 
@@ -10,7 +11,7 @@ plane, the MCP plane, the admin API (D46) — one **SQLite** database (D20, D24)
 **Wasmtime** host for provider plugins (D3); **two faces to agents** — standardised APIs and
 an MCP server (D26, D27).
 
-## 1. Layers
+## 1. Layers (the reading aid)
 
 | Layer | File | Answers |
 | --- | --- | --- |
@@ -153,10 +154,11 @@ the MCP tool definition (D30).
 ## 7. Routing, models, tools
 
 - **Bare model names** (D14): `catalog` maps a name to every provider module that serves it.
-- **Fallback chain** (D18), **sorted by price** by default — prices come from the provider
-  module; may re-arrange when reliability drops (D18, D22). **Fail over immediately**: any
-  upstream error or timeout moves to the next provider; no retries; one configurable default
-  timeout (D22). Operators can **alias** a misnamed model into its chain (D18).
+- **Fallback chain** (D18), **sorted by price** by default — prices come from the plugin's
+  model table and are editable in the database (D53); may re-arrange when reliability drops
+  (D18, D22). **Fail over immediately**: any upstream error or timeout moves to the next
+  provider; no retries; one configurable default timeout (D22). Operators can **alias** a
+  misnamed model into its chain (D18).
 - **Tool resolution is always on** (D35) with priority **client tools → router catalog →
   provider tools**; the router runs catalog tools itself and feeds the result back into the
   tool call (D21).
@@ -186,6 +188,10 @@ the MCP tool definition (D30).
 - **Boot settings**: TOML at `~/.atomic-router/config.toml`, overridable by `--config <path>`
   (D45) — read once at start: listen addresses, database path, the plugins installed by
   default (D43). Its default state lives in the repository.
+- **Prices** (D53): a plugin creates its model table with the pricing shape it needs and
+  writes default prices into the database; the operator can edit them. LLMs charge in/out/
+  cached tokens, native tool calls and modalities; media by resolution, seconds, quality,
+  references…
 - **Request records** (D25): one row per request — model, provider, wire format, status,
   latency, tokens, cost, error; no prompt or response content.
 

@@ -1,6 +1,6 @@
 ---
 name: interview
-description: Close the spec's gaps by interviewing the person — one question per turn, always the least-specified, highest-blast-radius open question from spec/open-questions.md, with each answer recorded into the owning diagram immediately. Use when the person says "interview me", "ask me questions", "close the gaps", "what is still unknown", or before designing or implementing an underspecified part of atomic-router.
+description: Close the spec's gaps by interviewing the person — one question per turn, always the least-specified, highest-blast-radius open question from spec/open-questions.md, with each answer recorded into the docs immediately. Use when the person says "interview me", "ask me questions", "close the gaps", "what is still unknown", or before designing or implementing an underspecified part of atomic-router.
 ---
 
 # Interview — close the spec's gaps
@@ -10,7 +10,8 @@ next question. Repeat until no gaps remain or the person stops.
 
 ## 1. Pick the question
 
-1. Read `spec/open-questions.md`, the diagrams it points at, and `docs/decisions.md`.
+1. Read `spec/open-questions.md`, the docs it points at (`docs/architecture.md`, `spec/`),
+   and `docs/decisions.md`.
 2. Cross out anything already answered anywhere in `spec/` or `docs/` — check before asking.
 3. Rank by **least specified × largest blast radius**:
    - **Blast radius** — how many other open rows, layers and decisions the answer moves.
@@ -31,9 +32,10 @@ next question. Repeat until no gaps remain or the person stops.
 ## 3. Record the answer — same turn, before the next question
 
 1. Mark the row `answered` and note where the answer landed.
-2. Edit the diagram at the **highest layer** the answer touches, then lower layers it affects.
-   Follow the `change` skill's rules — diagram first, names are stable, `TBD Q<n>` for what is
-   still open.
+2. Record the answer where it belongs: append an ADR if it is a decision, and update the docs
+   it touches (`docs/architecture.md`, `docs/vision.md`, the `spec/` layer, a diagram when one
+   exists). Follow the `change` skill's rules — names are stable, `TBD Q<n>` for what is still
+   open.
 3. Add an ADR to `docs/decisions.md` when the answer is a real decision (a choice with a cost).
    Append only — never edit an old entry.
 4. Fix prose in `docs/vision.md`, `docs/architecture.md`, `spec/L4-tech.md` if it now lies.
@@ -48,5 +50,5 @@ next question. Repeat until no gaps remain or the person stops.
 ## Never
 
 - Never ask more than one question per turn.
-- Never ask what a diagram, decision or research note already answers.
+- Never ask what a doc, decision or research note already answers.
 - Never leave an answer only in chat — if it is not in `spec/`, it did not happen.

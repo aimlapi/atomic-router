@@ -2,46 +2,41 @@
 
 Always-on rules for any agent working in this repo. Depth lives behind the links, not here.
 
-## The rule above all
-
-**Diagram first.** The spec is the Mermaid diagrams in `spec/`. Every change starts by editing
-the diagram of the layer it touches; code follows the diagram. No behaviour that is not drawn
-in `spec/`.
-
 ## Non-negotiables
 
-1. **The diagram is normative.** `spec/` overrides `docs/architecture.md` prose. If the prose
-   lies, fix the prose.
-2. **Unknowns are drawn.** Write `TBD Q<n>` in the diagram and add a row to
-   `spec/open-questions.md`. Never guess silently.
-3. **Append, never rewrite.** ADRs (`docs/decisions.md`) and research notes (`docs/research/`)
-   are append-only: supersede with a new entry, never edit the old one.
-4. **Names are the code's names.** Diagram node labels match module names; the same word means
-   the same thing at every layer.
-5. **Dense and factual.** No marketing tone, no filler.
-6. **Ask, don't assume.** When the spec is silent on something load-bearing, use the
+1. **Write decisions down.** A choice worth keeping gets an ADR in `docs/decisions.md` —
+   append-only: supersede, never edit.
+2. **Unknowns go to the ledger.** A load-bearing gap: add a row to `spec/open-questions.md`
+   (numbered `Q<n>`), ask the person with the `interview` skill. Never guess silently.
+3. **Keep the docs true.** When a change makes `docs/architecture.md`, `docs/vision.md` or a
+   `spec/` doc lie, fix it in the same change. The diagrams in `spec/` are a best-effort
+   reading aid, always kept up to date — not a gate (D51).
+4. **Append, never rewrite.** ADRs and research notes are append-only.
+5. **Names are the code's names.** The same word means the same thing in docs, diagrams, code.
+6. **Dense and factual.** No marketing tone, no filler.
+7. **Ask, don't assume.** When the docs are silent on something load-bearing, use the
    `interview` skill — one question at a time.
 
 ## Where things are
 
 | Path | What |
 | --- | --- |
-| `spec/` | The spec: layered Mermaid diagrams. **Source of truth.** Start at `spec/README.md`. |
-| `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>`. |
 | `docs/vision.md` | Target picture — why this exists. |
-| `docs/architecture.md` | Design in prose; links to `spec/`. |
+| `docs/architecture.md` | The architecture — the consolidated design. |
 | `docs/decisions.md` | ADR log, append-only (`D1`, `D2`, …). |
 | `docs/research/` | Dated research notes; `README.md` is the index. |
+| `spec/` | Layered notes + Mermaid diagrams (L0–L4, flows) — best-effort, kept up to date (D51). Start at `spec/README.md`. |
+| `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>`. |
 | `.agents/skills/` | Repo skills (canonical); symlinked from `.claude/skills/`. |
 | `.agents/skills/interview/SKILL.md` | Gap interview flow. |
-| `.agents/skills/change/SKILL.md` | Diagram-first change flow. |
+| `.agents/skills/change/SKILL.md` | Change flow. |
 
 ## Change flow (short form)
 
-1. Pick the layer the change touches (`spec/README.md` table) and edit that diagram first.
-2. Blocked by a question: add it to `spec/open-questions.md` and ask the person.
-3. Implement to match the diagram.
-4. Fix `docs/architecture.md`; add an ADR if you made a decision; update the ledger.
+1. Do the work; if you chose something, append an ADR (`docs/decisions.md`).
+2. If the docs now lie, fix `docs/architecture.md`, `docs/vision.md` or `spec/` in the same change.
+3. Blocked by an unknown: add it to `spec/open-questions.md` and ask the person.
+4. Update `spec/open-questions.md` — close what is answered, add what opened.
 
 Full flow: `.agents/skills/change/SKILL.md`.
 
@@ -52,6 +47,5 @@ the exact verification command here. Never invent a command that does not run.
 
 ## Do not
 
-- Do not implement before the diagram is edited.
 - Do not edit an existing ADR or research note — add a new one.
 - Do not put repo tours or restated docs in this file; link instead.
