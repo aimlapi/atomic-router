@@ -70,8 +70,8 @@ the reason.
 | Q51 | Plugin sources beyond GitHub and update / rollback semantics — a local `.wasm` file is in (D40); what about another git host? Does re-installing a new tag replace the old version in place? | provider distribution (L4) | open |
 | Q52 | Wasm isolation details: budget numbers, memory limit, how a provider declares the outbound hosts it needs, whether an asset is verified (hash/signature) — and how a module opens an upstream WebSocket in a realtime session. | `provider_host` (L2, L4) | open |
 | Q53 | MCP tool naming: how are tools named across millions of plugins so names never collide (e.g. `plugin_id__tool_name`, `asset/tool_name`)? | `mcp`, `catalog` (L2, L4) | answered — `<org>_<repo>__<asset>__<tool>`; one installed version per plugin (D39); local plugins too (D40) |
-| Q54 | The boot settings file: format (TOML?), default path, how the binary is told where it is, and the exact set of settings it holds. | `config` (L1, L2, L4) | asked |
-| Q55 | Listeners and ports: does the admin API (and the MCP server) get its own listener/port next to the data plane, and what are the defaults (boot settings file — Q54)? | `config`, L1 (L1, L4) | open |
+| Q54 | The boot settings file: format (TOML?), default path, how the binary is told where it is, and the exact set of settings it holds. | `config` (L1, L2, L4) | answered — B: TOML at `~/.atomic-router/config.toml`, `--config <path>` override, default state in the repo (D45) |
+| Q55 | Listeners and ports: does the admin API (and the MCP server) get its own listener/port next to the data plane, and what are the defaults (boot settings file — Q54)? | `config`, L1 (L1, L4) | asked |
 | Q56 | Tool-resolution loop limits: how many rounds, what happens when a tool errors mid-loop, and which wire formats the loop covers (chat only? messages, responses?). | `tools` flow (L3, L4) | open |
 | Q57 | The local embedding model: which one (name, size, quantization), downloaded from where, and triggered when? | `catalog`, search (L4) | open |
 | Q58 | The tool search index: where it lives (SQLite / sidecar file) and how it is built and kept fresh as plugins are installed and removed. | `catalog`, search (L4) | open |
@@ -82,3 +82,4 @@ the reason.
 | Q63 | Plugin install hook: does installing a plugin call an install/init method (initialize local data, check the connection)? Where does a plugin's local data live? | provider contract, plugins (L2, L4) | open |
 | Q64 | Router-bundled skills: which ones does the router ship, and how is an agent nudged to use the knowledge instead of being dumb? | skills (L3, L4) | open |
 | Q65 | Default plugins (D43): what does boot do when one cannot be fetched — fail, retry, skip? Does the list pin versions (release tags) and reconcile with what is installed? | `config`, plugin install (L2, L4) | open |
+| Q66 | The full set of boot settings: besides listen addresses, database path and default plugins (D43, D45) — what else lives in the boot config? | `config` (L4) | open |

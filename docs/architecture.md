@@ -151,7 +151,8 @@ shape of each flow, not whether it gets its own subsystem.
   values it needs; the operator sets them in SQLite; a change hot-swaps without a restart.
   There are no config files for configuration — files, if any, only declare defaults.
 - `control` writes; `store` is the only module that touches the database; `config` reads boot
-  settings — one small file read once at start (D33). The schema is still open (Q39).
+  settings — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D33, D45); its default
+  state lives in the repo. The schema is still open (Q39).
 
 ## 8. Failure, observability, security
 

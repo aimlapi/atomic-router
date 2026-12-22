@@ -73,7 +73,7 @@ in the database hot-swaps it. No config files for configuration; they may only d
 | What | Where | Status |
 | --- | --- | --- |
 | Providers · keys · settings · aliases · records | the SQLite database | decided (D20, D24) |
-| Boot settings: listen addresses, database path, the plugins installed by default | one small file, read once at start (D33, D43); format/path open — Q54 | decided (D33, D43) |
+| Boot settings | TOML at `~/.atomic-router/config.toml`, overridable by `--config <path>` (the binary's only argument); read once at start; holds listen addresses, database path, the plugins installed by default. Its **default state lives in the router's repository**, so the default plugin list is transparent for contributors | decided (D33, D43, D45) |
 | Schema | TBD | open — Q39 |
 | A module's declared value (name, type, required, default) | TBD | open — Q40 |
 

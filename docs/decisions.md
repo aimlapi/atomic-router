@@ -866,3 +866,22 @@ provider wire format. No per-family adapter code in the router.
 
 **Cost.** Every realtime module repeats the OpenAI Realtime adaptation; how it opens the
 upstream WebSocket inside the sandbox is still open (Q52).
+
+---
+
+## D45 — Boot config: TOML at `~/.atomic-router/config.toml`, `--config` override, default state in the repo
+
+*2026-12-21*
+
+**Decision.** The boot settings file is **TOML** at `~/.atomic-router/config.toml`, overridable
+with a single `--config <path>` argument (Q54 = B). The **default state of the config lives in
+the router's repository**, so the default plugin list (D43) is visible to contributors like
+any other file in the tree. It holds listen addresses, the database path and the default
+plugins (D43).
+
+**Why.** One predictable path, one flag to point elsewhere. Shipping the default state as a
+repo file keeps the default plugin list reviewable instead of buried in code.
+
+**Cost.** Two places to keep in step: the repo's default config and the settings the code
+reads (Q66). Whether anything beyond listen addresses, database path and default plugins lives
+in it is still open — Q66.
