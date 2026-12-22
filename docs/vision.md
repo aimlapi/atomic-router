@@ -40,9 +40,17 @@ wire format, one provider, or one modality.
   auth, request building, streaming, error mapping — and exports what it offers: models, tools,
   capabilities, prices. Dropping a `.wasm` into the providers directory adds a provider; no
   rebuild, no recompile.
-- **Passthrough first.** When the client's format already is the provider's format and nothing
-  must change, request and response bytes go through untouched. Translation is the fallback, not
-  the default.
+- **Two faces: standardised APIs and an MCP server (D26, D27).** Where a spec exists, the
+  router speaks it exactly: LLM chat (OpenAI Chat Completions, OpenAI Responses, Anthropic
+  Messages), realtime (OpenAI Realtime first; Gemini Live, Grok Live), decision models
+  (Typesafe Decisions API), TTS/STT (OpenAI audio spec). Everything else — media models,
+  tools, the standardised models too — is exposed to agents as MCP tools, plus tools to
+  administer the router itself with feature parity with the admin HTTP API.
+- **Opaque where no spec exists (D26).** Media and tools are routed opaquely, unvalidated:
+  one request in, one response out; the provider module encapsulates every multi-step
+  exchange.
+- **Infinite scalability (D27).** Thousands of tools can be connected at once; the MCP has
+  tool search so an agent finds the right one.
 - **Everything an agent needs, through the same pipes.** LLM chat, tool traffic, media models,
   realtime sessions, decision models.
 - **Zero-setup clients.** The provider module declares the keys it needs; the router owns the
@@ -117,6 +125,9 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
    surfaces of one router, not plugins of a chat proxy.
 6. **The spec is diagrams.** Layered, editable, diffable; the diagram is the contract. Prose
    explains a diagram, never replaces it.
+7. **MCP-first.** The router is an MCP server with a handful of protocols implemented
+   first-class; anything without a spec — and the router's own administration — is an MCP
+   tool (D27).
 
 ## 6. Where it sits — and what it is not
 

@@ -5,7 +5,8 @@ C4 *component* level.
 
 ```mermaid
 flowchart LR
-    ingress["ingress<br/>listeners · wire-format detection<br/>any key accepted (D15)"]
+    ingress["ingress<br/>standardised API listeners<br/>wire-format detection · any key (D15)"]
+    mcp["mcp<br/>MCP server: tools · tool search<br/>router admin"]
     routing["routing<br/>target selection · policy"]
     translation["translation<br/>wire format ↔ normalized<br/>Switchyard codecs"]
     provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
@@ -26,7 +27,11 @@ flowchart LR
     control --> catalog
     control -->|"writes"| store
     config --> store
+    mcp -->|"resolve entry"| catalog
+    mcp -->|"opaque invoke"| provider_host
+    mcp -->|"admin parity"| control
     ingress --> telemetry
+    mcp --> telemetry
     provider_host --> telemetry
     telemetry -->|"records"| store
 ```
@@ -34,27 +39,31 @@ flowchart LR
 ## Invariants
 
 1. **Only `translation` imports Switchyard.** It decodes client wire formats into the
-   normalized model and encodes normalized streams back (D2). The wasm boundary mirrors that
-   model in WIT (D13); no Switchyard type crosses into a provider module.
+   normalized model and encodes normalized streams back (D2). The wasm boundary is one generic
+   opaque `invoke` (D26); no Switchyard type crosses into a provider module.
 2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane (D3).
 3. **`routing` is policy, not transport.** It reads `catalog` facts and returns a target; it
    never sees bytes or wire formats.
-4. **No wire format crosses the wasm boundary.** A provider module receives a normalized
-   request and returns a normalized stream (D13).
+4. **No wire format crosses the wasm boundary.** A provider module receives one opaque
+   `(surface, model, payload)` call and returns an opaque result or stream (D13, D26).
 5. **Every request is recorded by `telemetry`** — passthrough included.
 6. **`control` is the only writer of the database**; `config` only reads boot settings
    (flags/env); `store` is the only module that touches the database.
 7. **The router is transparent.** It checks nothing it does not need to route, rewrites
    nothing, and returns the provider module's answer — error or success — as it is (D16).
+8. **The MCP surface is a peer of the HTTP API (D27).** Its tool calls resolve through
+   `catalog` and go to `provider_host`; its model tools go through `routing`; its admin tools
+   call `control`.
 
 ## Components
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | client listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
+| `ingress` | standardised API listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
+| `mcp` | the MCP server: tools for media, tools and standardised models; tool search; router-admin tools with HTTP-API parity (D27) | bytes, formats |
 | `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
-| `provider_host` | wasm lifecycle, normalized calls, streams, tool runs, timeouts; supplies the settings a module declares from `store` (D24) | wire formats, policy |
+| `provider_host` | wasm lifecycle, the generic opaque `invoke`, streams, timeouts; supplies the settings a module declares from `store` (D24) | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
 | `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |
@@ -63,11 +72,13 @@ flowchart LR
 
 ## Open
 
-- What a provider module declares and how it is called — Q4.
+- The MCP surface: revision, transport, tool naming, tool search, standardised models as
+  tools — Q42.
+- The opaque call envelope — target addressing, input/output shapes, errors — Q43.
+- MCP admin tools: which operations, and parity with the HTTP admin API — Q44.
+- Realtime protocol coverage in v1 — Q45.
 - Reliability-aware re-ordering of the chain — Q37.
 - The default timeout and whether it is configurable — Q38.
-- Where provider key values live and how the module receives them — Q6.
-- The exact WIT world and stream shape at the normalized boundary — Q25.
 - Whether a caller can pin a provider — Q26.
 - The admin API's shape — endpoints, request shapes, port, auth — Q31.
 - Boot settings — how the router learns its port and database path — Q32.

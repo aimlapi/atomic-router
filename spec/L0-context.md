@@ -7,6 +7,7 @@ flowchart LR
     subgraph actors["Actors"]
         agents["Coding agents<br/>Claude Code · Codex · Cursor"]
         apps["Apps and SDKs<br/>any OpenAI or Anthropic client"]
+        mcpa["MCP clients"]
         human["Operator"]
     end
 
@@ -14,48 +15,56 @@ flowchart LR
 
     subgraph upstream["Upstream providers"]
         llm["LLM APIs<br/>chat · responses · messages"]
-        decision["Decision models<br/>System One · /v1/decisions"]
-        media["Media models<br/>image · video · audio · speech · OCR"]
-        rt["Real-time models<br/>OpenAI Realtime · GPT-Live · Gemini Live"]
-        tools["Tool services<br/>catalog · run · runs"]
+        decision["Decision models<br/>Typesafe decisions API"]
+        rt["Real-time models<br/>OpenAI Realtime · Gemini Live · Grok Live"]
+        media["Media models<br/>image · video · audio · speech"]
+        tools["Tool services<br/>search · scraping · email · …"]
     end
 
-    agents -->|"its native API format"| router
-    apps -->|"its native API format"| router
-    human -->|"configure · inspect · route"| router
-    router -->|"provider's native wire format"| llm
-    router --> media
-    router --> rt
-    router --> tools
+    agents -->|"standardised APIs"| router
+    apps -->|"standardised APIs"| router
+    agents -->|"MCP"| router
+    mcpa -->|"MCP"| router
+    human -->|"admin HTTP API · MCP admin tools"| router
+    router -->|"provider's own wire"| llm
     router --> decision
+    router --> rt
+    router --> media
+    router --> tools
 ```
 
 ## Annotations
 
-- **Every edge to and from the router is a native format.** Clients never speak a
-  router-specific protocol; providers are never asked to speak a client's format unless they
-  already do.
-- **The router is the only place formats meet.** Translation exists only here.
-- **Coding agents are the first-class client** (Claude Code, Codex, Cursor, OpenCode, …), but
-  any OpenAI- or Anthropic-shaped client is the same kind of actor.
-- **Zero-setup clients (D15).** A client points at the router with any key its protocol
-  requires (or a default) — no router-issued key to manage. The router owns the provider keys
-  its modules declare and spends them on the client's behalf. An agent pointed here picks up
-  **all** models and tools the router exposes.
-- **One developer, one workstation.** atomic-router is a local daemon for a single operator
-  on the machine where the agents run; no multi-tenant sharing (D10, Q1). The operator's door
-  is a local admin HTTP API, not a CLI (D19).
+- **Two faces to agents (D26, D27).** *Standardised APIs* — LLM chat (OpenAI Chat Completions,
+  OpenAI Responses, Anthropic Messages — exactly, via Switchyard), realtime (OpenAI Realtime
+  first; Gemini Live, Grok Live), decisions (Typesafe Decisions API), TTS/STT (OpenAI audio
+  spec). *An MCP server* — everything without a spec (media, tools) and the standardised
+  models too, as MCP tools. The router is an MCP server with a handful of protocols
+  implemented first-class.
+- **Opaque where there is no spec.** Media (video, images, sound) and tools have no spec and
+  none is invented: routed opaquely, unvalidated, single request in → single response out.
+  The provider module encapsulates any multi-step conversation (upload, ids, polls).
+- **Infinite scalability (D27).** Thousands of tools can be connected at once; the MCP
+  surface has tool search so an agent can find the right one.
+- **The router edits itself over MCP (D27).** MCP tools control configuration, fallback
+  chains and everything else, with feature parity with the admin HTTP API.
+- **The router is the only place formats meet.** Translation exists only here; every provider
+  is reached in its own wire.
+- **Coding agents are the first-class client** (Claude Code, Codex, Cursor, OpenCode, …).
+- **Zero-setup clients (D15).** Any key the protocol requires (or a default) is accepted; the
+  router owns the provider keys its modules declare and spends them on the client's behalf;
+  an agent pointed here picks up **all** models and tools.
+- **One developer, one workstation (D10).** A local daemon for a single operator on the machine
+  where the agents run. The operator's doors: the local admin HTTP API (D19) and the MCP admin
+  tools (D27).
 - **Upstream surfaces** — semantics from aimlapi
   ([research](../docs/research/2026-12-21-aimlapi-surface-map.md)), D11–D12:
-  - **Decision models** — System One-style models that answer typed questions with calibrated
-    probabilities (`choice`, `confidence`, `probabilities`), served at `/v1/decisions`. A
-    surface clients can call like any other model; the router never uses them to route (D17).
-  - **Tools** — a catalog + run surface: a manifest (function-callable name, description,
-    JSON-Schema `input_schema`, execution `sync|async`, pricing), exported as a
-    function-calling definition per dialect and run sync or async. The router runs them
-    (D21), and can resolve a model's tool calls itself: run the tool by name and feed the
-    result back ([tool flows](./L3-flows/README.md)).
-  - **Real-time models** — WebSocket sessions relayed in the provider's own protocol at
-    SDK-derived paths; no unified realtime protocol in v1.
-  - **Media models** — image generation/editing, video (submit → poll), audio, TTS/STT,
-    embeddings, OCR: some synchronous, some async.
+  - **Decision models** — System One-style models answering typed questions with calibrated
+    probabilities (`choice`, `confidence`, `probabilities`); the standardised decisions API
+    exposes them. The router never uses them to route (D17).
+  - **Tools** — catalog + run: a manifest (function-callable name, description, JSON-Schema
+    `input_schema`, `sync|async`, pricing), exposed as MCP tools (D27); the router can also
+    resolve a model's tool calls itself (D21).
+  - **Real-time models** — WebSocket sessions in the provider's own protocol at SDK-derived
+    paths.
+  - **Media models** — image, video, audio, speech: no spec, opaque (D26).

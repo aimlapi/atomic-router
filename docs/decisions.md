@@ -231,6 +231,10 @@ production; clients reuse the same SDKs and mental model (research:
 **Cost.** We inherit aimlapi's quirks — per-protocol realtime relaying, many media endpoint
 families — and must keep up as they change.
 
+*Amended by D26/D27:* the surfaces keep these meanings, but the exposure changes —
+standardised surfaces are first-class APIs; media and tools are opaque MCP tools (single in,
+single out).
+
 ---
 
 ## D13 — The provider boundary is Switchyard-normalized, not wire bytes
@@ -252,6 +256,9 @@ already carries tools, streaming events, usage and stop reasons.
 **Cost.** Amends D4: passthrough is no longer raw bytes by construction — it is a codec-level
 identity round-trip or a raw path yet to be defined (Q7). Provider authors target the WIT /
 normalized types, not their provider's JSON.
+
+*Amended by D26:* the WIT boundary is one generic opaque `invoke`; the normalized model stays
+the payload for the standardised surfaces.
 
 ---
 
@@ -365,6 +372,8 @@ extra to build or keep in sync.
 **Cost.** A script has to curl it; no shell ergonomics out of the box. The API's shape,
 port and auth are still open — Q31.
 
+*Extended by D27:* the same operations are also MCP admin tools with feature parity.
+
 ---
 
 ## D20 — One local database is the state; the admin API is the only writer
@@ -406,6 +415,8 @@ that declares the tool implements it.
 tool error, timeout, loop limit — are still open (Q19, Q34). How a request opts into
 resolution is Q34; a CLI-style direct tool run is undecided (Q35); the tool API's routes are
 Q36.
+
+*Extended by D27:* tools reach agents as MCP tools (with search), not as aimlapi-style routes.
 
 ---
 
@@ -476,3 +487,56 @@ kept by default — prompts stay the client's business.
 
 **Cost.** No search inside prompts or responses; the table grows and needs pruning (retention
 is open). Budgets and rate limits were not answered — Q41.
+
+---
+
+## D26 — One generic opaque invoke; standardised surfaces get first-class APIs, the rest is opaque
+
+*2026-12-21*
+
+**Decision.** A provider module exports `describe()` and one generic
+`invoke(surface, model, payload)` whose payload is opaque (Q25 = B) — flexible enough for any
+kind of thing to be connected without a new WIT interface per surface. On top of it the API
+surface splits in two:
+
+- **Standardised surfaces adopt their spec exactly**: LLM chat — OpenAI Chat Completions,
+  OpenAI Responses, Anthropic Messages (Switchyard); realtime — OpenAI Realtime first, plus
+  Gemini Live and Grok Live; decision models — the Typesafe Decisions API; TTS/STT — the
+  OpenAI audio spec.
+- **Everything without a spec is opaque**: media (video, images, sound) and tools. No spec is
+  invented; routed transparently, unvalidated, single request in → single response out. The
+  provider module encapsulates all multi-step communication (upload a reference, poll an id,
+  then answer).
+
+**Why.** Specs where they exist; no invented dialects where they don't. Single-in/single-out
+keeps the router scalable — dedicated endpoints per tool would not scale.
+
+**Cost.** Opaque calls get no translation and no validation (D16 already). The provider module
+must do all the multi-step work. Discoverability needs a surface of its own — D27.
+
+---
+
+## D27 — The router is an MCP server: everything non-standard, the standardised models, and itself
+
+*2026-12-21*
+
+**Decision.** The router exposes an MCP server surface to agents. Through it:
+
+- **MCP tools for everything non-standard** — media models, tools and the like — and for the
+  standardised models too (a standardised model can be called as an MCP tool).
+- **Tool search** in the MCP: the provider-module system allows thousands of tools at once,
+  so an agent must be able to find the right one for the task.
+- **Router-admin tools** — edit the router itself: configuration, fallback chains, everything
+  — with feature parity with the admin HTTP API.
+
+So the router is an MCP server with a handful of protocols implemented first-class via
+standardised APIs. Text inference goes through those APIs; everything else goes through MCP
+tools.
+
+**Why.** "Infinite scalability": no fixed endpoint list — every provider module multiplies
+what an agent can do; one surface for arbitrary things, one search to make them findable. And
+an agent can administer the router the same way it uses it.
+
+**Cost.** An MCP implementation to own; tool search quality is a product problem; two control
+surfaces (admin HTTP API, MCP admin tools) must be kept at parity. MCP revision/transport and
+tool naming are open — Q42; the admin operations — Q44.

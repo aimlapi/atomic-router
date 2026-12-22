@@ -8,10 +8,10 @@ explains them; if the two disagree, the diagram is intent and the prose is a bug
 
 ## 0. The shape in one sentence
 
-One process on one developer's machine (D10), with three planes — a **data plane** that speaks
-every client's native format, a **control plane** that the operator drives, and a **provider
-host** that runs WebAssembly provider modules — with **passthrough first** and **Switchyard**
-as the only translator.
+One process on one developer's machine (D10), with **two faces to agents** — the
+**standardised APIs** (data plane) and an **MCP server** — a **control plane** that the
+operator drives, and a **provider host** that runs WebAssembly provider modules; **passthrough
+first**, and **Switchyard** as the only translator (D26, D27).
 
 ## 1. Layers
 
@@ -25,13 +25,15 @@ as the only translator.
 
 ## 2. Containers (L1)
 
-- **`atomic-router`** — one binary, one process. Contains the data plane, the control plane,
-  the provider host (Wasmtime), and the local state it reads and writes.
+- **`atomic-router`** — one binary, one process. Contains the standardised-API data plane,
+  the MCP server, the control plane, the provider host (Wasmtime), and the local state it
+  reads and writes.
 - **Provider modules** — `*.wasm` components, one per provider, loaded into the provider host.
   A module is the whole connector: auth, request building, streaming, error mapping; and it
-  declares what it offers — models, tools, capabilities, prices.
-- **Clients** — coding agents, apps, SDKs. They speak a native API format to the router's
-  data plane and never see a router-specific protocol.
+  declares what it offers — models, tools, capabilities, prices, the settings it needs.
+- **Clients** — coding agents, apps, SDKs. They speak a standardised API to the data plane or
+  MCP to the MCP server. Two faces (D26, D27): the spec adopted exactly where one exists;
+  everything else — media, tools, the standardised models too, router admin — as MCP tools.
 - **Upstream providers** — reached by the provider modules in the provider's own wire format.
 - **Local state** — one local SQLite database (D20, D24): providers, keys, settings, aliases,
   records.
@@ -40,14 +42,15 @@ as the only translator.
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | client listeners, client auth, wire-format detection, request identity | provider calls, translation, policy |
+| `ingress` | standardised API listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
+| `mcp` | the MCP server: MCP tools for media, tools and standardised models; tool search; router-admin tools with HTTP-API parity (D27) | bytes, formats |
 | `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
-| `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices | serving requests |
-| `control` | operator operations over the local admin HTTP API: providers, keys, catalog, aliases, records | the data path |
-| `telemetry` | request records, cost, traces | blocking a request |
-| `config` | boot settings from flags/env: listen addresses, database path | owning runtime state |
+| `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15, D27) | serving requests |
+| `control` | operator operations over the local admin HTTP API and the MCP admin tools (D19, D27): providers, keys, settings, catalog, aliases, records | the data path |
+| `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |
+| `config` | boot settings from flags/env: listen addresses, database path; optional defaults files | owning runtime state |
 | `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
 
 Model ids are bare names (D14): `catalog` maps a name to every provider module that serves
@@ -59,26 +62,30 @@ Invariants — the boundaries that must not leak:
 2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane.
 3. **`routing` is policy, not transport.** It reads `catalog` facts and returns a target; it
    never sees bytes or wire formats.
-4. **No wire format crosses the wasm boundary.** Provider modules receive the normalized
-   request and return a normalized stream (D13).
+4. **No wire format crosses the wasm boundary.** A provider module receives one generic opaque
+   `invoke(surface, model, payload)` and returns an opaque result or stream (D13, D26).
 5. **Every request ends in `telemetry`** — passthrough included.
 6. **The router is transparent.** It validates nothing beyond what routing needs, rewrites
    nothing, and returns the provider module's answer — error or success — as it is (D16).
+7. **The MCP surface is a peer of the HTTP API (D27).** Its tool calls resolve through
+   `catalog` and go to `provider_host`; its model tools go through `routing`; its admin tools
+   call `control`.
 
 Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 
 ## 4. The provider model
 
-A provider module is a WebAssembly component typed by a WIT world the router defines
-(D3). It is the connector, and it is the catalog entry — and it is the **only** extension
-point: routing, translation and telemetry are built-in code (D23).
+A provider module is a WebAssembly component typed by a WIT world the router defines (D3) —
+one generic `describe()` + `invoke(surface, model, payload)` with an opaque payload (D26). It
+is the connector, and it is the catalog entry — and it is the **only** extension point:
+routing, translation and telemetry are built-in code (D23).
 
 - **Declares**: the models it offers, the tools it exposes, the capabilities and the prices,
   and the settings it needs (keys included). `catalog` is built from these declarations. It
   declares no wire formats — a module never sees one (D13).
-- **Invoked**: the router hands it the normalized request — Switchyard's `LlmRequest` for
-  chat, typed equivalents for the other surfaces — together with credentials, and receives a
-  normalized stream (`LlmResponseStream` for chat).
+- **Invoked**: `invoke(surface, model, payload)` — one generic entry, opaque payload. For the
+  standardised surfaces the payload is the normalized model (Switchyard's `LlmRequest` /
+  `LlmResponseStream` for chat); for opaque surfaces it is whatever the module defines (D26).
 - **Sandboxed**: it reaches the network only through the capability granted by the host
   (`wasi:http`); it sees only the configuration routed to it.
 - **Open**: the exact WIT world and how streams cross — Q25.
@@ -101,20 +108,34 @@ Target sequence ([full diagram](../spec/L3-flows/llm-chat-request.md)):
 Model naming/addressing, the routing policy vocabulary, retries and fallbacks are open
 (Q8, Q2, Q19).
 
-## 6. Surfaces and modalities
+## 6. Surfaces — two faces to agents (D26, D27)
 
-| Surface | What the router does | Status |
+**Standardised APIs** — the spec adopted exactly, first-class routes:
+LLM chat (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages — Switchyard);
+realtime (OpenAI Realtime first; Gemini Live, Grok Live); decision models (Typesafe Decisions
+API); TTS/STT (OpenAI audio spec).
+
+**The MCP server** — everything without a spec, plus the standardised models too, as MCP
+tools: media models, tools, and router-admin tools with feature parity with the admin HTTP
+API. Tool search makes thousands of tools findable.
+
+**Opaque** — media and tools have no spec and none is invented: routed opaquely, unvalidated,
+single request in → single response out; the provider module encapsulates multi-step.
+
+| Surface | Face | Status |
 | --- | --- | --- |
-| **LLM chat** | routes + translates/passes through chat completions, responses, messages; streams | core, flow drawn |
-| **Decision models** | System One models (`state` + typed `questions` → `choice`, `confidence`, `probabilities`): a client surface like any other model — the router does not use them to route | D11, D17 |
-| **Tools** | catalog + run surface: manifest (function-callable name, description, JSON-Schema `input_schema`, `execution: sync\|async`, pricing), definitions per function-calling dialect, runs; the router also resolves a model's tool calls itself (run by name, feed the result back) | D12, D21; flows drawn |
-| **Media models** | images (generate/edit), video (submit → poll), audio, TTS, STT, embeddings, OCR | D12; flow not drawn |
-| **Realtime models** | WebSocket sessions relayed in the provider's own protocol at SDK-derived paths | D12; flow not drawn |
+| LLM chat | standardised API | flow drawn |
+| Decision models | standardised API `/v1/decisions`; not used to route | D11, D17 |
+| TTS / STT | standardised API (OpenAI audio) | no flow yet |
+| Realtime | standardised API (WebSocket, provider protocols) | no flow yet — Q45 |
+| Media | opaque → MCP tools | no flow yet — Q43 |
+| Tools | opaque → MCP tools; router-side tool resolution (D21) | flows drawn |
+| Router admin | MCP tools (parity with the admin HTTP API) | flow drawn — Q44 |
 
-The semantics of all five come from aimlapi
-([research](./research/2026-12-21-aimlapi-surface-map.md)). All five ride the **same**
-ingress → routing → provider_host pipe; what is still open is the shape of each flow, not
-whether it gets its own subsystem.
+The semantics of the surfaces come from aimlapi
+([research](./research/2026-12-21-aimlapi-surface-map.md)); the exposure is D26/D27. Every
+surface rides the same ingress/mcp → routing → provider_host pipe; what is still open is the
+shape of each flow, not whether it gets its own subsystem.
 
 ## 7. State and configuration
 

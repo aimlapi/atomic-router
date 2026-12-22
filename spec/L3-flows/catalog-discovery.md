@@ -1,7 +1,7 @@
-# Flow — Catalog discovery (an agent picks up all models and tools)
+# Flow — Catalog discovery (an agent picks up all models)
 
-- **Trigger.** An agent pointed at the router asks what it offers: a models list request
-  (`GET /v1/models`), a tool catalog request, or tool definitions for a request.
+- **Trigger.** An agent pointed at the router asks what models it offers: a models list request
+  (`GET /v1/models`, in the client's wire format).
 - **Preconditions.** At least one provider module registered.
 
 ```mermaid
@@ -13,16 +13,14 @@ sequenceDiagram
 
     A->>I: list models (any key — D15)
     I->>Cat: all models
-    Cat-->>I: every model by name · providers serving it · capabilities
+    Cat-->>I: every model by name · fallback chain · capabilities
     I-->>A: ALL accumulated models
-    A->>I: list tools (any key — D15)
-    I->>Cat: all tools
-    Cat-->>I: every tool manifest
-    I-->>A: ALL accumulated tools
 ```
+
+Tools are discovered over MCP: [mcp-tool-call.md](./mcp-tool-call.md).
 
 ## Open
 
 - Exact listing routes and wire shapes — the client's wire format decides the model list
-  (OpenAI `/v1/models`); the tool listing shape is Q23.
-- Whether models from a provider that is currently unhealthy stay listed — Q19.
+  (OpenAI `/v1/models`).
+- Whether models from a provider that is currently unhealthy stay listed — Q19/D22.

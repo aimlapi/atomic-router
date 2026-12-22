@@ -15,15 +15,21 @@ Facts the layers above rely on: wire formats, shapes, storage, versions. Status:
 Source: `switchyard-translation` (research [switchyard](../docs/research/2026-12-21-switchyard.md)).
 Whether "bedrock converse" is a client-facing format or only an outbound one is Q8.
 
-## Surfaces (aimlapi semantics, D11–D12)
+## Surfaces (D26, D27)
 
-| Surface | Wire shape | Mode |
+Two faces to agents: **standardised APIs** (first-class routes, the spec adopted exactly) and
+the **MCP server** (everything non-standard, the standardised models too, and router admin).
+
+| Surface | Spec | Exposure |
 | --- | --- | --- |
-| LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages (Switchyard) | streaming |
-| Decision models | System One: `state` + typed `questions` (a `choice` over options) → `choice`, `confidence` 0–1, `probabilities`; `POST /v1/decisions` | sync |
-| Tools | manifest: `id`, function-callable `name`, `description`, `input_schema` (JSON Schema 2020-12), `output_schema?`, `annotations`, `execution: sync\|async`, `pricing` | sync run or async run |
-| Media | images (generate/edit), video (submit → poll), audio, TTS, STT, embeddings, OCR | sync or submit → retrieve |
-| Realtime | WebSocket in the provider-native protocol (OpenAI Realtime, GPT-Live, Gemini Live) at SDK-derived paths | live session |
+| LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages | standardised API (Switchyard) |
+| Real-time | OpenAI Realtime first; Gemini Live, Grok Live | standardised API (WebSocket) |
+| Decision models | Typesafe Decisions API (System One): `state` + typed `questions` → `choice`, `confidence`, `probabilities` | standardised API (`POST /v1/decisions`) |
+| TTS / STT | OpenAI audio spec | standardised API |
+| Media (video, images, sound) | none — **opaque** | MCP tools: single request in → single response out; the module encapsulates multi-step |
+| Tools | none — **opaque** | MCP tools: manifest + run (D21), exposed as an MCP tool |
+| Standardised models | — | also exposed as MCP tools |
+| Router administration | — | MCP tools, feature parity with the admin HTTP API |
 
 ## Shapes
 
@@ -33,10 +39,11 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | Request validation | none in the router beyond what routing needs (the model name); the provider answers error or success | decided (D16) |
 | Admin API | local HTTP surface for every operator action — no CLI | decided (D19); shape open — Q31 |
 | Extensibility | only provider modules are wasm; routing, translation, telemetry are built-in | decided (D23) |
-| Provider descriptor | models, tools, capabilities, prices (per surface), credentials it needs | open — Q25 |
+| Provider descriptor | models, tools, capabilities, prices (per surface), credentials and settings it needs | decided (D15, D18, D24, D26); value shape open — Q40 |
+| Provider invoke | `invoke(surface, model, payload)` — one generic, opaque entry point | decided (D26) |
 | Client credentials | any key the client's protocol requires (or a default); no router-issued keys | decided (D15) |
 | Discovery | model listing + tool catalog expose ALL accumulated models and tools | decided (D15) |
-| LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized, mirrored in WIT | decided (D13) |
+| LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized payload | decided (D13, D26) |
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
 | Tool run | manifest input in → result or async handle out | decided (D21) |
 | Tool resolution | the router executes tool calls in a model response and feeds the results back to the model | decided (D21); mechanics open — Q34 |

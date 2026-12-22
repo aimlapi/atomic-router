@@ -5,29 +5,38 @@ C4 *container* level.
 
 ```mermaid
 flowchart TB
-    clients["Clients<br/>agents · apps"] -->|"HTTP · SSE · WebSocket"| ingress
-    operator["Operator"] -->|"admin HTTP"| control
+    clients["Clients<br/>agents · apps"] -->|"standardised APIs<br/>HTTP · SSE · WebSocket"| ingress
+    mcpclients["MCP clients"] -->|"MCP"| mcp
+    operator["Operator"] -->|"admin HTTP API · MCP admin tools"| control
 
     subgraph proc["atomic-router — one process"]
-        ingress["data plane<br/>client listeners"]
-        control["control plane<br/>operator operations"]
+        ingress["data plane<br/>standardised API listeners"]
+        mcp["MCP server<br/>tools · tool search · router admin"]
+        control["control plane<br/>admin HTTP API"]
         host["provider host<br/>Wasmtime"]
         state[("SQLite database<br/>providers · keys · settings · aliases · records")]
         ingress --> host
+        mcp --> host
+        mcp --> control
         control --> host
         control --> state
         ingress -.->|"records"| state
     end
 
     mods["provider modules<br/>*.wasm components"] -.->|"loaded into"| host
-    host -->|"provider's native wire format"| upstream["Upstream provider APIs"]
+    host -->|"provider's own wire"| upstream["Upstream provider APIs"]
 ```
 
 ## Annotations
 
-- **One binary, one process, one machine.** The data plane, control plane and wasm host share
-  the process (D1) on one developer's workstation (D10); nothing here is a sidecar. It binds
-  the loopback interface only; any key the protocol requires is accepted (D15).
+- **Two faces to agents.** The standardised API listeners and the MCP server (D26, D27). The
+  MCP server exposes everything non-standard (media, tools), the standardised models too, and
+  router-admin tools with feature parity with the admin HTTP API.
+- **Opaque calls are single request in → single response out.** The provider module
+  encapsulates any multi-step conversation (uploads, ids, polls) — the router never sees it.
+- **One binary, one process, one machine.** The data plane, MCP server, control plane and wasm
+  host share the process (D1) on one developer's workstation (D10); nothing here is a sidecar.
+  It binds the loopback interface only; any key the protocol requires is accepted (D15).
 - **The router holds the provider keys.** Provider modules declare the credentials they need;
   the router accumulates the values and uses them on the client's behalf (D15, Q6).
 - **Provider modules are the only extension unit.** One `.wasm` per provider, loaded into the
@@ -40,7 +49,6 @@ flowchart TB
   it; there are no config files for configuration (files may only declare defaults).
 - **Data plane and control plane are separate listeners** so operator traffic can never block
   agent traffic.
-- **The operator's door is a local admin HTTP API only — no CLI** (D19): every operator action
-  (providers, keys, aliases, catalog, records) is an HTTP call on the control-plane listener.
-- Open: realtime sessions may need a WebSocket path — drawn as a protocol on the client edge,
-  its mechanics are Q9.
+- **The operator's door is a local admin HTTP API only — no CLI** (D19) — plus the MCP admin
+  tools that mirror it (D27).
+- Open: realtime sessions need a WebSocket path — mechanics Q9.
