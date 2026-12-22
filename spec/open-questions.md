@@ -59,9 +59,10 @@ the reason.
 | Q40 | A value a module declares: what shape (name, type, required, default), how is it validated and stored? | provider contract, `store` (L4) | open |
 | Q41 | Budgets and rate limits: are they in scope (per key, per agent, global), or are request records (D25) all there is? | `telemetry`, `store` (L2, L4) | open |
 | Q42 | The MCP surface: which MCP revision, transport (stdio, HTTP, SSE), how tools are named, how tool search works, and how the standardised models appear as MCP tools. | `mcp`, L4 (L2, L3, L4) | answered — search: a `search_tool(query)` MCP tool, hybrid full-text + semantic (Vamana, the improved HNSW) (D28); plugins install from git repos (D29); MCP detail still open — Q46–Q48 |
-| Q43 | Opaque calls: the exact envelope of the single-in/single-out generic call — how the target (model, tool, kind) is addressed, input/output shape, errors. | `mcp`, provider contract (L3, L4) | open |
+| Q43 | Opaque calls: the exact envelope of the single-in/single-out generic call — how the target (model, tool, kind) is addressed, input/output shape, errors. | `mcp`, provider contract (L3, L4) | asked |
 | Q44 | MCP admin tools: which operations exactly, and how parity with the admin HTTP API is kept. | `mcp`, `control` (L2, L3) | open |
 | Q45 | Realtime protocol coverage: which families in v1 (OpenAI Realtime, Gemini Live, Grok Live) and how much of the realtime API surface is first-class. | realtime surface (L3, L4) | open |
 | Q46 | Plugin install from git: what does a plugin repo contain (a prebuilt `.wasm` release, or source the router builds), pinned how (commit/tag), updates and rollback? | provider distribution (L4) | open |
 | Q47 | Semantic search embeddings: which model produces them (a local embedding model in the router, or a provider model), where is the index stored and how is it kept fresh? | `catalog`, search (L4) | open |
 | Q48 | Search ranking: how full-text and semantic results merge — rank fusion, weights, rerank? | `catalog`, search (L4) | open |
+| Q49 | MCP mechanics: which MCP revision and transport (HTTP on a local port? stdio?), how MCP tools are named (and how names avoid collisions across millions of plugins). | `mcp` (L2, L3, L4) | open |
