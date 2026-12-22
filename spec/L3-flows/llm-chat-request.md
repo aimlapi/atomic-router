@@ -23,14 +23,14 @@ sequenceDiagram
     C->>I: POST /v1/chat/completions | /v1/responses | /v1/messages
     I->>I: request id (UUIDv7) · route → wire format
     I->>T: decode(client body, wire format)
-    T-->>I: normalized chat request (extensions kept)
-    I->>R: plan(model name)
+    T-->>I: normalized chat request (extensions kept; catalog entries merged into tools, D88)
+    I->>R: plan(surface=chat, model name)
     R->>Cat: resolve alias → canonical name, targets + sort_price
     Cat-->>R: targets
     R-->>I: ordered chain [target...]
 
     loop attempts before commit (D56) — no retries within a provider
-        I->>H: invoke(surface=chat, model=target.model, payload)
+        I->>H: invoke(surface=chat, model=target.declared_name, payload)
         H->>P: invoke(call) — JSON payload
         P->>U: provider's own wire
         U-->>P: provider response / stream
@@ -49,19 +49,26 @@ sequenceDiagram
 ## Passthrough and validation (D16, D60)
 
 The router validates no policy and rewrites nothing: it reads `model` (JSON body required,
-string), the fields the codec decodes, and tool calls when it resolves them (D61). A body
-that is not JSON, has no `model`, or cannot be decoded → 400 `invalid_request` (D67). The
-provider's error or success is returned in the client's envelope.
+string), the fields the codec decodes, and tool calls when it resolves them (D61). Unknown
+top-level fields are kept in `extensions` for a same-format round trip (D88); catalog
+entries are merged into the normalized `tools` array (D88). A body that is not JSON, has no
+`model`, or cannot be decoded → 400 `invalid_request` (D67). The provider's error or success
+is returned in the client's envelope.
 
 ## Failure paths
 
 - **Before the commit point** (nothing written to the client yet): an upstream error,
   `provider-error`, timeout (`first_event_ms`), wasm trap, `cpu_budget`, or missing required
   setting discards the attempt (cancelled in `provider_host`, D59) and moves to the next
-  target in the chain (D56). No retries within a provider (D22).
-- **Chain exhausted**: the last attempt's provider error is returned unchanged in the
-  client's envelope; if the last failure was a timeout, trap or configuration error the
-  router returns `chain_exhausted` 502 (D67).
+  target in the chain (D56). No retries within a provider (D22). Queue wait counts only
+  against `total_ms`, not against `first_event_ms` (D82).
+- **Chain exhausted before commit — last-failure-wins (D81)**: the client receives the last
+  attempt's failure in its own kind — provider error → `provider_error` (provider status,
+  code and message unchanged), deadline → `timeout` 504, trap/`cpu_budget`/memory →
+  `wasm_trap` 502, missing setting → `configuration_error` 400, module protocol failure →
+  `chain_exhausted` 502 only when no more specific kind applies. `total_ms` expiry before
+  commit is `timeout` 504 (`deadline: "total_ms"`); after commit, `idle_ms` or `total_ms`
+  expiry is the wire format's error event with code `timeout` (D67).
 - **Unknown model** (after alias lookup and one lazy refresh, D77): 404 `unknown_model`.
 - **After the commit point**: a mid-stream failure is encoded as the wire format's error
   event and the stream closes (D67); no failover.

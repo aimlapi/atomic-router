@@ -27,33 +27,37 @@ sequenceDiagram
         end
         Note over Boot: fetch/install failure → warn, boot continues (D77)
     end
-    loop every active plugin
+    loop every active plugin (describe_ms, described_at updated)
         Boot->>H: instantiate · describe()
         H->>P: describe()
         P-->>H: descriptor
-        H-->>Boot: descriptor → catalog rows + settings descriptors
+        H-->>Boot: descriptor → validate → catalog rows + settings descriptors
     end
 
     Ad->>Ctl: plugins_install(source)
     Ctl->>Ctl: fetch GitHub asset (≤64 MiB) or copy local .wasm · sha256
-    Ctl->>H: validate component · describe() (contract 0.1.x)
+    Ctl->>H: instantiate (component type atomic-router:provider@0.1.0 exact) · describe() (describe_ms)
     H->>P: describe()
     P-->>H: descriptor
-    Ctl->>S: one transaction — plugin record + catalog rows (status active)
-    Ctl->>H: install()
-    H->>P: install()
-    alt install ok
-        P-->>Ctl: ok → plugin active
-    else install error
-        Ctl->>S: rollback record, catalog rows, module, new data dir → install_failed
+    alt wrong contract / type
+        Ctl->>S: persist plugin record status=incompatible (contract, status_error; no catalog rows, no hook); return Plugin
+    else valid descriptor (invalid_descriptor / invalid_skill → 400 rollback)
+        Ctl->>S: one transaction — plugin record (active, described_at) + settings descriptors + catalog rows
+        Ctl->>H: install() (install_ms; sees declared defaults, D87)
+        H->>P: install()
+        alt install ok
+            P-->>Ctl: ok → plugin active
+        else install error / trap
+            Ctl->>S: rollback record, catalog rows, module, new data dir → install_failed (stage install|describe)
+        end
     end
 
     Ad->>Ctl: plugins_refresh(id)
     Ctl->>H: describe()
     P-->>H: descriptor
-    Ctl->>Cat: upsert models/entries/skills/settings; keep operator prices & values; drop gone rows
+    Ctl->>Cat: validate · upsert models/entries/skills/settings, described_at; keep operator prices & values; drop gone rows
 
-    Cat->>H: lookup miss → lazy describe() (once per plugin per 10 s, single flight)
+    Cat->>H: lookup miss → lazy describe() when described_at older than refresh_min_interval_ms (single flight)
     H->>P: describe()
     P-->>H: descriptor
     Cat->>Cat: rebuild · retry the lookup once (still missing → unknown_model / not found)
@@ -61,9 +65,15 @@ sequenceDiagram
 
 ## Failure paths
 
-- **Describe fails or contract is not 0.1.x**: install fails (`incompatible` /
-  `invalid_descriptor`); refresh marks `status = error` and keeps the last good catalog (D77).
-- **Install hook fails**: rollback, `install_failed` (D77).
+- **Wrong contract (package version or `describe().contract` not exactly
+  `atomic-router:provider@0.1.0`, D84)**: install returns a persisted plugin record with
+  `status = 'incompatible'`, `status_error` set, no catalog rows, `install()` not run;
+  reinstall (update) replaces it. **Invalid descriptor/skill**: 400 `invalid_descriptor` /
+  `invalid_skill` (`details.errors`), rollback, nothing persisted. **Describe trap/timeout**:
+  install fails `install_failed` (stage `describe`), rollback; refresh marks `status = error`
+  and keeps the last good catalog (D77, D81, D84).
+- **Install hook fails or traps/timeouts**: rollback, `install_failed` (stage `install`)
+  (D77, D82).
 - **Boot default plugin fetch/install fails**: warning, boot continues; retried next boot or
   by `admin_plugins_install` (D77).
 - **Remove**: unload from `provider_host`, delete record/catalog rows and the plugin's

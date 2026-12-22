@@ -3,7 +3,8 @@
 - **Trigger.** A client opens an OpenAI Realtime WebSocket:
   `GET /v1/realtime?model=<name>` (the path the OpenAI SDK derives) on `ingress`.
 - **Preconditions.** The model resolves (via alias + catalog) to a plugin with a `realtime`
-  model; `max_realtime_sessions` (16) not exceeded.
+  model; `max_realtime_sessions` (16) not exceeded — otherwise HTTP reject before upgrade
+  (below).
 
 ```mermaid
 sequenceDiagram
@@ -17,12 +18,13 @@ sequenceDiagram
     participant U as Upstream realtime API
     participant Tel as telemetry
 
-    C->>I: GET /v1/realtime?model=… (WebSocket upgrade)
-    I->>R: plan(model name)
+    C->>I: GET /v1/realtime?model=…
+    I->>I: reject before upgrade: no model 400 · unknown model 404 · no session slot 503 overloaded
+    I->>R: plan(surface=realtime, model name)
     R->>Cat: alias → canonical name, targets
     R-->>I: ordered chain
     I-->>C: 101 Switching Protocols
-    loop until one opens, before the first server event (commit point)
+    loop until one opens, before the first server event (commit point; each attempt first_event_ms)
         I->>H: invoke(surface=realtime, model=target, session payload)
         H->>P: invoke(call) → session-handle (inbound, outbound)
         P->>U: provider-native realtime protocol (module-side adaptation)
@@ -38,8 +40,8 @@ sequenceDiagram
         H-->>I: outbound stream item
         I-->>C: OpenAI Realtime server event
     end
-    Note over C,U: session ends: client close, peer close, idle (300 s) or max (3600 s)
-    I->>Tel: one request row (kind=realtime, latency = session duration)
+    Note over C,U: session ends: client close, peer close, idle (realtime_idle_s 300) or max (realtime_max_s 3600)
+    I->>Tel: one request row (kind=realtime, latency = session duration) + one attempt row (kind=model, measures.seconds, response.done tokens, cost)
 ```
 
 ## Notes
@@ -47,11 +49,22 @@ sequenceDiagram
 - **Exception to invariant 4 (D58):** the payload at the wasm boundary is OpenAI Realtime JSON
   — the session object in, event objects out/in on the two streams. The module adapts Gemini
   Live / GPT-Live into OpenAI Realtime events inside.
+- **Rejects before upgrade (D83)**, OpenAI error envelope: missing/empty `model` → 400
+  `invalid_request`; unknown model (after alias + lazy refresh) → 404 `unknown_model`;
+  `max_realtime_sessions` reached → 503 `overloaded`.
 - **Commit point** is the first server event sent to the client; an open failure before it
-  moves to the next target. After it, a failure is a server `error` event then WebSocket
-  close 1011 (D67).
+  moves to the next target, bounded per attempt by `first_event_ms`; if every target fails
+  before it, the router sends one OpenAI Realtime `error` server event and closes 1011
+  (same shape as a post-commit error, D81/D83). After it, a failure is a server `error`
+  event then WebSocket close 1011 (D67).
+- **Usage and cost (D83)**: `provider_host` measures committed session seconds (whole
+  seconds → `measures {"seconds": N}`); the realtime handler sums `response.done` usage into
+  the token columns. The session's request row and its single attempt row carry both;
+  `telemetry` computes cost from them.
 - **Close codes**: normal close 1000; idle/max duration 1000 with a reason; provider failure
   or trap 1011.
-- **No tool resolution, no failover after commit, one telemetry row per session** (D61, D68).
+- **No tool resolution, no failover after commit, one request row + one attempt row per
+  session** (D61, D68). The session is bounded by `realtime_idle_s`/`realtime_max_s` only
+  (`total_ms`/`idle_ms` do not apply, D82).
 - Upstream WebSocket: the module opens it with the host `ws-connect` call; the target host
   must be in its descriptor's `hosts` allowlist (D57).

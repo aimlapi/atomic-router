@@ -3,7 +3,7 @@
 - **Trigger.** An agent calls one of the 19 `admin_*` MCP tools, or an operator/script calls
   the matching route under `/api/v1/admin`.
 - **Preconditions.** Router running; for REST, `Authorization: Bearer <token>` from
-  `<managed_dir>/admin.token` (D69).
+  `<managed_dir>/admin.token` (D69, D79). The MCP admin tools are any-key (D79).
 
 ```mermaid
 sequenceDiagram
@@ -33,8 +33,14 @@ sequenceDiagram
   the axum route and the MCP tool (name, description, JSON input schema, text-JSON result).
   The list, REST paths and MCP names are the table in
   [`data-shapes.md`](../data-shapes.md) §6.
-- REST auth: bearer token checked by `control`; missing/wrong → 401 `unauthorized` envelope.
-  MCP admin tools ride the any-key MCP plane (D15, D69).
+- REST auth: bearer token checked by `control` on every REST request; missing/wrong → 401
+  `unauthorized` envelope. MCP admin tools ride the any-key MCP plane (D15, D79) — they
+  need no token and may read settings (masked unless `reveal=true`) and change configuration.
+- Shapes, path keys, list wrapper (`{"items":[...]}`), flat MCP arguments and error
+  `details`: `data-shapes.md` §6 (D93). A `RouterError` over REST is the admin envelope with
+  its HTTP status; over MCP it is `CallToolResult{isError:true}` with the same error JSON
+  text (D81). Lifecycle failures: `invalid_descriptor`, `invalid_skill`, `install_failed`;
+  a wrong-contract install returns the `incompatible` plugin record (D84).
 - Resource nouns are canonical: **plugins, settings, aliases, models, tools, records**
   (D54). Settings of kind `secret` are masked unless `reveal=true`.
 - Admin operations are not written to `requests` (D68).

@@ -1,7 +1,7 @@
 # Provider contract — the WIT world and the payloads
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
-versioning in D57, realtime in D58, payload shapes here. File in the implementation:
+versioning in D57/D84, realtime in D58, amendments in D85. File in the implementation:
 `wit/provider.wit`.
 
 ## The WIT world
@@ -36,7 +36,7 @@ interface host-api {
   /// The calling plugin's own setting value: operator value, else default, else none.
   get-setting: func(name: string) -> option<string>;
   /// Outbound HTTP; the host enforces the descriptor's `hosts` allowlist.
-  http-request: func(request: http-request) -> result<http-response, string>;
+  http-fetch: func(request: http-request) -> result<http-response, string>;
   /// Outbound WebSocket (realtime upstream); same allowlist.
   ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
   log: func(level: log-level, message: string);
@@ -77,11 +77,11 @@ interface types {
   }
   record entry { kind: entry-kind, manifest: manifest }
 
-  record skill-file { path: string, contents: list<u8> }
+  record skill-file { path: string, contents: string }   // UTF-8 text (D85)
   record skill { name: string, description: string, files: list<skill-file> }
 
   record descriptor {
-    contract: string,              // "atomic-router:provider@0.1.0"
+    contract: string,              // must equal "atomic-router:provider@0.1.0"
     models: list<model>,
     entries: list<entry>,
     skills: list<skill>,
@@ -95,7 +95,7 @@ interface types {
   record invocation {
     surface: surface,
     model: option<string>,         // declared name for model surfaces
-    entry: option<string>,         // manifest.name for tool/media
+    entry: option<string>,         // manifest.name (plugin-local) for tool/media
     payload: list<u8>,             // UTF-8 JSON envelope (below)
   }
   record session-handle {
@@ -104,7 +104,7 @@ interface types {
   }
   variant call-result {
     complete(list<u8>),            // one UTF-8 JSON envelope
-    stream(stream<list<u8>>),      // items are UTF-8 JSON envelopes, in order
+    stream(stream<list<u8>>),      // chat only: items are chat.event/v1 envelopes, in order
     session(session-handle),       // realtime only
   }
 }
@@ -118,29 +118,45 @@ interface provider {
 
 world provider {
   import host-api;
+  include wasi:clocks/imports@0.3.0;
+  include wasi:random/imports@0.3.0;
+  include wasi:filesystem/imports@0.3.0;
   export provider;
 }
 ```
 
+- **JSON naming** (D95, NT-16): WIT kebab-case identifiers map mechanically to snake_case in
+  JSON (`declared-name` → `declared_name`; surface variant `audio-tts` → `audio_tts`). Every
+  JSON surface in this spec is snake_case.
+- **WASI** (D85): the world includes WASI 0.3 clocks, random and filesystem; exactly one
+  filesystem preopen `/data` → `<managed_dir>/plugins/<slug>/data/` (read/write); no
+  sockets, no environment variables, no stdio. Outbound HTTP/WS only through `http-fetch` /
+  `ws-connect`.
+
 ## Versioning and capabilities
 
-- **Contract version**: package version `0.1.0`. The host accepts any `0.1.x` module; the
-  descriptor's `contract` field must equal `"atomic-router:provider@0.1.0"`. A module with a
-  different version is recorded `status = 'incompatible'` and skipped; reinstalling against
-  the new contract fixes it. A breaking change bumps the package to `0.2.0` (D57).
+- **Contract version** (D84): one exact predicate — the host instantiates only components
+  typed by the WIT package `atomic-router:provider@0.1.0` (the component-type check is
+  authoritative) **and** whose `describe().contract` equals `"atomic-router:provider@0.1.0"`
+  exactly. "0.1.x" is not accepted. A wrong-contract install persists a plugin record with
+  `status = 'incompatible'` (contract `""` when the type check failed, else the returned
+  string), no catalog rows, no data dir, hook not run; the admin install returns that
+  record. A breaking change bumps both to `0.2.0` (D57).
 - **Capabilities** (closed set, per model): `streaming`, `tools` (function calling),
-  `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`.
+  `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`. Exposed
+  in `admin_models_list` and the descriptor view (D86).
 - `describe()` must work with no settings set (no network required); `install()` may read
-  settings and call the network; `invoke()` is the only call that serves traffic.
+  settings and call the network and must tolerate `none` for every setting (D87); `invoke()`
+  is the only call that serves traffic. All three run with `cpu_budget_ms = 5000`,
+  `memory_mib = 256` and their own deadline: `describe_ms`, `install_ms` (D82); `invoke`
+  deadlines are in `spec/data-shapes.md` §2.
 - Host calls are scoped to the calling plugin: settings are that plugin's own; HTTP and WS
-  URLs must have a host (exact hostname or `host:port`) listed in `hosts`, scheme `http`/
-  `https`/`ws`/`wss`; anything else fails the call with a string error.
-- WASI: default-deny. Clocks and random are allowed. Exactly one filesystem preopen:
-  `/data` → `<managed_dir>/plugins/<slug>/data/` (read/write). No environment variables, no
-  stdio. `log` lines go to the router's `tracing` log tagged with the plugin.
+  URLs must have a host listed in `hosts` — an entry without a port matches that host on
+  any port, an entry with `host:port` matches only that port; schemes `http`/`https`/`ws`/
+  `wss`; anything else fails the call with a string error.
 - A `provider-error` returned by `invoke` is mapped by the listener to the client's error
   envelope (D67); `status` is the upstream HTTP status idea (e.g. 429, 500), `code` a short
-  machine string, `message` human text.
+  machine string, `message` human text. `invoke` failures map per D81 (last-failure-wins).
 
 ## Payload envelopes
 
@@ -148,6 +164,25 @@ All payloads are UTF-8 JSON bytes with a `schema` string naming the shape and it
 Money is USD. Every `usage` object is
 `{"input_tokens": u32, "output_tokens": u32, "cached_input_tokens": u32, "measures": {string: number}}`;
 measures may be absent, and opaque calls report only `measures`.
+
+**Token convention** (D85, MJ-18): `input_tokens` is uncached input, `cached_input_tokens`
+is cached input; total prompt tokens = `input_tokens + cached_input_tokens`; `output_tokens`
+includes reasoning tokens. Modules normalize to this convention. Cost = Σ usage[measure] ×
+rate / per over the effective price rules (no subtraction).
+
+**Required usage per surface** (D85):
+
+| surface | must report |
+| --- | --- |
+| chat, embedding | `input_tokens`, `output_tokens`, `cached_input_tokens` (0 when none) |
+| decision | `measures.requests` = 1 |
+| audio_tts, audio_stt | `measures.seconds` |
+| tool, media | `measures.calls` = 1 |
+| realtime | host-measured session seconds (D83); the module reports no usage block |
+
+**`extensions`** (D60, D88): every normalized request envelope below carries an optional
+`"extensions": { "<unknown top-level client field>": "<value>" }` object, omitted when
+empty; re-emitted only on a same-format round trip; nested unknowns are dropped.
 
 ### chat (`surface = chat`)
 
@@ -179,10 +214,13 @@ measures may be absent, and opaque calls report only `measures`.
 ```
 
 Optional fields are omitted when the client did not send them (or the wire format has no
-equivalent). `extensions` carries every top-level client field the wire format has and the
-normalized model does not (D60). `usage` and `finish_reason` live only on the way back.
+equivalent). `ingress` merges catalog entries into `tools` after decoding: every catalog
+entry (kind `tool` or `media`) whose `mcp_name` is not already among the client's declared
+tools, as `{name: mcp_name, description, parameters: <parsed input_schema>}`, in `mcp_name`
+ascending order, no cap in v1 (D88); the client's own tools are never altered. `usage` and
+`finish_reason` live only on the way back.
 
-**Response** (non-streaming, one `complete` item) — `atomic-router.chat.response/v1`:
+**Response** (non-streaming, one `complete` result) — `atomic-router.chat.response/v1`:
 
 ```json
 { "schema": "atomic-router.chat.response/v1",
@@ -192,9 +230,15 @@ normalized model does not (D60). `usage` and `finish_reason` live only on the wa
 ```
 
 **Stream item** — each item of `stream<list<u8>>` is one `atomic-router.chat.event/v1`
-envelope wrapping one event, in order, ending with one `finish` event:
+envelope in order, ending with one `finish` event:
 
-| event `type` | fields |
+```json
+{ "schema": "atomic-router.chat.event/v1", "type": "<event type>", "...": "<fields>" }
+```
+
+`type` is the discriminator:
+
+| `type` | fields |
 | --- | --- |
 | `start` | `model`: canonical name |
 | `text_delta` | `text` |
@@ -203,65 +247,74 @@ envelope wrapping one event, in order, ending with one `finish` event:
 | `tool_call_delta` | `index`, `arguments_delta` (string fragment of the JSON arguments) |
 | `usage` | the usage object above (may appear once, before `finish`) |
 | `finish` | `reason` (same enum as `finish_reason`); optional `error: {code, message}` |
-| `response` | a whole non-streaming response body (used only in `complete`) |
 
-Translation maps every wire format's SSE/JSON stream to and from these events; a wire
-format's error partway through a stream is a `finish` with `reason = "error"` and the error
-object.
+`complete` returns `chat.response/v1`; there is no `response` stream event. Translation maps
+every wire format's SSE/JSON stream to and from these events; a wire format's error partway
+through a stream is a `finish` with `reason = "error"` and the error object.
 
 ### decision (`surface = decision`)
 
 - Request `atomic-router.decision.request/v1`:
-  `{"schema":"atomic-router.decision.request/v1","state":<any JSON>,"questions":[{"id":"q1","prompt":"…","options":[{"value":"a","description":"…"}]}]}`
+  `{"schema":"atomic-router.decision.request/v1","state":<any JSON>,"questions":[{"id":"q1","prompt":"…","options":[{"value":"a","description":"…"}]}],"extensions":{…}?}`
 - Response `atomic-router.decision.response/v1`:
   `{"schema":"atomic-router.decision.response/v1","answers":[{"question_id":"q1","type":"choice","choice":"a","confidence":0.0,"probabilities":{"a":0.0}}],"usage":{…}}`
-  (System One shape: `choice`, `confidence` 0–1, `probabilities`; D11, D17.)
+  (System One shape: `choice`, `confidence` 0–1, `probabilities`; D11, D17.) The client wire
+  request/response (with `model`, without `schema`) is in `spec/data-shapes.md` §5 (D92).
 
 ### embedding (`surface = embedding`)
 
 - Request `atomic-router.embedding.request/v1`:
-  `{"schema":"atomic-router.embedding.request/v1","input":["…"],"dimensions":null}`
+  `{"schema":"atomic-router.embedding.request/v1","input":["…"],"dimensions":null,"extensions":{…}?}`
 - Response `atomic-router.embedding.response/v1`:
   `{"schema":"atomic-router.embedding.response/v1","embeddings":[[0.1,0.2]],"usage":{"input_tokens":5,"output_tokens":0,"cached_input_tokens":0,"measures":{}}}`
 
-### audio-tts (`surface = audio-tts`) and audio-stt (`surface = audio-stt`)
+### audio_tts (`surface = audio_tts`) and audio_stt (`surface = audio_stt`)
 
-- TTS request `atomic-router.audio-tts.request/v1`:
-  `{"schema":"atomic-router.audio-tts.request/v1","input":"…","voice":"alloy","format":"mp3","speed":1.0}`
-  Response `atomic-router.audio-tts.response/v1`:
-  `{"schema":"atomic-router.audio-tts.response/v1","audio_base64":"…","mime":"audio/mpeg","usage":{…}}`
-- STT request `atomic-router.audio-stt.request/v1`:
-  `{"schema":"atomic-router.audio-stt.request/v1","audio_base64":"…","mime":"audio/wav","language":null,"prompt":null}`
-  Response `atomic-router.audio-stt.response/v1`:
-  `{"schema":"atomic-router.audio-stt.response/v1","text":"…","usage":{…}}`
+Both are **complete-only** in v1 (D85): no stream result.
+
+- TTS request `atomic-router.audio_tts.request/v1`:
+  `{"schema":"atomic-router.audio_tts.request/v1","input":"…","voice":"alloy","format":"mp3","speed":1.0,"extensions":{…}?}`
+  Response `atomic-router.audio_tts.response/v1`:
+  `{"schema":"atomic-router.audio_tts.response/v1","audio_base64":"…","mime":"audio/mpeg","usage":{…}}`
+- STT request `atomic-router.audio_stt.request/v1`:
+  `{"schema":"atomic-router.audio_stt.request/v1","audio_base64":"…","mime":"audio/wav","language":null,"prompt":null,"extensions":{…}?}`
+  Response `atomic-router.audio_stt.response/v1`:
+  `{"schema":"atomic-router.audio_stt.response/v1","text":"…","usage":{…}}`
 
 ### realtime (`surface = realtime`, D58)
 
 - Request payload: `{"schema":"atomic-router.realtime.session/v1","model":"<declared>","session":<optional OpenAI Realtime session JSON>}`
 - The returned `session-handle`'s `inbound` and `outbound` stream items are **OpenAI
   Realtime JSON events verbatim** (one JSON object per item, no envelope). The module
-  adapts Gemini Live / GPT-Live into OpenAI Realtime events inside.
+  adapts Gemini Live / GPT-Live into OpenAI Realtime events inside. The module reports no
+  usage block; usage is host-measured (D83).
 
-### tool and media (`surface = tool | media`, D66)
+### tool and media (`surface = tool | media`, D66, D90)
 
-- Request `atomic-router.opaque.request/v1`:
+- Request `atomic-router.opaque.request/v1` — the full envelope, `schema` included:
   `{"schema":"atomic-router.opaque.request/v1","arguments":<the MCP tools/call arguments object>}`
 - Response `atomic-router.opaque.response/v1`:
-  `{"schema":"atomic-router.opaque.response/v1","content":[{"type":"text","text":"…"} | {"type":"image","data":"<base64>","mimeType":"…"} | {"type":"resource","uri":"…","mimeType":"…","text":"…"}],"is_error":false,"usage":{"measures":{}}}`
+  `{"schema":"atomic-router.opaque.response/v1","content":[{"type":"text","text":"…"} | {"type":"image","data":"<base64>","mimeType":"…"} | {"type":"resource","uri":"…","mimeType":"…","text":"…"}],"is_error":false,"usage":{"measures":{"calls":1}}}`
+- Invocation addressing (D90): `surface = entry.kind` (`tool` → `tool_run_ms` deadline;
+  `media` → `media_ms`), `model = none`, `entry = manifest.name` (plugin-local).
 
-## Install hook (D48, D57, D77)
+## Install hook (D48, D57, D77, D87)
 
 `install()` is called once after the module is copied to
-`<managed_dir>/plugins/<slug>/module.wasm` and its record is written, before the plugin
-becomes active. It may read settings through `get-setting` and use `http-request` /
-`ws-connect`. Returning `ok(install-report)` activates the plugin; returning
-`provider-error` rolls the install back (record, catalog rows, module, data dir) and the
-operation returns `install_failed`. Reinstalling runs `install` again; the existing
-`plugins/<slug>/data/` directory is kept across updates.
+`<managed_dir>/plugins/<slug>/module.wasm` and the plugin record, settings descriptors
+(with defaults) and catalog rows are written, before the plugin becomes active. It may
+read settings through `get-setting` — on a fresh install the declared default or `none`
+(no operator values exist yet); on reinstall an operator value if set, else the default or
+`none` — and must tolerate `none` for every setting. It may use `http-fetch` / `ws-connect`;
+it is bounded by `install_ms` and the standard CPU/memory budget. Returning
+`ok(install-report)` activates the plugin; returning `provider-error` (or a trap/timeout)
+rolls the install back (record, catalog rows, module, new data dir) and the operation
+returns `install_failed`. Reinstalling runs `install` again; the existing
+`plugins/<slug>/data/` directory and operator settings/prices survive (D80).
 
 ## Descriptor JSON view
 
-The WIT `descriptor` serializes to JSON for the admin API as:
+The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
 
 ```json
 {
@@ -279,8 +332,24 @@ The WIT `descriptor` serializes to JSON for the admin API as:
 }
 ```
 
-Limits enforced at install/refresh: ≤ 16 skills, ≤ 32 files and ≤ 128 KiB per skill, skill
-`path` relative without `..`, `SKILL.md` present with `name` + `description`; model names
-non-empty; a model whose surface is `tool`/`media` is invalid (use `entries`); capability
-strings from the closed set; a manifest's `input_schema` must parse as a JSON object.
-Violations fail the install with `invalid_descriptor` (or `invalid_skill`).
+`input_schema` / `output_schema` are JSON **objects** here (parsed from the WIT string;
+D85); `catalog` stores serialized JSON text, and `mcp` parses it into the object
+`inputSchema`. `skill-file.contents` is a UTF-8 string.
+
+## Validation at install/refresh (D84)
+
+Violations of any rule fail the install: descriptor rules → `invalid_descriptor` 400,
+skill rules → `invalid_skill` 400, both with `details.errors` listing the violations;
+nothing is persisted (rollback). Wrong contract → `status = 'incompatible'` record
+(above); describe trap/timeout → `install_failed` (stage `describe`).
+
+| item | rule |
+| --- | --- |
+| counts | ≤ 256 models, ≤ 1024 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |
+| model | `declared_name` non-empty ≤ 128 chars; surface in `chat|realtime|decision|audio_tts|audio_stt|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set |
+| entry | `kind` in `tool|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
+| price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0` |
+| setting | name non-empty and unique; kind in the closed set; `default`, if present, validates as its kind |
+| skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter |
+| host | `hostname[:port]`; ASCII `[a-z0-9.-]` hostname, no scheme, path or wildcard; port 1–65535; unique; no port matches any port on that host |
+| reserved names | a registered `mcp_name` normalizing to `search_tool` or an `admin_*` name fails install with `conflict` 409 (D86) |

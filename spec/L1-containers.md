@@ -15,6 +15,7 @@ flowchart TB
         mcp["MCP server :8788 /mcp<br/>tools · search_tool · skills · admin tools"]
         control["control plane :8789<br/>admin HTTP API /api/v1/admin"]
         host["provider host<br/>Wasmtime"]
+        telemetry["telemetry<br/>records · cost · async writer"]
         state[("SQLite database<br/>plugins · settings · aliases · models · entries · skills · requests")]
         ingress --> host
         mcp --> host
@@ -23,8 +24,9 @@ flowchart TB
         control --> state
         catalog["catalog"] --> state
         host --> catalog
-        ingress -.->|"records"| state
-        mcp -.->|"records"| state
+        ingress -.-> telemetry
+        mcp -.-> telemetry
+        telemetry -->|"records"| state
     end
 
     mods["provider modules (plugins)<br/>*.wasm components"] -.->|"loaded into"| host
@@ -45,8 +47,8 @@ flowchart TB
 - **One binary, one process, one machine.** The data plane, MCP server, control plane and wasm
   host share the process (D1) on one developer's workstation (D10); nothing here is a sidecar.
   All listeners bind `127.0.0.1` only; any key the protocol requires is accepted on the data
-  and MCP planes (D15); the admin plane requires the bearer token from
-  `<managed_dir>/admin.token` (D69).
+  and MCP planes (D15, D79); the REST admin plane requires the bearer token from
+  `<managed_dir>/admin.token` (D69, D79); the MCP admin tools are any-key.
 - **The router holds the provider keys.** Provider modules declare the settings they need
   (keys are settings of kind `secret`); the operator sets their values in SQLite; the router
   hands each plugin its own values through the host `get-setting` call (D15, D57, D73).
@@ -62,9 +64,9 @@ flowchart TB
 - **One SQLite database is the state and the settings** (D20, D24, D55): plugins, settings,
   models, entries, skills, aliases, requests, request_attempts, the FTS index. `store` is the
   only module that touches it; `control`, `telemetry` (append-only) and `catalog` (derived)
-  write through it. All configuration is dynamic — changing a value hot-swaps it (D73); there
-  are no configuration files (D71). One small boot settings file is read once at start (D33,
-  D45, D71).
+  write through it. All configuration is dynamic — changing a value hot-swaps it (D73); the
+  boot settings file is the only configuration file and is read once at start (D33, D45,
+  D71).
 - **Managed directory** `~/.atomic-router/` (D71): `config.toml`, `router.sqlite3`,
   `admin.token`, `plugins/<slug>/module.wasm`, `plugins/<slug>/data/` (the plugin's private
   data dir, preopened as `/data`), `models/` (reserved).

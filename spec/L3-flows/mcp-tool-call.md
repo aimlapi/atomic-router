@@ -26,14 +26,14 @@ sequenceDiagram
     alt unknown name
         M-->>A: JSON-RPC error -32602
     else resolved
-        M->>H: invoke(surface=tool|media, entry=local name, payload {"arguments": …})
+        M->>H: invoke(surface=entry.kind, entry=manifest.name, opaque.request/v1 envelope incl. schema)
         H->>P: invoke(call)
         P->>U: provider's own wire (one or many requests inside)
         U-->>P: response
         P-->>H: complete(opaque response envelope)
         H-->>M: content[] + is_error + usage measures
         M-->>A: CallToolResult (content, isError)
-        M->>Tel: request row (kind=mcp_tool) + one attempt row; cost from usage measures (D62)
+        M->>Tel: request row (kind=mcp_tool) + one attempt row (entry = manifest.name); cost from usage measures (D62)
     end
 ```
 
@@ -43,9 +43,15 @@ sequenceDiagram
   `inputSchema`; the arguments JSON passes through unvalidated; the module encapsulates
   every multi-step exchange. One synchronous `complete` result within `tool_run_ms` (60 s)
   or `media_ms` (300 s); no async run handle in v1.
-- Registered MCP name = composite name (D64). `search_tool` is FTS5 `bm25` over name,
-  description, tags and schema text, default limit 10, max 50; its result is text content
-  JSON `{"results":[{"name","description","plugin_id","score"}]}`.
+- Registered MCP name = composite name (D64). `search_tool` is FTS5 `bm25` over
+  `entries_fts` (mcp_name, local name, description, tags, schema text), default limit 10,
+  clamped to 1..50; its result is text content JSON
+  `{"results":[{"name","description","plugin_id","score"}]}` where `name` is the registered
+  `mcp_name` (data-shapes §6). `tools/list` is sorted by name, page 100.
+- **Addressing rule (D90):** `surface = entry.kind` (deadline `tool_run_ms` for `tool`,
+  `media_ms` for `media`), `entry = manifest.name` (plugin-local), payload is the full
+  `atomic-router.opaque.request/v1` envelope including `schema`; the attempt row records
+  `manifest.name`.
 - A provider failure in a `tools/call` is returned as `CallToolResult{isError:true}` with a
   text JSON error (D67); no failover (an entry belongs to exactly one plugin).
 - Standardized models are not MCP tools in v1 (D74).

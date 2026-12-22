@@ -1,7 +1,9 @@
 # The spec — layered notes and diagrams
 
-`spec/` describes the system in layers (L0–L4), with Mermaid diagrams, plus the contract and
-data-shape files the layers refer to. It is **best-effort documentation, always kept up to
+`spec/` holds the canonical contract and data-shape files (`provider-contract.md`,
+`data-shapes.md`, `security.md`, `implementation-plan.md`, `glossary.md`) and the layered
+notes with Mermaid diagrams (L0–L4, flows) that refer to them. The shape files are the
+record; the layered notes and diagrams are **best-effort documentation, always kept up to
 date** — not a gate (D51). A change starts wherever the work is; when it touches a layer
 described here, update the layer.
 

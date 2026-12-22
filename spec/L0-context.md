@@ -41,7 +41,7 @@ flowchart LR
   decisions (Typesafe Decisions API), audio TTS/STT (OpenAI audio spec), embeddings (OpenAI
   embeddings API), and `/v1/models` (D36). *An MCP server* — everything without a spec (media,
   tools), `search_tool`, admin tools and skills. Standardized models are not MCP tools in v1
-  (D74). The router is an MCP server with a handful of protocols implemented first-class.
+  (D74). The router is an MCP server with a small set of standardized APIs implemented first-class.
 - **Every model is listable (D36).** All canonical model names — LLMs, realtime, decisions,
   audio, embeddings — are served through a `/v1/models`-compatible listing (OpenAI shape, or
   Anthropic shape when the client sends `anthropic-version`/`x-api-key`), so an agent pointed
@@ -71,7 +71,7 @@ flowchart LR
   an agent pointed here picks up **all** models and tools.
 - **One developer, one workstation (D10).** A local daemon for a single operator on the machine
   where the agents run. The operator's doors: the local admin HTTP API (D19) and the MCP admin
-  tools (D27); the admin API needs the bearer token from `<managed_dir>/admin.token` (D69).
+  tools (D27); the REST admin API needs the bearer token from `<managed_dir>/admin.token` (D69, D79); the MCP admin tools are any-key.
 - **Upstream surfaces** — semantics from aimlapi
   ([research](../docs/research/2026-12-21-aimlapi-surface-map.md)), D11–D12:
   - **Decision models** — System One-style models answering typed questions with calibrated

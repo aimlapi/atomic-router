@@ -20,20 +20,24 @@ Only `translation` imports Switchyard; the provider boundary is the normalized J
 
 ## Surfaces and routes (D26, D27, D76)
 
+Surface tokens are `chat`, `realtime`, `decision`, `audio_tts`, `audio_stt`, `embedding`,
+`tool`, `media` (WIT spells the two audio variants kebab-case, mapped to snake_case in JSON;
+D95).
+
 | Surface | Spec | Route(s) | Exposure |
 | --- | --- | --- | --- |
-| LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | standardized API (Switchyard) |
-| Realtime | **OpenAI Realtime** — the one client-facing protocol; the module adapts Gemini Live / GPT-Live (D42, D44, D58) | `GET /v1/realtime?model=` (WebSocket) | standardized API |
-| Decision models | Typesafe Decisions API: `state` + typed `questions` → `choice`, `confidence`, `probabilities` | `POST /v1/decisions` | standardized API |
-| Audio TTS / STT | OpenAI audio spec | `POST /v1/audio/speech`, `/v1/audio/transcriptions` | standardized API |
-| Embeddings | OpenAI embeddings API (a provider module's embedding model) | `POST /v1/embeddings` | standardized API (D36) |
-| Media (image, video, music/audio, OCR) | none — **opaque** | MCP tools | `tools/call`: single in → single out (D66) |
-| Tools | none — **opaque** | MCP tools | manifest + synchronous run (D30, D66) |
+| LLM chat (`chat`) | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` | standardized API (Switchyard) |
+| Realtime (`realtime`) | **OpenAI Realtime** — the one client-facing protocol; the module adapts Gemini Live / GPT-Live (D42, D44, D58) | `GET /v1/realtime?model=` (WebSocket) | standardized API |
+| Decision models (`decision`) | Typesafe Decisions API: `model` + `state` + typed `questions` → `choice`, `confidence`, `probabilities` (D92) | `POST /v1/decisions` | standardized API |
+| Audio TTS / STT (`audio_tts`, `audio_stt`) | OpenAI audio spec (complete-only in v1, D85) | `POST /v1/audio/speech`, `/v1/audio/transcriptions` | standardized API |
+| Embeddings (`embedding`) | OpenAI embeddings API (a plugin's embedding model) | `POST /v1/embeddings` | standardized API (D36) |
+| Media (image, video, music/audio, OCR) (`media`) | none — **opaque** | MCP tools | `tools/call`: single in → single out (D66) |
+| Tools (`tool`) | none — **opaque** | MCP tools | manifest + synchronous run (D30, D66) |
 | Models listing | OpenAI `/v1/models`; Anthropic shape when `anthropic-version`/`x-api-key` present | `GET /v1/models` | standardized API (D36, D76) |
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 `bm25` in v1 (D70) | MCP tool | MCP |
-| Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | MCP surface (D41, D47, D65) |
-| Router administration | 19 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63) | admin API + MCP |
-| MCP transport | Streamable HTTP, revision 2026-07-28, `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp`, any key | decided (D32, D75) |
+| Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
+| Router administration | 19 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63) | — | admin API + MCP |
+| MCP transport | Streamable HTTP, revision 2026-07-28, `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp`, any key | — | MCP (D32, D75) |
 
 Standardized models are not exposed as MCP tools in v1 (D74). Server: `atomic-router` with
 capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, and the
@@ -44,12 +48,12 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 | Shape | Where | Status |
 | --- | --- | --- |
 | Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D73) |
-| SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68) |
-| Boot config schema + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71) |
-| Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62) |
-| Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67) |
-| Data-plane route table | [data-shapes.md](./data-shapes.md) §5 | decided (D76) |
-| Admin operations (19) | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63) |
+| SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D86) |
+| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82) |
+| Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86) |
+| Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81) |
+| Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92) |
+| Admin operations (19), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93) |
 | MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68) |
 | Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71) |
@@ -61,18 +65,19 @@ One local SQLite database (`~/.atomic-router/router.sqlite3`, WAL) holds everyth
 plugins, settings, models, entries, skills, aliases, requests, request_attempts, the FTS5
 index. `store` is the only module that touches it; `control`, `telemetry` (append-only) and
 `catalog` (derived) write through it (D55). Configuration is dynamic — a change hot-swaps,
-and an in-flight invocation keeps the settings snapshot it started with (D73). No
-configuration files; the boot settings file (TOML at `~/.atomic-router/config.toml`, `--config
-<path>`, default contents in `config/default.toml`) is read once at start (D33, D45, D71).
+and an in-flight invocation keeps the settings snapshot it started with (D73). The boot
+settings file (TOML at `~/.atomic-router/config.toml`, `--config <path>`, default contents
+in `config/default.toml`) is the only configuration file and is read once at start (D33,
+D45, D71, D82).
 
 ## Stack (D75)
 
 | Piece | Choice | Status |
 | --- | --- | --- |
 | Deployment shape | local daemon, one developer, one machine | decided (D10) |
-| Language | Rust, edition 2024 | decided (D1) |
+| Language | Rust, edition 2024, toolchain 1.100.1 | decided (D1, D75) |
 | Async runtime | `tokio` 1.55.0 | tentative |
-| HTTP server | `axum` 0.8.9 (`ws`), `tokio-tungstenite` 0.30.0 | tentative |
+| HTTP server | `axum` 0.8.9 (`ws`, `multipart`), `tokio-tungstenite` 0.30.0 | tentative |
 | HTTP client | `reqwest` 0.13.5 (rustls) | tentative |
 | MCP server | `rmcp` 3.17.0 (MCP 2026-07-28) | decided (D32, D75) |
 | Database | `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
@@ -81,9 +86,10 @@ configuration files; the boot settings file (TOML at `~/.atomic-router/config.to
 | Wasm boundary | WIT `atomic-router:provider@0.1.0`; JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58) |
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | tentative |
-| IDs / hashing | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1 | tentative |
-| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `clap` 4.6.10, `schemars` 1.2.3 | tentative |
+| IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 | tentative |
+| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10, `schemars` 1.2.3 | tentative |
+| Dev dependencies | `tempfile` 3.27.0; `reqwest`, `tokio-tungstenite` as test clients | tentative (D94) |
 | Tool search | SQLite FTS5 / `bm25`, in-database | decided (D70) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
-deliberately. Sources: research [spec-closeout-references](../docs/research/2026-12-23-spec-closeout-references.md).
+deliberately. Sources: research [spec-closeout-references](../docs/research/2026-12-23-spec-closeout-references.md) and [spec-closeout-additions](../docs/research/2026-12-23-spec-closeout-additions.md).

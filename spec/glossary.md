@@ -7,7 +7,7 @@ early ADRs (which are append-only).
 | --- | --- |
 | **Provider** | The upstream service (OpenAI, Anthropic, a media API, a tool service). |
 | **Provider module** = **plugin** | The WebAssembly component that carries one provider's connector, models, tools, skills and prices. The only extension point (D23). *Provider* is not a synonym. |
-| **Surface** | A class of agent need: `chat`, `realtime`, `decision`, `audio-tts`, `audio-stt`, `embedding` (standardized) and the opaque entry kinds `tool`, `media`. |
+| **Surface** | A class of agent need: `chat`, `realtime`, `decision`, `audio_tts`, `audio_stt`, `embedding` (standardized) and the opaque entry kinds `tool`, `media`. Canonical token everywhere (SQLite, JSON, schema names); WIT enum variants are kebab-case (`audio-tts`, `audio-stt`) and map mechanically to snake_case (D95). |
 | **Standardized surface** | A surface whose API follows an external spec exactly: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, OpenAI Realtime, Typesafe Decisions API, OpenAI audio, OpenAI embeddings, the `/v1/models` listing. |
 | **Opaque entry** | A tool or media model with no external spec: its manifest is the MCP tool definition, its call is single-in → single-out (D26, D30, D66). |
 | **Wire format** | An API shape a client speaks natively: `openai_chat`, `openai_responses`, `anthropic_messages` (chat); `openai_realtime`; `openai_audio`; `openai_embeddings`; `decisions`; `mcp`. Bedrock Converse is supported by Switchyard but not routed in v1 (D76). |
@@ -17,20 +17,20 @@ early ADRs (which are append-only).
 | **Model name** (canonical) | The bare name clients ask for (`claude-sonnet-5.5`), after aliases; `/v1/models` lists these (D14, D72). |
 | **Declared name** | The model name a plugin puts in its descriptor, before aliases. |
 | **Alias** | A single-step rename `alias → target` applied before catalog lookup (D72). |
-| **Fallback chain** | The price-sorted list of targets that serve one canonical model name (`routing.plan`, D18, D56, D62). |
+| **Fallback chain** | The price-sorted list of targets that serve one canonical model name for a surface (`routing.plan(surface, model_name)`, D18, D56, D62, D91). |
 | **Target** | One element of a chain: `(plugin_id, declared model, surface)`. |
 | **Commit point** | The first response event written to the client; before it, failures fail over; after it, they are in-protocol errors (D56). |
 | **Request record** | One `requests` row per client operation that reaches a provider or runs a catalog tool, with `request_attempts` rows per attempt (D68). |
 | **Request id** | `requests.id`, UUIDv7, also the `X-Request-Id` response header (D54, D68). |
 | **Setting** | A value a module declares (`string`, `secret`, `bool`, `number`, `url`) and reads with the host `get-setting` call; secret settings are API keys (D73). |
-| **Managed directory** | `~/.atomic-router` — config, database, admin token, plugin modules, plugin data dirs, cached models (D71). |
+| **Managed directory** | `~/.atomic-router` — config, database, admin token, plugin modules, plugin data dirs, reserved `models/` (empty in v1) (D71). |
 | **Plugin data directory** | `plugins/<slug>/data/`, the single WASI preopen (`/data`) a module sees (D48, D57). |
 | **Slug** | Directory-safe plugin key: `github_<org>_<repo>__<asset>` or `local_<stem>` (D77). |
-| **Entry** (opaque) | A tool or media model row in `entries`, addressed by its registered MCP name. |
+| **Entry** (opaque) | A tool or media model row in `entries`, addressed by its registered MCP name; invoked with `entry = manifest.name` (D90). |
 | **Admin operation** | One of the 19 annotated Rust functions that generate an `/api/v1/admin` route and an `admin_*` MCP tool (D37, D63). |
-| **Router error** | The `RouterError` kinds and per-listener envelopes (D67). |
+| **Router error** | The closed `RouterError` kinds (`code` = kind, provider errors excepted) and per-listener envelopes (D67, D81). |
 | **WIT** | WebAssembly Interface Types — the component-model interface definition language the provider contract is written in (D57). |
-| **WASI** | WebAssembly System Interface — capability-based host APIs; default-deny, one filesystem preopen (`/data`), outbound HTTP only via the host `http-request` call (D31, D57). |
+| **WASI** | WebAssembly System Interface — capability-based host APIs; default-deny, one filesystem preopen (`/data`), outbound HTTP only via the host `http-fetch` call (D31, D57, D85). |
 | **FTS5 / BM25** | SQLite's full-text virtual table and its ranking function; the whole of v1 `search_tool` (D70). |
 | **SEP-2640** | The MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read` on `skill://…` URIs (D41). |
 | **Hook (`install`)** | The module export called once after install, before the plugin is active (D48, D57, D77). |

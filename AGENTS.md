@@ -29,6 +29,7 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>` (closed 2026-12-23, Q1–Q80 answered; new gaps get the next number). |
 | `spec/provider-contract.md` | Provider-module contract: WIT world, descriptor, payloads, install hook. |
 | `spec/data-shapes.md` | SQLite DDL, boot config, admin ops, error envelopes, MCP specifics, pricing, defaults. |
+| `spec/security.md` | Threat model and security posture (D69). |
 | `spec/implementation-plan.md` | Workspace layout, phases P0–P6, test plan, verification commands. |
 | `spec/glossary.md` | The code's names (D54). |
 | `.agents/skills/` | Repo skills (canonical); symlinked from `.claude/skills/`. |

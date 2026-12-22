@@ -5,6 +5,10 @@
   whose registered MCP names match the tool calls.
 - **Priority (D35).** Client-declared tools shadow the catalog; the catalog shadows the
   provider's own tools. The router runs a tool only when the name resolves to its catalog.
+- **Names reach the model (D88).** Before the first invoke, `ingress` merges every catalog
+  entry whose `mcp_name` is not already client-declared into the request's `tools` (in
+  `mcp_name` order, no cap): `{name: mcp_name, description, parameters: input_schema}`.
+  Client-declared tools are never altered.
 
 ```mermaid
 sequenceDiagram
@@ -30,7 +34,7 @@ sequenceDiagram
         alt every tool call resolves to catalog and none is client-declared
             I-->>C: forward text/reasoning deltas only (tool-call events suppressed)
             loop each tool call, in order
-                I->>H: invoke(surface=tool, entry=mcp name, {"arguments": ...})
+                I->>H: invoke(surface=entry.kind, entry=manifest.name, opaque.request/v1 envelope)
                 H->>TP: invoke(call)
                 TP->>TU: tool upstream call
                 TU-->>TP: result
@@ -57,5 +61,9 @@ sequenceDiagram
   `{"error":{"code","message"}}`, appended as a `tool` message and given back to the model.
 - After **5 tool rounds** (`tool_rounds`), further tool calls are forwarded to the client
   and the loop ends.
+- **Addressing rule (D90):** `surface = entry.kind` (`tool` → `tool_run_ms`, `media` →
+  `media_ms`), `model = none`, `entry = manifest.name` (plugin-local, never the registered
+  `mcp_name`), payload = the full `atomic-router.opaque.request/v1` envelope including
+  `schema`. `request_attempts.entry` records that same `manifest.name`.
 - Every model round and tool run is a `request_attempts` row on the same `requests` row
   (`kind = model | tool`); `tool_rounds` counts rounds that ran tools (D68).

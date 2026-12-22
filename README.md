@@ -4,8 +4,9 @@ A local router for everything an agent needs — LLMs, tools, media models, real
 decision models — in one Rust binary, with WebAssembly providers and Switchyard for every API
 format.
 
-**Status: design. Docs-first, no code yet.** The design is intentionally incomplete; gaps are
-tracked in [`spec/open-questions.md`](./spec/open-questions.md) and closed by interview.
+**Status: design. Docs-first, no code yet.** The gap ledger
+[`spec/open-questions.md`](./spec/open-questions.md) is closed (Q1–Q80 answered); new gaps
+there get the next number.
 
 ## Read in this order
 

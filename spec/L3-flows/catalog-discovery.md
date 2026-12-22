@@ -12,17 +12,19 @@ sequenceDiagram
 
     A->>I: GET /v1/models (any key — D15)
     I->>I: detect shape — Anthropic iff anthropic-version or x-api-key header, else OpenAI
-    I->>Cat: canonical model names (all standardized surfaces)
+    I->>Cat: canonical model names (all standardized surfaces, deduplicated, sorted by id)
     Cat-->>I: canonical names + owned_by
     I-->>A: OpenAI list shape, or Anthropic list shape
 ```
 
 ## Notes
 
-- Lists **canonical** names after aliases: chat, realtime, decision, audio-tts, audio-stt and
+- Lists **canonical** names after aliases: chat, realtime, decision, audio_tts, audio_stt and
   embedding models (D76). Opaque entries (tools, media) are not here — they are MCP tools
   discovered via `tools/list` and `search_tool` ([mcp-tool-call.md](./mcp-tool-call.md)).
-- OpenAI shape: `{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"atomic-router"}]}`.
-  Anthropic shape: `{"data":[{"id","display_name","created_at":"…","type":"model"}],"has_more":false,"first_id":…,"last_id":…}`.
-- A model from an unhealthy or unconfigured plugin stays listed as long as the plugin is
-  active: listing is catalog state, not health (D49, D56).
+- Ordered by `id` ascending and deduplicated. OpenAI shape:
+  `{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"atomic-router"}]}`.
+  Anthropic shape: `{"data":[{"id","display_name":"<id>","created_at":"1970-01-01T00:00:00Z","type":"model"}],"has_more":false,"first_id":<id|null>,"last_id":<id|null>}`.
+- Listing is catalog state, not health: rows of `active` and `status = 'error'` plugins stay
+  listed and routable (an error plugin keeps its last good catalog, D77); an `incompatible`
+  plugin has no catalog rows and is not listed (D84).

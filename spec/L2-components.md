@@ -7,7 +7,7 @@ C4 *component* level. Terms: [`glossary.md`](./glossary.md).
 flowchart LR
     ingress["ingress<br/>data-plane listeners · route table<br/>attempt loop · tool loop · request id"]
     mcp["mcp<br/>MCP server: tools · search_tool<br/>admin tools · skills · instructions"]
-    routing["routing<br/>plan(model) → ordered chain<br/>pure policy"]
+    routing["routing<br/>plan(surface, model) → ordered chain<br/>pure policy"]
     translation["translation<br/>Switchyard codecs<br/>wire format ↔ normalized JSON<br/>error mapping · extensions"]
     provider_host["provider_host<br/>Wasmtime · generic invoke<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
     catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index"]
@@ -16,7 +16,7 @@ flowchart LR
     store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations")]
     telemetry["telemetry<br/>requests + request_attempts<br/>cost · retention · async writer"]
 
-    ingress -->|"plan(model)"| routing
+    ingress -->|"plan(surface, model)"| routing
     routing -->|"reads facts"| catalog
     ingress -->|"decode · encode"| translation
     ingress -->|"invoke · stream"| provider_host
@@ -33,8 +33,9 @@ flowchart LR
     control -->|"writes"| store
     catalog -->|"derived rows · FTS"| store
     telemetry -->|"append records"| store
-    config -.->|"boot settings"| store
 ```
+
+`config` is read once by the binary's composition root at boot; it has no component edge.
 
 ## Invariants
 
@@ -47,23 +48,26 @@ flowchart LR
    outcomes. The caller (`ingress`) drives the attempts (D56).
 4. **The wasm boundary is opaque JSON envelopes, with one exception**: the realtime surface
    carries OpenAI Realtime event JSON verbatim (D58). No other wire format crosses.
-5. **Every client request is recorded by `telemetry`** — one `requests` row per client
+5. **Every client request is handed to `telemetry`** — one `requests` row per client
    operation that reaches a provider or runs a catalog tool, one `request_attempts` row per
-   attempt (D68).
+   attempt (D68); a full `telemetry_queue` drops the record and counts/logs it (D55, D89).
 6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
    `control` (operator configuration), `telemetry` (append-only, async) and `catalog`
    (derived rows and the FTS index); boot provisioning calls `control`.
-7. **The router is transparent** (D16, D60): no policy validation, no rewriting; it parses
-   only what routing and translation need (`model`, the surface's fields, tool calls when
-   resolving), preserves unknown client fields in `extensions` for a same-format round trip,
-   and returns the provider's error or success translated into the client's wire format.
+7. **The router is transparent** (D16, D60, D88): no policy validation, no rewriting; it
+   parses only what routing and translation need (`model`, the surface's fields, tool calls
+   when resolving), preserves unknown **top-level** client fields in `extensions` for a
+   same-format round trip (nested unknowns are dropped), merges catalog entries into a chat
+   request's `tools` (D88), and returns the provider's error or success translated into the
+   client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
    and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
    Standardized models are not MCP tools in v1 (D74).
 9. **`provider_host` owns invocation lifecycles** — deadlines, cancellation, CPU/memory
    budgets; `ingress` owns the failover and tool-resolution loops (D56, D59, D61).
 10. **Plugin modules never touch SQLite or the managed directory outside `/data`**; their
-    only host capabilities are the WIT `host-api` imports and the single WASI preopen (D57).
+    only host capabilities are the WIT `host-api` imports and WASI clocks/random plus the
+    single filesystem preopen (D57, D85).
 
 ## Components
 
@@ -71,11 +75,11 @@ flowchart LR
 | --- | --- | --- |
 | `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, the attempt loop and commit point (D56), the tool-resolution loop (D61), error encoding (D67) | provider calls directly, policy, business logic |
 | `mcp` | the MCP server (revision 2026-07-28, Streamable HTTP): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
-| `routing` | `plan(model)` → aliases applied, ordered target chain by `sort_price` (D62, D72) | bytes, wire formats, attempt outcomes, I/O |
-| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `extensions` (D60) | network, policy, wasm |
+| `routing` | `plan(surface, model_name)` → aliases applied, ordered target chain by `sort_price` (D62, D72, D91) | bytes, wire formats, attempt outcomes, I/O |
+| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `extensions` (D60, D88); catalog tool merge | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73) | wire formats, routing policy |
-| `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
-| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); admin bearer token (D69) | the data path |
+| `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
+| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); REST admin bearer token (D69, D79); recomputes `sort_price` on price edits (D86) | the data path |
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
 | `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits, retention, refresh interval | owning runtime state |
 | `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55) | business logic |

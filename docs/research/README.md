@@ -19,3 +19,4 @@ Every note ends with **what it means for atomic-router** and its sources.
 | 2026-12-21 | [realtime-translation.md](./2026-12-21-realtime-translation.md) | Is there a Switchyard for realtime? What is the realtime standard? |
 | 2026-12-21 | [skills-over-mcp.md](./2026-12-21-skills-over-mcp.md) | Are skills and MCP the same thing — has anyone encoded skills in MCP? |
 | 2026-12-23 | [spec-closeout-references.md](./2026-12-23-spec-closeout-references.md) | Which crate versions, MCP revision and decision shape does the closed spec cite? |
+| 2026-12-23 | [spec-closeout-additions.md](./2026-12-23-spec-closeout-additions.md) | Which crates, features and toolchain version close the round-2 stack gaps? |

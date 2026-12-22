@@ -1,15 +1,16 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-23 to D1–D78. The record is [`architecture.md`](./architecture.md) and
-> [`decisions.md`](./decisions.md); the diagrams in [`spec/`](../spec/README.md) are a
-> best-effort reading aid kept up to date (D51); the gap ledger is closed (Q1–Q80).
+> 2026-12-23 to D1–D95. The record is [`architecture.md`](./architecture.md),
+> [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
+> Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
+> closed (Q1–Q80).
 
 ## 1. The one idea
 
 **One local binary that every agent talks to, and that talks to everything an agent needs.**
 
-atomic-router is an **MCP server with a handful of protocols implemented first-class**. Where a
+atomic-router is an **MCP server with a small set of standardized APIs implemented first-class**. Where a
 spec exists, the router speaks it exactly as a standardized API; everything else the world
 offers is exposed to agents as **MCP tools**. Providers are **WebAssembly plugins** — installed
 from a GitHub release or a local file — that carry their whole connector and declare what they
@@ -18,18 +19,21 @@ expose: models, tools, skills, prices, the settings they need.
 ## 2. The problem
 
 - **Agents speak incompatible formats.** OpenAI Chat Completions, OpenAI Responses, Anthropic
-  Messages, realtime sockets, media endpoints. Every app and CLI picks one; every provider
-  implements one or two. The router is the one place where formats meet (D2, D52).
-- **Gateways are LLM-first and server-shaped.** LiteLLM, Bifrost, TensorZero and OrcaRouter-Lite
-  mediate chat completions; providers are code inside the gateway — adding one means a PR, a
-  release, an upgrade — and tools, media, realtime and decision models are afterthoughts
-  ([research](./research/2026-12-21-llm-router-prior-art.md)).
+  Messages, realtime sockets, media endpoints. Clients and providers each support a subset;
+  the router is the one place where formats meet (D2, D52).
+- **Existing routers are chat-centric gateways.** LiteLLM (a Python gateway and SDK), Bifrost
+  (a Go gateway), TensorZero (a Rust LLMOps platform) and OrcaRouter-Lite (a macOS spend
+  control app) mediate chat completions through one canonical, usually OpenAI-compatible,
+  shape. Provider connectors are code inside each gateway — adding one is a PR and a release
+  — and tools are MCP bolted on, while media, realtime and decision models are not
+  first-class surfaces ([research](./research/2026-12-21-llm-router-prior-art.md)).
 - **No spec → invented endpoints.** Media models and tools have no API standard, so gateways
-  grow one endpoint per thing and stop scaling.
+  add one endpoint per thing and the tool list grows without a discovery surface.
 - **Local work lacks a local control point.** A developer running coding agents on one machine
   wants one endpoint holding their keys and their usage records — keys and metadata stay on
   the machine; prompts go only to the provider being called (D25) — and wants to extend it
-  without forking a Python monolith.
+  with a plugin rather than provider code in-tree (research: LiteLLM is Python; TensorZero
+  ships a gateway plus a UI stack).
 
 ## 3. What atomic-router is
 
@@ -37,54 +41,54 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 
 - **Rust, one binary, local, one developer.** Three loopback listeners — data plane, MCP
   plane, admin API — one SQLite database, one Wasmtime host (D1, D10, D46).
-- **Two faces to agents (D26, D27).**
-  - **Standardized APIs**, the spec adopted exactly: LLM chat (OpenAI Chat Completions, OpenAI
-    Responses, Anthropic Messages), realtime (OpenAI Realtime — one protocol for every
-    provider, adapted inside the module, D42/D44), decision models (Typesafe Decisions API),
-    audio TTS/STT (OpenAI audio), embeddings (OpenAI embeddings), and a `/v1/models`-compatible
-    listing so agents fetch every model name themselves (D36).
-  - **An MCP server** (Streamable HTTP, revision 2026-07-28, D32/D75): MCP tools for
-    everything without a spec — media models and tools — a `search_tool` that finds the right
-    one, admin tools, and skills.
+- **Two faces to agents (D26, D27).** **Standardized APIs**, the spec adopted exactly: LLM
+  chat (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages), realtime (OpenAI
+  Realtime — one protocol for every provider, adapted inside the module, D42/D44), decision
+  models (Typesafe Decisions API with a `model` field, D92), audio TTS/STT (OpenAI audio),
+  embeddings (OpenAI embeddings), and a `/v1/models` listing so agents fetch every model
+  name themselves (D36). **An MCP server** (Streamable HTTP, revision 2026-07-28, D32/D75):
+  MCP tools for everything without a spec — media models and tools — a `search_tool` over
+  them, admin tools, and skills.
 - **Opaque where there is no spec (D26, D30, D66).** Media and tools are routed opaquely,
-  unvalidated, single request in → single response out; the provider module encapsulates every
-  multi-step exchange. A module's manifest (name, description, `input_schema`) becomes the MCP
-  tool definition.
-- **Providers are WebAssembly plugins (D3, D23, D29, D31, D40).** The module is the whole
-  connector; installed from a GitHub release asset by id (`github:org/repo:tag:asset`) or from
-  a local `.wasm` file; one installed version per plugin; an install hook and a private data
-  directory; isolated hard in Wasmtime (default-deny, host allowlist, CPU budget, memory
-  limit).
-- **Same-name models form a price-sorted fallback chain (D14, D18, D22).** Model names are
-  bare (`claude-sonnet-5.5`); the catalog maps a name to every provider that serves it, sorted
-  cheapest first **by default** (prices come from the modules, computed from rate rules); fail
-  over at the first error or timeout before the response starts; the operator can alias a
-  misnamed model.
-- **A transparent pipe (D16, D60).** No policy validation, no rewriting; the provider's
+  unvalidated, single request in → single response out; the provider module encapsulates
+  every multi-step exchange. A module's manifest (name, description, `input_schema`) becomes
+  the MCP tool definition under its registered composite name (D64).
+- **Plugins are WebAssembly modules (D3, D23, D29, D31, D40).** The module is the whole
+  connector; installed from a GitHub release asset (`github:org/repo:tag:asset`) or a local
+  `.wasm` file; one installed version per plugin; an install hook and a private data
+  directory; strongly isolated in Wasmtime (default-deny WASI, host allowlist, CPU budget,
+  memory limit).
+- **Same-name models form a price-sorted fallback chain (D14, D18, D22, D62).** Model names
+  are bare (`claude-sonnet-5.5`); the catalog maps a (surface, name) to every plugin that
+  serves it, sorted by `sort_price`, cheapest first (prices come from the modules' rate
+  rules, editable by the operator); fail over at the first error or timeout before the
+  response starts; the operator can alias a misnamed model.
+- **A transparent pipe (D16, D60, D88).** No policy validation, no rewriting; the provider's
   answer — error or success — is what the client gets, in the client's wire format; unknown
-  fields survive a same-format round trip.
+  top-level fields survive a same-format round trip in `extensions`; the router's only
+  request addition is merging catalog entries into a chat request's `tools` (D88).
 - **Zero-setup clients (D15).** The router owns the provider keys its modules declare; a
   client points at the router with any key its protocol requires; every model and tool is
   discoverable.
 - **One live SQLite database (D20, D24).** State and settings together; changing a value
-  hot-swaps it. A TOML boot settings file (D33, D45) holds only what is needed to start —
-  listen addresses, database path, managed directory, the plugins installed by default.
-- **The router edits itself (D27, D37).** Every admin operation is one annotated Rust function
-  from which a macro generates both the REST route (`/api/v1/admin`) and the MCP admin tool —
-  parity by construction; 19 operations in v1.
+  hot-swaps it. A TOML boot settings file (D33, D45) holds only what is needed to start:
+  listen addresses, database path, managed directory, default plugins, timeouts, limits,
+  telemetry retention.
+- **The router edits itself (D27, D37).** Every admin operation is one annotated Rust
+  function from which a macro generates both the REST route (`/api/v1/admin`, bearer token)
+  and the MCP admin tool — parity by construction; 19 operations in v1.
 - **A skill store (D41, D47).** Agent Skills (`SKILL.md`) over the standard MCP Skills
   extension — the router's own two and the ones plugins bundle — with the MCP `instructions`
-  field nudging every agent to read them.
-- **Any agent, any supported protocol, any model (D52).** The point of translation: Claude Code
-  on Anthropic Messages can talk to DeepSeek through Switchyard — a client's wire format never
-  limits which model is reachable.
-- **Pricing is the plugin's (D53, D62).** A provider plugin declares its prices as rate rules
-  over usage measures — tokens in/out/cached, native tool calls, modalities; seconds,
-  images, calls for media — the router stores the defaults so the user can edit them (a
-  personal discount), and computes usage cost from them.
-- **Docs live with the code (D51).** Decisions are ADRs, unknowns are a ledger (closed), research
-  is dated — and the layered diagrams under `spec/` are a best-effort reading aid, always kept
-  up to date.
+  field pointing every agent at them.
+- **Any agent, any supported protocol, any model (D52).** The point of translation: Claude
+  Code on Anthropic Messages can talk to DeepSeek through Switchyard (D52).
+- **Pricing is the plugin's (D53, D62).** A plugin declares its prices as rate rules over
+  usage measures — tokens in/out/cached, native tool calls, modalities; seconds, images,
+  calls for media — the router stores the defaults so the user can edit them (a personal
+  discount), and computes usage cost from them.
+- **Docs live with the code (D51).** Decisions are ADRs, unknowns are a ledger (closed),
+  research is dated — and the layered diagrams under `spec/` are a best-effort reading aid,
+  always kept up to date.
 
 ## 4. Target picture
 
@@ -125,16 +129,16 @@ The same picture, as the best-effort system-context layer:
 ### Illustrative journeys (target state)
 
 - **An agent asks for a completion.** Claude Code sends an Anthropic Messages request; the
-  router decodes it with Switchyard, picks the cheapest provider serving the named model by
-  default (a price-sorted chain), asks the provider module for the completion in the
-  normalized model, and encodes the stream back into Anthropic Messages.
+  router decodes it with Switchyard, picks the first target of the price-sorted chain for
+  the named model, asks the plugin's module for the completion in the normalized model, and
+  encodes the stream back into Anthropic Messages.
 - **An agent looks around.** It lists `/v1/models` (every model name), calls
   `search_tool("screen recorder")` over MCP, and gets back the tools that fit.
-- **Someone adds a provider.** `github:acme/router-plugin:v1.2:acme.wasm` installed — the
+- **Someone adds a plugin.** `github:acme/router-plugin:v1.2:acme.wasm` installed — the
   module's models, tools and skills appear in the catalog; no rebuild of the router.
-- **Two providers serve the same model name.** The router builds a fallback chain, cheapest
-  first by default. If one provider misnames the model, the operator sets the alias and it
-  joins the chain (D18, D22).
+- **Two plugins serve the same model name.** The router builds a fallback chain, cheapest
+  first. If one plugin misnames the model, the operator sets the alias and it joins the
+  chain (D18, D22).
 - **A model returns a tool call.** The router runs the catalog tool (priority: client tools →
   router catalog → provider tools, D35), feeds the result back and keeps the stream going.
 - **A client opens a realtime session.** It speaks OpenAI Realtime; the module adapts Gemini
@@ -152,8 +156,8 @@ The same picture, as the best-effort system-context layer:
 ## 5. Pillars
 
 1. **Single binary, local.** One artifact, one developer's machine (D1, D10).
-2. **Providers are wasm — and only providers.** No other plugin kind; sandboxed by default
-   (D3, D23, D31).
+2. **Plugins are wasm modules — the only extension kind.** Sandboxed by default (D3, D23,
+   D31).
 3. **Two faces: standardized APIs and an MCP server.** Specs adopted exactly where they exist;
    MCP everywhere else (D26, D27).
 4. **Opaque where no spec exists.** No invented dialects; single in, single out; the module
@@ -161,9 +165,9 @@ The same picture, as the best-effort system-context layer:
 5. **A transparent pipe.** The router routes; the provider decides (D16).
 6. **Zero-setup, everything discoverable.** Router-owned keys; any client key; `/v1/models`;
    MCP `search_tool`; skills (D15, D36, D70, D41).
-7. **Plugins from GitHub releases or a local file, isolated hard.** (D29, D31, D40).
-8. **Scale without a fixed endpoint list.** Plugins add tools and media by the thousand;
-   `search_tool` finds among them (D27, D28, D70).
+7. **Plugins from GitHub releases or a local file, strongly isolated.** (D29, D31, D40).
+8. **Scale without a fixed endpoint list.** Plugins add tools and media without a fixed
+   endpoint list; `search_tool` searches them (FTS5 in v1, D27, D28, D70).
 9. **Docs live with the code.** ADRs, dated research, vision, architecture — with diagrams as
    a best-effort reading aid kept current (D51).
 

@@ -14,10 +14,10 @@ sequenceDiagram
     A->>M: initialize — reads server instructions (D47)
     A->>M: skills/list
     M->>Cat: bundled skills (router) + plugin skills from descriptors
-    Cat-->>M: names, descriptions, URIs
-    M-->>A: skills list — skill://<owner>/<skill>/<path>
-    A->>M: skills/get(skill)
-    M-->>A: manifest — name, description, files[]
+    Cat-->>M: names, descriptions, root URIs
+    M-->>A: skills list — root uri skill://<owner>/<skill>
+    A->>M: skills/get({"uri":"skill://<owner>/<skill>"})
+    M-->>A: manifest — name, description, files[{path, uri}]
     A->>M: resources/read(skill://<owner>/<skill>/SKILL.md)
     M->>Cat: file contents
     Cat-->>M: SKILL.md body (+ other files on demand)
@@ -28,7 +28,9 @@ sequenceDiagram
 
 - A skill is an Agent Skills directory: `SKILL.md` (frontmatter `name`, `description` + body)
   and optional supporting files, served through the MCP Skills extension (SEP-2640):
-  `skills/list`, `skills/get`, `resources/read` (D41).
+  `skills/list`, `skills/get` (request `{"uri":"skill://<owner>/<skill>"}`), `resources/read`
+  (D41). Root URI `skill://<owner>/<skill>`; files `skill://<owner>/<skill>/<path>`. Skill
+  names are unique per owner (`router` or plugin slug); two owners may share a name.
 - **Bundled skills** (D65): `atomic-router` (endpoints, models, `search_tool`, admin tools)
   and `add-a-plugin` (build and install a provider module), owner `router`.
 - **Plugin skills** (D65): declared in the descriptor (`skills`), stored in `skills`, owner =

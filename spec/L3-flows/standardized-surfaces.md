@@ -21,15 +21,15 @@ sequenceDiagram
     C->>I: POST /v1/decisions | /v1/embeddings | /v1/audio/speech | /v1/audio/transcriptions
     I->>I: request id · route → surface + wire format
     I->>T: decode body → normalized request envelope
-    T-->>I: decision | embedding | audio-tts | audio-stt request JSON
-    I->>R: plan(model name)
+    T-->>I: decision | embedding | audio_tts | audio_stt request JSON
+    I->>R: plan(surface, model name)
     R-->>I: ordered chain (aliases applied, sort_price order)
     loop attempts before commit (D56)
         I->>H: invoke(surface, model, payload)
         H->>P: invoke(call)
         P->>U: provider's own wire
         U-->>P: response
-        P-->>H: complete(envelope) (or stream for streamable audio)
+        P-->>H: complete(envelope)  (audio is complete-only, D85)
         H-->>I: normalized response
     end
     I->>T: encode normalized response to the client's wire format
@@ -41,8 +41,14 @@ sequenceDiagram
 ## Notes
 
 - No tool-resolution loop and no streaming tool calls on these surfaces (D61).
-- Deadlines: `decision_ms`, `audio_ms`, `embedding_ms` (D59); failover before commit is the
-  same as chat (D56): any upstream error/timeout/trap moves to the next target.
+- Deadlines: `decision_ms`, `audio_ms`, `embedding_ms` bound the whole attempt (`first_event_ms`
+  and `idle_ms` do not apply to these complete-only surfaces; D82); failover before commit is
+  the same as chat (D56), and chain exhaustion follows last-failure-wins (D81).
+- `/v1/decisions` wire request carries `model` in the body: `{"model","state","questions"}`;
+  missing/empty `model` → 400 `invalid_request`; unknown model for surface `decision` → 404
+  `unknown_model`; the response is the normalized `decision.response/v1` with `schema`
+  stripped (D92; data-shapes §5). Audio responses are `complete` only — no audio stream
+  envelope exists in v1 (D85).
 - `/v1/audio/transcriptions` accepts `multipart/form-data` and normalizes the audio file to
   `audio_base64` + `mime` (provider-contract.md); `/v1/audio/speech` returns the encoded
   audio bytes in the OpenAI response content type.
