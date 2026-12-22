@@ -23,7 +23,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Surface | Spec | Exposure |
 | --- | --- | --- |
 | LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages | standardised API (Switchyard) |
-| Real-time | OpenAI Realtime first; Gemini Live, Grok Live | standardised API (WebSocket) |
+| Real-time | `openai-realtime` (the standard: OpenAI Realtime, xAI too) · `openai-live` (GPT-Live) · `gemini-live` — each at its SDK-derived path, no unified protocol | standardised API (WebSocket) — D38 |
 | Decision models | Typesafe Decisions API (System One): `state` + typed `questions` → `choice`, `confidence`, `probabilities` | standardised API (`POST /v1/decisions`) |
 | TTS / STT | OpenAI audio spec | standardised API |
 | Embeddings | OpenAI embeddings API (`/v1/embeddings`); a provider module's embedding model or a small local model (lazily downloaded) | standardised API (D36) |

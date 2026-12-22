@@ -731,3 +731,24 @@ annotation, two faces. The MCP surface is how an agent edits the router's settin
 
 **Cost.** The macro has to understand argument and result types well enough to emit both a
 REST schema and an MCP input schema. The complete operation list is still open — Q59.
+
+---
+
+## D38 — Realtime is the OpenAI Realtime standard plus provider-native families, not a unified protocol
+
+*2026-12-21*
+
+**Decision.** Realtime follows aimlapi (Q45; research:
+[realtime-in-aimlapi](./research/2026-12-21-realtime-in-aimlapi.md)): the standard is **OpenAI
+Realtime** (`openai-realtime`, `GET /v1/realtime?model=` — xAI's voice models speak it too);
+`openai-live` (GPT-Live, `GET /v1/live/sessions`) and `gemini-live` (the Gemini
+`BidiGenerateContent` path) keep their own protocols at their SDK-derived paths. No unified
+realtime protocol is invented in v1: each family is relayed in its own protocol, so a client
+switches by changing only the base URL.
+
+**Why.** Every family already has an SDK-derived path and a wire protocol; a common one
+would be a fourth format to translate. OpenAI Realtime is the de-facto standard for the
+others to look like.
+
+**Cost.** Per-family policy and frame handling (aimlapi's per-family lock, limits, close
+codes). How a provider module serves a session — Q60 — is still open.
