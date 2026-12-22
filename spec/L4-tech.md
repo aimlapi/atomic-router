@@ -23,7 +23,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Surface | Spec | Exposure |
 | --- | --- | --- |
 | LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages | standardised API (Switchyard) |
-| Real-time | `openai-realtime` (the standard: OpenAI Realtime, xAI too) · `openai-live` (GPT-Live) · `gemini-live` — each at its SDK-derived path, no unified protocol | standardised API (WebSocket) — D38, reopened — Q61 |
+| Real-time | **OpenAI Realtime** — the single client-facing realtime protocol; Gemini Live, GPT-Live are adapted into it (by the provider module / translator) | standardised API (WebSocket) — D42 |
 | Decision models | Typesafe Decisions API (System One): `state` + typed `questions` → `choice`, `confidence`, `probabilities` | standardised API (`POST /v1/decisions`) |
 | TTS / STT | OpenAI audio spec | standardised API |
 | Embeddings | OpenAI embeddings API (`/v1/embeddings`); a provider module's embedding model or a small local model (lazily downloaded) | standardised API (D36) |
@@ -72,7 +72,7 @@ in the database hot-swaps it. No config files for configuration; they may only d
 | What | Where | Status |
 | --- | --- | --- |
 | Providers · keys · settings · aliases · records | the SQLite database | decided (D20, D24) |
-| Boot settings: listen addresses, database path | one small file, read once at start (D33); format/path open — Q54 | decided (D33) |
+| Boot settings: listen addresses, database path, the plugins installed by default | one small file, read once at start (D33, D43); format/path open — Q54 | decided (D33, D43) |
 | Schema | TBD | open — Q39 |
 | A module's declared value (name, type, required, default) | TBD | open — Q40 |
 

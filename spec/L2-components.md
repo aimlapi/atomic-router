@@ -67,7 +67,7 @@ flowchart LR
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; the tool search index — full-text + semantic (D28); exposed whole to clients (D15) | serving requests |
 | `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |
-| `config` | the boot settings file, read once at start: listen addresses, database path, … (D33) | owning runtime state |
+| `config` | the boot settings file, read once at start: listen addresses, database path, the plugins installed by default (D33, D43), … | owning runtime state |
 | `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
 
 ## Open

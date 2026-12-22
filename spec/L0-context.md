@@ -73,7 +73,6 @@ flowchart LR
   - **Tools** — catalog + run: a manifest (function-callable name, description, JSON-Schema
     `input_schema`, `sync|async`, pricing), exposed as MCP tools (D27); the router can also
     resolve a model's tool calls itself (D21).
-  - **Real-time models** — WebSocket sessions in the provider's own protocol at SDK-derived
-    paths: `openai-realtime` (the standard — OpenAI Realtime, xAI speaks it too), `openai-live`
-    (GPT-Live), `gemini-live`; no unified protocol (D38).
+  - **Real-time models** — the client-facing realtime API is **OpenAI Realtime** (WebSocket);
+    other families (Gemini Live, GPT-Live) are adapted into it behind the scenes (D42).
   - **Media models** — image, video, audio, speech: no spec, opaque (D26).

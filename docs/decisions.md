@@ -755,9 +755,8 @@ codes). How a provider module serves a session — Q60 — is still open.
 
 *Reopened (Q61):* Switchyard has no realtime support, but the de-facto standard is OpenAI
 Realtime (xAI and Inworld speak it; LiteLLM adapts Gemini Live into it — research:
-[realtime-translation](./research/2026-12-21-realtime-translation.md)). Unify on OpenAI
-Realtime from day 0, stick with it for now, or keep per-family native paths (this decision) —
-the choice is open.
+[realtime-translation](./research/2026-12-21-realtime-translation.md)). *Superseded by D42:*
+realtime unifies on OpenAI Realtime from day 0.
 
 ---
 
@@ -814,3 +813,38 @@ stay outside the agent, portable across MCP clients, progressive-disclosure by d
 
 **Cost.** Host support for the extension is still landing in late 2026. Which skills the
 router bundles, and how an agent is nudged to use them, is open — Q64.
+
+---
+
+## D42 — Realtime unifies on OpenAI Realtime from day 0
+
+*2026-12-21*
+
+**Decision.** The one client-facing realtime API is **OpenAI Realtime** (the WebSocket
+`/v1/realtime` protocol) — from day 0 (Q61 = 2). Other families — Gemini Live, GPT-Live —
+are adapted into the OpenAI Realtime surface behind the scenes (by the provider module and/or
+the translator), exactly the "asymmetric adaptation" pattern LiteLLM uses for Gemini Live.
+Supersedes D38's per-family native paths.
+
+**Why.** OpenAI Realtime is the de-facto standard — xAI and Inworld speak it directly, and
+every SDK already targets it. A client switches providers by changing the base URL; the
+router owns the translation.
+
+**Cost.** A translation adapter per non-OpenAI family (event names, turn lifecycle, VAD
+knobs, 24 kHz ↔ 16 kHz audio, thinking config). How a provider module serves a session is
+still open — Q60.
+
+---
+
+## D43 — The boot config lists the plugins installed by default
+
+*2026-12-21*
+
+**Decision.** The boot settings file (D33) defines a list of plugins installed by default.
+They are the plugins the router brings up with on a fresh start.
+
+**Why.** A fresh router should come up useful without the operator installing plugins one by
+one through the admin API.
+
+**Cost.** The boot path now touches the network (GitHub release assets, D31). What happens
+when one cannot be fetched is open — Q65.
