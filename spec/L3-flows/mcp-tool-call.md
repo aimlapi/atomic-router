@@ -14,8 +14,8 @@ sequenceDiagram
     participant P as provider module
     participant U as Upstream API
 
-    A->>M: tools/list · tool search(query)
-    M->>Cat: tool index (thousands of entries)
+    A->>M: search_tool(query) — or tools/list
+    M->>Cat: hybrid search: full-text (BM25) + semantic (vector index)
     Cat-->>M: matching entries
     M-->>A: MCP tools
 
@@ -40,5 +40,6 @@ sequenceDiagram
 
 ## Open
 
-- The MCP revision and transport, tool naming, the search mechanism — Q42.
+- The MCP revision and transport, tool naming — Q42 (search settled: D28).
+- Where the embeddings come from — Q47; how the two rankings merge — Q48.
 - The opaque call envelope — Q43.

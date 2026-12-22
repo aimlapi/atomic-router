@@ -540,3 +540,41 @@ an agent can administer the router the same way it uses it.
 **Cost.** An MCP implementation to own; tool search quality is a product problem; two control
 surfaces (admin HTTP API, MCP admin tools) must be kept at parity. MCP revision/transport and
 tool naming are open — Q42; the admin operations — Q44.
+
+---
+
+## D28 — MCP tool search: one `search_tool`, hybrid full-text + semantic (Vamana)
+
+*2026-12-21*
+
+**Decision.** The MCP server exposes a `search_tool(query)` tool that combines **full-text
+search** over tool definitions and related provider text (SQLite FTS5 / BM25) with **semantic
+search** over the same data — using the improved form of the HNSW algorithm the Pinecone
+article is about: **Vamana (DiskANN)** (NSG came between; Vamana beats both). The agent sends
+something like `search_tool("screen recorder")` and gets the relevant tools. (Q42 = A,
+smarter; research: [tool-search](./research/2026-12-21-tool-search.md).)
+
+**Why.** "Infinite scalability" means billions of tools across millions of plugins — the
+agent cannot read a list; a query in natural words has to be enough. Full-text catches exact
+names, semantic catches intent.
+
+**Cost.** An embedding path to pick (Q47 — which model, where the vectors come from), a
+ranking merge to define (Q48), and an index to keep fresh as plugins come and go. Vamana is
+memory-mappable, so a large index stays local.
+
+---
+
+## D29 — Plugins install from git repositories
+
+*2026-12-21*
+
+**Decision.** A provider module (plugin) can be installed into atomic-router straight from a
+git repository. Anyone can publish one; installing all of them is a matter of installing
+plugins — the router has to search across everything they expose (D28).
+
+**Why.** The extension system's reach is the community's reach: no central registry is
+required for a plugin to exist, and the router can point at any repo.
+
+**Cost.** Trust and versioning: what a plugin repo must contain (a built `.wasm` release, or
+source the router builds) is open — Q46. Installation, update and rollback semantics are
+still to define.

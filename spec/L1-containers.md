@@ -41,7 +41,8 @@ flowchart TB
   the router accumulates the values and uses them on the client's behalf (D15, Q6).
 - **Provider modules are the only extension unit.** One `.wasm` per provider, loaded into the
   provider host; it is both the connector and the catalog entry (D3). Routing, translation
-  and telemetry are built-in code — no other plugin kind exists (D23).
+  and telemetry are built-in code — no other plugin kind exists (D23). They install from git
+  repositories (D29).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
   not to modules.
 - **One SQLite database is the state and the settings** (D20, D24): providers, keys, any

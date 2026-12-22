@@ -13,3 +13,4 @@ Every note ends with **what it means for atomic-router** and its sources.
 | 2026-12-21 | [agentic-repo-setup.md](./2026-12-21-agentic-repo-setup.md) | How should a repo be set up for efficient agentic development? |
 | 2026-12-21 | [spec-as-diagrams.md](./2026-12-21-spec-as-diagrams.md) | What prior art exists for spec-driven development and diagram-as-spec? |
 | 2026-12-21 | [aimlapi-surface-map.md](./2026-12-21-aimlapi-surface-map.md) | What do the five surfaces (LLM, decision, tools, media, realtime) mean — grounded in aimlapi? |
+| 2026-12-21 | [tool-search.md](./2026-12-21-tool-search.md) | How does an agent find a tool among billions — full-text + semantic search? |

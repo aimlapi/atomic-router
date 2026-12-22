@@ -30,6 +30,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Tools | none — **opaque** | MCP tools: manifest + run (D21), exposed as an MCP tool |
 | Standardised models | — | also exposed as MCP tools |
 | Router administration | — | MCP tools, feature parity with the admin HTTP API |
+| Tool search | `search_tool(query)`: full-text (SQLite FTS5 / BM25) + semantic (Vamana graph index — the improved HNSW) over tool definitions and provider text | MCP tool |
 
 ## Shapes
 
@@ -50,6 +51,8 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Request record | model, provider, wire format, status, latency, tokens, cost, error — no content; one row per request; read via the admin API | decided (D25) |
 | Routing policy | fallback chain across the providers that serve the same model name, **sorted by price by default** (prices come from the provider module), possibly re-ordered when reliability drops; fail over on the first error or timeout, no retries, one configurable default timeout; operator aliases for misnamed models | decided (D18, D22); reliability re-ordering open — Q37; timeout value open — Q38 |
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |
+| Tool search | `search_tool(query)` — hybrid: full-text (SQLite FTS5 / BM25) + semantic (Vamana / DiskANN graph index over embeddings) on tool definitions and provider text | decided (D28); embeddings open — Q47; ranking merge open — Q48 |
+| Plugin install | provider modules install from git repositories | decided (D29); repo shape open — Q46 |
 
 ## Storage
 

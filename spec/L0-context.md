@@ -44,10 +44,12 @@ flowchart LR
 - **Opaque where there is no spec.** Media (video, images, sound) and tools have no spec and
   none is invented: routed opaquely, unvalidated, single request in → single response out.
   The provider module encapsulates any multi-step conversation (upload, ids, polls).
-- **Infinite scalability (D27).** Thousands of tools can be connected at once; the MCP
-  surface has tool search so an agent can find the right one.
+- **Infinite scalability (D27, D28, D29).** Provider modules are wasm plugins installable
+  from git repos — anyone can publish one, millions can be installed, exposing billions of
+  tools. The MCP's `search_tool` (hybrid full-text + semantic search) makes them findable.
 - **The router edits itself over MCP (D27).** MCP tools control configuration, fallback
   chains and everything else, with feature parity with the admin HTTP API.
+- **Plugins come from git repos (D29).** A provider module is installed from a git repository.
 - **The router is the only place formats meet.** Translation exists only here; every provider
   is reached in its own wire.
 - **Coding agents are the first-class client** (Claude Code, Codex, Cursor, OpenCode, …).
