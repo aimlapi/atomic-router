@@ -40,7 +40,7 @@ Whether "bedrock converse" is a client-facing format or only an outbound one is 
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
 | Tool run | manifest input in → result or async handle out | decided (D21) |
 | Tool resolution | the router executes tool calls in a model response and feeds the results back to the model | decided (D21); mechanics open — Q34 |
-| Request record | identity, model, provider, format, passthrough/translated, latency, cost | open — Q12 |
+| Request record | model, provider, wire format, status, latency, tokens, cost, error — no content; one row per request; read via the admin API | decided (D25) |
 | Routing policy | fallback chain across the providers that serve the same model name, **sorted by price by default** (prices come from the provider module), possibly re-ordered when reliability drops; fail over on the first error or timeout, no retries, one configurable default timeout; operator aliases for misnamed models | decided (D18, D22); reliability re-ordering open — Q37; timeout value open — Q38 |
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |
 

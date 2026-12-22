@@ -459,3 +459,20 @@ to hand-edit.
 
 **Cost.** The declared-value shape (name, type, required, default) and validation are still
 open (Q40), as is the schema (Q39). Anyone who can write the database can change the config.
+
+---
+
+## D25 — One request record per request, in SQLite, read through the admin API
+
+*2026-12-21*
+
+**Decision.** Every request writes one record to the SQLite database (Q12 = A): model,
+provider, wire format, status, latency, tokens, cost (computed from the provider module's
+prices), error. No prompt or response content. The operator reads records through the admin
+API. Structured logs are not the record.
+
+**Why.** One place for state and history (D20); cost is a column, not a log grep. No content
+kept by default — prompts stay the client's business.
+
+**Cost.** No search inside prompts or responses; the table grows and needs pruning (retention
+is open). Budgets and rate limits were not answered — Q41.

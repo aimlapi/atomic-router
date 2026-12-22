@@ -95,8 +95,8 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
   chain (D18).
 - **An agent calls a tool by name.** The router runs it and puts the result back into the tool
   call results (D21).
-- **A coding agent hits its budget.** The router has per-agent spend records; the operator sees
-  and caps it. (Mechanism: open — see `spec/open-questions.md`.)
+- **A coding agent hits its budget.** The router has per-request spend records the operator
+  can read; whether budgets and caps exist too is open (Q41).
 - **An image or a realtime session.** Same ingress, same provider modules, different API shape.
   (How far the router translates vs passes through each one: open.)
 

@@ -132,8 +132,9 @@ whether it gets its own subsystem.
   next provider in the price-sorted chain; no retries within a provider; one configurable
   default timeout (D22). If the whole chain fails, the last provider's own answer is returned
   as it is (D16).
-- **Observability** — every request produces a record (cost, latency, model, format, passthrough
-  or translated). Content and destination: open (Q12).
+- **Observability** — every request writes one record to the SQLite database (D25): model,
+  provider, wire format, status, latency, tokens, cost (from the provider module's prices),
+  error. No prompt or response content. Read through the admin API.
 - **Security** — provider modules run sandboxed in the host with default-deny capabilities
   (D3). The router owns the provider keys its modules declare and uses them on the client's
   behalf; the loopback listener accepts any key the protocol requires (D15). Where the key

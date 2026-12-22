@@ -13,7 +13,7 @@ flowchart LR
     control["control<br/>admin HTTP API"]
     config["config<br/>boot settings (flags · env)"]
     store[("store<br/>SQLite database<br/>providers · keys · settings · aliases · records")]
-    telemetry["telemetry<br/>records · cost · traces"]
+    telemetry["telemetry<br/>one record per request"]
 
     ingress -->|"ask target"| routing
     ingress -->|"normalized request"| provider_host
@@ -28,6 +28,7 @@ flowchart LR
     config --> store
     ingress --> telemetry
     provider_host --> telemetry
+    telemetry -->|"records"| store
 ```
 
 ## Invariants
@@ -56,7 +57,7 @@ flowchart LR
 | `provider_host` | wasm lifecycle, normalized calls, streams, tool runs, timeouts; supplies the settings a module declares from `store` (D24) | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15) | serving requests |
 | `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
-| `telemetry` | request records, cost, traces | blocking a request |
+| `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |
 | `config` | boot settings from flags/env: listen addresses, database path; optional defaults files | owning runtime state |
 | `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
 
