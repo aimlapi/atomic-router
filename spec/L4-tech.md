@@ -31,6 +31,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Standardised models | — | also exposed as MCP tools |
 | Router administration | — | MCP tools, feature parity with the admin HTTP API |
 | Tool search | `search_tool(query)`: full-text (SQLite FTS5 / BM25) + semantic (Vamana graph index — the improved HNSW) over tool definitions and provider text | MCP tool |
+| MCP transport | Streamable HTTP (JSON-RPC 2.0) on the loopback, one endpoint | decided (D32); tool naming open — Q53 |
 
 ## Shapes
 

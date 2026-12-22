@@ -621,3 +621,19 @@ random repo's plugin safe enough to run next to your keys (D15). Research:
 
 **Cost.** GitHub is the only source in v1 (a local path or another host — Q51). Trust is the
 capability boundary, not a signature — nothing verifies the asset's hash yet (Q52).
+
+---
+
+## D32 — The MCP server is Streamable HTTP on the loopback
+
+*2026-12-21*
+
+**Decision.** Agents reach the MCP server over **Streamable HTTP** (JSON-RPC 2.0) on the
+router's loopback port — one endpoint, any key accepted (D15), like the rest of the router
+(Q49 = A). No stdio bridge in v1.
+
+**Why.** The router is a long-lived daemon (D10) on one machine; HTTP is one URL an agent can
+be pointed at, like the standardised APIs. Streamable HTTP is the current MCP transport.
+
+**Cost.** A client that only speaks stdio needs a shim (not ours to ship yet). Tool naming
+across millions of plugins is unanswered — Q53.

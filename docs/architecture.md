@@ -32,8 +32,9 @@ first**, and **Switchyard** as the only translator (D26, D27).
   A module is the whole connector: auth, request building, streaming, error mapping; and it
   declares what it offers — models, tools, capabilities, prices, the settings it needs.
 - **Clients** — coding agents, apps, SDKs. They speak a standardised API to the data plane or
-  MCP to the MCP server. Two faces (D26, D27): the spec adopted exactly where one exists;
-  everything else — media, tools, the standardised models too, router admin — as MCP tools.
+  MCP over Streamable HTTP to the MCP server (D32). Two faces (D26, D27): the spec adopted
+  exactly where one exists; everything else — media, tools, the standardised models too,
+  router admin — as MCP tools.
 - **Upstream providers** — reached by the provider modules in the provider's own wire format.
 - **Local state** — one local SQLite database (D20, D24): providers, keys, settings, aliases,
   records.

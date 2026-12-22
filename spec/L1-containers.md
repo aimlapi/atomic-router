@@ -6,12 +6,12 @@ C4 *container* level.
 ```mermaid
 flowchart TB
     clients["Clients<br/>agents · apps"] -->|"standardised APIs<br/>HTTP · SSE · WebSocket"| ingress
-    mcpclients["MCP clients"] -->|"MCP"| mcp
+    mcpclients["MCP clients"] -->|"MCP over Streamable HTTP"| mcp
     operator["Operator"] -->|"admin HTTP API · MCP admin tools"| control
 
     subgraph proc["atomic-router — one process"]
         ingress["data plane<br/>standardised API listeners"]
-        mcp["MCP server<br/>tools · tool search · router admin"]
+        mcp["MCP server<br/>Streamable HTTP · JSON-RPC<br/>tools · tool search · router admin"]
         control["control plane<br/>admin HTTP API"]
         host["provider host<br/>Wasmtime"]
         state[("SQLite database<br/>providers · keys · settings · aliases · records")]
