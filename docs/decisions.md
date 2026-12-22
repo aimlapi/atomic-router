@@ -900,3 +900,20 @@ plane** (the standardised APIs), the **MCP plane** (Streamable HTTP) and the **a
 operator calls) — separate listeners so one can never block another.
 
 **Cost.** Three ports to configure and remember (the boot settings file holds them, D45).
+
+---
+
+## D47 — The router bundles its own skills; the MCP `instructions` field points agents at them
+
+*2026-12-21*
+
+**Decision.** The router ships a small set of its own `SKILL.md` skills (e.g. `atomic-router`,
+`add-a-plugin`) and serves them alongside provider-bundled skills over the MCP Skills
+extension (D41). The MCP server's **`instructions`** field tells every connecting agent that
+these skills exist and to read them first (Q64 = B). Nothing is injected into model requests.
+
+**Why.** Discovery alone leaves a dumb agent that never looks; the `instructions` field is the
+MCP-native nudge — it rides the protocol, not the request (D16 stays intact).
+
+**Cost.** An instructions blurb competes with everything else a client puts there. The
+initial skill set is open — Q68.

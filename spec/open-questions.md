@@ -79,8 +79,9 @@ the reason.
 | Q60 | How does a provider module serve a realtime session — its own WIT interface, or the opaque `invoke` with a bidirectional stream? | `provider_host`, realtime (L3, L4) | answered — A: module-side adaptation — the module gets the OpenAI Realtime session + a stream of client events and returns OpenAI Realtime events (D44) |
 | Q61 | Realtime API shape: (1) OpenAI Realtime only for now, (2) unify on OpenAI Realtime from day 0 (translate Gemini Live / GPT-Live into it — LiteLLM's shape), or (3) per-family native paths (aimlapi's shape)? Switchyard has no realtime support. | realtime surface (L3, L4) | answered — (2): unify on OpenAI Realtime from day 0 (D42, supersedes D38) |
 | Q62 | Provider list update cadence: provider model/tool lists change constantly — when are they refreshed (on install, periodically, on demand)? | `catalog`, plugins (L2, L4) | open |
-| Q63 | Plugin install hook: does installing a plugin call an install/init method (initialize local data, check the connection)? Where does a plugin's local data live? | provider contract, plugins (L2, L4) | open |
-| Q64 | Router-bundled skills: which ones does the router ship, and how is an agent nudged to use the knowledge instead of being dumb? | skills (L3, L4) | asked |
+| Q63 | Plugin install hook: does installing a plugin call an install/init method (initialize local data, check the connection)? Where does a plugin's local data live? | provider contract, plugins (L2, L4) | asked |
+| Q64 | Router-bundled skills: which ones does the router ship, and how is an agent nudged to use the knowledge instead of being dumb? | skills (L3, L4) | answered — B: bundle a small set; the MCP `instructions` field points agents at them (D47) |
 | Q65 | Default plugins (D43): what does boot do when one cannot be fetched — fail, retry, skip? Does the list pin versions (release tags) and reconcile with what is installed? | `config`, plugin install (L2, L4) | open |
 | Q66 | The full set of boot settings: besides listen addresses, database path and default plugins (D43, D45) — what else lives in the boot config? | `config` (L4) | open |
 | Q67 | Default port numbers for the three listeners (data plane, MCP plane, admin API). | `config`, L1 (L4) | open |
+| Q68 | The initial set of router-bundled skills: which ones exactly does the router ship? | skills (L4) | open |

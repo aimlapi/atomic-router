@@ -54,7 +54,9 @@ flowchart LR
   chains and everything else, with feature parity with the admin HTTP API.
 - **The router is a skill store (D41).** Agent Skills — the router's own and the ones
   provider plugins bundle — are served over MCP through the standard Skills extension
-  (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read`.
+  (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read`. The
+  router bundles a small set of its own; the MCP `instructions` field points agents at them
+  (D47).
 - **Plugins come from git repos (D29).** A provider module is installed from a git repository.
 - **The router is the only place formats meet.** Translation exists only here; every provider
   is reached in its own wire.

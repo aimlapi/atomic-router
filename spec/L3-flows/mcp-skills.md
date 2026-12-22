@@ -25,6 +25,8 @@ sequenceDiagram
 - A skill is the standard Agent Skills directory: `SKILL.md` (name, description + body) and
   optional supporting files; the router serves it through the standard MCP Skills extension
   (SEP-2640): `skills/list`, `skills/get`, `resources/read` (D41).
+- The router bundles a small set of its own skills, and the MCP server's **`instructions`**
+  field tells every connecting agent they exist and to read them first (D47).
 
 ## Open
 

@@ -136,7 +136,7 @@ single request in → single response out; the provider module encapsulates mult
 | Media | opaque → MCP tools | no flow yet — Q43 |
 | Tools | opaque → MCP tools; router-side tool resolution, always on, priority client > catalog > provider (D21, D35) | flows drawn |
 | Router admin | MCP tools (parity with the admin HTTP API) | flow drawn — Q44 |
-| Skills | Agent Skills over the MCP Skills extension (`skills/list`, `resources/read`) — router-bundled + provider-bundled (D41) | flow drawn — Q64 |
+| Skills | Agent Skills over the MCP Skills extension (`skills/list`, `resources/read`) — router-bundled + provider-bundled; MCP `instructions` nudges agents to the router's own (D41, D47) | flow drawn |
 
 The semantics of the surfaces come from aimlapi
 ([research](./research/2026-12-21-aimlapi-surface-map.md)); the exposure is D26/D27. Every
