@@ -848,3 +848,21 @@ one through the admin API.
 
 **Cost.** The boot path now touches the network (GitHub release assets, D31). What happens
 when one cannot be fetched is open — Q65.
+
+---
+
+## D44 — Realtime sessions are module-side adaptation
+
+*2026-12-21*
+
+**Decision.** The provider module holds the realtime adaptation (Q60 = A). The router opens a
+session and hands the module the OpenAI Realtime session request plus a stream of OpenAI
+Realtime client events; the module speaks its provider's native realtime protocol (Gemini
+Live, GPT-Live) inside and returns OpenAI Realtime events. The router stays format-agnostic.
+Flow: `spec/L3-flows/realtime-session.md`.
+
+**Why.** Same rule as everywhere else (D26): the module is the connector; the router knows no
+provider wire format. No per-family adapter code in the router.
+
+**Cost.** Every realtime module repeats the OpenAI Realtime adaptation; how it opens the
+upstream WebSocket inside the sandbox is still open (Q52).

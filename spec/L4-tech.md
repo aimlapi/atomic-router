@@ -23,7 +23,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Surface | Spec | Exposure |
 | --- | --- | --- |
 | LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages | standardised API (Switchyard) |
-| Real-time | **OpenAI Realtime** — the single client-facing realtime protocol; Gemini Live, GPT-Live are adapted into it (by the provider module / translator) | standardised API (WebSocket) — D42 |
+| Real-time | **OpenAI Realtime** — the single client-facing realtime protocol; the provider module adapts its native family (Gemini Live, GPT-Live) into it | standardised API (WebSocket) — D42, D44 |
 | Decision models | Typesafe Decisions API (System One): `state` + typed `questions` → `choice`, `confidence`, `probabilities` | standardised API (`POST /v1/decisions`) |
 | TTS / STT | OpenAI audio spec | standardised API |
 | Embeddings | OpenAI embeddings API (`/v1/embeddings`); a provider module's embedding model or a small local model (lazily downloaded) | standardised API (D36) |
@@ -51,6 +51,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized payload | decided (D13, D26) |
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
 | Tool run | manifest input in → result or async handle out | decided (D21) |
+| Realtime session | the module receives the OpenAI Realtime session + a stream of client events and returns OpenAI Realtime events — it speaks the provider's native protocol inside | decided (D44) |
 | Tool resolution | always on; the router executes tool calls that resolve to its catalog and feeds the results back; priority: client's tools → router's catalog → provider's own tools | decided (D21, D35); loop limits open — Q56 |
 | Request record | model, provider, wire format, status, latency, tokens, cost, error — no content; one row per request; read via the admin API | decided (D25) |
 | Routing policy | fallback chain across the providers that serve the same model name, **sorted by price by default** (prices come from the provider module), possibly re-ordered when reliability drops; fail over on the first error or timeout, no retries, one configurable default timeout; operator aliases for misnamed models | decided (D18, D22); reliability re-ordering open — Q37; timeout value open — Q38 |

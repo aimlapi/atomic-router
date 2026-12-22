@@ -132,7 +132,7 @@ single request in → single response out; the provider module encapsulates mult
 | LLM chat | standardised API | flow drawn |
 | Decision models | standardised API `/v1/decisions`; not used to route | D11, D17 |
 | TTS / STT | standardised API (OpenAI audio) | no flow yet |
-| Realtime | standardised API (WebSocket): the client-facing protocol is OpenAI Realtime; other families (Gemini Live, GPT-Live) are adapted into it (D42) | no flow yet — Q60 |
+| Realtime | standardised API (WebSocket): the client-facing protocol is OpenAI Realtime; other families (Gemini Live, GPT-Live) are adapted inside the provider module (D42, D44) | flow drawn |
 | Media | opaque → MCP tools | no flow yet — Q43 |
 | Tools | opaque → MCP tools; router-side tool resolution, always on, priority client > catalog > provider (D21, D35) | flows drawn |
 | Router admin | MCP tools (parity with the admin HTTP API) | flow drawn — Q44 |

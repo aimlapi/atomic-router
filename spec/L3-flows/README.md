@@ -19,3 +19,4 @@ One sequence diagram per flow, one file per trigger. A flow file has:
 | [mcp-admin.md](./mcp-admin.md) | an agent edits the router through the MCP admin tools |
 | [mcp-skills.md](./mcp-skills.md) | an agent asks for the skills the router (and its plugins) bundle |
 | [tool-resolution.md](./tool-resolution.md) | the router resolves a model's tool calls itself |
+| [realtime-session.md](./realtime-session.md) | a client opens an OpenAI Realtime WebSocket session |
