@@ -949,3 +949,20 @@ when something needs it.
 
 **Cost.** A provider that quietly adds a model stays invisible until a refresh or a miss.
 The lazy path's exact mechanics are still open — Q70.
+
+---
+
+## D50 — The embedding model is configurable; the default is a small open model from Hugging Face, fetched at first need
+
+*2026-12-21*
+
+**Decision.** Which embedding model the semantic tool search uses is **configurable** in the
+boot config — model and source (Q57 = C). The default choice is a **small open embedding
+model, fetched from Hugging Face at first need** and cached in the managed directory — never
+packed into the binary (D36).
+
+**Why.** The operator can point at a better or self-hosted model; out of the box a small
+default works with no provider configured, downloaded only when a search first needs it.
+
+**Cost.** The first search in a fresh install waits for a download. The default model's name
+and size are to be picked when the code lands.
