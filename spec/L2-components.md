@@ -1,86 +1,81 @@
 # L2 — Components
 
 The modules inside the `atomic-router` binary, their edges, and the invariants between them.
-C4 *component* level.
+C4 *component* level. Terms: [`glossary.md`](./glossary.md).
 
 ```mermaid
 flowchart LR
-    ingress["ingress<br/>standardised API listeners<br/>wire-format detection · any key (D15)"]
-    mcp["mcp<br/>MCP server: tools · tool search<br/>router admin"]
-    routing["routing<br/>target selection · policy"]
-    translation["translation<br/>wire format ↔ normalized<br/>Switchyard codecs"]
-    provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
-    catalog["catalog<br/>models by name → fallback chains<br/>tools · capabilities · prices"]
-    control["control<br/>admin HTTP API"]
+    ingress["ingress<br/>data-plane listeners · route table<br/>attempt loop · tool loop · request id"]
+    mcp["mcp<br/>MCP server: tools · search_tool<br/>admin tools · skills · instructions"]
+    routing["routing<br/>plan(model) → ordered chain<br/>pure policy"]
+    translation["translation<br/>Switchyard codecs<br/>wire format ↔ normalized JSON<br/>error mapping · extensions"]
+    provider_host["provider_host<br/>Wasmtime · generic invoke<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
+    catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index"]
+    control["control<br/>19 admin ops (REST + MCP macro)<br/>admin bearer token"]
     config["config<br/>boot settings file (read once)"]
-    store[("store<br/>SQLite database<br/>providers · keys · settings · aliases · records")]
-    telemetry["telemetry<br/>one record per request"]
+    store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations")]
+    telemetry["telemetry<br/>requests + request_attempts<br/>cost · retention · async writer"]
 
-    ingress -->|"ask target"| routing
-    ingress -->|"normalized request"| provider_host
-    ingress -->|"cross-format"| translation
-    translation --> provider_host
+    ingress -->|"plan(model)"| routing
     routing -->|"reads facts"| catalog
-    provider_host -->|"descriptors"| catalog
-    provider_host -->|"invoke · stream"| modules["provider modules"]
-    control -->|"load · unload · configure"| provider_host
-    control --> catalog
-    control -->|"writes"| store
-    config --> store
-    mcp -->|"resolve entry"| catalog
+    ingress -->|"decode · encode"| translation
+    ingress -->|"invoke · stream"| provider_host
+    ingress -->|"lookup tool"| catalog
+    ingress -->|"records"| telemetry
+    mcp -->|"resolve · search · skills"| catalog
     mcp -->|"opaque invoke"| provider_host
     mcp -->|"admin parity"| control
-    ingress --> telemetry
-    mcp --> telemetry
-    provider_host --> telemetry
-    telemetry -->|"records"| store
+    mcp -->|"records"| telemetry
+    catalog -->|"describe (install · refresh)"| provider_host
+    provider_host -->|"invoke · stream"| modules["provider modules (wasm)"]
+    control -->|"describe · install · configure"| provider_host
+    control -->|"refresh"| catalog
+    control -->|"writes"| store
+    catalog -->|"derived rows · FTS"| store
+    telemetry -->|"append records"| store
+    config -.->|"boot settings"| store
 ```
 
 ## Invariants
 
-1. **Only `translation` imports Switchyard.** It decodes client wire formats into the
-   normalized model and encodes normalized streams back (D2). The wasm boundary is one generic
-   opaque `invoke` (D26); no Switchyard type crosses into a provider module.
+1. **Only `translation` imports Switchyard** (`switchyard-protocol` + `-translation`, D75). It
+   decodes client wire formats into the router-owned normalized JSON and encodes back (D2,
+   D13). The wasm boundary is one generic `invoke` with JSON payload envelopes (D57).
 2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane (D3).
-3. **`routing` is policy, not transport.** It reads `catalog` facts and returns a target; it
-   never sees bytes or wire formats.
-4. **No wire format crosses the wasm boundary.** A provider module receives one opaque
-   `(surface, model, payload)` call and returns an opaque result or stream (D13, D26).
-5. **Every request is recorded by `telemetry`** — passthrough included.
-6. **`control` is the only writer of the database**; `config` only reads the boot settings
-   file (once, at start — D33); `store` is the only module that touches the database.
-7. **The router is transparent.** It checks nothing it does not need to route, rewrites
-   nothing, and returns the provider module's answer — error or success — as it is (D16).
-8. **The MCP surface is a peer of the HTTP API (D27).** Its tool calls resolve through
-   `catalog` and go to `provider_host`; its model tools go through `routing`; its admin tools
-   call `control`.
+3. **`routing` is policy, not transport.** It reads `catalog` facts (names, aliases, prices)
+   and returns the ordered chain of targets; it never sees bytes, wire formats or attempt
+   outcomes. The caller (`ingress`) drives the attempts (D56).
+4. **The wasm boundary is opaque JSON envelopes, with one exception**: the realtime surface
+   carries OpenAI Realtime event JSON verbatim (D58). No other wire format crosses.
+5. **Every client request is recorded by `telemetry`** — one `requests` row per client
+   operation that reaches a provider or runs a catalog tool, one `request_attempts` row per
+   attempt (D68).
+6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
+   `control` (operator configuration), `telemetry` (append-only, async) and `catalog`
+   (derived rows and the FTS index); boot provisioning calls `control`.
+7. **The router is transparent** (D16, D60): no policy validation, no rewriting; it parses
+   only what routing and translation need (`model`, the surface's fields, tool calls when
+   resolving), preserves unknown client fields in `extensions` for a same-format round trip,
+   and returns the provider's error or success translated into the client's wire format.
+8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
+   and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
+   Standardized models are not MCP tools in v1 (D74).
+9. **`provider_host` owns invocation lifecycles** — deadlines, cancellation, CPU/memory
+   budgets; `ingress` owns the failover and tool-resolution loops (D56, D59, D61).
+10. **Plugin modules never touch SQLite or the managed directory outside `/data`**; their
+    only host capabilities are the WIT `host-api` imports and the single WASI preopen (D57).
 
 ## Components
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | standardised API listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
-| `mcp` | the MCP server: tools for media, tools and standardised models; `search_tool` — hybrid full-text + semantic search (D28); router-admin tools with HTTP-API parity (D27); skills over the MCP Skills extension (D41); `instructions` pointing at the router's own skills (D47) | bytes, formats |
-| `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
-| `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
-| `provider_host` | wasm lifecycle, the generic opaque `invoke`, streams, timeouts; sandbox: default-deny WASI, per-request host allowlist, epoch CPU budget, memory limit (D31); supplies the settings a module declares from `store` (D24) | wire formats, policy |
-| `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; the tool search index — full-text + semantic (D28); exposed whole to clients (D15) | serving requests |
-| `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
-| `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |
-| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45), read once at start: listen addresses, database path, the plugins installed by default (D43) | owning runtime state |
-| `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
-
-## Open
-
-- The MCP surface: revision, transport, tool naming, tool search, standardised models as
-  tools — Q42.
-- The opaque call envelope — target addressing, input/output shapes, errors — Q43.
-- MCP admin tools: which operations, and parity with the HTTP admin API — Q44.
-- Realtime protocol coverage in v1 — Q45.
-- Reliability-aware re-ordering of the chain — Q37.
-- The default timeout and whether it is configurable — Q38.
-- Whether a caller can pin a provider — Q26.
-- The admin API's shape — endpoints, request shapes, port, auth — Q31.
-- Boot settings — how the router learns its port and database path — Q32.
-- The SQLite schema — Q39.
-- The shape of a value a module declares (name, type, required, default) — Q40.
+| `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, the attempt loop and commit point (D56), the tool-resolution loop (D61), error encoding (D67) | provider calls directly, policy, business logic |
+| `mcp` | the MCP server (revision 2026-07-28, Streamable HTTP): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
+| `routing` | `plan(model)` → aliases applied, ordered target chain by `sort_price` (D62, D72) | bytes, wire formats, attempt outcomes, I/O |
+| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `extensions` (D60) | network, policy, wasm |
+| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73) | wire formats, routing policy |
+| `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
+| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); admin bearer token (D69) | the data path |
+| `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
+| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits, retention, refresh interval | owning runtime state |
+| `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55) | business logic |

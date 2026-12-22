@@ -1,7 +1,8 @@
-# Flow — Provider load
+# Flow — Provider load, install and refresh (D48, D49, D57, D77)
 
-- **Trigger.** Process start; or the operator adds/removes a provider module through `control`.
-- **Preconditions.** Configuration is loaded and valid.
+- **Trigger.** Process start; `admin_plugins_install` / `admin_plugins_remove` /
+  `admin_plugins_refresh`; or a lazy lookup miss.
+- **Preconditions.** Boot config loaded; `store` migrated; managed directory exists.
 
 ```mermaid
 sequenceDiagram
@@ -9,27 +10,61 @@ sequenceDiagram
     participant Boot as atomic-router boot
     participant Cfg as config
     participant Ctl as control
-    participant H as provider_host
-    participant P as provider module (wasm)
     participant Cat as catalog
+    participant H as provider_host
+    participant P as plugin (wasm)
+    participant S as store
+    participant Ad as Admin (REST / MCP tool)
 
-    Boot->>Cfg: load configuration
-    Cfg-->>Boot: provider module list + settings
-    loop each configured module
-        Boot->>H: instantiate module (Wasmtime)
-        H->>P: describe()
-        P-->>H: descriptor: wire formats · models · tools · capabilities · prices
-        H->>Cat: register(descriptor)
+    Boot->>Cfg: read config.toml (once)
+    Cfg-->>Boot: listeners · db path · managed_dir · default plugins · timeouts · limits
+    Boot->>S: open DB, migrate
+    loop each [plugins] default id
+        alt plugin key not installed
+            Boot->>Ctl: install(id)
+        else already installed (any tag)
+            Note over Boot: skip — boot never changes an installed version
+        end
+        Note over Boot: fetch/install failure → warn, boot continues (D77)
     end
-    Note over P,H: a module that fails to load or describe — TBD Q19
+    loop every active plugin
+        Boot->>H: instantiate · describe()
+        H->>P: describe()
+        P-->>H: descriptor
+        H-->>Boot: descriptor → catalog rows + settings descriptors
+    end
 
-    Ctl->>H: add or remove a module at runtime
-    H->>P: describe() / drop instance
-    H->>Cat: register / unregister
-    Note over Ctl,H: whether modules load at runtime or only at boot — TBD Q4 Q13
+    Ad->>Ctl: plugins_install(source)
+    Ctl->>Ctl: fetch GitHub asset (≤64 MiB) or copy local .wasm · sha256
+    Ctl->>H: validate component · describe() (contract 0.1.x)
+    H->>P: describe()
+    P-->>H: descriptor
+    Ctl->>S: one transaction — plugin record + catalog rows (status active)
+    Ctl->>H: install()
+    H->>P: install()
+    alt install ok
+        P-->>Ctl: ok → plugin active
+    else install error
+        Ctl->>S: rollback record, catalog rows, module, new data dir → install_failed
+    end
+
+    Ad->>Ctl: plugins_refresh(id)
+    Ctl->>H: describe()
+    P-->>H: descriptor
+    Ctl->>Cat: upsert models/entries/skills/settings; keep operator prices & values; drop gone rows
+
+    Cat->>H: lookup miss → lazy describe() (once per plugin per 10 s, single flight)
+    H->>P: describe()
+    P-->>H: descriptor
+    Cat->>Cat: rebuild · retry the lookup once (still missing → unknown_model / not found)
 ```
 
-## Open
+## Failure paths
 
-- Q4 (the descriptor and the invocation contract) · Q13 (hot reload) · Q19 (failure paths) ·
-  Q6 (how credentials reach the module).
+- **Describe fails or contract is not 0.1.x**: install fails (`incompatible` /
+  `invalid_descriptor`); refresh marks `status = error` and keeps the last good catalog (D77).
+- **Install hook fails**: rollback, `install_failed` (D77).
+- **Boot default plugin fetch/install fails**: warning, boot continues; retried next boot or
+  by `admin_plugins_install` (D77).
+- **Remove**: unload from `provider_host`, delete record/catalog rows and the plugin's
+  `plugins/<slug>/` directory including data (D63, D77).

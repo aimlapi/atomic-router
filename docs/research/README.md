@@ -18,3 +18,4 @@ Every note ends with **what it means for atomic-router** and its sources.
 | 2026-12-21 | [realtime-in-aimlapi.md](./2026-12-21-realtime-in-aimlapi.md) | How does aimlapi implement realtime — what is the standard protocol? |
 | 2026-12-21 | [realtime-translation.md](./2026-12-21-realtime-translation.md) | Is there a Switchyard for realtime? What is the realtime standard? |
 | 2026-12-21 | [skills-over-mcp.md](./2026-12-21-skills-over-mcp.md) | Are skills and MCP the same thing — has anyone encoded skills in MCP? |
+| 2026-12-23 | [spec-closeout-references.md](./2026-12-23-spec-closeout-references.md) | Which crate versions, MCP revision and decision shape does the closed spec cite? |

@@ -1,0 +1,39 @@
+# Glossary — the code's names
+
+One word, one meaning, at every layer (D54). A word in *italics* is an obsolete name seen in
+early ADRs (which are append-only).
+
+| Term | Meaning |
+| --- | --- |
+| **Provider** | The upstream service (OpenAI, Anthropic, a media API, a tool service). |
+| **Provider module** = **plugin** | The WebAssembly component that carries one provider's connector, models, tools, skills and prices. The only extension point (D23). *Provider* is not a synonym. |
+| **Surface** | A class of agent need: `chat`, `realtime`, `decision`, `audio-tts`, `audio-stt`, `embedding` (standardized) and the opaque entry kinds `tool`, `media`. |
+| **Standardized surface** | A surface whose API follows an external spec exactly: OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, OpenAI Realtime, Typesafe Decisions API, OpenAI audio, OpenAI embeddings, the `/v1/models` listing. |
+| **Opaque entry** | A tool or media model with no external spec: its manifest is the MCP tool definition, its call is single-in → single-out (D26, D30, D66). |
+| **Wire format** | An API shape a client speaks natively: `openai_chat`, `openai_responses`, `anthropic_messages` (chat); `openai_realtime`; `openai_audio`; `openai_embeddings`; `decisions`; `mcp`. Bedrock Converse is supported by Switchyard but not routed in v1 (D76). |
+| **Normalized model** | The router-owned JSON request/event/response schema that `translation` decodes a wire format into and encodes back from (`spec/provider-contract.md`). Switchyard's Rust types stay inside `translation` (D75). |
+| **Descriptor** | What a module returns from `describe()`: models, entries, skills, settings, hosts (D57). |
+| **Manifest** | An opaque entry's MCP tool definition fragment: `name` (plugin-local), `description`, `input_schema`, `output_schema?`, `tags`, `price`. Its **registered MCP name** is the composite tool name (D64). |
+| **Model name** (canonical) | The bare name clients ask for (`claude-sonnet-5.5`), after aliases; `/v1/models` lists these (D14, D72). |
+| **Declared name** | The model name a plugin puts in its descriptor, before aliases. |
+| **Alias** | A single-step rename `alias → target` applied before catalog lookup (D72). |
+| **Fallback chain** | The price-sorted list of targets that serve one canonical model name (`routing.plan`, D18, D56, D62). |
+| **Target** | One element of a chain: `(plugin_id, declared model, surface)`. |
+| **Commit point** | The first response event written to the client; before it, failures fail over; after it, they are in-protocol errors (D56). |
+| **Request record** | One `requests` row per client operation that reaches a provider or runs a catalog tool, with `request_attempts` rows per attempt (D68). |
+| **Request id** | `requests.id`, UUIDv7, also the `X-Request-Id` response header (D54, D68). |
+| **Setting** | A value a module declares (`string`, `secret`, `bool`, `number`, `url`) and reads with the host `get-setting` call; secret settings are API keys (D73). |
+| **Managed directory** | `~/.atomic-router` — config, database, admin token, plugin modules, plugin data dirs, cached models (D71). |
+| **Plugin data directory** | `plugins/<slug>/data/`, the single WASI preopen (`/data`) a module sees (D48, D57). |
+| **Slug** | Directory-safe plugin key: `github_<org>_<repo>__<asset>` or `local_<stem>` (D77). |
+| **Entry** (opaque) | A tool or media model row in `entries`, addressed by its registered MCP name. |
+| **Admin operation** | One of the 19 annotated Rust functions that generate an `/api/v1/admin` route and an `admin_*` MCP tool (D37, D63). |
+| **Router error** | The `RouterError` kinds and per-listener envelopes (D67). |
+| **WIT** | WebAssembly Interface Types — the component-model interface definition language the provider contract is written in (D57). |
+| **WASI** | WebAssembly System Interface — capability-based host APIs; default-deny, one filesystem preopen (`/data`), outbound HTTP only via the host `http-request` call (D31, D57). |
+| **FTS5 / BM25** | SQLite's full-text virtual table and its ranking function; the whole of v1 `search_tool` (D70). |
+| **SEP-2640** | The MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read` on `skill://…` URIs (D41). |
+| **Hook (`install`)** | The module export called once after install, before the plugin is active (D48, D57, D77). |
+| **GPT-Live** | The realtime family (formerly *Grok Live* in D26/D38) adapted by a module into OpenAI Realtime (D42, D44, D54). |
+| **Catalog** | Not a resource noun: the models and tools lists derived from descriptors (D54). |
+| **Keys** | Not a resource noun: settings of kind `secret` (D54). |

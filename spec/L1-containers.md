@@ -5,57 +5,75 @@ C4 *container* level.
 
 ```mermaid
 flowchart TB
-    clients["Clients<br/>agents · apps"] -->|"standardised APIs<br/>HTTP · SSE · WebSocket"| ingress
-    mcpclients["MCP clients"] -->|"MCP over Streamable HTTP"| mcp
-    operator["Operator"] -->|"admin HTTP API · MCP admin tools"| control
+    clients["Clients<br/>agents · apps"] -->|"standardized APIs<br/>HTTP · SSE · WebSocket"| ingress
+    mcpclients["MCP clients"] -->|"MCP over Streamable HTTP (/mcp)"| mcp
+    operator["Operator"] -->|"admin HTTP API (Bearer token)"| control
+    operator -->|"MCP admin tools"| mcp
 
     subgraph proc["atomic-router — one process"]
-        ingress["data plane<br/>standardised API listeners"]
-        mcp["MCP server<br/>Streamable HTTP · JSON-RPC<br/>tools · tool search · skills · router admin"]
-        control["control plane<br/>admin HTTP API"]
+        ingress["data plane :8787<br/>standardized API listeners"]
+        mcp["MCP server :8788 /mcp<br/>tools · search_tool · skills · admin tools"]
+        control["control plane :8789<br/>admin HTTP API /api/v1/admin"]
         host["provider host<br/>Wasmtime"]
-        state[("SQLite database<br/>providers · keys · settings · aliases · records")]
+        state[("SQLite database<br/>plugins · settings · aliases · models · entries · skills · requests")]
         ingress --> host
         mcp --> host
         mcp --> control
         control --> host
         control --> state
+        catalog["catalog"] --> state
+        host --> catalog
         ingress -.->|"records"| state
+        mcp -.->|"records"| state
     end
 
-    mods["provider modules<br/>*.wasm components"] -.->|"loaded into"| host
+    mods["provider modules (plugins)<br/>*.wasm components"] -.->|"loaded into"| host
     host -->|"provider's own wire"| upstream["Upstream provider APIs"]
+    dir[("managed directory ~/.atomic-router<br/>config.toml · router.sqlite3 · admin.token<br/>plugins/&lt;slug&gt;/module.wasm · plugins/&lt;slug&gt;/data/ · models/")]
 ```
 
 ## Annotations
 
-- **Two faces to agents.** The standardised API listeners and the MCP server (D26, D27). The
-  MCP server exposes everything non-standard (media, tools), the standardised models too,
-  router-admin tools with feature parity with the admin HTTP API, and Agent Skills over the
-  MCP Skills extension (D41).
-- **Opaque calls are single request in → single response out.** The provider module
-  encapsulates any multi-step conversation (uploads, ids, polls) — the router never sees it.
+- **Two faces to agents.** The standardized API listeners and the MCP server (D26, D27). The
+  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 19
+  router-admin tools with feature parity with the admin HTTP API (D63), Agent Skills over the
+  MCP Skills extension (D41), and the `instructions` field pointing at them (D47).
+  Standardized models are not MCP tools in v1 (D74).
+- **Opaque calls are synchronous single request in → single response out** (D66). The provider
+  module encapsulates any multi-step conversation (uploads, ids, polls) — the router never
+  sees it.
 - **One binary, one process, one machine.** The data plane, MCP server, control plane and wasm
   host share the process (D1) on one developer's workstation (D10); nothing here is a sidecar.
-  It binds the loopback interface only; any key the protocol requires is accepted (D15).
-- **The router holds the provider keys.** Provider modules declare the credentials they need;
-  the router accumulates the values and uses them on the client's behalf (D15, Q6).
+  All listeners bind `127.0.0.1` only; any key the protocol requires is accepted on the data
+  and MCP planes (D15); the admin plane requires the bearer token from
+  `<managed_dir>/admin.token` (D69).
+- **The router holds the provider keys.** Provider modules declare the settings they need
+  (keys are settings of kind `secret`); the operator sets their values in SQLite; the router
+  hands each plugin its own values through the host `get-setting` call (D15, D57, D73).
 - **Provider modules are the only extension unit.** One `.wasm` per provider, loaded into the
   provider host; it is both the connector and the catalog entry (D3). Routing, translation
-  and telemetry are built-in code — no other plugin kind exists (D23). They are GitHub
-  release assets addressed by `github:org/repo:tag:asset` (D29, D31) and run strongly
-  isolated: default-deny capabilities, a per-request host allowlist, an epoch CPU budget and
-  a memory limit (D31).
+  and telemetry are built-in code — no other plugin kind exists (D23). They are installed from
+  a GitHub release asset (`github:org/repo:tag:asset`) or a local `.wasm` file (`local:<stem>`),
+  one installed version per plugin (D29, D31, D39, D40, D77), and run strongly isolated:
+  default-deny WASI with one preopen `/data`, an exact-host HTTP/WS allowlist, a per-invocation
+  CPU budget and a memory limit (D31, D57, D59).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
   not to modules.
-- **One SQLite database is the state and the settings** (D20, D24): providers, keys, any
-  settings, aliases, records. All configuration is dynamic — changing a value there hot-swaps
-  it; there are no config files for configuration (files may only declare defaults). One small
-  boot settings file is read once at start (D33).
-- **Three listeners (D46):** the data plane, the MCP plane and the admin API each have their
-  own listener and port, so no traffic can block another face.
+- **One SQLite database is the state and the settings** (D20, D24, D55): plugins, settings,
+  models, entries, skills, aliases, requests, request_attempts, the FTS index. `store` is the
+  only module that touches it; `control`, `telemetry` (append-only) and `catalog` (derived)
+  write through it. All configuration is dynamic — changing a value hot-swaps it (D73); there
+  are no configuration files (D71). One small boot settings file is read once at start (D33,
+  D45, D71).
+- **Managed directory** `~/.atomic-router/` (D71): `config.toml`, `router.sqlite3`,
+  `admin.token`, `plugins/<slug>/module.wasm`, `plugins/<slug>/data/` (the plugin's private
+  data dir, preopened as `/data`), `models/` (reserved).
+- **Three listeners (D46, D71):** the data plane (`:8787`), the MCP plane (`:8788`) and the
+  admin API (`:8789`) each have their own listener and port, so no traffic can block another
+  face.
 - **The operator's door is a local admin HTTP API only — no CLI** (D19) — plus the MCP admin
-  tools that mirror it (D27). It is REST over the state under `/api/v1/admin` (D34, D37):
+  tools that mirror it (D27, D63). It is REST over the state under `/api/v1/admin` (D34, D63):
   every admin operation is an annotated Rust function from which one macro generates both
   the REST route and the MCP admin tool (D37). The prefix leaves room for a web UI later.
-- Open: realtime sessions need a WebSocket path — mechanics Q9.
+- Shapes and routes: [`data-shapes.md`](./data-shapes.md); the boundary contract:
+  [`provider-contract.md`](./provider-contract.md).

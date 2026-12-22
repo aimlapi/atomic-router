@@ -1021,3 +1021,652 @@ price locally without touching the plugin.
 
 **Cost.** Every plugin carries a price model, and cost reporting must follow the shapes the
 plugins declare.
+
+---
+
+## D54 — Canonical vocabulary and names
+
+*2026-12-23*
+
+**Decision.** One vocabulary everywhere; the glossary lives in
+[`spec/glossary.md`](../spec/glossary.md). A **provider** is an upstream service; a **provider
+module** is a **plugin** — the wasm component. The admin resources are **plugins, settings,
+aliases, models, tools, records** ("providers", "keys" and "catalog" are not resource nouns:
+keys are settings of kind `secret`; the catalog is the models and tools lists). The
+client-facing realtime protocol is **OpenAI Realtime**; provider modules adapt **Gemini Live**
+and **GPT-Live** ("Grok Live" in D26/D38 is the same family as GPT-Live — GPT-Live is the
+name). **Request identity** means the request id, `requests.id` (UUIDv7, also the
+`X-Request-Id` response header). Spelling in new prose: "standardized", "normalized".
+**Surfaces**: chat, realtime, decision, audio (TTS, STT), embedding; **opaque entries**:
+tool, media (image, video, music/audio, OCR) — TTS/STT are the standardized audio surface,
+opaque media never includes speech.
+
+**Why.** Names are the code's names; three resource lists, two realtime family names and two
+spellings had drifted across the docs.
+
+**Cost.** Earlier ADRs keep the old words (append-only); the glossary maps them.
+
+---
+
+## D55 — `store` is the only module that touches SQLite; three writers go through it
+
+*2026-12-23*
+
+**Decision.** `store` owns the single SQLite connection (WAL, foreign keys on, one writer
+connection serialized behind a mutex; schema version in `PRAGMA user_version`,
+`crates/store/migrations/NNNN_*.sql`). Every write goes through `store`'s typed methods.
+The writers are: **`control`** (operator configuration — plugin records, settings, aliases,
+price edits), **`telemetry`** (append-only `requests` + `request_attempts` rows, sent over a
+bounded channel and written by a writer task; a full channel drops the record — a request is
+never blocked), and **`catalog`** (derived rows — models, entries, skills, FTS rows — rebuilt
+from descriptors). Boot-time default-plugin install calls `control`'s install operation.
+Provider modules never touch SQLite: `control` writes a plugin's declared default prices
+from its descriptor.
+
+**Why.** Invariant 6 ("`control` is the only writer") was contradicted by telemetry, the
+search index, price defaults and boot installs.
+
+**Cost.** All schema knowledge lives in one crate; `catalog` and `telemetry` depend on
+`store` APIs.
+
+---
+
+## D56 — Failover: `routing` returns the ordered chain, the caller drives attempts, commit point defined
+
+*2026-12-23*
+
+**Decision.** `routing.plan(model_name)` applies aliases (D72) and returns the ordered chain
+of targets (`plugin_id`, declared model name, surface, `sort_price`, D62). The caller
+(`ingress` for standardised surfaces) walks it: invoke `provider_host` for the first target;
+**before the commit point** — the first response event written to the client — any upstream
+error, timeout, wasm trap or missing setting discards the attempt and moves to the next
+target; no retries within a provider. **After the commit point** there is no failover: a
+mid-stream failure is encoded as the client wire format's error event and the stream closes
+(D67). If the chain is exhausted before commit: the last attempt's provider error is
+returned as-is, translated into the client's error envelope (D16); when the last failure was
+a timeout or trap instead, the router returns `chain_exhausted` (502); when it was a missing
+setting, `configuration_error` (400) (D67).
+Every attempt gets one `request_attempts` row (D68). `routing` never sees attempt outcomes.
+
+**Why.** "`routing` walks the chain" contradicted "`routing` returns a target", and no flow
+had a failure edge.
+
+**Cost.** `ingress` carries the attempt loop; routing stays pure policy and learns no health
+signal in v1 (D78).
+
+---
+
+## D57 — Provider contract: WIT world `atomic-router:provider@0.1.0`
+
+*2026-12-23*
+
+**Decision.** The boundary is the WIT world in
+[`spec/provider-contract.md`](../spec/provider-contract.md), implemented as
+`wit/provider.wit` (package `atomic-router:provider@0.1.0`). A module exports `describe()`,
+`install()` and `invoke(call)` and imports the host interface (`get-setting`, `http-request`,
+`ws-connect`, `log`, `now-ms`). `invoke` takes `{surface, model?, entry?, payload:
+list<u8>}` where the payload is a UTF-8 JSON envelope with a `schema` string (shapes per
+surface in the contract) and returns `complete(bytes)`, `stream<list<u8>>` or a
+`session-handle` (inbound/outbound streams), or `provider-error {status, code, message}`.
+`describe()` returns the descriptor: models (`declared_name`, surface, capabilities, price),
+entries (kind `tool` | `media`; manifest: `name`, `description`, `input_schema`,
+`output_schema?`, `tags`, `price`), skills, settings (`name`, `kind`, `required`,
+`default?`, `description?`), and `hosts` (outbound host allowlist). `install()` runs once
+after the module is copied and recorded. Contract versioning: the host accepts `0.1.x`; a
+module built against another version is recorded `incompatible` and skipped until replaced.
+
+**Why.** The boundary was names without types: no surface domain, no payload encoding, no
+stream or error form, no `install` in the export list.
+
+**Cost.** The WIT world is our compatibility surface within 0.1.x; a breaking change bumps
+the package version and requires reinstall.
+
+---
+
+## D58 — Realtime crosses the wasm boundary as OpenAI Realtime event JSON (exception to invariant 4)
+
+*2026-12-23*
+
+**Decision.** For `surface = realtime` the payload is OpenAI Realtime JSON chosen by the
+client: `invoke` receives `{"schema":"atomic-router.realtime.session/v1","model":"<declared>","session":<json>?}`
+and returns a `session-handle` whose inbound and outbound streams carry **OpenAI Realtime
+JSON events verbatim** (one JSON object per stream item). The module adapts its provider's
+native protocol (Gemini Live, GPT-Live) inside and emits OpenAI Realtime events (D44). This
+is the one deliberate exception to "no wire format crosses the wasm boundary"; invariant 4
+is restated accordingly.
+
+**Why.** D44 already handed the module OpenAI Realtime events; pretending no wire format
+crosses was a contradiction.
+
+**Cost.** Realtime modules must know the OpenAI Realtime event schema; the host relays
+events without interpreting them.
+
+---
+
+## D59 — Deadlines, cancellation, CPU/memory budgets and concurrency limits
+
+*2026-12-23*
+
+**Decision.** Timeouts are boot settings `[timeouts]` (ms unless suffixed `_s`), with
+defaults: `first_event_ms = 30000` (per provider attempt, invoke start → first response
+event; before commit, exceeding fails the attempt and failover may proceed; for
+non-streaming standardized calls it bounds the whole attempt); `idle_ms = 60000` (max gap
+between response events after commit → in-protocol stream error); `total_ms = 600000`
+(whole logical client request, all rounds and attempts); per-surface invocation deadlines
+`tool_run_ms = 60000`, `media_ms = 300000`, `decision_ms = 30000`, `audio_ms = 300000`,
+`embedding_ms = 30000`; realtime `realtime_idle_s = 300`, `realtime_max_s = 3600`.
+**Cancellation**: client disconnect, or failover abandoning an attempt, cancels the
+invocation in `provider_host` (drops the guest future, resets/recycles the instance, drops
+the module's upstream request). A realtime session ends on client close, peer close, idle
+or max duration; the host drops the session handle (the module closes its upstream socket)
+and closes the WebSocket. **Budgets**: per invocation `cpu_budget_ms = 5000` on Wasmtime
+epochs (structured abort `cpu_budget`) and `memory_mib = 256` per instance; a realtime
+session gets a fresh CPU budget per event dispatch on one instance. **Limits**:
+`max_instances = 64` (pooled pre-instantiated instances, one per active invocation; extra
+calls wait), `max_realtime_sessions = 16`, `body_limit_bytes = 10485760` (413 beyond),
+`max_plugin_bytes = 67108864`; `tool_rounds` (D61), `telemetry_queue` (D68),
+`refresh_min_interval_ms` (D77). **Concurrency**: invocations borrow an instance from the
+pool and return it reset; `store` serializes writes; `catalog` is served from an immutable
+snapshot swapped on change; telemetry is asynchronous.
+
+**Why.** One scalar timeout applied to every surface had no value, no locus and no cancel
+path; media jobs and realtime sessions span different timescales.
+
+**Cost.** More boot knobs; modules must tolerate cancellation mid-stream.
+
+---
+
+## D60 — Transparency: parse only what routing and translation need; `extensions` preserve unknown fields
+
+*2026-12-23*
+
+**Decision.** "The router is transparent" (D16) means no policy validation and no
+rewriting: it returns the provider's success or error, translated into the client's wire
+format. It does parse what it must: the JSON envelope to read `model` (required string;
+bad JSON or no model → 400 `invalid_request`), the fields the surface's codec decodes, and —
+for chat — tool calls when tool resolution runs (D61). Unknown top-level client fields are
+captured in the normalized request's `extensions` object and re-emitted verbatim when
+encoding back to the **same** wire format; **crossing formats** emits only the normalized
+fields. A JSON body that cannot be decoded into the surface's normalized request is 400
+`invalid_request`. Nothing else is validated — field types and ranges, unknown tool names
+and provider-specific parameters are the provider's business.
+
+**Why.** "Rewrites nothing" could not coexist with a typed decode/re-encode without a
+preservation rule.
+
+**Cost.** Same-format round trips keep unknown fields; cross-format ones keep only the
+normalized model.
+
+---
+
+## D61 — Tool resolution: always on for chat; `ingress` owns the loop; 5 rounds; errors become tool results
+
+*2026-12-23*
+
+**Decision.** Applies to the three chat wire formats; not to realtime or the other
+standardized surfaces. On a chat response round the router collects the round's tool calls.
+If **every** tool call in the round resolves to the router catalog (by registered MCP name,
+D64) and none is shadowed by a client-declared tool of the same name (D35), the router runs
+each in order through `provider_host` (`surface = tool`, `entry = mcp name`, payload
+`{"arguments": <parsed arguments>}`), appends the results to the normalized conversation as
+`tool` messages, and starts the next model round in the same client stream. The tool-call
+events of a resolved round are **not** forwarded. If any tool call is left for the client
+(client-declared, unknown, no provider), the router forwards the whole round's tool calls
+and ends the loop. At most `tool_rounds = 5` tool-resolution rounds per request; after the
+fifth, further tool calls are forwarded. A failed or timed-out tool run is not retried: its
+result is fed back with `is_error = true` and text `{"error":{"code","message"}}`. Text and
+reasoning deltas are forwarded live; the commit point is the first event written to the
+client (D56) — if nothing has been written yet, a later round may still fail over. Streaming
+and non-streaming requests behave the same; the client sees one response in its wire
+format, the final round's finish reason and content, and usage summed over rounds. Every
+model round and tool run is a `request_attempts` row on the same request (D68);
+`tool_rounds` counts the rounds that ran tools.
+
+**Why.** "Always on" had no owner, no loop shape, no limits and contradicted transparency.
+
+**Cost.** Tool results must be expressible in the normalized conversation for all three
+formats; streaming clients never see intermediate tool-call events.
+
+---
+
+## D62 — Pricing: rate rules over usage measures, computed by `telemetry`; `sort_price` sorts chains
+
+*2026-12-23*
+
+**Decision.** A price (D53) is a JSON descriptor, not plugin DDL:
+`{"currency":"USD","rules":[{"measure":string,"rate":number,"per":number}]}`. Cost of an
+invocation = Σ over the usage measures the normalized `usage` block reports
+(`input_tokens`, `output_tokens`, `cached_input_tokens`, plus `measures: {name: number}`)
+of `quantity × rate / per`; a measure with no rule costs 0. `telemetry` computes cost from
+the stored price row, never the module. Default prices come from `describe()`; `control`
+writes them into `models.price` / `entries.price` with `price_source = 'plugin'`. An
+operator edit sets `price` and `price_source = 'operator'`; on describe/refresh only
+`plugin_price` and `price_source = 'plugin'` rows are overwritten — operator edits persist
+until a reset (`models_reset_price` / `tools_reset_price`) restores `plugin_price`. Chain
+sort scalar: `sort_price` = Σ canonical usage of the surface × rates / per, with canonical
+usage: chat `{input_tokens: 1000, output_tokens: 1000}`, embedding `{input_tokens: 1000}`,
+decision `{requests: 1}`, audio-tts / audio-stt / realtime `{seconds: 60}`, media/tool entry
+`{calls: 1}`. A price with no matching rule has `sort_price = ∞` and sorts last; ties break
+by `plugin_id`, then declared name. Amends D53: no plugin-authored tables; the router owns
+the schema.
+
+**Why.** "Creates its model table" gave two sources of truth, no cost owner and no
+comparable scalar for "sorted by price".
+
+**Cost.** Plugins express prices as named measures + rates; exotic pricing is encoded by
+whichever measures the plugin reports.
+
+---
+
+## D63 — Admin operations: 19 operations, canonical resources, REST and MCP from one function
+
+*2026-12-23*
+
+**Decision.** Canonical resources: plugins, settings, aliases, models, tools, records. The
+complete operation set — REST under `/api/v1/admin`, one MCP admin tool each (shapes in
+[`spec/data-shapes.md`](../spec/data-shapes.md)):
+
+| resource | operations (MCP tool names; REST paths in data-shapes) |
+| --- | --- |
+| plugins | `admin_plugins_list`, `admin_plugins_get`, `admin_plugins_install`, `admin_plugins_remove`, `admin_plugins_refresh` |
+| settings | `admin_settings_list`, `admin_settings_set` |
+| aliases | `admin_aliases_list`, `admin_aliases_set`, `admin_aliases_remove` |
+| models | `admin_models_list`, `admin_models_set_price`, `admin_models_reset_price` |
+| tools | `admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`, `admin_tools_reset_price` |
+| records | `admin_records_list`, `admin_records_get` |
+
+Both faces stay: scripts and people curl REST; agents use the MCP admin tools (D37). The
+`#[admin_op]` macro in `crates/control-macros` generates the axum route and the MCP tool
+registration (name, description, input schema from the argument struct with `schemars`,
+result as MCP text JSON) from one annotated async function.
+
+**Why.** Three resource lists disagreed and the operation set was open (Q59).
+
+**Cost.** The macro constrains argument types (serde + schemars); secret values are masked
+unless `reveal=true` (D69).
+
+---
+
+## D64 — MCP tool names: one composite rule, local plugins, 64-char normalization, router-owned names
+
+*2026-12-23*
+
+**Decision.** A plugin's tool and media entries are named: GitHub plugin
+(`github:<org>/<repo>:<tag>:<asset>`) → `<org>_<repo>__<asset>__<tool>`; local plugin
+(`local:<stem>`) → `local_<stem>__<tool>`, where `<tool>` is the manifest's `name` (the
+plugin-local name, also the `entry` value in `invoke`). Normalization: lowercase every
+character, replace anything outside `[a-z0-9_-]` with `_`; if the result exceeds 64 chars
+(the function-calling limit), the name becomes `raw[..55] + "_" + sha256_hex(raw)[..8]`
+(64 chars). The normalized name is the registered MCP tool name, the function-calling name
+and a unique key; a collision fails the install (`conflict`). Router-owned MCP tools contain
+no `__`: `search_tool` and `admin_<resource>_<verb>` (19 names, D63), so they never collide
+with plugin tools.
+
+**Why.** `<org>_<repo>__<asset>__<tool>` had no story for local plugins and ignored the
+64-char limit.
+
+**Cost.** Long or unusual coordinates are truncated and hashed (still readable for sane
+names).
+
+---
+
+## D65 — Provider-bundled skills travel in the descriptor; the router bundles two skills
+
+*2026-12-23*
+
+**Decision.** A descriptor carries `skills: [{name, description, files: [{path, contents:
+bytes}]}]`. Limits: ≤ 16 skills per plugin, ≤ 32 files and ≤ 128 KiB per skill; `path` is
+relative, no `..`, and the skill must include `SKILL.md` with `name` and `description` in
+its frontmatter. `catalog` stores them; the MCP server serves them under
+`skill://<owner>/<skill>/<path>` where `<owner>` is the plugin slug (router skills use
+`router`). A violation fails the install (`invalid_skill`). The router bundles two skills:
+**`atomic-router`** (endpoints, models, `search_tool`, admin tools, when to read the second)
+and **`add-a-plugin`** (how to build and install a provider module), stored at
+`skills/atomic-router/SKILL.md` and `skills/add-a-plugin/SKILL.md` and embedded in the
+binary.
+
+**Why.** §5.2 enumerated what a module declares and omitted skills, though provider-bundled
+skills were served; the initial bundled set was open (Q68).
+
+**Cost.** Skills are inlined in the descriptor (size-capped); no new host capability.
+
+---
+
+## D66 — Opaque calls: sync single-in → single-out in v1; manifest fields; no async run handle
+
+*2026-12-23*
+
+**Decision.** In v1 an opaque entry call is one `invoke` returning one `complete` result
+within the surface deadline (`media_ms` / `tool_run_ms`); the module encapsulates every
+multi-step exchange (uploads, polling). D21's "sync result or async run handle" is deferred:
+no run handle, no stop or feedback in v1. Envelope: request payload
+`{"schema":"atomic-router.opaque.request/v1","arguments":<the MCP tools/call arguments object>}`;
+result `{"schema":"atomic-router.opaque.response/v1","content":[{...text|image|resource...}],"is_error":bool,"usage":{"measures":{name:number}}?}`
+(content blocks exactly the MCP `CallToolResult` content types). The router passes `content`
+and `is_error` into the MCP result unchanged. Manifest fields: `name`, `description`,
+`input_schema` (JSON Schema object), `output_schema` (optional), `tags` (list of strings
+for search), `price` (D62). Media entries and tool entries share the manifest.
+
+**Why.** "Single request in → single response out" contradicted the async run handle, and
+the call envelope was undefined.
+
+**Cost.** Long jobs block one invocation instance for up to `media_ms`; async handles come
+later.
+
+---
+
+## D67 — One router error model and one envelope per listener
+
+*2026-12-23*
+
+**Decision.** `RouterError {kind, status, code, message, details?}` with kinds and HTTP
+statuses: `invalid_request` 400 (bad body, missing/invalid model, bad arguments),
+`payload_too_large` 413, `unsupported_media_type` 415, `unauthorized` 401 (admin token),
+`unknown_model` 404, `not_found` 404, `method_not_allowed` 405, `configuration_error` 400
+(`missing_setting` with details), `conflict` 409, `chain_exhausted` 502, `timeout` 504,
+`wasm_trap` 502, `provider_error` (the provider's status; D16), `internal` 500, `cancelled`
+499 (recorded only). Envelopes:
+
+- **OpenAI** (Chat, Responses, Embeddings, Audio): `{"error":{"message":…,"type":code,"param":null,"code":code}}`.
+- **Anthropic Messages**: `{"type":"error","error":{"type":…,"message":…}}`, type mapped from
+  status (400 `invalid_request_error`, 401 `authentication_error`, 403 `permission_error`,
+  404 `not_found_error`, 429 `rate_limit_error`, 5xx/other `api_error`).
+- **Decisions**: `{"error":{"code":code,"message":message}}`.
+- **MCP**: protocol errors as JSON-RPC errors (`-32602` unknown tool / bad params, `-32603`
+  internal); a tool execution failure is `CallToolResult{isError:true,content:[{type:"text",text:"{\"error\":{\"code\",\"message\"}}"}]}`.
+- **Admin REST**: `{"error":{"code":code,"message":message,"details":…?}}`.
+- **Mid-stream, after commit** (D56): OpenAI Chat SSE `data: {"error":{…}}\n\n` then close;
+  OpenAI Responses `event: error\ndata: {"type":"error","code","message","param":null}\n\n`;
+  Anthropic `event: error\ndata: {"type":"error","error":{"type":"api_error","message"}}\n\n`;
+  Realtime server event `{"type":"error","error":{"type":"server_error","code","message"}}`
+  then WebSocket close 1011.
+
+Provider errors cross the wasm boundary as `provider-error{status, code, message}` and the
+listener maps them to the envelope above; D16's "as it is" means the provider's message is
+not rewritten, not that a foreign envelope is returned.
+
+**Why.** Router-originated errors (unknown model, exhausted chain, trap, timeout) had no
+envelope; D16 covered only provider answers.
+
+**Cost.** `translation` owns one error mapping table per wire format.
+
+---
+
+## D68 — Request records: one `requests` row per client request, one `request_attempts` row per attempt
+
+*2026-12-23*
+
+**Decision.** Boundary: a `requests` row is written for every client operation that reaches
+a provider or runs a catalog tool — standardized API calls (chat, decision, audio,
+embedding; one row per realtime WebSocket session) and MCP `tools/call` on a catalog entry.
+`tools/list`, `search_tool`, skills and admin operations are not recorded. Columns (DDL in
+`spec/data-shapes.md`): `id` UUIDv7 (also `X-Request-Id`), `started_at`/`finished_at` unix
+ms, `kind`, `wire_format`, `model` (as requested), `status` ok|error|cancelled,
+`http_status`, `latency_ms`, `tokens_in`/`tokens_out`/`cached_tokens_in`, `cost_usd`,
+`error_code`, `error_message` (≤ 512 chars, no content), `attempts`, `tool_rounds`.
+`request_attempts`: `id`, `request_id`, `attempt_index`, `kind` model|tool, `plugin_id`,
+`provider_model`, `entry`, `status`, `http_status`, `latency_ms`, tokens, `cost_usd`,
+`usage` JSON, `error_code`, `error_message`, `started_at`. Failover attempts, tool-resolution
+model rounds and tool runs are all attempt rows on the same request. Retention:
+`[telemetry] retention_days = 30` (0 = keep forever); pruning deletes older rows at boot and
+every 24 h (attempts cascade). No prompt or response content is ever stored.
+
+**Why.** "One record per request" had no identity, timestamp, cardinality or retention.
+
+**Cost.** Two tables; the 30-day default loses long-term history unless raised.
+
+---
+
+## D69 — Threat model and security posture: admin bearer token, redaction, unsigned-but-hashed plugins
+
+*2026-12-23*
+
+**Decision.** Trust boundary: loopback on a single-developer machine. All three listeners
+bind `127.0.0.1`. The data plane and the MCP plane accept any key or none (D15); the admin
+API requires `Authorization: Bearer <token>`, where the token is 32 random bytes
+(lowercase hex) in `<managed_dir>/admin.token`, mode 0600, generated at first boot (401
+`unauthorized` otherwise). No CORS headers; JSON bodies on POST/PUT (multipart for STT) —
+which blocks casual cross-origin browser calls. Threat model in `spec/security.md`:
+malicious website / DNS rebinding → loopback bind, no CORS, admin token, JSON content-type;
+malicious plugin → default-deny WASI, one preopen `/data`, exact-host HTTP allowlist from
+`hosts`, CPU and memory budgets, settings scoped to the calling plugin; trust anchor is the
+pinned release tag, the wasm sha256 is recorded at install and shown by `admin_plugins_get`,
+**no signature in v1**; other local processes → may spend on data/MCP (accepted, D15), may
+not read settings without the 0600 token file. Secret settings are masked in
+`admin_settings_list` (`"••••"`) unless `reveal=true`; keys never appear in records, errors
+or logs. Request identity is the request id (`X-Request-Id`, D54).
+
+**Why.** No threat model existed, admin auth was absent from the ledger, and "authenticate"
+in a flow contradicted any-key.
+
+**Cost.** One token file to manage; data and MCP stay any-key by design.
+
+---
+
+## D70 — Tool search in v1 is SQLite FTS5 only; semantic search, embedding index and local embedding model deferred
+
+*2026-12-23*
+
+**Decision.** `search_tool(query, limit?)` ranks opaque entries (tools + media) by SQLite
+FTS5 `bm25()` over `entries_fts(name, description, tags, schema_text)`; ties break by
+`mcp_name`. No embeddings, no vector index, no local embedding model in v1: the semantic
+half of D28 and D50 (the Hugging Face embedding model and its boot-config key) are deferred.
+The `/v1/embeddings` standardized surface stays, served by provider modules that declare an
+`embedding` model. The index is a virtual table in the same SQLite database, updated in the
+same transaction as catalog changes and fully rebuilt at boot when its row count differs
+from `entries`. Supersedes the semantic half of D28 and D50.
+
+**Why.** Vamana plus an embedding runtime and a download were gold-plating for v1 and
+contradicted "no models of its own"; FTS5 is enough at local scale.
+
+**Cost.** No intent-based search until semantic lands; the `search_tool` signature and its
+SQLite home stay valid.
+
+---
+
+## D71 — Boot config schema, managed directory layout and default ports
+
+*2026-12-23*
+
+**Decision.** TOML at `~/.atomic-router/config.toml` (or `--config <path>`), read once at
+start; the default contents live in the repo at `config/default.toml`, are embedded in the
+binary and written on first boot when the file is absent. Full schema (defaults):
+`[listen] data = "127.0.0.1:8787"`, `mcp = "127.0.0.1:8788"`, `admin = "127.0.0.1:8789"`;
+`[database] path = "~/.atomic-router/router.sqlite3"`; `[paths] managed_dir =
+"~/.atomic-router"`; `[plugins] default = []` (plugin ids, D43); `[timeouts]`, `[limits]`,
+`[telemetry]`, `[refresh]` as D59, D68, D77. No embedding keys in v1 (D70). Managed
+directory layout: `config.toml`, `router.sqlite3`, `admin.token`, `plugins/<slug>/module.wasm`,
+`plugins/<slug>/data/` (preopened as `/data`), `models/` (reserved). Relative paths resolve
+against `managed_dir`. There is no other configuration file — everything else is in the
+database (D24).
+
+**Why.** "Configurable" named no surface, the managed directory had no path, default ports
+were open.
+
+**Cost.** The layout is fixed; moving it is a boot-config edit.
+
+---
+
+## D72 — Aliases: a single-step rename map applied before catalog lookup
+
+*2026-12-23*
+
+**Decision.** `aliases(alias PRIMARY KEY, target, updated_at)` maps a name (incoming
+requests and plugin-declared model names) to a canonical bare model name. Semantics:
+**rename**. `routing` resolves an incoming name `m` to `alias(m)` if set, else `m`; a
+plugin-declared model named `alias` is treated as `target`, so it joins the target's chain
+(D18's misnamed-model case). One step only: `aliases_set` requires `target` to be an
+existing canonical model name that is not itself an alias key, and `alias != target` (else
+400 `invalid_request`); an alias may shadow a real model name — the alias wins. `/v1/models`
+lists canonical names only. Admin: `admin_aliases_list`, `admin_aliases_set`,
+`admin_aliases_remove`. No provider pinning in v1 (D78).
+
+**Why.** Direction, shadowing and precedence were undefined.
+
+**Cost.** Renaming changes chain membership for all callers; one hop only.
+
+---
+
+## D73 — Settings: descriptors, host delivery, invocation snapshot, hot-swap semantics
+
+*2026-12-23*
+
+**Decision.** A setting descriptor is `{name, kind: string|secret|bool|number|url,
+required, default?, description?}`. Values live in `settings.value` as text;
+`admin_settings_set` validates the kind (bool `true`/`false`, number decimal, url absolute)
+and returns 400 otherwise. Delivery: a module reads its own values through the host import
+`get-setting(name) -> option<string>` (secrets included; the operator value, else the
+default; `none` if unset) and sees only its own plugin's settings. **Snapshot**:
+`provider_host` snapshots the plugin's settings when an invocation starts; the invocation
+sees that snapshot for its whole life (in-flight calls keep the old value), new invocations
+see the new value after `admin_settings_set` commits (hot-swap, no restart). A required
+setting with no value and no default makes `invoke` return `provider-error{status:400,
+code:"missing_setting", message:"<name>"}`; failover continues (D56). `admin_settings_list`
+masks secrets unless `reveal=true` (D69).
+
+**Why.** Credential delivery and in-flight hot-swap were undefined; the flow's
+`invoke(…, credentials)` contradicted the WIT world.
+
+**Cost.** Modules call `get-setting` inside an invocation; all values are strings validated
+by kind.
+
+---
+
+## D74 — Standardized models are not exposed as MCP tools in v1
+
+*2026-12-23*
+
+**Decision.** In v1 the MCP server exposes opaque entries as tools, `search_tool`, the 19
+admin tools and skills. Standardized-model calls go only through the standardized APIs
+(chat, realtime, decision, audio, embedding); the "MCP tools for the standardized models
+too" half of D27 is deferred (no defined inputSchema/output mapping had a consumer).
+Invariant 8 becomes: MCP tool calls resolve through `catalog` and go to `provider_host`;
+admin tools call `control`; `search_tool` reads `catalog`.
+
+**Why.** A second, undefined contract for every model with no journey consumer.
+
+**Cost.** An MCP-only client cannot chat in v1; it can call every opaque tool.
+
+---
+
+## D75 — Tech stack pins: crates and versions; `switchyard-libsy` dropped; normalized payload is router-owned JSON
+
+*2026-12-23*
+
+**Decision.** Exact pins (crates.io, 2026-12-23; research
+[spec-closeout-references](./research/2026-12-23-spec-closeout-references.md)): Rust edition
+2024 (D1), toolchain pinned in `rust-toolchain.toml`; `tokio` 1.55.0; `axum` 0.8.9 (`ws`
+feature) with `tokio-tungstenite` 0.30.0; MCP server `rmcp` 3.17.0 (MCP revision
+**2026-07-28**, stateless Streamable HTTP); `rusqlite` 0.44.0 (`bundled`, WAL);
+`reqwest` 0.13.5 (rustls); `serde` 1.0.230 / `serde_json` 1.0.157; `uuid` 1.29.3 (v7);
+`sha2` 0.11.3; `base64` 0.23.1; `thiserror` 2.0.21; `anyhow` 1.0.105; `tracing` 0.1.45;
+`clap` 4.6.10 (`--config` only); `schemars` 1.2.3; `wasmtime` 52.0.0 + `wasmtime-wasi`
+52.0.0 (WASI 0.3 async); `wit-bindgen` 0.64.1, `cargo-component` 0.21.1. Switchyard:
+`switchyard-protocol` 0.5.0 + `switchyard-translation` 0.5.0 only — `switchyard-libsy` is
+dropped (routing is our policy over the catalog; D56), amending D2's crate set. Only
+`translation` imports Switchyard. The normalized payload is the router-owned JSON schema in
+`spec/provider-contract.md`; Switchyard types never leave `translation`. Status vocabulary
+in every doc: **decided** (an ADR) · **tentative** (chosen, not contentious) · **open** (a
+ledger row). Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and
+`Cargo.lock`; bump deliberately.
+
+**Why.** MCP, WebSocket and SQLite crates were unnamed, statuses mixed, and libsy was
+pinned unused.
+
+**Cost.** Exact pins mean deliberate bumps; `rmcp` 3.x tracks the stateless MCP revision.
+
+---
+
+## D76 — Data-plane routes and wire-format detection; three chat formats; Bedrock deferred
+
+*2026-12-23*
+
+**Decision.** Listeners: data `127.0.0.1:8787`, MCP `127.0.0.1:8788` (endpoint `/mcp`),
+admin `127.0.0.1:8789` (`/api/v1/admin/*`). Data-plane routes:
+
+| method | path | surface | wire format |
+| --- | --- | --- | --- |
+| POST | `/v1/chat/completions` | chat | OpenAI Chat Completions |
+| POST | `/v1/responses` | chat | OpenAI Responses |
+| POST | `/v1/messages` | chat | Anthropic Messages |
+| POST | `/v1/embeddings` | embedding | OpenAI embeddings |
+| POST | `/v1/audio/speech` | audio-tts | OpenAI audio |
+| POST | `/v1/audio/transcriptions` | audio-stt | OpenAI audio (multipart) |
+| POST | `/v1/decisions` | decision | Decisions API |
+| GET | `/v1/models` | models listing | OpenAI shape; Anthropic shape when `anthropic-version` or `x-api-key` is present |
+| GET | `/v1/realtime?model=<name>` | realtime | OpenAI Realtime (WebSocket upgrade) |
+
+Anything else → 404 `not_found` in the OpenAI envelope; wrong method → 405. Chat bodies are
+`application/json` (415 otherwise); `model` is required (400 `invalid_request`). Amazon
+Bedrock Converse stays a Switchyard format but is **not** exposed as a client route in v1
+(deferred; needs a SigV4 path). `/v1/models` lists canonical names of all
+standardized-surface models (chat, realtime, decision, audio, embedding) — not opaque
+entries.
+
+**Why.** The route table and detection rule were missing; Bedrock was listed then dropped
+without a word.
+
+**Cost.** Bedrock clients wait for a future route; `/v1/models` shape is header-sniffed.
+
+---
+
+## D77 — Plugin lifecycle: ids, install, update, refresh (lazy and admin), boot defaults
+
+*2026-12-23*
+
+**Decision.** A plugin's stable key is `github:<org>/<repo>:<asset>` or `local:<stem>`; one
+installed version per key (D39). The installed id is the full
+`github:<org>/<repo>:<tag>:<asset>` or `local:<stem>`. Slug: `github_<org>_<repo>__<asset>`
+or `local_<stem>` (lowercase, outside `[a-z0-9._-]` → `_`). **Install**: fetch (GitHub
+release asset ≤ 64 MiB) or copy (local absolute `.wasm` path) → validate the component and
+call `describe()` (contract `0.1.x`, else `incompatible`) → copy to
+`plugins/<slug>/module.wasm` → write record and catalog rows in one transaction → call
+`install()`. If `install()` fails: rollback (record, catalog rows, module, new data dir) and
+return `install_failed`. **Update** = same key, new tag: replace record and module, keep
+`plugins/<slug>/data/`, tool names change only if coordinates change; rollback is
+reinstalling the old tag. **Refresh**: `describe()` again, update
+models/entries/skills/setting descriptors, keep operator prices (D62) and setting values,
+drop rows no longer declared; failure sets `status = 'error'` and keeps the last good
+catalog. **Lazy refresh**: on a model/tool lookup miss, `catalog` calls `describe()` on
+active plugins whose last describe is older than `refresh_min_interval_ms = 10000`
+(single-flight per plugin), rebuilds, retries the lookup once; still missing →
+`unknown_model` / not found. **Boot**: for each `[plugins] default` id, install it only if
+its key is absent (an installed version is never changed by boot); a failed fetch/install
+logs a warning and boot continues (retried next boot or by `admin_plugins_install`). Boot
+calls `describe()` on every active plugin.
+
+**Why.** Q51, Q65, Q69, Q70 left install, update, failure and lazy refresh undefined.
+
+**Cost.** Boot touches the network only for missing default plugins; a failed install rolls
+back.
+
+---
+
+## D78 — v1 scope, phases, workspace, verification, and non-goals
+
+*2026-12-23*
+
+**Decision.** v1 covers all six standardized surfaces plus MCP (opaque tools, FTS5
+`search_tool`, admin tools, skills) and is built in phases P0–P6 (`spec/implementation-plan.md`);
+each phase leaves the workspace building and tested. Workspace crates (packages
+`atomic-router-<name>`): `atomic-router` (binary `atomic-router`), `config`, `store`,
+`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `ingress`, `mcp`,
+`control`, `control-macros`, `shared`, `provider-sdk`, `conformance`; plus `wit/provider.wit`,
+`config/default.toml`, `skills/atomic-router/SKILL.md`, `skills/add-a-plugin/SKILL.md`,
+migrations under `crates/store/migrations/`. Platforms: macOS arm64 and Linux x86_64;
+install with `cargo install --path crates/atomic-router`. Verification (planned, once P0
+lands): `cargo check --workspace --all-targets`, `cargo test --workspace`, `cargo clippy
+--workspace -- -D warnings`, `cargo fmt --check`, and the conformance run
+`cargo test -p atomic-router-conformance` against the test plugin built with `cargo
+component build --release -p test-plugin`. Test plan in `spec/implementation-plan.md`. The
+name "atomic" means one self-contained unit — one binary, one SQLite store, one wasm host,
+no sidecars (Q22). **Non-goals (deferred, not dropped)**: caching/dedup (Q18), budgets and
+rate limits (Q41), provider pinning (Q26), reliability re-ordering (Q37), CLI tool runs
+(Q35), semantic search + local embedding model (D70), standardized models as MCP tools
+(D74), Bedrock Converse client route (D76), async run handles (D66), other git hosts and
+rollback commands (Q51: rollback = reinstall the old tag).
+
+**Why.** BL-7/BL-8: no file boundary, phases, test plan or MVP slice.
+
+**Cost.** The deferred list is the honest v1 boundary; each item points to the ADR that
+reopens it.

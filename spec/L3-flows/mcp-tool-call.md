@@ -1,8 +1,8 @@
-# Flow — MCP tool call (search, then call; opaque single in → single out)
+# Flow — MCP tool call (search then call; opaque single in → single out, D66)
 
-- **Trigger.** An MCP client lists or searches the router's MCP tools and calls one. A tool here
-  is anything exposed over MCP: a media model, a tool, or a standardised model (D27).
-- **Preconditions.** The entry is in `catalog`; some provider module serves it.
+- **Trigger.** An MCP client lists or searches the router's MCP tools and calls one — an
+  opaque entry: a tool or a media model (D27, D30).
+- **Preconditions.** The entry is in `catalog`; its plugin is active.
 
 ```mermaid
 sequenceDiagram
@@ -13,34 +13,39 @@ sequenceDiagram
     participant H as provider_host
     participant P as provider module
     participant U as Upstream API
+    participant Tel as telemetry
 
-    A->>M: search_tool(query) — or tools/list
-    M->>Cat: hybrid search: full-text (BM25) + semantic (vector index)
-    Cat-->>M: matching entries
+    A->>M: tools/list (cursor pagination, page 100) or search_tool(query, limit?)
+    M->>Cat: entries + FTS5 bm25 search (D70)
+    Cat-->>M: matching entries (mcp_name, description, inputSchema)
     M-->>A: MCP tools
 
-    A->>M: tools/call(name, input)
-    M->>Cat: resolve name
-    Cat-->>M: provider module + entry
-    M->>H: invoke(surface, model, payload)
-    H->>P: invoke — opaque payload
-    P->>U: provider's own wire (one or many requests)
-    U-->>P: response
-    P-->>H: opaque result
-    H-->>M: result
-    M-->>A: tool result — single in, single out
+    A->>M: tools/call(mcp_name, arguments)
+    M->>M: request id (UUIDv7)
+    M->>Cat: resolve mcp_name → entry + plugin
+    alt unknown name
+        M-->>A: JSON-RPC error -32602
+    else resolved
+        M->>H: invoke(surface=tool|media, entry=local name, payload {"arguments": …})
+        H->>P: invoke(call)
+        P->>U: provider's own wire (one or many requests inside)
+        U-->>P: response
+        P-->>H: complete(opaque response envelope)
+        H-->>M: content[] + is_error + usage measures
+        M-->>A: CallToolResult (content, isError)
+        M->>Tel: request row (kind=mcp_tool) + one attempt row; cost from usage measures (D62)
+    end
 ```
 
-## Annotations
+## Notes
 
-- **Opaque** (D26, D30): the module's manifest supplies the MCP tool's name, description and
-  `inputSchema`; the packet is not validated or translated; the module encapsulates every
-  multi-step exchange (upload a reference, poll an id, then answer).
-- A standardised model exposed as an MCP tool goes through `routing` (model choice, fallback
-  chain) rather than a direct tool resolve (D27).
-
-## Open
-
-- The MCP revision and transport, tool naming — Q42 (search settled: D28).
-- Where the embeddings come from — Q47; how the two rankings merge — Q48.
-- The opaque call envelope — Q43.
+- **Opaque** (D26, D30, D66): the manifest supplies the MCP tool's `description` and
+  `inputSchema`; the arguments JSON passes through unvalidated; the module encapsulates
+  every multi-step exchange. One synchronous `complete` result within `tool_run_ms` (60 s)
+  or `media_ms` (300 s); no async run handle in v1.
+- Registered MCP name = composite name (D64). `search_tool` is FTS5 `bm25` over name,
+  description, tags and schema text, default limit 10, max 50; its result is text content
+  JSON `{"results":[{"name","description","plugin_id","score"}]}`.
+- A provider failure in a `tools/call` is returned as `CallToolResult{isError:true}` with a
+  text JSON error (D67); no failover (an entry belongs to exactly one plugin).
+- Standardized models are not MCP tools in v1 (D74).

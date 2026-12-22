@@ -1,238 +1,346 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53. The `spec/` layers and diagrams are a
-best-effort reading aid kept up to date (D51); this document and
-[`decisions.md`](./decisions.md) are the record.*
+*Consolidated 2026-12-21 from decisions D1–D53; closed against the EGM review on 2026-12-23
+with D54–D78. The record is this document, [`decisions.md`](./decisions.md) and the shapes in
+[`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
+date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
+[`spec/open-questions.md`](../spec/open-questions.md); terms are in
+[`spec/glossary.md`](../spec/glossary.md).*
 
 ## 0. The shape in one sentence
 
-One process on one developer's machine (D10): **three listeners** — the standardised-API data
+One process on one developer's machine (D10): **three listeners** — the standardized-API data
 plane, the MCP plane, the admin API (D46) — one **SQLite** database (D20, D24) and one
-**Wasmtime** host for provider plugins (D3); **two faces to agents** — standardised APIs and
+**Wasmtime** host for provider plugins (D3); **two faces to agents** — standardized APIs and
 an MCP server (D26, D27).
 
-## 1. Layers (the reading aid)
+## 1. Layers and contracts (the reading aid)
 
-| Layer | File | Answers |
-| --- | --- | --- |
-| L0 context | [`spec/L0-context.md`](../spec/L0-context.md) | Who talks to the router, and what it talks to. |
-| L1 containers | [`spec/L1-containers.md`](../spec/L1-containers.md) | What runs: the process, its planes, plugins, local state. |
-| L2 components | [`spec/L2-components.md`](../spec/L2-components.md) | The modules inside the binary, their edges and invariants. |
-| L3 flows | [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
-| L4 tech | [`spec/L4-tech.md`](../spec/L4-tech.md) | Surface table, shapes, storage, versions. |
+| Layer / file | Answers |
+| --- | --- |
+| [`spec/L0-context.md`](../spec/L0-context.md) | Who talks to the router, and what it talks to. |
+| [`spec/L1-containers.md`](../spec/L1-containers.md) | What runs: the process, its planes, plugins, local state. |
+| [`spec/L2-components.md`](../spec/L2-components.md) | The modules inside the binary, their edges and invariants. |
+| [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
+| [`spec/L4-tech.md`](../spec/L4-tech.md) | Wire formats, surfaces, routes, stack and versions. |
+| [`spec/provider-contract.md`](../spec/provider-contract.md) | The WIT world, descriptor and normalized payloads (D57, D58). |
+| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, admin ops, errors, MCP, pricing, defaults (D62–D71). |
+| [`spec/security.md`](../spec/security.md) | Threat model and security posture (D69). |
+| [`spec/implementation-plan.md`](../spec/implementation-plan.md) | Workspace, phases, test plan, verification (D78). |
+| [`spec/glossary.md`](../spec/glossary.md) | The code's names (D54). |
 
 ## 2. Context (L0)
 
-Coding agents and SDK clients speak **standardised APIs** or **MCP** to the router; the
-operator uses the **admin HTTP API** or the **MCP admin tools**; upstream providers are reached
-in their own wire format through provider modules. No router-specific protocol is required of
-any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
+Coding agents and SDK clients speak **standardized APIs** or **MCP** to the router; the
+operator uses the **admin HTTP API** or the **MCP admin tools**; upstream providers are
+reached in their own wire format through provider modules. No router-specific protocol is
+required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 
 ## 3. Containers (L1)
 
-- **`atomic-router`** — one binary, one process. Three listeners: the **data plane**
-  (standardised APIs), the **MCP plane** (Streamable HTTP, D32) and the **admin API** (REST
-  under `/api/v1/admin`, D34, D37) (D46). Inside: the provider host (Wasmtime), the SQLite
-  database, the boot settings.
+- **`atomic-router`** — one binary, one process. Three listeners on `127.0.0.1`: the **data
+  plane** (standardized APIs, default 8787), the **MCP plane** (Streamable HTTP at `/mcp`,
+  8788) and the **admin API** (REST under `/api/v1/admin`, 8789) (D46, D71, D76). Inside: the
+  provider host (Wasmtime), the SQLite database, the boot settings.
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
-  whole connector and the catalog entry, and the **only** extension point (D23).
+  whole connector and the catalog entry, and the **only** extension point (D23). Installed
+  from a GitHub release asset or a local `.wasm` file (D31, D40, D77).
 - **Clients** — coding agents, apps, MCP clients; all over the loopback, any key accepted
-  (D15).
+  (D15); admin requests carry the bearer token (D69).
 - **Upstream providers** — reached by the modules in the provider's own wire format.
-- **Local state** — one SQLite database (D20, D24): providers, keys, settings, aliases,
-  records.
+- **Local state** — one SQLite database (D20, D24) and the managed directory
+  `~/.atomic-router/` (config, database, admin token, `plugins/<slug>/{module.wasm,data/}`,
+  reserved `models/`) (D71).
 
 ## 4. Components and invariants (L2)
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | standardised API listeners (data plane), wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
-| `mcp` | the MCP plane (Streamable HTTP, D32): MCP tools (media, tools, standardised models), `search_tool` (D28), admin tools (D37), skills (D41), `instructions` (D47) | bytes, formats |
-| `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
-| `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
-| `provider_host` | wasm lifecycle, the generic opaque `invoke`, streams, timeouts; sandbox (D31); supplies the settings a module declares from `store` (D24) | wire formats, policy |
-| `catalog` | models by bare name with a fallback chain and aliases (D18); tools, capabilities, prices; skill entries; the tool search index (D28) | serving requests |
-| `control` | operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function per operation (D37): plugins, settings, aliases, catalog, records | the data path |
-| `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content (D25) | blocking a request |
-| `config` | the boot settings file, read once at start (D33, D45) | owning runtime state |
-| `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
+| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the failover attempt loop and commit point (D56), the tool-resolution loop (D61), error encoding | provider calls directly, policy, business logic |
+| `mcp` | the MCP plane (`rmcp`, Streamable HTTP, revision 2026-07-28): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
+| `routing` | pure policy: `plan(model_name)` applies aliases (D72) and returns the ordered target chain by `sort_price` (D62) | bytes, wire formats, attempt outcomes, I/O |
+| `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `extensions` (D60) | network, policy, wasm |
+| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73) | wire formats, routing policy |
+| `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
+| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records | the data path |
+| `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68); asynchronous, never blocks a request | blocking a request |
+| `config` | the boot settings file, read once at start (D33, D45, D71) | owning runtime state |
+| `store` | the single SQLite connection and schema; the only module that touches the database (D55) | business logic |
 
 Invariants — the boundaries that must not leak:
 
-1. **Only `translation` imports Switchyard.** It decodes client wire formats into the
-   normalized model and encodes normalized streams back (D2). The wasm boundary is one generic
-   opaque `invoke` (D26).
+1. **Only `translation` imports Switchyard** (`switchyard-protocol` + `-translation`, D75).
+   It decodes client wire formats into the router-owned normalized JSON and encodes back
+   (D2, D13). The wasm boundary is one generic `invoke` with JSON payload envelopes (D57).
 2. **Only `provider_host` imports Wasmtime.** No wasm type crosses into the data plane (D3).
-3. **`routing` is policy, not transport.** It reads `catalog` facts and returns a target; it
-   never sees bytes or wire formats.
-4. **No wire format crosses the wasm boundary.** A provider module receives one opaque
-   `invoke(surface, model, payload)` and returns an opaque result or stream (D13, D26).
-5. **Every request is recorded by `telemetry`.**
-6. **`control` is the only writer of the database**; `config` only reads boot settings;
-   `store` is the only module that touches the database.
-7. **The router is transparent.** It checks nothing it does not need to route, rewrites
-   nothing, and returns the provider module's answer — error or success — as it is (D16).
-8. **The MCP surface is a peer of the HTTP API (D27).** Tool calls resolve through `catalog`
-   and go to `provider_host`; model tools go through `routing`; admin tools call `control`.
+3. **`routing` is policy, not transport.** It reads `catalog` facts (names, aliases, prices)
+   and returns the ordered chain of targets; it never sees bytes, wire formats or attempt
+   outcomes. The caller (`ingress`) drives the attempts (D56).
+4. **The wasm boundary is opaque JSON envelopes, with one exception**: the realtime surface
+   carries OpenAI Realtime event JSON verbatim (D58). No other wire format crosses.
+5. **Every client request is recorded by `telemetry`** — one `requests` row per client
+   operation that reaches a provider or runs a catalog tool, one `request_attempts` row per
+   attempt (D68).
+6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
+   `control` (operator configuration), `telemetry` (append-only records, async) and
+   `catalog` (derived rows and the FTS index); boot provisioning calls `control`.
+7. **The router is transparent** (D16, D60): no policy validation, no rewriting; it parses
+   only what routing and translation need (`model`, the surface's fields, tool calls when
+   resolving), preserves unknown client fields in `extensions` for a same-format round trip,
+   and returns the provider's error or success translated into the client's wire format.
+8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
+   and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
+   Standardized models are not MCP tools in v1 (D74).
+9. **`provider_host` owns invocation lifecycles** — deadlines, cancellation, CPU/memory
+   budgets; `ingress` owns the failover and tool-resolution loops (D56, D59, D61).
+10. **Plugin modules never touch SQLite or the managed directory outside `/data`**; their
+    only host capabilities are the WIT `host-api` imports and the single WASI preopen (D57).
 
 Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 
 ## 5. Provider modules — the plugin contract
 
+Full contract: [`spec/provider-contract.md`](../spec/provider-contract.md) (D57, D58).
+
 ### 5.1 The boundary
 
-A module is a WebAssembly component typed by a WIT world the router defines (D3). It exports
-**`describe()`** and **one generic `invoke(surface, model, payload)`** with an opaque payload
-(D26) — no per-surface WIT interface, so any kind of thing can be connected. For the
-standardised surfaces the payload is the normalized model (Switchyard `LlmRequest` /
-`LlmResponseStream` for chat, D13, D26); for opaque surfaces it is whatever the module
-defines. No wire format ever crosses the boundary.
+A module is a WebAssembly component typed by the WIT world `atomic-router:provider@0.1.0`
+(`wit/provider.wit`). It exports **`describe()`**, **`install()`** and **`invoke(call)`** and
+imports `host-api` (`get-setting`, `http-request`, `ws-connect`, `log`, `now-ms`). `invoke`
+takes `{surface, model?, entry?, payload}` with a UTF-8 JSON envelope and returns
+`complete(bytes)`, `stream<list<u8>>` or a `session-handle` (realtime), or
+`provider-error{status, code, message}`. The host accepts `0.1.x`; another version is
+recorded `incompatible` and skipped.
 
 ### 5.2 What a module declares
 
-The models it offers (per surface), the tools it exposes, capabilities and prices, each
-opaque entry's manifest (name, description, JSON-Schema `input_schema` — the MCP tool
-definition, D30), and the settings it needs, keys included (D15, D18, D24, D26, D30).
-`catalog` is built from these declarations.
+`describe()` returns the descriptor: **models** (declared name, surface, capabilities from
+the closed set `streaming|tools|vision|reasoning|audio_in|audio_out`, price), **entries**
+(kind `tool` | `media`; manifest `name`, `description`, `input_schema`, `output_schema?`,
+`tags`, `price`), **skills** (`name`, `description`, files), **settings** (`name`, `kind`,
+`required`, `default?`, `description?`) and **hosts** (outbound allowlist). `catalog` is
+built from these declarations.
 
-### 5.3 Installing a plugin
+### 5.3 Installing, updating, refreshing
 
 - **Ids.** `github:<org>/<repo>:<release-tag>:<release-asset-name>` — the router fetches that
-  GitHub release asset, which must be a compiled `.wasm` component (D31). One release can
-  carry several plugins (several assets). A plugin can also be a **local `.wasm` file**
-  (D40).
-- **Install = copy + record + hook.** The wasm is copied into a managed directory, a record
-  is left in the database, and the module's **`install` hook** is called once to initialize
-  local data and check the connection (D48). Each plugin gets a **private data directory**
-  under the managed directory (D48).
-- **One installed version per plugin** (D39). Updating/replacing is re-install.
-- **Tool names** are `<org>_<repo>__<asset>__<tool>` — no collisions across millions of
-  plugins (D39).
-- **Refresh is on demand only** (D49): on install, on an admin refresh call, or lazily on a
-  lookup miss.
+  release asset, a compiled `.wasm` component (D31); or a local `.wasm` file → `local:<stem>`
+  (D40, D77). Key `github:<org>/<repo>:<asset>` / `local:<stem>`; one installed version per
+  key (D39).
+- **Install = fetch + validate + copy + record + hook.** Validate the component and call
+  `describe()`, copy to `plugins/<slug>/module.wasm`, write record and catalog rows in one
+  transaction, call `install()` once; a failing hook rolls the install back (D48, D77). Each
+  plugin gets a private data directory `plugins/<slug>/data/`, the only WASI preopen
+  (`/data`).
+- **Update** = reinstall under the same key with a new tag: replace record/module, keep the
+  data directory; rollback is reinstalling the old tag.
+- **Tool names** (D64): GitHub `<org>_<repo>__<asset>__<tool>`, local `local_<stem>__<tool>`;
+  lowercase `[a-z0-9_-]`, over 64 chars → `raw[..55]_sha256(raw)[..8]`. Router-owned MCP tools
+  contain no `__` (`search_tool`, `admin_*`).
+- **Refresh is on demand only** (D49, D77): install/reinstall, `admin_plugins_refresh`, or
+  lazily on a lookup miss (once per plugin per `refresh_min_interval_ms = 10000`, single
+  flight, retry once).
 
 ### 5.4 Sandbox
 
-Default-deny WASI (no ambient authority, no filesystem preopens); outbound HTTP only through
-the host capability, gated per request by a per-provider host allowlist; a per-invocation CPU
-budget on Wasmtime epochs that aborts with a structured kind; a per-instance memory limit
-(D31).
+Default-deny WASI: clocks and random only, no env, no stdio, one preopen `/data` → the plugin
+data directory. Outbound HTTP and WebSocket only through the host calls, the target host
+matching the descriptor's `hosts` allowlist exactly. Per invocation `cpu_budget_ms = 5000`
+on Wasmtime epochs (structured abort) and `memory_mib = 256` per instance; `max_instances =
+64` pooled instances; `max_realtime_sessions = 16` (D31, D59).
 
 ## 6. Surfaces — two faces to agents (D26, D27)
 
-### 6.1 Standardised APIs (the spec adopted exactly)
+### 6.1 Standardized APIs (the spec adopted exactly; routes in D76)
 
-| Surface | Spec |
-| --- | --- |
-| LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages (Switchyard, D2) |
-| Realtime | **OpenAI Realtime** — one client-facing protocol; the module adapts Gemini Live / GPT-Live (D42, D44) |
-| Decision models | Typesafe Decisions API (System One: `state` + typed `questions` → `choice`, `confidence`, `probabilities`) — a surface only, never a judge (D11, D17) |
-| TTS / STT | OpenAI audio spec |
-| Embeddings | OpenAI embeddings API; the model is configurable — default a small open model from Hugging Face fetched at first need, or a provider module's (D36, D50) |
-| Models | `/v1/models`-compatible listing: every model name, so agents fetch the list (D36) |
+| Surface | Spec | Route(s) |
+| --- | --- | --- |
+| LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages (Switchyard, D2) | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` |
+| Realtime | **OpenAI Realtime** — one client-facing protocol; the module adapts Gemini Live / GPT-Live (D42, D44, D58) | `GET /v1/realtime?model=` (WebSocket) |
+| Decision models | Typesafe Decisions API (`state` + typed `questions` → `choice`, `confidence`, `probabilities`) — a surface only, never a judge (D11, D17) | `POST /v1/decisions` |
+| Audio (TTS / STT) | OpenAI audio spec | `POST /v1/audio/speech`, `/v1/audio/transcriptions` |
+| Embeddings | OpenAI embeddings API, served by provider modules that declare an `embedding` model (D36, D70) | `POST /v1/embeddings` |
+| Models | `/v1/models` listing of canonical model names (OpenAI shape; Anthropic shape when `anthropic-version`/`x-api-key` present) (D36, D76) | `GET /v1/models` |
+
+Amazon Bedrock Converse is a Switchyard format but not a client route in v1 (D76). Detail:
+[`spec/data-shapes.md`](../spec/data-shapes.md) §5.
 
 ### 6.2 Opaque surfaces (no spec → MCP tools)
 
-Media (image, video, audio, speech) and tools have no spec and none is invented (D26): routed
-opaquely, unvalidated, **single request in → single response out**; the provider module
-encapsulates every multi-step exchange (uploads, ids, polls). The module's manifest becomes
-the MCP tool definition (D30).
+Tools and media (image, video, music/audio, OCR) have no spec and none is invented (D26):
+each is an opaque entry routed **synchronously, single request in → single response out**
+(D66); the provider module encapsulates every multi-step exchange (uploads, ids, polls)
+within the surface deadline. The manifest becomes the MCP tool definition; the registered
+name is the composite tool name (D30, D64).
 
-### 6.3 The MCP server (Streamable HTTP, D32)
+### 6.3 The MCP server (Streamable HTTP, D32, D75)
 
-- **MCP tools** for everything non-standard and for the standardised models too (D27).
-- **`search_tool(query)`** — hybrid search: full-text (SQLite FTS5 / BM25) + semantic
-  (Vamana / DiskANN graph index — the improved HNSW) over tool definitions and provider text
-  (D28). Thousands of plugins, billions of tools: search is the scale mechanism.
-- **Admin tools** — every admin operation as an MCP tool, generated with its REST route from
-  the same annotated Rust function (D37).
+- **Revision 2026-07-28**, stateless Streamable HTTP at `/mcp` on the MCP listener, `rmcp`
+  3.17.0, any key (D15). Capabilities: tools, resources, the `io.modelcontextprotocol/skills`
+  extension.
+- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 19 admin
+  tools. Standardized models are not MCP tools in v1 (D74).
+- **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (`bm25` over name,
+  description, tags, schema text), v1 only; semantic search and the local embedding model
+  are deferred (D70).
+- **Admin tools** — `admin_<resource>_<verb>`, every admin operation with its REST route from
+  the same annotated Rust function (D37, D63).
 - **Skills** — Agent Skills (`SKILL.md`) over the MCP Skills extension
   (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
-  `resources/read` (D41). The router bundles a small set of its own and serves provider-bundled
-  skills; the MCP `instructions` field points agents at the router's own (D47).
+  `resources/read` (D41); URIs `skill://<owner>/<skill>/<path>`. The router bundles
+  `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65). The
+  `instructions` field points agents at the router's skills (D47).
 
 ## 7. Routing, models, tools
 
-- **Bare model names** (D14): `catalog` maps a name to every provider module that serves it.
-- **Fallback chain** (D18), **sorted by price** by default — prices come from the plugin's
-  model table and are editable in the database (D53); may re-arrange when reliability drops
-  (D18, D22). **Fail over immediately**: any upstream error or timeout moves to the next
-  provider; no retries; one configurable default timeout (D22). Operators can **alias** a
-  misnamed model into its chain (D18).
-- **Tool resolution is always on** (D35) with priority **client tools → router catalog →
-  provider tools**; the router runs catalog tools itself and feeds the result back into the
-  tool call (D21).
-- **Transparency** (D16): the router reads only what routing needs (the model name) and
-  returns whatever the provider answers.
+- **Bare model names** (D14): `catalog` maps a canonical name to every plugin that serves
+  it. **Aliases** (D18, D72) are a single-step rename applied before the lookup; an alias may
+  shadow a model name.
+- **Fallback chain** (D18, D22, D62): sorted by `sort_price` — the cost of the surface's
+  canonical call, computed by the router from the plugin's rate rules; operator price edits
+  change it. Ties break by plugin id. No reliability re-ordering in v1 (D78).
+- **Failover** (D22, D56): the chain is ordered once per round; `ingress` walks it, failing
+  over at once on any error or timeout **before the commit point** (first response event
+  written to the client); no retries; after the commit point errors are in-protocol (D67).
+- **Prices** (D53, D62): rate rules over usage measures (`input_tokens`, `output_tokens`,
+  `cached_input_tokens`, custom `measures`), written from the descriptor, editable by the
+  operator (`price_source = 'operator'` survives refresh), reset to the plugin default on
+  demand; `telemetry` computes the cost.
+- **Tool resolution is always on** for chat (D35, D61): every tool call in a round that
+  resolves to the catalog (and is not shadowed by a client-declared tool) is run by the
+  router and fed back, at most 5 rounds; if any call is left for the client the whole round's
+  tool calls are forwarded and the loop ends; a failed tool run becomes an error result fed
+  to the model.
+- **Transparency** (D16, D60): the router reads only `model` and what translation needs;
+  unknown client fields survive a same-format round trip in `extensions`; the provider's
+  answer is returned translated to the client's wire format.
 
 ## 8. Flows (L3)
 
 | Flow | File |
 | --- | --- |
-| LLM chat request | [`llm-chat-request.md`](../spec/L3-flows/llm-chat-request.md) |
+| LLM chat request (with attempt loop and tool resolution) | [`llm-chat-request.md`](../spec/L3-flows/llm-chat-request.md) |
+| Router-side tool resolution | [`tool-resolution.md`](../spec/L3-flows/tool-resolution.md) |
+| Standardized surfaces: decisions, audio, embeddings | [`standardized-surfaces.md`](../spec/L3-flows/standardized-surfaces.md) |
 | Realtime session | [`realtime-session.md`](../spec/L3-flows/realtime-session.md) |
-| Provider load | [`provider-load.md`](../spec/L3-flows/provider-load.md) |
+| Provider load, install, refresh | [`provider-load.md`](../spec/L3-flows/provider-load.md) |
 | Catalog discovery (models) | [`catalog-discovery.md`](../spec/L3-flows/catalog-discovery.md) |
 | MCP tool call (search → call → opaque invoke) | [`mcp-tool-call.md`](../spec/L3-flows/mcp-tool-call.md) |
-| MCP admin tools | [`mcp-admin.md`](../spec/L3-flows/mcp-admin.md) |
+| MCP admin tools / admin REST | [`mcp-admin.md`](../spec/L3-flows/mcp-admin.md) |
 | Skills over MCP | [`mcp-skills.md`](../spec/L3-flows/mcp-skills.md) |
-| Router-side tool resolution | [`tool-resolution.md`](../spec/L3-flows/tool-resolution.md) |
 
 ## 9. State and configuration
 
-- **One SQLite database holds everything** (D20, D24): providers, keys, settings, aliases,
-  records; plus the tool search index.
-- **Settings are dynamic** (D24): a module declares the values it needs, the operator sets
-  them in the database, a change hot-swaps without a restart. No config files for
-  configuration.
-- **Boot settings**: TOML at `~/.atomic-router/config.toml`, overridable by `--config <path>`
-  (D45) — read once at start: listen addresses, database path, the plugins installed by
-  default (D43). Its default state lives in the repository.
-- **Prices** (D53): a plugin creates its model table with the pricing shape it needs and
-  writes default prices into the database; the operator can edit them. LLMs charge in/out/
-  cached tokens, native tool calls and modalities; media by resolution, seconds, quality,
-  references…
-- **Request records** (D25): one row per request — model, provider, wire format, status,
-  latency, tokens, cost, error; no prompt or response content.
+- **One SQLite database holds everything** (D20, D24, D55): plugins, settings, models,
+  entries, skills, aliases, requests, request_attempts, the FTS index. DDL:
+  [`spec/data-shapes.md`](../spec/data-shapes.md) §1. Only `store` touches it (D55).
+- **Settings are dynamic** (D24, D73): a module declares the values it needs; the operator
+  sets them in the database (`admin_settings_set`); a change hot-swaps without a restart.
+  An invocation sees the settings snapshot taken at its start; new invocations see the new
+  value. There are no configuration files — only the boot settings file.
+- **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
+  <path>` override, read once at start: listen addresses, database path, managed directory,
+  default plugins, timeouts, limits, telemetry retention, refresh interval; default contents
+  in `config/default.toml`. Managed directory layout in [`spec/data-shapes.md`](../spec/data-shapes.md) §2.
+- **Request records** (D25, D68): `requests` + `request_attempts`; ids are UUIDv7 (also
+  `X-Request-Id`); no prompt or response content; 30-day retention by default.
 
 ## 10. Administration
 
-- **Admin API**: REST resources under `/api/v1/admin` (plugins, settings, aliases, models,
-  tools, records) — D34, D37. **No CLI** (D19); the prefix leaves room for a web UI later.
-- **Parity by construction** (D37): one annotated Rust function → both the REST route and the
-  MCP admin tool.
-- **Three listeners** (D46): data plane, MCP plane, admin API.
+- **Admin API**: REST under `/api/v1/admin` — resources **plugins, settings, aliases,
+  models, tools, records** (D34, D63); `Authorization: Bearer <token>` from
+  `<managed_dir>/admin.token` (D69). No CLI (D19); the prefix leaves room for a web UI.
+- **Parity by construction** (D37, D63): the 19 operations are annotated Rust functions; one
+  macro generates the REST route and the `admin_*` MCP tool. Shapes:
+  [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
+- **Three listeners** (D46, D71): data plane, MCP plane, admin API, each on its own port.
 
 ## 11. Failure, observability, security
 
-- **Failure**: fail over immediately through the price-sorted chain; no retries; one default
-  timeout (D22). If the whole chain fails, the last provider's answer is returned as it is
-  (D16).
-- **Observability**: one request record per request in SQLite (D25), read via the admin API.
-- **Security**: modules are sandboxed (D31); the loopback accepts any key the protocol
-  requires (D15); the router owns the provider keys its modules declare (D15) and the settings
-  live in the local database (D24).
+- **Failure** (D56, D59, D67): fail over before the commit point on any error, timeout, trap
+  or missing setting; no retries; chain exhausted → the last provider error, or
+  `chain_exhausted` 502 when the last failure was a timeout or trap, `configuration_error`
+  400 when it was a missing setting;
+  after commit → in-protocol error event. Deadlines and cancellation in D59; error envelopes
+  per listener in [`spec/data-shapes.md`](../spec/data-shapes.md) §4.
+- **Observability** (D68): one request record per client operation that reaches a provider
+  or runs a catalog tool, with attempt rows; read via `admin_records_list` /
+  `admin_records_get`.
+- **Security** (D69): [threat model and posture](../spec/security.md); plugins sandboxed
+  (D31, D57); loopback only; data and MCP accept any key (D15), admin requires the bearer
+  token; secret settings masked; plugins unsigned but sha256-recorded.
 
-## 12. Tech stack
+## 12. Risks and limits (BL-6)
+
+| Risk / limit | What it means | Mitigation or acceptance |
+| --- | --- | --- |
+| **No code yet** | Everything here is a spec; estimates and library behaviour are unverified until P0 | Phases P0–P6 each leave the workspace building and tested (`spec/implementation-plan.md`); Switchyard and Wasmtime versions are pinned and assumed to behave as their docs say (research notes 2026-12-21) |
+| **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
+| **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned `0.1.x` (D57) |
+| **Unsigned third-party plugins** | A plugin can be malicious | Sandbox, allowlist, budgets, settings scoped to the plugin; sha256 recorded, no signature — trust the pinned tag (D69, spec/security.md) |
+| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); admin token protects configuration; loopback-only bind, no CORS (D69) |
+| **Local single-user scale** | One developer's machine: hundreds of plugins, thousands of entries, one SQLite file | FTS5 index in SQLite, instance pool 64, `max_realtime_sessions` 16; "billions of tools" is the architecture's headroom, not a benchmarked claim (D70) |
+| **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
+| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68) |
+| **Transparency limits** | Cross-format translation keeps only normalized fields | Same-format round trips preserve unknown fields in `extensions` (D60); accepted |
+| **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
+| **First-run network** | Default plugins and GitHub installs need the network; boot continues on failure | Boot warns and skips; retry next boot or `admin_plugins_install` (D77) |
+| **Storage growth** | Records grow with every request | 30-day retention by default, prune at boot and daily (D68) |
+| **Deferred features** | Caching, budgets, provider pinning, reliability re-ordering, CLI tool runs, semantic search, MCP model tools, Bedrock route, async run handles | Listed in D78 with the ADR that reopens each |
+
+## 13. Alternatives considered (BL-5)
+
+| Question | Chosen | Rejected alternatives and why |
+| --- | --- | --- |
+| Wasm host (D3, research 2026-12-21) | Wasmtime 52 + component model + WIT | Extism (weaker typed boundary, extra layer); Wasmer / WASI P1 (weaker fit with the component-model direction) |
+| Provider boundary (D13, D26, D57) | One generic `invoke` with JSON envelopes; realtime exception (D58) | Per-surface WIT interfaces (a new interface per surface, no generic tools/media); raw wire bytes over the boundary (every module would parse every client format) |
+| API-format library (D2, D75) | `switchyard-protocol` + `-translation` inside `translation` | Writing stream translators ourselves (the hardest commodity part); `switchyard-server` (we own listeners); `switchyard-libsy` (unused once routing is our policy) |
+| Routing policy (D17, D22, D56, D78) | Bare names, price-sorted chain, failover before commit, no judged routing, no reliability re-ranking in v1 | Judged routing with decision models (spend and policy before the request); retries within a provider (latency); provider pinning syntax (alias/price edits suffice in v1) |
+| Realtime (D42, D44, D58) | One client-facing OpenAI Realtime protocol, adaptation inside the module | Per-family native paths (D38, three SDK paths); a router-side translator per family (router learns provider wire formats) |
+| Configuration (D20, D24, D33, D71) | One SQLite store + one small TOML boot file | Flags/env only (too many knobs); a full YAML/TOML config with reload (two sources of truth); config files for settings (no hot-swap) |
+| Admin surface (D19, D37, D63) | REST under `/api/v1/admin` + MCP admin tools generated by one macro | CLI (another surface to build); REST only (agents could not edit the router); MCP only (scripts cannot curl) |
+| Tool search (D28, D70) | SQLite FTS5 `search_tool` in v1; semantic later | Vamana graph + embeddings + a local model download in v1 (runtime and first-run cost for no v1 consumer) |
+| Tool naming (D39, D64) | Composite `org_repo__asset__tool`, hash-truncated at 64 chars | Central registry (no one hands out namespaces); flat plugin-local names (collisions) |
+| Pricing (D53, D62) | Rate rules over usage measures in the router's schema; operator edits win | Plugin-created SQL tables (two schemas, two writers); fixed token-only schema (media cannot express seconds/images) |
+| Embedding model (D36, D50, D70) | Provider-module embedding models; no local model in v1 | Bundled model in the binary (size, contradicts "no models of its own"); local download in v1 (deferred with semantic search) |
+| Standardized models over MCP (D27, D74) | Standardized APIs only in v1 | JSON ↔ normalized mapping per model with no named consumer (a second contract) |
+| Opaque calls (D21, D66) | Synchronous single-in/out in v1 | Async run handle with poll/stop/feedback (no v1 consumer; module can poll inside) |
+| Listeners (D46) | Three separate loopback listeners | One listener with path prefixes (streaming traffic could block operator calls; reconsider rejected — cheap to keep separate) |
+
+## 14. Tech stack
+
+Exact pins from crates.io on 2026-12-23 (D75; research
+[spec-closeout-references](./research/2026-12-23-spec-closeout-references.md)). Status words:
+**decided** (an ADR) · **tentative** (chosen, not contentious) · **open** (a ledger row).
 
 | Piece | Choice | Status |
 | --- | --- | --- |
-| Language | Rust, edition 2024 | decided (D1) |
-| Async runtime | Tokio | assumed |
-| HTTP server | Axum over Hyper | provisional |
-| Wasm host | `wasmtime` 52 + `wasmtime-wasi` 52 (WASI 0.3, async) | decided (D3) |
-| Wasm tooling | `wit-bindgen` 0.64, `cargo-component` 0.21 | decided (D3) |
-| API formats | `switchyard-libsy` / `-protocol` / `-translation` 0.5.x | decided (D2) |
-| Database | SQLite | decided (D24) |
-| Tool search | SQLite FTS5 + Vamana (DiskANN) graph index; embeddings configurable | decided (D28, D50) |
-| Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44) |
-| Serialization | serde / serde_json | assumed |
+| Language | Rust, edition 2024 (toolchain pinned in `rust-toolchain.toml`) | decided (D1) |
+| Async runtime | `tokio` 1.55.0 | tentative |
+| HTTP server | `axum` 0.8.9 (`ws` feature), `tokio-tungstenite` 0.30.0 | tentative |
+| HTTP client | `reqwest` 0.13.5 (rustls) | tentative |
+| MCP server | `rmcp` 3.17.0 — MCP revision 2026-07-28, stateless Streamable HTTP | decided (D32, D75) |
+| Database | SQLite via `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
+| Wasm host | `wasmtime` 52.0.0 + `wasmtime-wasi` 52.0.0 (WASI 0.3 async) | decided (D3, D75) |
+| Wasm tooling | `wit-bindgen` 0.64.1, `cargo-component` 0.21.1 | decided (D3, D75) |
+| API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 (no `-libsy`) | decided (D2, D75) |
+| Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | tentative |
+| IDs / hashing | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1 | tentative |
+| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `clap` 4.6.10 (`--config` only), `schemars` 1.2.3 | tentative |
+| Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70) |
+| Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
 
-Version policy: pin exact `wasmtime` and `switchyard-*` versions; bump deliberately.
+Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
+deliberately.
 
-## 13. Still open
+## 15. Implementation
 
-26 questions in [`spec/open-questions.md`](../spec/open-questions.md): default ports (Q67),
-the SQLite schema (Q39), the initial bundled skills (Q68), the admin operation list (Q59),
-budgets (Q41), caching (Q18), concurrency (Q17), the MVP order (Q11) and the rest of the long
-tail.
+Workspace crates, file boundary, phases P0–P6, test plan and verification commands:
+[`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78). No code exists yet;
+`AGENTS.md` carries no commands until P0 lands.
+
+## 16. Open questions
+
+None: the ledger in [`spec/open-questions.md`](../spec/open-questions.md) closed on
+2026-12-23 — every row (Q1–Q80) is answered, each pointing at the ADR or spec section that
+carries the answer. New gaps are added there as new numbered rows.

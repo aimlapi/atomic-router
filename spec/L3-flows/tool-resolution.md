@@ -1,55 +1,61 @@
-# Flow — Router-side tool resolution
+# Flow — Router-side tool resolution (D35, D61)
 
-- **Trigger.** A model request whose model answers with tool calls, and the router is asked to
-  resolve them ([how — Q34]).
-- **Preconditions.** The tool names are in `catalog`; the provider modules expose them.
-- **Priority (D35).** When a tool name could mean more than one thing: the **client's** tools
-  (declared in the request) shadow ours; ours (the router's `catalog`) shadow the provider's
-  own tools. The router runs a tool only when the name resolves to the catalog.
+- **Trigger.** A chat answer round carries tool calls that resolve to the router's catalog.
+- **Preconditions.** Chat request on one of the three chat wire formats; `catalog` has entries
+  whose registered MCP names match the tool calls.
+- **Priority (D35).** Client-declared tools shadow the catalog; the catalog shadows the
+  provider's own tools. The router runs a tool only when the name resolves to its catalog.
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant C as Client
     participant I as ingress
-    participant R as routing
+    participant T as translation
     participant H as provider_host
     participant M as model module
     participant TP as tool module
     participant MU as Model API
     participant TU as Tool upstream
 
-    C->>I: model request with tool definitions
-    I->>I: keep the client's tool names — they shadow the catalog (D35)
-    I->>R: target
-    R-->>I: model module
-    I->>H: invoke(normalized request)
-    H->>M: invoke
-    M->>MU: provider request
-    MU-->>M: answer with tool calls
-    M-->>H: normalized stream — tool calls
-    H-->>I: tool calls
-
-    loop while the answer carries tool calls
-        Note over I: name in the client's tools → leave for the client — else in catalog → run it (D35)
-        I->>H: run tool(name, input)
-        H->>TP: run(tool, input)
-        TP->>TU: tool upstream call
-        TU-->>TP: result
-        TP-->>H: result
-        H-->>I: tool result
-        I->>H: invoke(normalized request + tool results)
-        H->>M: invoke
+    C->>I: chat request (tools[], stream)
+    loop at most tool_rounds = 5 (D59) rounds that run tools
+        I->>H: invoke(chat) for the current normalized request
+        H->>M: invoke(call)
         M->>MU: provider request
-        MU-->>M: next answer or more tool calls
-        M-->>H: normalized stream
-        H-->>I: ...
+        MU-->>M: text and/or tool calls
+        M-->>H: normalized events
+        H-->>I: events
+        I->>T: collect tool calls of the round
+        alt every tool call resolves to catalog and none is client-declared
+            I-->>C: forward text/reasoning deltas only (tool-call events suppressed)
+            loop each tool call, in order
+                I->>H: invoke(surface=tool, entry=mcp name, {"arguments": ...})
+                H->>TP: invoke(call)
+                TP->>TU: tool upstream call
+                TU-->>TP: result
+                TP-->>H: complete(result)
+                H-->>I: result
+                Note over I: failure/timeout → error result fed back (is_error)
+            end
+            I->>T: append tool results to normalized conversation
+        else any tool call is left for the client (client-declared, unknown, none)
+            I-->>C: forward the whole round's tool calls
+            Note over I: loop ends
+        end
     end
-
-    I-->>C: final answer
+    I-->>C: final round encoded (finish reason, summed usage)
 ```
 
-## Open
+## Notes
 
-- Resolution is always on (D35); the loop's limits — Q56.
-- Failure paths (a tool errors mid-loop) — Q19/D22: the error is returned; no retry.
+- The loop runs for streaming and non-streaming requests alike; the client sees one
+  response in its wire format. Text and reasoning deltas are forwarded live as they arrive.
+- **Commit point** (D56): the first event written to the client. If nothing has been written
+  yet (a round with only suppressed tool calls), the next round may still fail over.
+- A failed or timed-out tool run is not retried: its result is `is_error = true` with text
+  `{"error":{"code","message"}}`, appended as a `tool` message and given back to the model.
+- After **5 tool rounds** (`tool_rounds`), further tool calls are forwarded to the client
+  and the loop ends.
+- Every model round and tool run is a `request_attempts` row on the same `requests` row
+  (`kind = model | tool`); `tool_rounds` counts rounds that ran tools (D68).

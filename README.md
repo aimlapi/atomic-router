@@ -13,7 +13,7 @@ tracked in [`spec/open-questions.md`](./spec/open-questions.md) and closed by in
 2. [`docs/architecture.md`](./docs/architecture.md) — the consolidated architecture.
 3. [`docs/decisions.md`](./docs/decisions.md) — the ADR log.
 4. [`docs/research/`](./docs/research/README.md) — dated research notes.
-5. [`spec/README.md`](./spec/README.md) — the layered spec and diagrams (best-effort, kept up to date).
+5. [`spec/README.md`](./spec/README.md) — the layered spec and diagrams (best-effort, kept up to date), with the contract and data shapes: [`spec/provider-contract.md`](./spec/provider-contract.md), [`spec/data-shapes.md`](./spec/data-shapes.md), [`spec/implementation-plan.md`](./spec/implementation-plan.md).
 
 ## How changes work
 

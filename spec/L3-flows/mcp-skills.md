@@ -1,9 +1,8 @@
-# Flow — Skills over MCP (the router as a skill store)
+# Flow — Skills over MCP (the router as a skill store, D41, D47, D65)
 
-- **Trigger.** An MCP client asks for the skills the router has — its own bundled skills and
-  the ones provider plugins bundle.
+- **Trigger.** An MCP client reads the server `instructions`, then asks for the skills.
 - **Preconditions.** The MCP server declares the `resources` capability and the
-  `io.modelcontextprotocol/skills` extension (D41).
+  `io.modelcontextprotocol/skills` extension (SEP-2640).
 
 ```mermaid
 sequenceDiagram
@@ -12,22 +11,27 @@ sequenceDiagram
     participant M as mcp
     participant Cat as catalog
 
+    A->>M: initialize — reads server instructions (D47)
     A->>M: skills/list
-    M->>Cat: all skill entries — router-bundled + provider-bundled
-    Cat-->>M: SKILL.md frontmatter + file manifests
-    M-->>A: skills, each with a skill:// URI
-    A->>M: resources/read(skill://code-review/SKILL.md)
-    M-->>A: the SKILL.md body
+    M->>Cat: bundled skills (router) + plugin skills from descriptors
+    Cat-->>M: names, descriptions, URIs
+    M-->>A: skills list — skill://<owner>/<skill>/<path>
+    A->>M: skills/get(skill)
+    M-->>A: manifest — name, description, files[]
+    A->>M: resources/read(skill://<owner>/<skill>/SKILL.md)
+    M->>Cat: file contents
+    Cat-->>M: SKILL.md body (+ other files on demand)
+    M-->>A: resource contents
 ```
 
-## Annotations
+## Notes
 
-- A skill is the standard Agent Skills directory: `SKILL.md` (name, description + body) and
-  optional supporting files; the router serves it through the standard MCP Skills extension
-  (SEP-2640): `skills/list`, `skills/get`, `resources/read` (D41).
-- The router bundles a small set of its own skills, and the MCP server's **`instructions`**
-  field tells every connecting agent they exist and to read them first (D47).
-
-## Open
-
-- Which skills the router bundles, and how an agent is nudged to use them — Q64.
+- A skill is an Agent Skills directory: `SKILL.md` (frontmatter `name`, `description` + body)
+  and optional supporting files, served through the MCP Skills extension (SEP-2640):
+  `skills/list`, `skills/get`, `resources/read` (D41).
+- **Bundled skills** (D65): `atomic-router` (endpoints, models, `search_tool`, admin tools)
+  and `add-a-plugin` (build and install a provider module), owner `router`.
+- **Plugin skills** (D65): declared in the descriptor (`skills`), stored in `skills`, owner =
+  plugin slug; served read-only under `skill://<slug>/<skill>/<path>`.
+- The server `instructions` field tells every connecting agent the router's skills exist and
+  to read them first; nothing is injected into model requests (D47).
