@@ -66,7 +66,7 @@ in the database hot-swaps it. No config files for configuration; they may only d
 | What | Where | Status |
 | --- | --- | --- |
 | Providers · keys · settings · aliases · records | the SQLite database | decided (D20, D24) |
-| Boot settings: listen addresses, database path | flags/env | open — Q32 |
+| Boot settings: listen addresses, database path | one small file, read once at start (D33); format/path open — Q54 | decided (D33) |
 | Schema | TBD | open — Q39 |
 | A module's declared value (name, type, required, default) | TBD | open — Q40 |
 

@@ -393,7 +393,8 @@ wrong on disk.
 The database engine and schema are our problem now (Q33).
 
 *Amended by D24:* the database is SQLite, and settings are dynamic — the operator sets them in
-the database and they hot-swap; config files only declare defaults.
+the database and they hot-swap; config files only declare defaults. *Amended by D33:* boot
+settings come from one small file read once at start.
 
 ---
 
@@ -637,3 +638,19 @@ be pointed at, like the standardised APIs. Streamable HTTP is the current MCP tr
 
 **Cost.** A client that only speaks stdio needs a shim (not ours to ship yet). Tool naming
 across millions of plugins is unanswered — Q53.
+
+---
+
+## D33 — Boot settings come from one small file, read once at start
+
+*2026-12-21*
+
+**Decision.** Everything the router needs to start — listen addresses, database path, … —
+comes from one small boot settings file, read once at start (Q32 = C). It is not
+configuration: all configuration lives in the database and is dynamic (D24). The file's
+format and location are still open — Q54.
+
+**Why.** A daemon that binds ports and opens a database needs a few facts before a database
+exists; a file is the quietest place for them. One read, no reload semantics.
+
+**Cost.** A file the operator must find (its path is Q54); a wrong path fails boot.

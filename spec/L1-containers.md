@@ -49,7 +49,8 @@ flowchart TB
   not to modules.
 - **One SQLite database is the state and the settings** (D20, D24): providers, keys, any
   settings, aliases, records. All configuration is dynamic — changing a value there hot-swaps
-  it; there are no config files for configuration (files may only declare defaults).
+  it; there are no config files for configuration (files may only declare defaults). One small
+  boot settings file is read once at start (D33).
 - **Data plane and control plane are separate listeners** so operator traffic can never block
   agent traffic.
 - **The operator's door is a local admin HTTP API only — no CLI** (D19) — plus the MCP admin

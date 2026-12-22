@@ -12,7 +12,7 @@ flowchart LR
     provider_host["provider_host<br/>Wasmtime · normalized boundary<br/>calls · streams"]
     catalog["catalog<br/>models by name → fallback chains<br/>tools · capabilities · prices"]
     control["control<br/>admin HTTP API"]
-    config["config<br/>boot settings (flags · env)"]
+    config["config<br/>boot settings file (read once)"]
     store[("store<br/>SQLite database<br/>providers · keys · settings · aliases · records")]
     telemetry["telemetry<br/>one record per request"]
 
@@ -47,8 +47,8 @@ flowchart LR
 4. **No wire format crosses the wasm boundary.** A provider module receives one opaque
    `(surface, model, payload)` call and returns an opaque result or stream (D13, D26).
 5. **Every request is recorded by `telemetry`** — passthrough included.
-6. **`control` is the only writer of the database**; `config` only reads boot settings
-   (flags/env); `store` is the only module that touches the database.
+6. **`control` is the only writer of the database**; `config` only reads the boot settings
+   file (once, at start — D33); `store` is the only module that touches the database.
 7. **The router is transparent.** It checks nothing it does not need to route, rewrites
    nothing, and returns the provider module's answer — error or success — as it is (D16).
 8. **The MCP surface is a peer of the HTTP API (D27).** Its tool calls resolve through
@@ -67,7 +67,7 @@ flowchart LR
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; the tool search index — full-text + semantic (D28); exposed whole to clients (D15) | serving requests |
 | `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |
-| `config` | boot settings from flags/env: listen addresses, database path; optional defaults files | owning runtime state |
+| `config` | the boot settings file, read once at start: listen addresses, database path, … (D33) | owning runtime state |
 | `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |
 
 ## Open
