@@ -17,4 +17,5 @@ One sequence diagram per flow, one file per trigger. A flow file has:
 | [catalog-discovery.md](./catalog-discovery.md) | an agent pointed at the router lists its models |
 | [mcp-tool-call.md](./mcp-tool-call.md) | an agent searches the MCP tools and calls one (media, a tool, or a standardised model) |
 | [mcp-admin.md](./mcp-admin.md) | an agent edits the router through the MCP admin tools |
+| [mcp-skills.md](./mcp-skills.md) | an agent asks for the skills the router (and its plugins) bundle |
 | [tool-resolution.md](./tool-resolution.md) | the router resolves a model's tool calls itself |

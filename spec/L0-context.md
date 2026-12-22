@@ -52,6 +52,9 @@ flowchart LR
   tools. The MCP's `search_tool` (hybrid full-text + semantic search) makes them findable.
 - **The router edits itself over MCP (D27).** MCP tools control configuration, fallback
   chains and everything else, with feature parity with the admin HTTP API.
+- **The router is a skill store (D41).** Agent Skills — the router's own and the ones
+  provider plugins bundle — are served over MCP through the standard Skills extension
+  (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read`.
 - **Plugins come from git repos (D29).** A provider module is installed from a git repository.
 - **The router is the only place formats meet.** Translation exists only here; every provider
   is reached in its own wire.

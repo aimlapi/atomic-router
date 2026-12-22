@@ -752,3 +752,65 @@ others to look like.
 
 **Cost.** Per-family policy and frame handling (aimlapi's per-family lock, limits, close
 codes). How a provider module serves a session — Q60 — is still open.
+
+*Reopened (Q61):* Switchyard has no realtime support, but the de-facto standard is OpenAI
+Realtime (xAI and Inworld speak it; LiteLLM adapts Gemini Live into it — research:
+[realtime-translation](./research/2026-12-21-realtime-translation.md)). Unify on OpenAI
+Realtime from day 0, stick with it for now, or keep per-family native paths (this decision) —
+the choice is open.
+
+---
+
+## D39 — MCP tool names are `<org>_<repo>__<asset>__<tool>`; one installed version per plugin
+
+*2026-12-21*
+
+**Decision.** An MCP tool (and the function-calling name derived from it) is named
+`<org>_<repo>__<asset>__<tool>` — the plugin's GitHub coordinates, then the tool (Q53). A
+plugin is usually a provider connector obeying our interface that exposes models, tools and
+complex flows; its list may change often. It must be impossible to install two versions of
+the same plugin — one installed version per plugin.
+
+**Why.** Millions of plugins cannot collide if the name is the plugin id plus the tool; no
+central registry hands out namespaces. One version at a time keeps the catalog, the fallback
+chains and the tool names unambiguous.
+
+**Cost.** Long names (function-calling limits still apply — lowercase, ≤ 64 chars). A second
+version of a plugin is a replace, not a parallel install (rollback semantics — Q51).
+
+---
+
+## D40 — Local plugins: installed from a `.wasm` file on disk
+
+*2026-12-21*
+
+**Decision.** A plugin can also be a local `.wasm` file (Q53). Installing it means copying
+its wasm module into a managed directory and leaving a record in the local database — and
+maybe running an install method that initializes its local data and checks the connection
+(that part is still open — Q63). The use case: the person asks an agent to build a plugin for
+some missing functionality, the agent builds it and installs it from the local file.
+
+**Why.** A plugin for my own need should not require a GitHub release first. The same
+install path (copy + record) serves both sources.
+
+**Cost.** Local files are not versioned by tag; updates are the operator's copy. Whether a
+plugin gets a local data directory is Q63.
+
+---
+
+## D41 — The router is a skill store: Agent Skills over the MCP Skills extension
+
+*2026-12-21*
+
+**Decision.** The router serves **Agent Skills** (`SKILL.md` directories) through the
+official **MCP Skills extension** (`io.modelcontextprotocol/skills`, SEP-2640, Final):
+declare `resources` + the extension, implement `skills/list` and `skills/get`, serve files
+through `resources/read` on `skill://…` URIs. It bundles its own skills and serves the skills
+providers bundle — knowledge, not functionality, in the same format (research:
+[skills-over-mcp](./research/2026-12-21-skills-over-mcp.md)).
+
+**Why.** Has anyone encoded prompts/knowledge in MCP? Yes — this is the standard way: skills
+stay outside the agent, portable across MCP clients, progressive-disclosure by design.
+
+**Cost.** Host support for the extension is still landing in late 2026. Which skills the
+router bundles, and how an agent is nudged to use them, is open — Q64.

@@ -11,7 +11,7 @@ flowchart TB
 
     subgraph proc["atomic-router — one process"]
         ingress["data plane<br/>standardised API listeners"]
-        mcp["MCP server<br/>Streamable HTTP · JSON-RPC<br/>tools · tool search · router admin"]
+        mcp["MCP server<br/>Streamable HTTP · JSON-RPC<br/>tools · tool search · skills · router admin"]
         control["control plane<br/>admin HTTP API"]
         host["provider host<br/>Wasmtime"]
         state[("SQLite database<br/>providers · keys · settings · aliases · records")]
@@ -30,8 +30,9 @@ flowchart TB
 ## Annotations
 
 - **Two faces to agents.** The standardised API listeners and the MCP server (D26, D27). The
-  MCP server exposes everything non-standard (media, tools), the standardised models too, and
-  router-admin tools with feature parity with the admin HTTP API.
+  MCP server exposes everything non-standard (media, tools), the standardised models too,
+  router-admin tools with feature parity with the admin HTTP API, and Agent Skills over the
+  MCP Skills extension (D41).
 - **Opaque calls are single request in → single response out.** The provider module
   encapsulates any multi-step conversation (uploads, ids, polls) — the router never sees it.
 - **One binary, one process, one machine.** The data plane, MCP server, control plane and wasm

@@ -60,7 +60,7 @@ flowchart LR
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | standardised API listeners, wire-format detection, request identity; accepts any key (D15) | provider calls, translation, policy, validation |
-| `mcp` | the MCP server: tools for media, tools and standardised models; `search_tool` — hybrid full-text + semantic search (D28); router-admin tools with HTTP-API parity (D27) | bytes, formats |
+| `mcp` | the MCP server: tools for media, tools and standardised models; `search_tool` — hybrid full-text + semantic search (D28); router-admin tools with HTTP-API parity (D27); skills over the MCP Skills extension (D41) | bytes, formats |
 | `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic opaque `invoke`, streams, timeouts; sandbox: default-deny WASI, per-request host allowlist, epoch CPU budget, memory limit (D31); supplies the settings a module declares from `store` (D24) | wire formats, policy |

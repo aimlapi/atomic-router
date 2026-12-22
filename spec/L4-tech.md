@@ -23,7 +23,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Surface | Spec | Exposure |
 | --- | --- | --- |
 | LLM chat | OpenAI Chat Completions · OpenAI Responses · Anthropic Messages | standardised API (Switchyard) |
-| Real-time | `openai-realtime` (the standard: OpenAI Realtime, xAI too) · `openai-live` (GPT-Live) · `gemini-live` — each at its SDK-derived path, no unified protocol | standardised API (WebSocket) — D38 |
+| Real-time | `openai-realtime` (the standard: OpenAI Realtime, xAI too) · `openai-live` (GPT-Live) · `gemini-live` — each at its SDK-derived path, no unified protocol | standardised API (WebSocket) — D38, reopened — Q61 |
 | Decision models | Typesafe Decisions API (System One): `state` + typed `questions` → `choice`, `confidence`, `probabilities` | standardised API (`POST /v1/decisions`) |
 | TTS / STT | OpenAI audio spec | standardised API |
 | Embeddings | OpenAI embeddings API (`/v1/embeddings`); a provider module's embedding model or a small local model (lazily downloaded) | standardised API (D36) |
@@ -32,6 +32,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Standardised models | — | also exposed as MCP tools; all names listed via OpenAI `/v1/models`-compatible listing (D36) |
 | Router administration | — | MCP tools, feature parity with the admin HTTP API |
 | Tool search | `search_tool(query)`: full-text (SQLite FTS5 / BM25) + semantic (Vamana graph index — the improved HNSW) over tool definitions and provider text | MCP tool |
+| Skills | Agent Skills (`SKILL.md` + files) served through the MCP Skills extension — `io.modelcontextprotocol/skills`, SEP-2640 Final: `skills/list`, `skills/get`, `resources/read` (`skill://…`) | MCP surface (D41) |
 | MCP transport | Streamable HTTP (JSON-RPC 2.0) on the loopback, one endpoint | decided (D32); tool naming open — Q53 |
 
 ## Shapes
@@ -56,7 +57,10 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |
 | Tool search | `search_tool(query)` — hybrid: full-text (SQLite FTS5 / BM25) + semantic (Vamana / DiskANN graph index over embeddings) on tool definitions and provider text | decided (D28); embeddings: configurable, local (lazy download) or a provider module's embedding model (D36); ranking merge open — Q48 |
 | Opaque call | manifest `name`, `description`, `input_schema` (JSON Schema → the MCP tool's `inputSchema`); JSON input (binary via URL or base64) → JSON/text output as MCP content | decided (D30); manifest details open — Q50 |
-| Plugin id | `github:<org>/<repo>:<release-tag>:<release-asset-name>` — a release asset that must be a compiled `.wasm` component; one release can carry several plugins | decided (D31) |
+| Plugin id | `github:<org>/<repo>:<release-tag>:<release-asset-name>` — a release asset that must be a compiled `.wasm` component; one release can carry several plugins; or a local `.wasm` file (D40) | decided (D31, D40) |
+| Plugin uniqueness | one installed version per plugin — a second version cannot be installed | decided (D39) |
+| MCP tool name | `<org>_<repo>__<asset>__<tool>` | decided (D39) |
+| Local plugin | a `.wasm` file installed into a managed directory + a DB record; an install hook may initialize local data and check the connection | decided (D40); hook open — Q63 |
 | Wasm isolation | default-deny WASI, per-request outbound-host allowlist, epoch preemption with a per-invocation CPU budget (structured abort kind), per-instance memory limit | decided (D31); numbers and host declaration open — Q52 |
 
 ## Storage

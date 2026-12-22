@@ -51,6 +51,9 @@ wire format, one provider, or one modality.
   exchange.
 - **Infinite scalability (D27).** Thousands of tools can be connected at once; the MCP has
   tool search so an agent finds the right one.
+- **A skill store (D41).** Agent Skills — the router's own and those bundled by providers —
+  are served over MCP through the standard Skills extension, so knowledge is portable across
+  agents instead of trapped inside one.
 - **Everything an agent needs, through the same pipes.** LLM chat, tool traffic, media models,
   realtime sessions, decision models.
 - **Zero-setup clients.** The provider module declares the keys it needs; the router owns the

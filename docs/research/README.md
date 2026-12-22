@@ -16,3 +16,5 @@ Every note ends with **what it means for atomic-router** and its sources.
 | 2026-12-21 | [tool-search.md](./2026-12-21-tool-search.md) | How does an agent find a tool among billions — full-text + semantic search? |
 | 2026-12-21 | [wasm-isolation.md](./2026-12-21-wasm-isolation.md) | What does strong isolation for third-party provider modules mean in Wasmtime? |
 | 2026-12-21 | [realtime-in-aimlapi.md](./2026-12-21-realtime-in-aimlapi.md) | How does aimlapi implement realtime — what is the standard protocol? |
+| 2026-12-21 | [realtime-translation.md](./2026-12-21-realtime-translation.md) | Is there a Switchyard for realtime? What is the realtime standard? |
+| 2026-12-21 | [skills-over-mcp.md](./2026-12-21-skills-over-mcp.md) | Are skills and MCP the same thing — has anyone encoded skills in MCP? |
