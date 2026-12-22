@@ -33,8 +33,9 @@ sequenceDiagram
 
 ## Annotations
 
-- **Opaque** (D26): the packet is not validated or translated; the provider module encapsulates
-  every multi-step exchange (upload a reference, poll an id, then answer).
+- **Opaque** (D26, D30): the module's manifest supplies the MCP tool's name, description and
+  `inputSchema`; the packet is not validated or translated; the module encapsulates every
+  multi-step exchange (upload a reference, poll an id, then answer).
 - A standardised model exposed as an MCP tool goes through `routing` (model choice, fallback
   chain) rather than a direct tool resolve (D27).
 

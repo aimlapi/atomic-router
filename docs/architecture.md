@@ -81,8 +81,9 @@ is the connector, and it is the catalog entry — and it is the **only** extensi
 routing, translation and telemetry are built-in code (D23).
 
 - **Declares**: the models it offers, the tools it exposes, the capabilities and the prices,
-  and the settings it needs (keys included). `catalog` is built from these declarations. It
-  declares no wire formats — a module never sees one (D13).
+  each opaque entry's manifest (name, description, JSON-Schema `input_schema`), and the
+  settings it needs (keys included). `catalog` is built from these declarations. It declares
+  no wire formats — a module never sees one (D13).
 - **Invoked**: `invoke(surface, model, payload)` — one generic entry, opaque payload. For the
   standardised surfaces the payload is the normalized model (Switchyard's `LlmRequest` /
   `LlmResponseStream` for chat); for opaque surfaces it is whatever the module defines (D26).

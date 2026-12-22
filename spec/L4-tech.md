@@ -52,6 +52,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Routing policy | fallback chain across the providers that serve the same model name, **sorted by price by default** (prices come from the provider module), possibly re-ordered when reliability drops; fail over on the first error or timeout, no retries, one configurable default timeout; operator aliases for misnamed models | decided (D18, D22); reliability re-ordering open — Q37; timeout value open — Q38 |
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |
 | Tool search | `search_tool(query)` — hybrid: full-text (SQLite FTS5 / BM25) + semantic (Vamana / DiskANN graph index over embeddings) on tool definitions and provider text | decided (D28); embeddings open — Q47; ranking merge open — Q48 |
+| Opaque call | manifest `name`, `description`, `input_schema` (JSON Schema → the MCP tool's `inputSchema`); JSON input (binary via URL or base64) → JSON/text output as MCP content | decided (D30); manifest details open — Q50 |
 | Plugin install | provider modules install from git repositories | decided (D29); repo shape open — Q46 |
 
 ## Storage

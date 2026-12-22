@@ -578,3 +578,23 @@ required for a plugin to exist, and the router can point at any repo.
 **Cost.** Trust and versioning: what a plugin repo must contain (a built `.wasm` release, or
 source the router builds) is open — Q46. Installation, update and rollback semantics are
 still to define.
+
+---
+
+## D30 — An opaque entry is its manifest; the MCP tool definition comes from the module
+
+*2026-12-21*
+
+**Decision.** Every opaque entry (a media model, a tool, a standardised model exposed as a
+tool) ships a manifest from its provider module: `name`, `description`, JSON-Schema
+`input_schema` (Q43 = A). That manifest becomes the MCP tool definition — its `inputSchema`
+is the module's schema. Input is JSON (binary via URL or base64); output is the module's
+JSON/text result surfaced as MCP content. The router validates nothing (D16).
+
+**Why.** The module knows its own input best; the MCP tool list is generated straight from
+what the modules declare, so a new plugin's tools appear with usable schemas and no router
+code. Same manifest idea as aimlapi's Agent Tools (research:
+[aimlapi-surface-map](./research/2026-12-21-aimlapi-surface-map.md)).
+
+**Cost.** Manifest quality is the plugin author's job; a bad schema makes a tool unusable to
+agents. The full field set beyond these three is open — Q50.
