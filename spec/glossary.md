@@ -18,7 +18,7 @@ early ADRs (which are append-only).
 | **Declared name** | The model name a plugin puts in its descriptor, before aliases. |
 | **Alias** | A single-step rename `alias → target` applied before catalog lookup (D72). |
 | **Fallback chain** | The price-sorted list of targets that serve one canonical model name for a surface (`routing.plan(surface, model_name)`, D18, D56, D62, D91). |
-| **Target** | One element of a chain: `(plugin_id, declared model, surface)`. |
+| **Target** | One element of a chain: `(plugin_id, plugin_key, surface, declared_name, sort_price)` (D91). |
 | **Commit point** | The first response event written to the client; before it, failures fail over; after it, they are in-protocol errors (D56). |
 | **Request record** | One `requests` row per client operation that reaches a provider or runs a catalog tool, with `request_attempts` rows per attempt (D68). |
 | **Request id** | `requests.id`, UUIDv7, also the `X-Request-Id` response header (D54, D68). |

@@ -1854,8 +1854,8 @@ size > `max_plugin_bytes`, or not a component is `install_failed` (stage `fetch`
 | item | rule |
 | --- | --- |
 | counts | ≤ 256 models, ≤ 1024 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 32 files and ≤ 128 KiB total per skill |
-| model | `declared_name` non-empty ≤ 128 chars; surface in `chat|realtime|decision|audio_tts|audio_stt|embedding` (`tool`/`media` invalid); unique `(surface, declared_name)`; capabilities from the closed set |
-| entry | `kind` in `tool|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
+| model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid); unique `(surface, declared_name)`; capabilities from the closed set |
+| entry | `kind` in `tool\|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
 | price | `currency == "USD"`; each rule: `measure` non-empty, finite `rate >= 0`, finite `per > 0`; ≤ 64 rules |
 | setting | name non-empty and unique; `kind` in the closed set; `default`, if present, validates as its kind (D73) |
 | skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter |
@@ -2135,3 +2135,429 @@ kebab→snake, and **every JSON surface is snake_case** (`declared-name` → `de
 two ways, and the JSON naming convention was never stated.
 
 **Cost.** WIT syntax stays kebab; one mechanical mapping documented once.
+
+---
+
+## D96 — Supersession index: every superseded or amended clause has one pointer
+
+*2026-12-23*
+
+**Decision.** The log is append-only. This entry is the one index of clauses that a later
+ADR supersedes or amends, so a reader landing on an old ADR finds the current rule. One row
+per superseded/amended clause:
+
+| earlier clause | superseded / amended by |
+| --- | --- |
+| D56 exhaustion sentence (timeout or trap → `chain_exhausted`) | D81 (last-failure-wins: `timeout` / `wasm_trap` own kinds) |
+| D56 `routing.plan(model_name)` | D91 (`plan(surface, model_name)`) |
+| D56 "every attempt gets one `request_attempts` row" for realtime | D100 (one attempt row per attempted target) |
+| D57 "`0.1.x` accepted" contract versioning | D84 (exact `0.1.0` predicate) |
+| D57 host import `http-request` | D85 (`http-fetch`; the record keeps `http-request`) |
+| D57 payload definitions (chat `response` event, audio stream, cached-token reading) | D85 (chat `complete` is the response envelope, `chat.event/v1` only; audio complete-only; cached tokens split) |
+| D58 `"session": <json>?` in the realtime payload | D100 (`session` omitted in v1; client uses `session.update`) |
+| D59 timeout/budget/limit list, "pooled pre-instantiated instances" | D82 (scoped timeout table, `describe_ms`/`install_ms`, lazily created instances, 503 `overloaded`) |
+| D59 `first_event_ms` scope for a realtime open | D82 + D100 (`first_event_ms` runs from the invoke call incl. pool-queue wait) |
+| D60/D88 "crossing formats emits only normalized fields" | D103 (the response always encodes into the client's own wire format; `extensions` re-emit on that response) |
+| D61 invocation tuple (`surface = tool`, `entry = mcp name`, `{"arguments"}`) | D90 |
+| D62 `audio-tts` / `audio-stt` surface spelling | D95 (`audio_tts` / `audio_stt`) |
+| D64 `raw` definition and truncation-collision rule | D86 |
+| D64 "router-owned names never collide" | D86 (reserved names fail install with `conflict` 409) |
+| D65 skill `contents: bytes` | D85 (`string`, UTF-8) |
+| D65 `invalid_skill` implied install-only | D84 + D99 (install and refresh) |
+| D67 open error-kind list, `configuration_error` details | D81 (closed set, `code` rule, last-failure-wins, `details` shapes) |
+| D68 `request_attempts.kind` = `model \| tool` | D105 (adds `media` for a media entry run) |
+| D69 admin token gates the admin API | D79 (REST listener only; MCP admin tools any-key) |
+| D70 FTS5 columns `(name, description, tags, schema_text)` | D104 (adds `mcp_name`; mapping and query rules recorded there) |
+| D70 "rebuilt at boot when row count differs" | D104 (rebuilt unconditionally at boot) |
+| D71 `[refresh]` section | D82 |
+| D72 alias whose target disappears | D105 (alias stays; resolves to `unknown_model` 404) |
+| D73 `admin_settings_set` validates a string only | D102 (`{"value": null}` clears; kind validation skipped) |
+| D73 `provider_host` snapshots settings with no allowed read path | D102 (`shared::SettingsSource` trait, `store` implements, composition root injects) |
+| D76 `audio-tts` / `audio-stt` surface spelling | D95 |
+| D77 contract `0.1.x` | D84 |
+| D77 update bullet and DDL keyed on `plugin_id` | D80 |
+| D77 lazy refresh ("model/tool lookup miss", no validation outcome) | D99 (tool miss refreshes; refresh validation failure keeps the last good catalog, sets `status = error`, admin refresh returns 400) |
+| D77/D84 install-hook failure rollback (fresh install only) | D99 (update hook failure restores the previous record, module and catalog rows) |
+| D78 crate list and verification order | D94 |
+| D83 realtime attempt-row cardinality and token summation | D100 (attempt row per attempted target; `tokens_in = input_tokens − cached_tokens`) |
+| D86 attribution of the FTS mapping/query and skill URI rules | D104 (recorded there; D86 keeps `described_at`, `entries.sort_price`, the `sort_price` writer, capabilities, reserved names, `raw`) |
+| D86 `entries.sort_price` with no reader | D105 (`admin_tools_list` orders by it) |
+| D88 "crossing formats" clause | D103 |
+| D94 per-phase write allowlist, manifest, dependency map, verification | D97 (complete P0 workspace, standing wiring rule, phase moves, `conformance` → `translation`, validator in `shared::validate`) |
+| D94 test doubles, harness, fixtures, named-test coverage | D98 |
+| D94/D75 remaining pins (`getrandom`, `tracing-subscriber`, `tempfile`, `axum multipart`, toolchain `1.100.1`) | D106 |
+| D28/D50 semantic-search half | D70 (already stated in D70) |
+
+**Why.** Review #3 M-19/M-20: later ADRs changed earlier rules without naming them, so a
+reader following a D56/D57/D59/D77 citation saw the superseded rule as current, and D70's
+rebuild clause contradicted the spec.
+
+**Cost.** One index to maintain whenever an ADR is superseded.
+
+---
+
+## D97 — Workspace, phases, dependency map and verification corrected
+
+*2026-12-23*
+
+**Decision.** `spec/implementation-plan.md` is made satisfiable (amends D94):
+
+- **P0 is the complete workspace skeleton.** The root `Cargo.toml` lists all 16 crates;
+  P0 creates every crate's `Cargo.toml` and a minimal `src/lib.rs` (the `ingress`, `mcp`
+  and `control` stubs are 404/405 routers), the full `shared`, `config`, `store` code (incl.
+  `migrations/0001_init.sql`), `config/default.toml`, and
+  `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`.
+  `README.md` is created/modified in P0. `shared` has eight files: `lib.rs`, `error.rs`,
+  `surface.rs`, `price.rs`, `naming.rs`, `validate.rs`, `settings.rs` and `Cargo.toml`.
+- **Standing wiring allowance (every phase).** Any phase may edit a crate's `Cargo.toml`
+  and `src/lib.rs`/`src/main.rs` to declare, expose or wire files that phase creates, the
+  composition root's `crates/atomic-router/src/{main.rs,lib.rs}`,
+  `crates/atomic-router/tests/harness.rs`, `crates/atomic-router/tests/support/**` and
+  `Cargo.lock`. No other file is touched outside a phase's row.
+- **Phase moves.** `crates/control/src/settings.rs` lands in P1 (P2 tests arrange settings
+  through the admin REST API); `crates/catalog/src/refresh.rs` and its lazy path land in
+  P2 (`p2_unknown_model` needs them); P5 also lists `crates/ingress/src/routes.rs` and
+  `crates/provider-host/src/invoke.rs`.
+- **Dependency map.** `conformance` may depend on `shared`, `provider-host` **and
+  `translation`** (golden-fixture comparison). The D84 descriptor validator is
+  `shared::validate` (pure checks over the descriptor JSON view, used by `catalog`
+  install/refresh and `conformance`); the settings snapshot source is
+  `shared::settings::SettingsSource` (D102). Neither adds an edge: `catalog`,
+  `conformance`, `store` and `provider-host` already may depend on `shared`.
+- **Verification.** The six-command order holds from P6. Per phase: P0 runs
+  `cargo fmt --check`, `cargo clippy --workspace -- -D warnings`,
+  `cargo check --workspace --all-targets` and `cargo test --workspace`; P1–P5 build the
+  test plugin (`cargo component build --release -p atomic-router-test-plugin`) before
+  `cargo test --workspace`; P6 runs all six commands.
+- **Conformance CLI.** `cargo run -p atomic-router-conformance -- <plugin.wasm>` (or
+  `--plugin <path>`) runs the contract matrix, prints one line per check, exits 0 when all
+  pass and 1 otherwise; library entry `conformance::run(path) -> Report`;
+  `crates/conformance/tests/run_test_plugin.rs` calls the library on the built test-plugin
+  wasm.
+- **Fixture directory tokens** are the canonical wire formats: `openai_chat`,
+  `openai_responses`, `anthropic_messages`.
+
+**Why.** Review #3 BL-1: the 16-member workspace had 7 crates at P0, `config/default.toml`
+was P1-only, `README.md` was in no phase, later phases could not declare their modules and
+`conformance` could not read `translation`; the verification claim "from P0 on" was false
+(M-16, M-17).
+
+**Cost.** P0 is bigger; every phase may touch its own wiring files.
+
+---
+
+## D98 — Test doubles, harness, fixtures and named tests corrected
+
+*2026-12-23*
+
+**Decision.** Amends the D94 test boundary in `spec/implementation-plan.md`:
+
+- **Fake upstream** lives in `crates/atomic-router/tests/support/mod.rs`: one shared axum
+  server per test binary bound once on `127.0.0.1:0` (OS-assigned port, `OnceLock`); each
+  test registers a base path `/t/<id>` and sets the test plugin's `upstream_url` to
+  `http://127.0.0.1:<port>/t/<id>`; per-test response tables sit behind a mutex (no shared
+  mutable state across parallel tests). Under the base path it serves `GET /install` → 200
+  `{}` (500 toggles hook failure), `POST /{surface}` for the canonical surface tokens
+  (`chat`, `decision`, `embedding`, `audio_tts`, `audio_stt`, `tool`, `media`) → a canned
+  envelope named for the surface (`atomic-router.chat.response/v1`,
+  `atomic-router.decision.response/v1`, `atomic-router.embedding.response/v1`,
+  `atomic-router.audio_tts.response/v1`, `atomic-router.audio_stt.response/v1`, and
+  `atomic-router.opaque.response/v1` for `tool` and `media`) or a chat event stream,
+  recording the received payload; `GET /realtime` accepts the module's WS. It also serves
+  the GitHub-release-asset path for the offline update test (D99).
+- **Test plugin** descriptor gives every model and entry a non-zero price rule (chat
+  `input_tokens` 1.0 / `output_tokens` 2.0 per 1000; embedding `input_tokens` 1.0 per
+  1000; decision `requests` 0.01 per 1; `audio_tts`/`audio_stt`/`realtime` `seconds` 0.01
+  per 1; `echo` and media `image` `calls` 0.01 per 1) so cost assertions work in P2/P5;
+  `invoke` first checks the required `api_key` and returns
+  `provider-error{status:400, code:"missing_setting", message:"api_key"}` when it is
+  unset/none (the `missing_setting` behaviour), then dispatches on `behavior`; it forwards
+  to `POST {upstream_url}/{surface}` with the canonical token.
+- **Harness contract**: valid boot-config keys — `[listen] data = "127.0.0.1:0"`,
+  `mcp = "127.0.0.1:0"`, `admin = "127.0.0.1:0"`, temp `[database] path`, and per-test
+  overrides as schema keys (`tool_rounds = 1`, `total_ms`, `first_event_ms`); sets
+  `ATOMIC_ROUTER_GITHUB_BASE_URL` for the child; repo-relative paths resolve from
+  `CARGO_MANIFEST_DIR/../..`; reads **stderr** for the readiness line
+  `listening data=<addr> mcp=<addr> admin=<addr>` (logged once after all boot work,
+  D105); reads `admin.token`; kills the child on drop.
+- **Fixtures**: directories `openai_chat`, `openai_responses`, `anthropic_messages` (D95);
+  `fixtures/wasm/incompatible.wasm` is the test-plugin source built against the 0.1.0 WIT
+  package with descriptor `contract = "atomic-router:provider@0.2.0"` (the describe-string
+  mismatch branch of D84; the stored `contract` is that string; the type-check branch
+  stores `""`).
+- **Named tests** added: `p0_config_invalid_value_rejected`,
+  `p1_install_update_hook_failure_rolls_back`, `p2_http_errors` (413/415/405/404
+  envelopes), `p2_models_listing` (OpenAI and Anthropic shapes, dedup, order, empty-list
+  nulls); `p4_admin_errors` names the 409 cases (reserved name, same-descriptor `mcp_name`
+  collision, slug collision).
+
+**Why.** Review #3 M-14, N-5, N-27, N-31, N-32, N-33, N-39, N-40: the fake upstream
+endpoints contradicted the surface tokens and had no file, the shared port raced,
+`port = 0` was not a config key, the test plugin had no model prices or `missing_setting`
+behaviour, and the new named tests were missing.
+
+**Cost.** Tests set `upstream_url` per test; one extra test-support module.
+
+---
+
+## D99 — Plugin lifecycle: lazy refresh on a tool miss, refresh validation, update hook rollback, GitHub fetch
+
+*2026-12-23*
+
+**Decision.** Amends D77/D84:
+
+- **Lazy refresh on a tool lookup miss.** A `tools/call` name miss on an active plugin
+  whose `described_at` is older than `refresh_min_interval_ms` triggers the same
+  single-flight `describe()` + rebuild as a model miss, and retries the lookup once; still
+  unknown → JSON-RPC `-32602`. `tools/list` and `search_tool` never trigger lazy refresh
+  (they read the snapshot). D77's "model/tool lookup miss" is now defined.
+- **Validation runs on every describe result (install, refresh, lazy refresh).** On
+  refresh (admin or lazy) a descriptor/skill validation failure keeps the last good
+  catalog and `described_at` unchanged, sets `status = 'error'` with `status_error`
+  naming the violations, and the admin `admin_plugins_refresh` returns 400
+  `invalid_descriptor` / `invalid_skill` with `details.errors`. A successful refresh sets
+  `status = 'active'` and clears `status_error`. (Install keeps D84's rollback semantics.)
+- **Update hook failure rollback.** On a reinstall (update, D80) a failing `install()`
+  (provider-error, trap or timeout) restores the previous plugin record (`id`, `version`,
+  `source_ref`, `sha256`, `contract`, `hosts`, `updated_at`), the previous `module.wasm`
+  and the previous catalog rows; child rows, setting values, the data directory and
+  operator prices stay (D80); the operation returns `install_failed` (stage `install`).
+- **GitHub fetch contract.** A GitHub plugin asset is fetched with HTTP GET from
+  `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>` (redirects followed,
+  bounded by `install_ms`, ≤ `max_plugin_bytes`); the environment variable
+  `ATOMIC_ROUTER_GITHUB_BASE_URL` replaces the `https://github.com` prefix, which lets the
+  harness point `p1_install_update_keeps_state` at the fake upstream offline.
+
+**Why.** Review #3 M-6, M-7, M-13, M-18: the MCP tool-call flow answered `-32602` without
+D77's refresh, refresh validation had no outcome, update hook rollback was undefined, and
+the GitHub URL/seam did not exist.
+
+**Cost.** A failing refresh is visible as `status = error`; the env var is test/operator
+override only.
+
+---
+
+## D100 — Realtime amendments: attempt rows per target, open deadline, token convention, session payload
+
+*2026-12-23*
+
+**Decision.** Amends D83/D82/D58:
+
+- **One `request_attempts` row per attempted target** during the realtime open, in
+  occurrence order (`attempt_index` 0-based); the winning attempt carries committed
+  duration, `usage {"measures":{"seconds":N}}`, tokens and cost; failed open attempts
+  carry their status, latency and error. One `requests` row per session (kind `realtime`,
+  latency = session duration).
+- **`first_event_ms` for a realtime open starts at the `invoke` call and includes
+  pool-queue wait** (the open can wait behind a full instance pool). `total_ms`/`idle_ms`
+  still do not apply to realtime; after open the session is bounded by
+  `realtime_idle_s`/`realtime_max_s`. Boot config requires
+  `max_realtime_sessions <= max_instances` (D101).
+- **`response.done` usage obeys the D85 convention**: OpenAI Realtime `input_tokens` is
+  the total prompt incl. cached, so the handler records
+  `tokens_in = input_tokens − input_token_details.cached_tokens` (clamp 0),
+  `cached_tokens_in = input_token_details.cached_tokens`, `tokens_out = output_tokens`
+  (summed over `response.done` events).
+- **The realtime request payload has no `session` object in v1**:
+  `{"schema":"atomic-router.realtime.session/v1","model":"<declared>"}`; the client
+  configures the session with a `session.update` client event after open.
+- `docs/architecture.md` §7 states the realtime usage/cost channel (the D83 rule and this
+  ADR's fix).
+
+**Why.** Review #3 M-2, M-3, M-4, M-5, M-22: a failover before the first server event
+produced two invocations under one attempt row; a queued open had no deadline; cached
+input was double-counted; the `session` object had no producer; and §7 never carried D83.
+
+**Cost.** A failed open target leaves an attempt row; realtime `tokens_in` differs from
+the raw OpenAI field by the cached amount.
+
+---
+
+## D101 — Boot config validation: ranges, syntax and cross-field limits
+
+*2026-12-23*
+
+**Decision.** Boot config validation is total (amends D82: its "bad values" get rules):
+
+- Keys absent from the file take their default shown in `spec/data-shapes.md` §2; unknown
+  keys, bad TOML or a value violating a rule fail boot with a message naming the key.
+- `[listen] data`, `mcp`, `admin`: `host:port` strings, non-empty host, port 0..=65535
+  (port `0` = OS-assigned); two listeners may not share the same non-zero `host:port`.
+- `[database] path` non-empty; `[paths] managed_dir` absolute or `~`-rooted, non-empty;
+  `[plugins] default` an array of plugin-id strings (`github:<org>/<repo>:<tag>:<asset>`
+  or a local absolute `.wasm` path).
+- Timeouts: every value > 0 (`realtime_idle_s`, `realtime_max_s`, `describe_ms`,
+  `install_ms` included).
+- Limits: `max_instances >= 1`; `max_realtime_sessions` in `1..=max_instances`;
+  `body_limit_bytes`, `max_plugin_bytes`, `telemetry_queue`, `memory_mib`, `tool_rounds`,
+  `cpu_budget_ms` >= 1; `refresh_min_interval_ms >= 0`.
+- `[telemetry] retention_days >= 0` (0 = keep forever).
+- Add named test `p0_config_invalid_value_rejected` (a zero timeout and
+  `max_realtime_sessions > max_instances` exit non-zero naming the key).
+
+**Why.** Review #3 M-8: zero/negative timeouts, zero limits, `[listen]` syntax and the
+session/instance relationship were undecided.
+
+**Cost.** A few boot-time checks; all defaults valid.
+
+---
+
+## D102 — Settings: `{"value": null}` clears a value; snapshot delivered through `shared::SettingsSource`
+
+*2026-12-23*
+
+**Decision.** Amends D73:
+
+- **Unset.** `admin_settings_set` accepts `{"value": "…"}` (validated as the setting's
+  kind, D73) **or `{"value": null}`**, which clears the operator value to `NULL` (the
+  documented unset state: use the default) without kind validation. `Setting.value` is
+  then `null`. An undeclared setting name is 404 `not_found`.
+- **Snapshot mechanism.** `shared::settings::SettingsSource` is a trait
+  `fn snapshot(&self, plugin_key: &str) -> SettingsSnapshot` (name → value text, operator
+  value else default, unset omitted). `store` implements it; the composition root
+  (`atomic-router`) constructs the source and injects it into `provider_host`.
+  `provider_host` takes one snapshot per invocation when the invocation starts (before
+  queueing) and uses it for the whole invocation, including `get-setting` and the
+  `install()` hook; new invocations see new values. No new crate edge: `store` and
+  `provider-host` already depend on `shared`.
+
+**Why.** Review #3 M-9, M-10: `NULL = unset` was unreachable, and no allowed crate could
+hand settings values to `provider_host` under the dependency allowlist.
+
+**Cost.** `provider_host` holds a trait object; one extra `shared` module.
+
+---
+
+## D103 — `extensions` are re-emitted on the response of the route that carried them
+
+*2026-12-23*
+
+**Decision.** Amends D60/D88: the router always encodes the response back into the
+client's own wire format, so there is no cross-format response path. Unknown **top-level**
+client fields are captured in the normalized request's `extensions` object and re-emitted
+on the response to that request (same-format round trip is the only case); nested unknowns
+are dropped. Realtime passes session JSON verbatim and the opaque envelope carries only
+`arguments` — neither carries `extensions`; the five translated surfaces (chat, decision,
+embedding, audio_tts, audio_stt) do. The `p3_extensions` test asserts the top-level field
+is kept and nested unknowns are dropped (the cross-format branch is removed).
+
+**Why.** Review #3 M-15: the normalized boundary has no module-side wire format, so a
+"cross-format round trip" could never be arranged or observed.
+
+**Cost.** One branch removed; the promise is simpler and testable.
+
+---
+
+## D104 — FTS5 index, `search_tool` query and skill URIs recorded
+
+*2026-12-23*
+
+**Decision.** The FTS5 and skill-URI rules previously attributed to D86 are recorded
+here (amends D70 and D86; D86's text is unchanged):
+
+- **`entries_fts`** is `fts5(mcp_name, name, description, tags, schema_text,
+  tokenize='unicode61')`: `mcp_name = entries.mcp_name`, `name = entries.local_name`,
+  `description = entries.description`, `tags = entries.tags` joined with spaces,
+  `schema_text = entries.input_schema` text. Synced in the same transaction as `entries`
+  and **rebuilt unconditionally at boot** (DELETE + repopulate from `entries`, one
+  transaction) — supersedes D70's "rebuilt at boot when its row count differs".
+- **`search_tool` query**: split `query` on whitespace, wrap each term as an FTS5 quoted
+  phrase (double `"` inside a term), AND them; empty/whitespace query → `{"results":[]}`;
+  `limit` default 10, outside 1..50 clamped; ranked by `bm25(entries_fts)` ascending
+  (`score` = raw bm25), ties `mcp_name` ascending; `name` is the registered `mcp_name`.
+- **Skill URIs**: root `skill://<owner>/<skill>`, files
+  `skill://<owner>/<skill>/<path>`, `<owner>` is `router` (bundled) or the plugin slug;
+  `skills/get` takes the root URI; skill names are unique per owner. Bundled skills
+  (`atomic-router`, `add-a-plugin`) are embedded in the binary and are **not rows** in
+  `skills`; `skills.plugin_key` holds only plugin skills.
+- `docs/architecture.md` §6.3's bm25 column list names `mcp_name` too.
+
+**Why.** Review #3 M-20, N-15, N-23: D86 did not contain these rules, D70 still said
+"rebuilt when the row count differs", and bundled skills appeared to need a plugin row.
+
+**Cost.** FTS rebuild is unconditional (cheap at local scale); one wording rule for skills.
+
+---
+
+## D105 — Data-shape and admin clarifications
+
+*2026-12-23*
+
+**Decision.** Small rules settled so `spec/data-shapes.md` has no ambiguity (amends D68,
+D72 and D86 where they meet these cases):
+
+- **`conflict` 409** covers: a registered `mcp_name` or plugin `slug` belonging to another
+  plugin; two entries of one descriptor normalizing to the same `mcp_name` (validation
+  requires unique `(kind, name)` and unique normalized `mcp_name` across the descriptor's
+  entries); and an `mcp_name` normalizing to a reserved router name (`search_tool`,
+  `admin_*`). Alias shadowing stays legal (D72).
+- **`timeout.details.deadline`** is a closed vocabulary: one of the `[timeouts]` keys
+  (`first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`,
+  `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`).
+- **`request_attempts.usage`** is always the JSON object `{"measures": {…}}` (the DDL
+  comment matches D83's shape). **`request_attempts.kind`** is `model | tool | media` —
+  an opaque entry run records its entry kind (`tool` or `media`).
+- **Request aggregation**: `requests.tokens_in`/`tokens_out`/`cached_tokens_in`/`cost_usd`
+  are the sums over its attempt rows; `attempts` is the number of attempt rows; `status`,
+  `http_status`, `error_code` and `error_message` are the terminal outcome.
+- **Dangling alias**: an alias whose target model disappears (remove/refresh) stays stored
+  and resolves to `unknown_model` 404 until removed or re-pointed (setting a new alias
+  still requires an existing canonical target).
+- **`admin_records_list`**: order `started_at DESC, id DESC`; `before` is the cursor
+  `"<started_at>:<id>"` (the last item of the previous page), exclusive under that order.
+  **`limit`** out of range is clamped to its bounds (`admin_tools_search` 1..50,
+  `admin_records_list` 1..500); non-integer → 400 `invalid_request`. The `plugin_id?`
+  query filter of `admin_settings_list` accepts `plugins.id` or `plugins.plugin_key`, like
+  every `{plugin_id}` path parameter.
+- **Admin edge cases**: `admin_settings_set` on an undeclared setting name → 404
+  `not_found`; `admin_plugins_refresh` on an `incompatible` plugin returns the record
+  unchanged (200, no describe); refresh on an `error` plugin re-describes and on success
+  sets `status = active` and clears `status_error` (D99).
+- **Readiness line** `listening data=<addr> mcp=<addr> admin=<addr>` is logged once at
+  the end of bootstrap, after `[plugins] default` install and the describe of active
+  plugins; logs go to **stderr**; the host `log` import writes to the router's tracing
+  log at the given level tagged with the calling plugin.
+- **`entries.sort_price`** has a reader: `admin_tools_list` orders items by `sort_price`
+  ascending, ties `mcp_name` ascending.
+- **`not_found`** does not list "or tool": an unknown MCP tool name is JSON-RPC `-32602`
+  (after the D99 retry); `not_found` covers routes, records, plugins, aliases, model rows,
+  undeclared settings.
+- **`overloaded` details** is `{limit: string}` with value `"max_realtime_sessions"`.
+- **`mimeType` exception**: MCP content blocks in `atomic-router.opaque.response/v1` are
+  passed through verbatim to `CallToolResult`, so `mimeType` keeps MCP's camelCase
+  spelling — the sole exception to D95.
+- **`#[admin_op]` description**: the annotated function's doc comment is the MCP tool
+  `description` (required, non-empty).
+- **`incompatible` sentinels**: `described_at = 0`, `hosts = '[]'`; the module is copied
+  to `plugins/<slug>/module.wasm`, no data dir, no catalog rows, hook not run.
+- **First-boot config path**: the embedded default is written at the effective config
+  path (`--config <path>` if given, else `~/.atomic-router/config.toml`), parents created.
+- **`incompatible.wasm` fixture** exercises the describe-string mismatch branch (D98).
+
+**Why.** Review #3 N-8, N-11, N-12, N-13, N-14, N-16, N-17, N-18, N-19, N-21, N-24, N-25,
+N-26, N-34, N-35, N-36, N-38, N-41.
+
+**Cost.** One ADR of small clarifications; no shape grows.
+
+---
+
+## D106 — Remaining dependency pins and their sources
+
+*2026-12-23*
+
+**Decision.** The pins D75/D94 did not name are recorded here (extends D75), from the
+2026-12-23 research notes: Rust toolchain **1.100.1** (`rust-toolchain.toml`); `axum` 0.8.9 with the `ws`
+**and `multipart`** features plus `tokio-tungstenite` 0.30.0; `reqwest` 0.13.5 (rustls);
+`getrandom` 0.4.4 (admin token); `tracing-subscriber` 0.3.24; `tempfile` 3.27.0 (dev);
+`reqwest` and `tokio-tungstenite` as test clients. Every exact `=x.y.z` pin lives in the
+workspace `Cargo.toml` with `Cargo.lock` committed; sources are research
+[spec-closeout-references](./research/2026-12-23-spec-closeout-references.md) and
+[spec-closeout-additions](./research/2026-12-23-spec-closeout-additions.md). The tech-stack
+tables in `docs/architecture.md` §14 and `spec/L4-tech.md` mark these `decided` and cite
+this ADR.
+
+**Why.** Review #3 N-7: toolchain `1.100.1`, `getrandom`, `tracing-subscriber`, `tempfile`
+and `axum multipart` were backed only by a research note or another ADR, and the
+architectural §14 did not cite `spec-closeout-additions`.
+
+**Cost.** Three small crates and one feature pinned in the ADR log; no new decision.

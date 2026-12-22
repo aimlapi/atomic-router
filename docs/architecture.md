@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D95. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D105. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -24,7 +24,7 @@ an MCP server (D26, D27).
 | [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
 | [`spec/L4-tech.md`](../spec/L4-tech.md) | Wire formats, surfaces, routes, stack and versions. |
 | [`spec/provider-contract.md`](../spec/provider-contract.md) | The WIT world, descriptor and normalized payloads (D57, D58). |
-| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D93). |
+| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105). |
 | [`spec/security.md`](../spec/security.md) | Threat model and security posture (D69). |
 | [`spec/implementation-plan.md`](../spec/implementation-plan.md) | Workspace, phases, test plan, verification (D78). |
 | [`spec/glossary.md`](../spec/glossary.md) | The code's names (D54). |
@@ -56,11 +56,11 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the failover attempt loop and commit point (D56), the tool-resolution loop (D61), error encoding | provider calls directly, policy, business logic |
+| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the failover attempt loop and commit point (D56), the tool-resolution loop (D61) and the catalog tool merge into chat `tools` (D88), error encoding | provider calls directly, policy, business logic |
 | `mcp` | the MCP plane (`rmcp`, Streamable HTTP, revision 2026-07-28): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
 | `routing` | pure policy: `plan(surface, model_name)` applies aliases (D72, D91) and returns the ordered target chain by `sort_price` (D62) | bytes, wire formats, attempt outcomes, I/O |
-| `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `extensions` (D60, D88); catalog tool merge into chat `tools` | network, policy, wasm |
-| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73) | wire formats, routing policy |
+| `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `extensions` (D60, D88, D103) | network, policy, wasm |
+| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
 | `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records | the data path |
 | `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68); asynchronous, never blocks a request | blocking a request |
@@ -80,15 +80,16 @@ Invariants — the boundaries that must not leak:
    carries OpenAI Realtime event JSON verbatim (D58). No other wire format crosses.
 5. **Every client request is handed to `telemetry`** — one `requests` row per client
    operation that reaches a provider or runs a catalog tool, one `request_attempts` row per
-   attempt (D68); the bounded queue drops a record when full (never blocks a request) and
+   attempt (D68; realtime: per attempted target, D100); the bounded queue drops a record when full (never blocks a request) and
    counts/logs the drop (D55, D89).
 6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
    `control` (operator configuration), `telemetry` (append-only records, async) and
    `catalog` (derived rows and the FTS index); boot provisioning calls `control`.
-7. **The router is transparent** (D16, D60, D88): no policy validation, no rewriting; it
-   parses only what routing and translation need (`model`, the surface's fields, tool calls
-   when resolving), preserves unknown **top-level** client fields in `extensions` for a
-   same-format round trip (nested unknowns are dropped), merges catalog entries into a chat
+7. **The router is transparent** (D16, D60, D88, D103): no policy validation, no rewriting;
+   it parses only what routing and translation need (`model`, the surface's fields, tool
+   calls when resolving), preserves unknown **top-level** client fields in `extensions`
+   and re-emits them on the response to that request (the response always encodes into the
+   client's wire format; nested unknowns are dropped), merges catalog entries into a chat
    request's `tools` (D88), and returns the provider's error or success translated into the
    client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
@@ -147,16 +148,20 @@ built from these declarations.
   (`/data`).
 - **Update** = reinstall under the same key with a new tag: replace record/module, keep the
   data directory, child rows, setting values and operator price edits (D80); rollback is
-  reinstalling the old tag.
+  reinstalling the old tag, and a failing `install()` hook on update restores the previous
+  record, module and catalog rows (D99).
 - **Tool names** (D64, D86): GitHub `<org>_<repo>__<asset>__<tool>`, local
   `local_<stem>__<tool>`; lowercase `[a-z0-9_-]`, over 64 chars → `raw[..55] + "_" +
   sha256_hex(raw)[..8]` where `raw` is the normalized name before truncation. Truncation may
   drop `__`; collisions are caught by the `mcp_name` UNIQUE key (`conflict` 409). Router-owned
   names (`search_tool`, `admin_*`) are reserved.
-- **Refresh is on demand only** (D49, D77, D86): install/reinstall, `admin_plugins_refresh`,
-  or lazily on a lookup miss (once per plugin whose `described_at` is older than
-  `refresh_min_interval_ms = 10000`, single flight, retry once); failure sets
-  `status = 'error'` and keeps the last good catalog.
+- **Refresh is on demand only** (D49, D77, D86, D99): install/reinstall,
+  `admin_plugins_refresh`, or lazily on a model or tool lookup miss (once per plugin whose
+  `described_at` is older than `refresh_min_interval_ms = 10000`, single flight, retry
+  once; `tools/list` and `search_tool` never refresh). Failure — trap, timeout or
+  validation — sets `status = 'error'` with `status_error` and keeps the last good catalog
+  and `described_at`; an admin refresh returns 400 `invalid_descriptor` / `invalid_skill`
+  on validation failure.
 
 ### 5.4 Sandbox
 
@@ -168,9 +173,10 @@ any port on that host; with port = exact). Every `describe()`, `install()` and `
 runs with `cpu_budget_ms = 5000` on Wasmtime epochs (structured abort) and `memory_mib =
 256` per instance, bounded by `describe_ms` / `install_ms` / the surface deadline (D82).
 `max_instances = 64` is the global cap on concurrently executing instances across plugins;
-extra invocations wait in one global FIFO queue (queue wait counts only against `total_ms`)
-and `max_realtime_sessions = 16` sessions pin an instance each — the 17th gets 503
-`overloaded` before upgrade (D31, D59, D82). Aggregate memory ceiling 16 GiB.
+extra invocations wait in one global FIFO queue (queue wait counts only against `total_ms`; a realtime open is the exception: `first_event_ms` starts at the invoke call and includes queue wait, D100)
+and `max_realtime_sessions = 16` sessions pin an instance each (boot validation:
+`max_realtime_sessions <= max_instances`, D101) — the 17th gets 503 `overloaded` before
+upgrade (D31, D59, D82). Aggregate memory ceiling 16 GiB.
 
 ## 6. Surfaces — two faces to agents (D26, D27)
 
@@ -205,15 +211,15 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 - **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 19 admin
   tools (any-key, D79). `tools/list` is sorted by name and paginated (100, opaque cursor).
   Standardized models are not MCP tools in v1 (D74).
-- **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (`bm25` over name,
-  description, tags, schema text), v1 only; semantic search and the local embedding model
-  are deferred (D70).
+- **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (`bm25` over
+  `mcp_name`, name, description, tags, schema text), v1 only (D70, D104); semantic search
+  and the local embedding model are deferred (D70).
 - **Admin tools** — `admin_<resource>_<verb>`, every admin operation with its REST route
   from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79).
 - **Skills** — Agent Skills (`SKILL.md`) over the MCP Skills extension
   (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
   `resources/read` (D41); root URI `skill://<owner>/<skill>`, files at
-  `skill://<owner>/<skill>/<path>`; `skills/get` takes that root URI (D86/NT-18). The router
+  `skill://<owner>/<skill>/<path>`; `skills/get` takes that root URI (D104). The router
   bundles `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65).
   The `instructions` field points agents at the router's skills (D47).
 
@@ -242,10 +248,20 @@ media`). The manifest becomes the MCP tool definition under the registered compo
   and fed back, at most 5 rounds; if any call is left for the client the whole round's tool
   calls are forwarded and the loop ends; a failed tool run becomes an error result fed to
   the model.
-- **Transparency** (D16, D60, D88): the router reads only `model` and what translation needs;
-  unknown top-level client fields survive a same-format round trip in `extensions` (nested
-  unknowns are dropped); the provider's answer is returned translated to the client's wire
-  format. Merging catalog entries into chat `tools` is the only addition the router makes.
+- **Realtime** (D83, D100): `provider_host` measures committed session seconds
+  (`usage {"measures":{"seconds":N}}`); the realtime handler sums `response.done` usage
+  into the token columns under the D85 convention
+  (`tokens_in = input_tokens − input_token_details.cached_tokens`, clamp 0;
+  `cached_tokens_in = cached_tokens`; `tokens_out = output_tokens`). One `requests` row
+  per session and one `request_attempts` row per attempted target (the winning attempt
+  carries committed duration and usage); `first_event_ms` for an open starts at the
+  invoke call and includes pool-queue wait. The realtime request payload has no `session`
+  object in v1 — the client configures the session via `session.update`.
+- **Transparency** (D16, D60, D88, D103): the router reads only `model` and what translation
+  needs; unknown top-level client fields are kept in `extensions` and re-emitted on the
+  response to that request (nested unknowns are dropped); the provider's answer is
+  returned translated to the client's wire format. Merging catalog entries into chat
+  `tools` is the only addition the router makes.
 
 ## 8. Flows (L3)
 
@@ -269,7 +285,9 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 - **Settings are dynamic** (D24, D73): a module declares the values it needs; the operator
   sets them in the database (`admin_settings_set`); a change hot-swaps without a restart.
   An invocation sees the settings snapshot taken at its start; new invocations see the new
-  value. The boot settings file is the only configuration file (D24, D71).
+  value. The snapshot comes from `shared::SettingsSource`, implemented by `store` and
+  injected at the composition root (D102). The boot settings file is the only configuration
+  file (D24, D71).
 - **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
   <path>` override, read once at start: listen addresses, database path, managed directory,
   default plugins, timeouts, limits, telemetry retention, refresh interval; default contents
@@ -318,10 +336,10 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 | **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.1.0` (D57, D84) |
 | **Unsigned third-party plugins** | A plugin can be malicious | Sandbox, allowlist, budgets, settings scoped to the plugin; sha256 recorded, no signature — trust the pinned tag (D69, spec/security.md) |
 | **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key (D79); loopback-only bind, no CORS (D69) |
-| **Local single-user scale** | One developer's machine: hundreds of plugins, thousands of entries, one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (D70, D82) |
+| **Local single-user scale** | One developer's machine: hundreds of plugins, thousands of entries, one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`) (D70, D82, D100) |
 | **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
 | **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68) |
-| **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Same-format round trips preserve unknown top-level fields in `extensions` (D60, D88); accepted |
+| **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
 | **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
 | **First-run network** | Default plugins and GitHub installs need the network; boot continues on failure | Boot warns and skips; retry next boot or `admin_plugins_install` (D77) |
 | **Storage growth** | Records grow with every request | 30-day retention by default, prune at boot and daily (D68) |
@@ -348,26 +366,27 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 
 ## 14. Tech stack
 
-Exact pins from crates.io on 2026-12-23 (D75; research
-[spec-closeout-references](./research/2026-12-23-spec-closeout-references.md)). Status words:
+Exact pins from crates.io on 2026-12-23 (D75, D106; research
+[spec-closeout-references](./research/2026-12-23-spec-closeout-references.md) and
+[spec-closeout-additions](./research/2026-12-23-spec-closeout-additions.md)). Status words:
 **decided** (an ADR) · **tentative** (chosen, not contentious) · **open** (a ledger row).
 
 | Piece | Choice | Status |
 | --- | --- | --- |
-| Language | Rust, edition 2024 (toolchain `1.100.1` pinned in `rust-toolchain.toml`) | decided (D75) |
-| Async runtime | `tokio` 1.55.0 | tentative |
-| HTTP server | `axum` 0.8.9 (`ws`, `multipart` features), `tokio-tungstenite` 0.30.0 | tentative |
-| HTTP client | `reqwest` 0.13.5 (rustls) | tentative |
+| Language | Rust, edition 2024 (toolchain `1.100.1` pinned in `rust-toolchain.toml`) | decided (D1, D75, D94, D106) |
+| Async runtime | `tokio` 1.55.0 | decided (D75) |
+| HTTP server | `axum` 0.8.9 (`ws`, `multipart` features), `tokio-tungstenite` 0.30.0 | decided (D75, D106) |
+| HTTP client | `reqwest` 0.13.5 (rustls) | decided (D75) |
 | MCP server | `rmcp` 3.17.0 — MCP revision 2026-07-28, stateless Streamable HTTP | decided (D32, D75) |
 | Database | SQLite via `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
 | Wasm host | `wasmtime` 52.0.0 + `wasmtime-wasi` 52.0.0 (WASI 0.3 async; clocks/random/filesystem imports, D85) | decided (D3, D75) |
 | Wasm tooling | `wit-bindgen` 0.64.1, `cargo-component` 0.21.1 | decided (D3, D75) |
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 (no `-libsy`) | decided (D2, D75) |
-| Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | tentative |
-| IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 (admin token) | tentative |
-| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config` only), `schemars` 1.2.3 | tentative |
-| Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | tentative (D94) |
-| Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70) |
+| Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
+| IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 (admin token) | decided (D75, D106) |
+| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config` only), `schemars` 1.2.3 | decided (D75, D106) |
+| Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
+| Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70, D104) |
 | Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
@@ -377,7 +396,7 @@ deliberately.
 
 Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0–P6), test
 doubles, named test cases, fixture format and verification order:
-[`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94). No code exists
+[`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98). No code exists
 yet; `AGENTS.md` carries the commands once P0 lands.
 
 ## 16. Open questions

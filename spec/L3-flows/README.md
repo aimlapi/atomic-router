@@ -5,8 +5,8 @@ One sequence diagram per flow, one file per trigger. A flow file has:
 - **Trigger** — what starts it.
 - **Preconditions** — what must already be true.
 - **Diagram** — one Mermaid `sequenceDiagram`.
-- **Failure paths** — what happens when a step fails.
-- **Open** — anything not yet decided (none in v1; the ledger is closed).
+- **Failure paths** — what happens when a step fails (optional; may be folded into Notes).
+- **Open** — anything not yet decided (optional; omit when none — the ledger is closed).
 
 ## Flows
 

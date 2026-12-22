@@ -66,4 +66,5 @@ sequenceDiagram
   `mcp_name`), payload = the full `atomic-router.opaque.request/v1` envelope including
   `schema`. `request_attempts.entry` records that same `manifest.name`.
 - Every model round and tool run is a `request_attempts` row on the same `requests` row
-  (`kind = model | tool`); `tool_rounds` counts rounds that ran tools (D68).
+  (`kind = model | tool | media` — an opaque entry run records its entry kind, D105);
+  `tool_rounds` counts rounds that ran tools (D68).

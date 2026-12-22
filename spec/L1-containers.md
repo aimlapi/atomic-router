@@ -23,7 +23,7 @@ flowchart TB
         control --> host
         control --> state
         catalog["catalog"] --> state
-        host --> catalog
+        catalog --> host
         ingress -.-> telemetry
         mcp -.-> telemetry
         telemetry -->|"records"| state

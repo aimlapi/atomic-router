@@ -23,7 +23,8 @@ sequenceDiagram
     C->>I: POST /v1/chat/completions | /v1/responses | /v1/messages
     I->>I: request id (UUIDv7) · route → wire format
     I->>T: decode(client body, wire format)
-    T-->>I: normalized chat request (extensions kept; catalog entries merged into tools, D88)
+    T-->>I: normalized chat request (extensions kept)
+    I->>I: merge catalog entries into tools (D88)
     I->>R: plan(surface=chat, model name)
     R->>Cat: resolve alias → canonical name, targets + sort_price
     Cat-->>R: targets
@@ -50,8 +51,8 @@ sequenceDiagram
 
 The router validates no policy and rewrites nothing: it reads `model` (JSON body required,
 string), the fields the codec decodes, and tool calls when it resolves them (D61). Unknown
-top-level fields are kept in `extensions` for a same-format round trip (D88); catalog
-entries are merged into the normalized `tools` array (D88). A body that is not JSON, has no
+top-level fields are kept in `extensions` and re-emitted on the response to that request
+(D88, D103); `ingress` merges catalog entries into the normalized `tools` array (D88). A body that is not JSON, has no
 `model`, or cannot be decoded → 400 `invalid_request` (D67). The provider's error or success
 is returned in the client's envelope.
 

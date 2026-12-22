@@ -1,8 +1,9 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D95). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
-JSON surface is snake_case (D95).
+D79–D105). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
+verbatim (`mimeType`, D105).
 
 ## 1. SQLite schema
 
@@ -24,10 +25,10 @@ CREATE TABLE plugins (
   status       TEXT NOT NULL,      -- 'active' | 'error' | 'incompatible'
   status_error TEXT,
   contract     TEXT NOT NULL,      -- descriptor.contract; '' when the type check failed (D84)
-  hosts        TEXT NOT NULL,      -- JSON array of allowlisted hosts
+  hosts        TEXT NOT NULL,      -- JSON array of allowlisted hosts ('[]' for an incompatible row, D105)
   installed_at INTEGER NOT NULL,   -- unix ms
   updated_at   INTEGER NOT NULL,
-  described_at INTEGER NOT NULL    -- unix ms of the last successful describe written to the catalog (D86)
+  described_at INTEGER NOT NULL    -- unix ms of the last successful describe written to the catalog (D86); 0 for an incompatible row (D105)
 );
 
 CREATE TABLE settings (
@@ -81,8 +82,9 @@ CREATE VIRTUAL TABLE entries_fts USING fts5(
 -- mapping: mcp_name = entries.mcp_name, name = entries.local_name,
 -- description = entries.description, tags = entries.tags joined with spaces,
 -- schema_text = entries.input_schema text. Synced in the same transaction as entries;
--- rebuilt unconditionally at boot (DELETE + repopulate from entries, one transaction).
+-- rebuilt unconditionally at boot (DELETE + repopulate from entries, one transaction) (D104).
 
+-- plugin skills only; bundled router skills are embedded in the binary, not rows (D65, D104)
 CREATE TABLE skills (
   plugin_key  TEXT NOT NULL REFERENCES plugins(plugin_key) ON DELETE CASCADE,
   name        TEXT NOT NULL,
@@ -123,7 +125,7 @@ CREATE TABLE request_attempts (
   id             TEXT PRIMARY KEY,      -- UUIDv7
   request_id     TEXT NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
   attempt_index  INTEGER NOT NULL,      -- 0-based, in occurrence order within the request
-  kind           TEXT NOT NULL,         -- 'model' | 'tool'
+  kind           TEXT NOT NULL,         -- 'model' | 'tool' | 'media' (D105)
   plugin_id      TEXT,                  -- installed id observed at attempt time (no FK)
   provider_model TEXT,                  -- declared name for kind=model
   entry          TEXT,                  -- manifest.name (plugin-local) for kind=tool, never mcp_name (D90)
@@ -134,13 +136,18 @@ CREATE TABLE request_attempts (
   tokens_out     INTEGER NOT NULL DEFAULT 0,
   cached_tokens_in INTEGER NOT NULL DEFAULT 0,
   cost_usd       REAL NOT NULL DEFAULT 0,
-  usage          TEXT,                  -- JSON: extra measures { "seconds": 3 }
+  usage          TEXT,                  -- JSON: {"measures": {...}} e.g. {"measures":{"seconds":3}} (D83, D105)
   error_code     TEXT,
   error_message  TEXT,
   started_at     INTEGER NOT NULL
 );
 CREATE INDEX request_attempts_request ON request_attempts(request_id);
 ```
+
+Request-level columns aggregate the attempt rows: `requests.tokens_in`, `tokens_out`,
+`cached_tokens_in` and `cost_usd` are the sums over its `request_attempts` rows;
+`attempts` is the number of attempt rows; `status`, `http_status`, `error_code` and
+`error_message` are the terminal outcome (D105).
 
 Retention: `[telemetry] retention_days = 30` (0 = keep forever); delete `requests` older
 than the window (attempts cascade) at boot and every 24 h (D68).
@@ -151,7 +158,16 @@ TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the b
 argument `--config <path>` (D45, D71, D82). The default contents live in the repo at
 `config/default.toml`, embedded in the binary and written on first boot if the file is
 absent. It is the only configuration **file**; all other configuration is in the database
-(D24). Unknown keys, bad TOML or bad values fail boot with a message naming the key (D82).
+(D24). Keys absent take the default shown; unknown keys, bad TOML or bad values fail boot
+with a message naming the key (D82, D101).
+
+**Validation (D101).** Every key is type-checked; a value is invalid when: a timeout or
+`cpu_budget_ms` is <= 0; `max_instances < 1`; `max_realtime_sessions` is outside
+`1..=max_instances`; `body_limit_bytes`, `max_plugin_bytes`, `telemetry_queue`, `memory_mib`
+or `tool_rounds` < 1; `refresh_min_interval_ms < 0` or `retention_days < 0`; a `[listen]`
+value is not `host:port` (non-empty host, port 0..=65535; two listeners may not share a
+non-zero address); `[database] path` is empty; `[paths] managed_dir` is neither absolute
+nor `~`-rooted; or `[plugins] default` is not an array of plugin-id strings.
 
 ```toml
 [listen]
@@ -201,7 +217,7 @@ retention_days = 30        # 0 = keep forever
 
 | key | scope |
 | --- | --- |
-| `first_event_ms` | chat: one attempt, invoke start → first response event (non-streaming: whole attempt); realtime: session open, invoke start → first server event |
+| `first_event_ms` | chat: one attempt, invoke start → first response event (non-streaming: whole attempt); realtime: session open, invoke call → first server event (includes pool-queue wait, D100) |
 | `idle_ms` | chat after commit: max gap between response events → in-protocol error |
 | `total_ms` | every non-realtime logical request: all rounds, attempts and pool-queue wait; expiry → `timeout` 504 before commit, in-protocol error after |
 | `decision_ms`, `embedding_ms`, `audio_ms` | the whole attempt of that complete-only surface |
@@ -210,12 +226,14 @@ retention_days = 30        # 0 = keep forever
 | `describe_ms`, `install_ms` | one `describe()` call / one `install()` hook call |
 
 Queue wait counts only against `total_ms`, never against an attempt deadline; an attempt
-deadline starts when the invocation acquires an instance. Realtime sessions are bounded by
-`realtime_max_s` / `realtime_idle_s` only (`first_event_ms` bounds the open); `total_ms`
-and `idle_ms` do not apply. Pool: `max_instances` is a global cap on concurrently executing
+deadline starts when the invocation acquires an instance — except a realtime open, whose
+`first_event_ms` starts at the invoke call and includes pool-queue wait (D100). Realtime
+sessions are bounded by `realtime_max_s` / `realtime_idle_s` only (`first_event_ms` bounds
+the open); `total_ms` and `idle_ms` do not apply. Pool: `max_instances` is a global cap on concurrently executing
 wasm instances across all plugins; extra invocations wait in one global FIFO queue;
 realtime sessions pin one instance and are capped at `max_realtime_sessions` (a 17th is 503
-`overloaded` before upgrade). Aggregate memory ceiling: 64 × 256 MiB = 16 GiB.
+`overloaded` before upgrade); boot requires `max_realtime_sessions <= max_instances` (D101).
+Aggregate memory ceiling: 64 × 256 MiB = 16 GiB.
 
 There is no `[embeddings]` section in v1 (semantic search deferred, D70).
 
@@ -224,14 +242,16 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   `~`-rooted. `[database] path` may be absolute/`~`-rooted (possibly outside `managed_dir`);
   a relative path resolves against `managed_dir`.
 - `--config <path>` pointing at an absent file is a first boot: the embedded default is
-  written there (parent directories created). A file that fails to parse → exit non-zero
-  naming the key.
+  written at that path (parent directories created); with no `--config`, at
+  `~/.atomic-router/config.toml` (D105). A file that fails to parse → exit non-zero naming
+  the key (D101).
 - First-boot order: parse config (absent → embedded default) → create `managed_dir`,
-  `plugins/`, `models/` → write the default `config.toml` if absent → open the database
-  (create, WAL, migrate) → load or create `admin.token` (32 random bytes hex, 0600) → bind
-  the three listeners (`host:port`; port `0` accepted, actual addresses logged at INFO as
-  `listening data=<addr> mcp=<addr> admin=<addr>`) → install `[plugins] default` → describe
-  active plugins.
+  `plugins/`, `models/` → write the default `config.toml` at the effective config path if
+  absent → open the database (create, WAL, migrate) → load or create `admin.token` (32
+  random bytes hex, 0600) → bind the three listeners (`host:port`; port `0` accepted) →
+  install `[plugins] default` → describe active plugins → log INFO
+  `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the readiness
+  line, D105). Logs go to **stderr** (D105).
 
 **Managed directory layout** (`~/.atomic-router/`):
 
@@ -273,7 +293,8 @@ models/                           reserved (empty in v1)
 | tool, media entry | `{calls: 1}` |
 
   No matching rule → `sort_price` sentinel (1e30, sorts last). Ties: `plugin_id`, then
-  declared name.
+  declared name. `entries.sort_price` orders `admin_tools_list` (ascending, ties
+  `mcp_name`, D105).
 - **Operator edits**: `admin_models_set_price` / `admin_tools_set_price` set `price` and
   `price_source = 'operator'`; refresh overwrites only `price_source = 'plugin'` rows and
   always updates `plugin_price`; `admin_models_reset_price` / `admin_tools_reset_price`
@@ -292,16 +313,16 @@ status. The complete closed set of kinds:
 | `unsupported_media_type` | 415 | wrong content type |
 | `unauthorized` | 401 | missing/wrong admin bearer token (REST admin only, D79) |
 | `unknown_model` | 404 | no canonical model or alias by that name for the requested surface (after lazy refresh) |
-| `not_found` | 404 | unknown route, record, plugin, alias, model/tool row or tool |
+| `not_found` | 404 | unknown route, record, plugin, alias, model row or undeclared setting |
 | `method_not_allowed` | 405 | wrong method on a known route |
 | `configuration_error` | 400 | final failure is a missing required setting (module `provider-error` status 400, code `missing_setting`, message `<setting>`) |
-| `conflict` | 409 | a registered `mcp_name` or a plugin `slug` already belongs to another plugin (D64, D86); alias shadowing is legal (D72) |
-| `invalid_descriptor` | 400 | install/refresh descriptor validation failed (D84) |
-| `invalid_skill` | 400 | install/refresh skill validation failed (D84) |
+| `conflict` | 409 | a registered `mcp_name` or a plugin `slug` already belongs to another plugin, two entries of one descriptor normalize to the same `mcp_name`, or an `mcp_name` normalizes to a reserved router name (`search_tool`, `admin_*`) (D64, D86, D105); alias shadowing is legal (D72) |
+| `invalid_descriptor` | 400 | install/refresh descriptor validation failed (D84, D99) |
+| `invalid_skill` | 400 | install/refresh skill validation failed (D84, D99) |
 | `install_failed` | 502 | fetch, validation, describe or install-hook failure (admin op; `details.stage`) |
-| `overloaded` | 503 | `max_realtime_sessions` reached (`details.limit`) |
+| `overloaded` | 503 | `max_realtime_sessions` reached (`details.limit` = `"max_realtime_sessions"`, D105) |
 | `chain_exhausted` | 502 | every target failed before commit and the last failure was a module protocol failure (no more specific kind) |
-| `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`) |
+| `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: a `[timeouts]` key, D105) |
 | `wasm_trap` | 502 | module trapped, exceeded `cpu_budget_ms`, or ran out of memory |
 | `provider_error` | provider status | the provider's own error, message unchanged (D16) |
 | `internal` | 500 | router bug |
@@ -320,11 +341,11 @@ event with code `timeout` for `idle_ms` / `total_ms`, no failover.
 setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_found
 {resource, id}`; `conflict {mcp_name?|slug?}`; `invalid_descriptor` / `invalid_skill
 {errors: [string]}`; `install_failed {stage: "fetch"|"validate"|"describe"|"install"}`;
-`overloaded {limit}`; `timeout {deadline}`.
+`overloaded {limit: string}` (value `"max_realtime_sessions"`); `timeout {deadline}` (one of the `[timeouts]` keys: `first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`, D105).
 
 Per-listener envelopes:
 
-- **OpenAI** (Chat, Responses, Embeddings, Audio): `{"error":{"message":"…","type":"<code>","param":null,"code":"<code>"}}`
+- **OpenAI** (Chat, Responses, Embeddings, Audio, Realtime pre-upgrade rejects, `/v1/models`): `{"error":{"message":"…","type":"<code>","param":null,"code":"<code>"}}`
 - **Anthropic Messages**: `{"type":"error","error":{"type":"<mapped>","message":"…"}}` —
   `400→invalid_request_error`, `401→authentication_error`, `403→permission_error`,
   `404→not_found_error`, `429→rate_limit_error`, everything else `api_error`.
@@ -368,7 +389,7 @@ Anthropic `{"data":[{"id","display_name":"<id>","created_at":"1970-01-01T00:00:0
 missing/empty `model` → 400 `invalid_request`; unknown model for surface `decision` → 404
 `unknown_model`. The module payload is `atomic-router.decision.request/v1` without `model`
 (`provider-contract.md`). Response
-`{"answers":[{"question_id","type":"choice","choice","confidence","probabilities"}],"usage":{"input_tokens","output_tokens","cached_input_tokens"}}`
+`{"answers":[{"question_id","type":"choice","choice","confidence","probabilities"}],"usage":{"input_tokens","output_tokens","cached_input_tokens","measures":{"requests":1}}}`
 — the normalized response with `schema` stripped. Unknown top-level request fields go to
 `extensions` (D88).
 
@@ -382,13 +403,15 @@ Realtime server `error` event + close 1011; the commit point is the first server
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79). The 19 `admin_*` MCP tools ride the any-key MCP plane (D79). Path parameters are
-percent-encoded; `{plugin_id}` accepts `plugins.id` or `plugins.plugin_key` (resolved by id
-then key). Request and response bodies are JSON, snake_case; every list is
-`{"items":[...]}`. **MCP admin tool mapping** (D93): each MCP tool takes one flat JSON
+percent-encoded; every `{plugin_id}` path parameter — and the `plugin_id?` query filter of
+`admin_settings_list` — accepts `plugins.id` or `plugins.plugin_key` (resolved by id then key)
+(D105). Request and response bodies are JSON, snake_case; every list is
+`{"items":[...]}`; `limit?` values outside their range are clamped to the bounds, a
+non-integer is 400 `invalid_request` (D105). **MCP admin tool mapping** (D93): each MCP tool takes one flat JSON
 argument object whose properties are the union of the operation's path, query and body
 fields under the same names; it returns the REST response JSON as MCP text content, and a
 `RouterError` as `CallToolResult{isError:true}` with the error JSON text (D67/D81). The MCP
-tool names are the **first** column of the table.
+tool names are the **second** column of the table.
 
 **Response shapes** (fields without `?` are always present; `| null` = nullable):
 
@@ -413,7 +436,7 @@ Record      { id, started_at, finished_at, kind, wire_format, model: string|null
               status: "ok"|"error"|"cancelled", http_status: number|null, latency_ms,
               tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code: string|null,
               error_message: string|null, attempts, tool_rounds }
-Attempt     { id, request_id, attempt_index, kind: "model"|"tool", plugin_id: string|null,
+Attempt     { id, request_id, attempt_index, kind: "model"|"tool"|"media", plugin_id: string|null,
               provider_model: string|null, entry: string|null, status, http_status: number|null,
               latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd,
               usage: object|null, error_code: string|null, error_message: string|null, started_at }
@@ -421,33 +444,42 @@ Price       { currency: "USD", rules: [{ measure, rate, per }] }
 ```
 
 `Setting.value` is the operator value; for `kind = secret` it is `"••••"` when set and
-masked, `null` when unset. In `admin_records_list` order is `started_at DESC`.
+masked, `null` when unset. `admin_settings_set` with `{"value": null}` clears the operator
+value back to unset (kind validation skipped, D102). `admin_records_list` order is
+`started_at DESC, id DESC`; `before` is the cursor `"<started_at>:<id>"` (the last item of
+the previous page), exclusive under that order (D105).
 
 | # | MCP admin tool | REST | request → response |
 | --- | --- | --- | --- |
 | 1 | `admin_plugins_list` | GET `/plugins` | — → `{"items":[Plugin]}` |
-| 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`) |
+| 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`) |
 | 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm"}` → `Plugin` (status may be `incompatible`) |
 | 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}` | — → `{"removed":true}` (data dir removed too) |
 | 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` |
 | 6 | `admin_settings_list` | GET `/settings` | query `plugin_id?`, `reveal?` (bool, default false) → `{"items":[Setting]}` |
-| 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…"}` → `Setting` (validates kind, D73) |
+| 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102) |
 | 8 | `admin_aliases_list` | GET `/aliases` | — → `{"items":[Alias]}` |
 | 9 | `admin_aliases_set` | PUT `/aliases/{alias}` | body `{"target":"…"}` → `Alias` (validates target, D72) |
 | 10 | `admin_aliases_remove` | DELETE `/aliases/{alias}` | — → `{"removed":true}` |
 | 11 | `admin_models_list` | GET `/models` | — → `{"items":[Model]}` (includes `capabilities`, D86) |
 | 12 | `admin_models_set_price` | PUT `/models/{plugin_id}/{surface}/{declared_name}/price` | body `{"price":Price}` → `Model` |
 | 13 | `admin_models_reset_price` | DELETE `/models/{plugin_id}/{surface}/{declared_name}/price` | — → `Model` |
-| 14 | `admin_tools_list` | GET `/tools` | — → `{"items":[ToolEntry]}` |
+| 14 | `admin_tools_list` | GET `/tools` | — → `{"items":[ToolEntry]}` ordered by `sort_price` ascending, ties `mcp_name` ascending (D105) |
 | 15 | `admin_tools_search` | GET `/tools/search` | query `q`, `limit?` (1..50, default 10) → `{"items":[SearchItem]}` ranked as `search_tool` |
 | 16 | `admin_tools_set_price` | PUT `/tools/{plugin_id}/{kind}/{local_name}/price` | body `{"price":Price}` → `ToolEntry` |
 | 17 | `admin_tools_reset_price` | DELETE `/tools/{plugin_id}/{kind}/{local_name}/price` | — → `ToolEntry` |
-| 18 | `admin_records_list` | GET `/records` | query `limit?` (1..500, default 50), `before?` (unix ms, exclusive upper bound on `started_at`), `model?`, `kind?`, `status?` → `{"items":[Record]}` |
+| 18 | `admin_records_list` | GET `/records` | query `limit?` (1..500, default 50), `before?` (cursor `"<started_at>:<id>"`, exclusive), `model?`, `kind?`, `status?` → `{"items":[Record]}` (ordered `started_at DESC, id DESC`) |
 | 19 | `admin_records_get` | GET `/records/{id}` | — → `{"request":Record,"attempts":[Attempt]}` |
 
-Unknown plugin/alias/model/tool/record row → 404 `not_found`; bad query or body values →
-400 `invalid_request`; install/refresh failures per D84 (`invalid_descriptor`,
-`invalid_skill`, `install_failed`); duplicate `mcp_name`/`slug` → 409 `conflict`.
+Unknown plugin/alias/model/tool/record row or undeclared setting → 404 `not_found`; bad
+query or body values → 400 `invalid_request`; install/refresh failures per D84/D99
+(`invalid_descriptor`, `invalid_skill`, `install_failed`); duplicate `mcp_name`/`slug`,
+same-descriptor `mcp_name` collision or a reserved router name → 409 `conflict`. Refresh on
+an `incompatible` plugin returns the record unchanged (200); refresh on an `error` plugin
+that now describes successfully sets `status = active` and clears `status_error` (D99, D105).
+An alias whose target model disappears (remove/refresh) stays stored and resolves to
+`unknown_model` 404 until removed or re-pointed; setting a new alias still requires an
+existing canonical target (D105).
 
 **`#[admin_op]` macro contract** (D37, D63, D93; `crates/control-macros`):
 `#[admin_op(mcp = "admin_plugins_get", method = "GET", path = "/plugins/{plugin_id}")]`
@@ -457,19 +489,19 @@ is the single argument struct (`Deserialize + JsonSchema`); each field carries `
 the name and type of the shape table; optional fields are `Option<T>`. The macro generates
 the axum route under `/api/v1/admin` (percent-decoded path params, REST bearer check in
 `control::auth`), maps extraction failures to 400 `invalid_request`, returns `Ok(Output)` as
-the REST JSON body (200), and registers the MCP tool `mcp` whose input schema is the flat
-union of the path/query/body fields with the same JSON result and the `RouterError` mapping
-above.
+the REST JSON body (200), and registers the MCP tool `mcp` (the function's doc comment is the tool `description`,
+required, D105) whose input schema is the flat union of the path/query/body fields with the
+same JSON result and the `RouterError` mapping above.
 
 The `search_tool` MCP tool (not an admin op) is `{"query": string, "limit"?: 1..50}` → text
 content JSON `{"results":[{"name","description","plugin_id","score"}]}`. Query handling
-(D86/NT-9): split `query` on whitespace, wrap each term as an FTS5 quoted phrase (double
+(D104): split `query` on whitespace, wrap each term as an FTS5 quoted phrase (double
 `"` inside a term), AND them; empty/whitespace query → `{"results":[]}`; `limit` default
 10, values outside 1..50 clamped. Ranked by `bm25(entries_fts)` ascending (lower is
 better; `score` = the raw bm25 value); ties by `mcp_name` ascending. `name` is the
 registered `mcp_name` — the value `tools/call` takes.
 
-## 7. MCP server (D32, D41, D63, D64, D70, D75, NT-10, NT-18)
+## 7. MCP server (D32, D41, D63, D64, D70, D75, D104)
 
 - **Revision** 2026-07-28 (stateless; protocol version and client capabilities travel per
   request), implemented with `rmcp` 3.17.0, **Streamable HTTP** at
@@ -487,7 +519,9 @@ registered `mcp_name` — the value `tools/call` takes.
   name with its manifest's `description` and `inputSchema` (object, parsed from the stored
   JSON text), plus `search_tool` and the 19 `admin_*` tools. `tools/call` resolves an entry
   by `mcp_name` and runs it (`surface = entry.kind`, `entry = manifest.name`, full opaque
-  envelope, D90); unknown name → JSON-RPC `-32602`. Admin tool calls → `control` (D79).
+  envelope, D90); unknown name → one lazy refresh when eligible (`described_at` older than
+  `refresh_min_interval_ms`, single flight, D99) and retry once, then JSON-RPC `-32602`;
+  `tools/list` and `search_tool` never refresh. Admin tool calls → `control` (D79).
 - **Router-owned tool names contain no `__`**: `search_tool`, `admin_<resource>_<verb>`;
   plugin tool names always contain `__` (D64), except that hash truncation may drop it
   (D86; collisions are caught by the `mcp_name` UNIQUE key + `conflict`).
@@ -496,16 +530,20 @@ registered `mcp_name` — the value `tools/call` takes.
   `{"name","description","files":[{"path","uri"}]}`; `resources/read` on
   `skill://<owner>/<skill>/<path>` where `<owner>` is `router` (bundled) or the plugin slug.
   Skill names are unique per owner (`skills(plugin_key, name)`); two owners may share a
-  name. Bundled skills: `atomic-router`, `add-a-plugin`.
+  name. Bundled skills: `atomic-router`, `add-a-plugin` — embedded in the binary, not rows
+  in `skills` (D104); `skills.plugin_key` holds plugin skills only. Skill URIs: root
+  `skill://<owner>/<skill>`, files `skill://<owner>/<skill>/<path>` (D104).
 
-## 8. Request record shape (D68, D85, NT-12)
+## 8. Request record shape (D68, D85, D105)
 
 One `requests` row per client operation that reaches a provider or runs a catalog tool:
 standardized API calls (chat, decision, audio, embedding; one row per realtime session) and
 MCP `tools/call` on a catalog entry. Failover attempts, tool-resolution model rounds, tool
-runs and one realtime session attempt are `request_attempts` rows on the same request.
+runs and one attempt row per attempted realtime target are `request_attempts` rows on the
+same request (D100). Request-level token and cost columns are the sum over its attempt
+rows; `attempts` is the number of attempt rows (D105).
 `tools/list`, `search_tool`, skills, admin operations are not recorded. `id` is UUIDv7 and
-is also the `X-Request-Id` response header. **`X-Request-Id` scope** (NT-12): `ingress`
+is also the `X-Request-Id` response header. **`X-Request-Id` scope** (D68, D105): `ingress`
 allocates a UUIDv7 for every data-plane request (all routes, including `/v1/models` and
 error responses) and `mcp` allocates one for every `tools/call`; the header is on that HTTP
 response (the 101 for realtime included). When a `requests` row is written its `id` equals

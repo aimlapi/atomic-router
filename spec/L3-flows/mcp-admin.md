@@ -30,7 +30,8 @@ sequenceDiagram
 ## Notes
 
 - **Parity by construction** (D37, D63): 19 functions, each annotated `#[admin_op]`, generate
-  the axum route and the MCP tool (name, description, JSON input schema, text-JSON result).
+  the axum route and the MCP tool (name, description from the function's doc comment, JSON
+  input schema, text-JSON result; D105).
   The list, REST paths and MCP names are the table in
   [`data-shapes.md`](../data-shapes.md) §6.
 - REST auth: bearer token checked by `control` on every REST request; missing/wrong → 401

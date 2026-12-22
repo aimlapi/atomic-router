@@ -1,7 +1,7 @@
 # Provider contract — the WIT world and the payloads
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
-versioning in D57/D84, realtime in D58, amendments in D85. File in the implementation:
+versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104, D105. File in the implementation:
 `wit/provider.wit`.
 
 ## The WIT world
@@ -36,6 +36,8 @@ interface host-api {
   /// The calling plugin's own setting value: operator value, else default, else none.
   get-setting: func(name: string) -> option<string>;
   /// Outbound HTTP; the host enforces the descriptor's `hosts` allowlist.
+  /// `log` writes one line to the router's tracing log at this level (stderr), tagged
+  /// with the calling plugin (D105).
   http-fetch: func(request: http-request) -> result<http-response, string>;
   /// Outbound WebSocket (realtime upstream); same allowlist.
   ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
@@ -125,9 +127,10 @@ world provider {
 }
 ```
 
-- **JSON naming** (D95, NT-16): WIT kebab-case identifiers map mechanically to snake_case in
+- **JSON naming** (D95, D105): WIT kebab-case identifiers map mechanically to snake_case in
   JSON (`declared-name` → `declared_name`; surface variant `audio-tts` → `audio_tts`). Every
-  JSON surface in this spec is snake_case.
+  JSON surface in this spec is snake_case — except MCP content blocks passed verbatim
+  (`mimeType`, D105).
 - **WASI** (D85): the world includes WASI 0.3 clocks, random and filesystem; exactly one
   filesystem preopen `/data` → `<managed_dir>/plugins/<slug>/data/` (read/write); no
   sockets, no environment variables, no stdio. Outbound HTTP/WS only through `http-fetch` /
@@ -138,10 +141,10 @@ world provider {
 - **Contract version** (D84): one exact predicate — the host instantiates only components
   typed by the WIT package `atomic-router:provider@0.1.0` (the component-type check is
   authoritative) **and** whose `describe().contract` equals `"atomic-router:provider@0.1.0"`
-  exactly. "0.1.x" is not accepted. A wrong-contract install persists a plugin record with
-  `status = 'incompatible'` (contract `""` when the type check failed, else the returned
-  string), no catalog rows, no data dir, hook not run; the admin install returns that
-  record. A breaking change bumps both to `0.2.0` (D57).
+  exactly. "0.1.x" is not accepted. A wrong-contract install copies the module to `plugins/<slug>/module.wasm` and persists a
+  plugin record with `status = 'incompatible'` (contract `""` when the type check failed,
+  else the returned string; `hosts = '[]'`, `described_at = 0`, D105), no catalog rows, no
+  data dir, hook not run; the admin install returns that record. A breaking change bumps both to `0.2.0` (D57).
 - **Capabilities** (closed set, per model): `streaming`, `tools` (function calling),
   `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`. Exposed
   in `admin_models_list` and the descriptor view (D86).
@@ -178,11 +181,16 @@ rate / per over the effective price rules (no subtraction).
 | decision | `measures.requests` = 1 |
 | audio_tts, audio_stt | `measures.seconds` |
 | tool, media | `measures.calls` = 1 |
-| realtime | host-measured session seconds (D83); the module reports no usage block |
+| realtime | host-measured session seconds (D83, D100); the module reports no usage block |
 
-**`extensions`** (D60, D88): every normalized request envelope below carries an optional
+**`extensions`** (D60, D88, D103): the five translated normalized request envelopes —
+chat, decision, embedding, audio_tts, audio_stt — carry an optional
 `"extensions": { "<unknown top-level client field>": "<value>" }` object, omitted when
-empty; re-emitted only on a same-format round trip; nested unknowns are dropped.
+empty. The router always encodes the response back into the client's own wire format, so
+unknown top-level fields are re-emitted on the response to the request that carried them
+(there is no cross-format response path); nested unknowns are dropped. Realtime passes
+session JSON verbatim and the opaque envelope carries only `arguments`; neither has
+`extensions`.
 
 ### chat (`surface = chat`)
 
@@ -283,7 +291,9 @@ Both are **complete-only** in v1 (D85): no stream result.
 
 ### realtime (`surface = realtime`, D58)
 
-- Request payload: `{"schema":"atomic-router.realtime.session/v1","model":"<declared>","session":<optional OpenAI Realtime session JSON>}`
+- Request payload: `{"schema":"atomic-router.realtime.session/v1","model":"<declared>"}` —
+  `session` is omitted in v1: the client configures the session with a `session.update`
+  client event after open (D100).
 - The returned `session-handle`'s `inbound` and `outbound` stream items are **OpenAI
   Realtime JSON events verbatim** (one JSON object per item, no envelope). The module
   adapts Gemini Live / GPT-Live into OpenAI Realtime events inside. The module reports no
@@ -295,6 +305,8 @@ Both are **complete-only** in v1 (D85): no stream result.
   `{"schema":"atomic-router.opaque.request/v1","arguments":<the MCP tools/call arguments object>}`
 - Response `atomic-router.opaque.response/v1`:
   `{"schema":"atomic-router.opaque.response/v1","content":[{"type":"text","text":"…"} | {"type":"image","data":"<base64>","mimeType":"…"} | {"type":"resource","uri":"…","mimeType":"…","text":"…"}],"is_error":false,"usage":{"measures":{"calls":1}}}`
+- Content blocks are MCP content types passed through verbatim, so `mimeType` keeps MCP's
+  camelCase spelling — the sole exception to D95 (D105).
 - Invocation addressing (D90): `surface = entry.kind` (`tool` → `tool_run_ms` deadline;
   `media` → `media_ms`), `model = none`, `entry = manifest.name` (plugin-local).
 
@@ -310,7 +322,11 @@ it is bounded by `install_ms` and the standard CPU/memory budget. Returning
 `ok(install-report)` activates the plugin; returning `provider-error` (or a trap/timeout)
 rolls the install back (record, catalog rows, module, new data dir) and the operation
 returns `install_failed`. Reinstalling runs `install` again; the existing
-`plugins/<slug>/data/` directory and operator settings/prices survive (D80).
+`plugins/<slug>/data/` directory and operator settings/prices survive (D80). A failed
+`install()` on a reinstall (update) restores the previous record (`id`, `version`,
+`source_ref`, `sha256`, `contract`, `hosts`, `updated_at`), the previous `module.wasm` and
+the previous catalog rows; child rows, setting values, data dir and operator prices stay;
+the operation returns `install_failed` (stage `install`) (D99).
 
 ## Descriptor JSON view
 
@@ -336,20 +352,22 @@ The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
 D85); `catalog` stores serialized JSON text, and `mcp` parses it into the object
 `inputSchema`. `skill-file.contents` is a UTF-8 string.
 
-## Validation at install/refresh (D84)
+## Validation at install and refresh (D84, D99)
 
-Violations of any rule fail the install: descriptor rules → `invalid_descriptor` 400,
-skill rules → `invalid_skill` 400, both with `details.errors` listing the violations;
-nothing is persisted (rollback). Wrong contract → `status = 'incompatible'` record
+Violations of any rule fail the install or refresh: descriptor rules → `invalid_descriptor`
+400, skill rules → `invalid_skill` 400, both with `details.errors` listing the violations.
+On install nothing is persisted (rollback). On refresh (admin or lazy) the last good
+catalog and `described_at` stay, `status = 'error'` with `status_error`, and the admin
+refresh returns the 400 error (D99). Wrong contract → `status = 'incompatible'` record
 (above); describe trap/timeout → `install_failed` (stage `describe`).
 
 | item | rule |
 | --- | --- |
 | counts | ≤ 256 models, ≤ 1024 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |
-| model | `declared_name` non-empty ≤ 128 chars; surface in `chat|realtime|decision|audio_tts|audio_stt|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set |
-| entry | `kind` in `tool|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
+| model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set |
+| entry | `kind` in `tool\|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; normalized `mcp_name`s unique across all entries of the descriptor (D105); `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
 | price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0` |
 | setting | name non-empty and unique; kind in the closed set; `default`, if present, validates as its kind |
 | skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter |
 | host | `hostname[:port]`; ASCII `[a-z0-9.-]` hostname, no scheme, path or wildcard; port 1–65535; unique; no port matches any port on that host |
-| reserved names | a registered `mcp_name` normalizing to `search_tool` or an `admin_*` name fails install with `conflict` 409 (D86) |
+| reserved names | a registered `mcp_name` normalizing to `search_tool` or an `admin_*` name fails install with `conflict` 409 (D86); so does a same-descriptor `mcp_name` collision (D105) |

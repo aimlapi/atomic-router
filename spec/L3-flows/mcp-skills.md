@@ -31,8 +31,9 @@ sequenceDiagram
   `skills/list`, `skills/get` (request `{"uri":"skill://<owner>/<skill>"}`), `resources/read`
   (D41). Root URI `skill://<owner>/<skill>`; files `skill://<owner>/<skill>/<path>`. Skill
   names are unique per owner (`router` or plugin slug); two owners may share a name.
-- **Bundled skills** (D65): `atomic-router` (endpoints, models, `search_tool`, admin tools)
-  and `add-a-plugin` (build and install a provider module), owner `router`.
+- **Bundled skills** (D65, D104): `atomic-router` (endpoints, models, `search_tool`, admin
+  tools) and `add-a-plugin` (build and install a provider module), owner `router`;
+  embedded in the binary, not rows in `skills`.
 - **Plugin skills** (D65): declared in the descriptor (`skills`), stored in `skills`, owner =
   plugin slug; served read-only under `skill://<slug>/<skill>/<path>`.
 - The server `instructions` field tells every connecting agent the router's skills exist and

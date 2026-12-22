@@ -23,7 +23,7 @@ sequenceDiagram
     A->>M: tools/call(mcp_name, arguments)
     M->>M: request id (UUIDv7)
     M->>Cat: resolve mcp_name → entry + plugin
-    alt unknown name
+    alt unknown name (after one lazy refresh when eligible, D99)
         M-->>A: JSON-RPC error -32602
     else resolved
         M->>H: invoke(surface=entry.kind, entry=manifest.name, opaque.request/v1 envelope incl. schema)
@@ -43,6 +43,10 @@ sequenceDiagram
   `inputSchema`; the arguments JSON passes through unvalidated; the module encapsulates
   every multi-step exchange. One synchronous `complete` result within `tool_run_ms` (60 s)
   or `media_ms` (300 s); no async run handle in v1.
+- **Lazy refresh on a name miss (D99):** an unknown `mcp_name` triggers one lazy refresh
+  when the plugin's `described_at` is older than `refresh_min_interval_ms` (single flight),
+  retries the lookup once, then answers `-32602` if still unknown. `tools/list` and
+  `search_tool` never trigger lazy refresh.
 - Registered MCP name = composite name (D64). `search_tool` is FTS5 `bm25` over
   `entries_fts` (mcp_name, local name, description, tags, schema text), default limit 10,
   clamped to 1..50; its result is text content JSON

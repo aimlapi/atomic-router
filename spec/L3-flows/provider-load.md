@@ -40,7 +40,7 @@ sequenceDiagram
     H->>P: describe()
     P-->>H: descriptor
     alt wrong contract / type
-        Ctl->>S: persist plugin record status=incompatible (contract, status_error; no catalog rows, no hook); return Plugin
+        Ctl->>S: module copied; persist plugin record status=incompatible (contract, status_error, hosts='[]', described_at=0; no catalog rows, no hook); return Plugin
     else valid descriptor (invalid_descriptor / invalid_skill → 400 rollback)
         Ctl->>S: one transaction — plugin record (active, described_at) + settings descriptors + catalog rows
         Ctl->>H: install() (install_ms; sees declared defaults, D87)
@@ -48,7 +48,7 @@ sequenceDiagram
         alt install ok
             P-->>Ctl: ok → plugin active
         else install error / trap
-            Ctl->>S: rollback record, catalog rows, module, new data dir → install_failed (stage install|describe)
+            Ctl->>S: rollback record, catalog rows, module, new data dir (update: restore previous record, module, catalog rows, D99) → install_failed (stage install|describe)
         end
     end
 
@@ -57,23 +57,28 @@ sequenceDiagram
     P-->>H: descriptor
     Ctl->>Cat: validate · upsert models/entries/skills/settings, described_at; keep operator prices & values; drop gone rows
 
-    Cat->>H: lookup miss → lazy describe() when described_at older than refresh_min_interval_ms (single flight)
+    Cat->>H: model or tool lookup miss → lazy describe() when described_at older than refresh_min_interval_ms (single flight; tools/list and search_tool never refresh, D99)
     H->>P: describe()
     P-->>H: descriptor
-    Cat->>Cat: rebuild · retry the lookup once (still missing → unknown_model / not found)
+    Cat->>Cat: validate · rebuild · retry the lookup once (still missing → unknown_model / -32602)
 ```
 
 ## Failure paths
 
 - **Wrong contract (package version or `describe().contract` not exactly
-  `atomic-router:provider@0.1.0`, D84)**: install returns a persisted plugin record with
-  `status = 'incompatible'`, `status_error` set, no catalog rows, `install()` not run;
-  reinstall (update) replaces it. **Invalid descriptor/skill**: 400 `invalid_descriptor` /
-  `invalid_skill` (`details.errors`), rollback, nothing persisted. **Describe trap/timeout**:
-  install fails `install_failed` (stage `describe`), rollback; refresh marks `status = error`
-  and keeps the last good catalog (D77, D81, D84).
+  `atomic-router:provider@0.1.0`, D84)**: install copies the module, persists a plugin record
+  with `status = 'incompatible'`, `status_error` set, `hosts = '[]'`, `described_at = 0`,
+  no catalog rows, `install()` not run; reinstall (update) replaces it. **Invalid
+  descriptor/skill**: 400 `invalid_descriptor` / `invalid_skill` (`details.errors`); on
+  install, rollback and nothing persisted; on refresh (admin or lazy) the last good catalog
+  and `described_at` stay, `status = 'error'` with `status_error`, and the admin refresh
+  returns the 400 (D84, D99). **Describe trap/timeout**: install fails `install_failed`
+  (stage `describe`), rollback; refresh marks `status = error` and keeps the last good
+  catalog (D77, D81, D84). A successful refresh sets `status = active` and clears
+  `status_error` (D99).
 - **Install hook fails or traps/timeouts**: rollback, `install_failed` (stage `install`)
-  (D77, D82).
+  (D77, D82); on an update the previous record, module and catalog rows are restored and
+  child rows, setting values, data dir and operator prices keep their state (D99).
 - **Boot default plugin fetch/install fails**: warning, boot continues; retried next boot or
   by `admin_plugins_install` (D77).
 - **Remove**: unload from `provider_host`, delete record/catalog rows and the plugin's

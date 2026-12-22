@@ -7,7 +7,7 @@ C4 *component* level. Terms: [`glossary.md`](./glossary.md).
 flowchart LR
     ingress["ingress<br/>data-plane listeners · route table<br/>attempt loop · tool loop · request id"]
     mcp["mcp<br/>MCP server: tools · search_tool<br/>admin tools · skills · instructions"]
-    routing["routing<br/>plan(surface, model) → ordered chain<br/>pure policy"]
+    routing["routing<br/>plan(surface, model_name) → ordered chain<br/>pure policy"]
     translation["translation<br/>Switchyard codecs<br/>wire format ↔ normalized JSON<br/>error mapping · extensions"]
     provider_host["provider_host<br/>Wasmtime · generic invoke<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
     catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index"]
@@ -16,7 +16,7 @@ flowchart LR
     store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations")]
     telemetry["telemetry<br/>requests + request_attempts<br/>cost · retention · async writer"]
 
-    ingress -->|"plan(surface, model)"| routing
+    ingress -->|"plan(surface, model_name)"| routing
     routing -->|"reads facts"| catalog
     ingress -->|"decode · encode"| translation
     ingress -->|"invoke · stream"| provider_host
@@ -50,14 +50,16 @@ flowchart LR
    carries OpenAI Realtime event JSON verbatim (D58). No other wire format crosses.
 5. **Every client request is handed to `telemetry`** — one `requests` row per client
    operation that reaches a provider or runs a catalog tool, one `request_attempts` row per
-   attempt (D68); a full `telemetry_queue` drops the record and counts/logs it (D55, D89).
+   attempt (D68; realtime: per attempted target, D100); a full `telemetry_queue` drops the
+   record and counts/logs it (D55, D89).
 6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
    `control` (operator configuration), `telemetry` (append-only, async) and `catalog`
    (derived rows and the FTS index); boot provisioning calls `control`.
-7. **The router is transparent** (D16, D60, D88): no policy validation, no rewriting; it
-   parses only what routing and translation need (`model`, the surface's fields, tool calls
-   when resolving), preserves unknown **top-level** client fields in `extensions` for a
-   same-format round trip (nested unknowns are dropped), merges catalog entries into a chat
+7. **The router is transparent** (D16, D60, D88, D103): no policy validation, no rewriting;
+   it parses only what routing and translation need (`model`, the surface's fields, tool
+   calls when resolving), preserves unknown **top-level** client fields in `extensions` and
+   re-emits them on the response to that request (the response always encodes into the
+   client's wire format; nested unknowns are dropped), merges catalog entries into a chat
    request's `tools` (D88), and returns the provider's error or success translated into the
    client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
@@ -73,11 +75,11 @@ flowchart LR
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, the attempt loop and commit point (D56), the tool-resolution loop (D61), error encoding (D67) | provider calls directly, policy, business logic |
+| `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, the attempt loop and commit point (D56), the tool-resolution loop (D61) and catalog tool merge (D88), error encoding (D67) | provider calls directly, policy, business logic |
 | `mcp` | the MCP server (revision 2026-07-28, Streamable HTTP): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
 | `routing` | `plan(surface, model_name)` → aliases applied, ordered target chain by `sort_price` (D62, D72, D91) | bytes, wire formats, attempt outcomes, I/O |
-| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `extensions` (D60, D88); catalog tool merge | network, policy, wasm |
-| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73) | wire formats, routing policy |
+| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `extensions` (D60, D88, D103) | network, policy, wasm |
+| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
 | `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); REST admin bearer token (D69, D79); recomputes `sort_price` on price edits (D86) | the data path |
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
