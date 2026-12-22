@@ -133,7 +133,7 @@ single request in → single response out; the provider module encapsulates mult
 | TTS / STT | standardised API (OpenAI audio) | no flow yet |
 | Realtime | standardised API (WebSocket, provider protocols) | no flow yet — Q45 |
 | Media | opaque → MCP tools | no flow yet — Q43 |
-| Tools | opaque → MCP tools; router-side tool resolution (D21) | flows drawn |
+| Tools | opaque → MCP tools; router-side tool resolution, always on, priority client > catalog > provider (D21, D35) | flows drawn |
 | Router admin | MCP tools (parity with the admin HTTP API) | flow drawn — Q44 |
 
 The semantics of the surfaces come from aimlapi

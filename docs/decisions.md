@@ -673,3 +673,21 @@ on the same surface without a second server. Scriptable with curl, and the MCP a
 
 **Cost.** A prefix name to pick; whether the admin API has its own listener and port is still
 open — Q55.
+
+---
+
+## D35 — Tool resolution is always on, with a priority: client → router catalog → provider
+
+*2026-12-21*
+
+**Decision.** Router-side tool resolution is always on (Q34 = A), but names resolve through a
+priority list: **the client's tools** (declared in the request) come first, then **ours** (the
+router's `catalog`), then **the provider's own tools**. A tool call is run by the router only
+when the name resolves to the catalog; a name the client declared is left to the client.
+
+**Why.** Three pools of tools meet in one model response — the client's, the router's, the
+provider's. The client's own definitions are the most specific thing in the request; the
+router's catalog is next; the provider's built-ins last. No per-request opt-in to forget.
+
+**Cost.** Name collisions now carry semantics; a model that "means" the provider's built-in
+but names a catalog tool gets ours. The loop's limits are still open — Q56.

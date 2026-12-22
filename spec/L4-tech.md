@@ -48,7 +48,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | LLM call | `LlmRequest` in → `LlmResponseStream` out — Switchyard normalized payload | decided (D13, D26) |
 | Decision call | `state` + typed `questions` in → `choice`, `confidence`, `probabilities` out | decided (D11, D13) |
 | Tool run | manifest input in → result or async handle out | decided (D21) |
-| Tool resolution | the router executes tool calls in a model response and feeds the results back to the model | decided (D21); mechanics open — Q34 |
+| Tool resolution | always on; the router executes tool calls that resolve to its catalog and feeds the results back; priority: client's tools → router's catalog → provider's own tools | decided (D21, D35); loop limits open — Q56 |
 | Request record | model, provider, wire format, status, latency, tokens, cost, error — no content; one row per request; read via the admin API | decided (D25) |
 | Routing policy | fallback chain across the providers that serve the same model name, **sorted by price by default** (prices come from the provider module), possibly re-ordered when reliability drops; fail over on the first error or timeout, no retries, one configurable default timeout; operator aliases for misnamed models | decided (D18, D22); reliability re-ordering open — Q37; timeout value open — Q38 |
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |
