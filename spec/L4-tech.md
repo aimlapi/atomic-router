@@ -61,9 +61,10 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Opaque call | manifest `name`, `description`, `input_schema` (JSON Schema → the MCP tool's `inputSchema`); JSON input (binary via URL or base64) → JSON/text output as MCP content | decided (D30); manifest details open — Q50 |
 | Plugin id | `github:<org>/<repo>:<release-tag>:<release-asset-name>` — a release asset that must be a compiled `.wasm` component; one release can carry several plugins; or a local `.wasm` file (D40) | decided (D31, D40) |
 | Plugin uniqueness | one installed version per plugin — a second version cannot be installed | decided (D39) |
+| Plugin data dir | a per-plugin directory under the router's managed directory | decided (D48) |
 | Bundled skills | a small set of `SKILL.md` skills shipped by the router; the MCP `instructions` field tells agents to read them first | decided (D47); the initial set open — Q68 |
 | MCP tool name | `<org>_<repo>__<asset>__<tool>` | decided (D39) |
-| Local plugin | a `.wasm` file installed into a managed directory + a DB record; an install hook may initialize local data and check the connection | decided (D40); hook open — Q63 |
+| Local plugin | a `.wasm` file installed into a managed directory + a DB record; the module's `install` hook is called once (initialize local data, check the connection); each plugin gets a private data directory under the managed directory | decided (D40, D48); hook contract open — Q69 |
 | Wasm isolation | default-deny WASI, per-request outbound-host allowlist, epoch preemption with a per-invocation CPU budget (structured abort kind), per-instance memory limit | decided (D31); numbers and host declaration open — Q52 |
 
 ## Storage

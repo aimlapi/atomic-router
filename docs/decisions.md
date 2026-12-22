@@ -917,3 +917,20 @@ MCP-native nudge — it rides the protocol, not the request (D16 stays intact).
 
 **Cost.** An instructions blurb competes with everything else a client puts there. The
 initial skill set is open — Q68.
+
+---
+
+## D48 — Plugins have an install hook and a private data directory
+
+*2026-12-21*
+
+**Decision.** Installing a plugin ends with a call to the module's **`install` hook** — once,
+after the wasm is copied into the managed directory and recorded in the database (Q63 = C).
+The hook initializes local data and checks the connection. Each plugin also gets a **private
+data directory** under the router's managed directory.
+
+**Why.** A connector that needs a token exchange, a cached index or a probe of the upstream
+can set itself up once instead of on every call; its data stays its own.
+
+**Cost.** A failing hook leaves an installed-but-broken plugin — the failure contract is
+still open (Q69). The directory is another capability grant to define (Q52).
