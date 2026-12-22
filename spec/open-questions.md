@@ -28,7 +28,7 @@ the reason.
 | Q9 | What are "real-time models" concretely, and what does the router do with them (WebSocket proxy, format translation)? | New flow (L0, L3, L4) | answered — WebSocket relay in the provider-native protocol at SDK-derived paths, no unified protocol in v1 (D12; aimlapi ADR 0017–0019) |
 | Q10 | What are "media models" concretely (image, audio, video) — sync endpoints or async jobs, polling, webhooks? | New flow (L0, L3, L4) | answered — image gen/edit, video submit → poll, audio, TTS/STT, embeddings, OCR; sync or async (D12; aimlapi endpoint map) |
 | Q11 | What is the first vertical slice (MVP order)? | What gets built first, after the interview | open |
-| Q12 | Observability: what is recorded per request, where does it live, what can the operator query? Budgets, rate limits? | `telemetry`, `store` (L2, L4) | open |
+| Q12 | Observability: what is recorded per request, where does it live, what can the operator query? Budgets, rate limits? | `telemetry`, `store` (L2, L4) | asked |
 | Q13 | Config and state: formats, file locations, hot reload? | `config`, `store`, `control` (L1, L2, L4) | answered — B: one local database holds everything, written only through the admin API; no config file (D20) |
 | Q14 | Client authentication: do clients use keys issued by the router, or pass provider keys through? What does the router bind to (loopback only)? | ingress, security (L1, L2) | answered — no client auth: any key (or a default) accepted; router owns provider keys declared by the modules; agents see ALL models and tools (D15) |
 | Q15 | Naming and distribution: binary name, crate names, install path, platforms? | Packaging, repo identity | open |
