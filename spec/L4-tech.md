@@ -63,6 +63,7 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Plugin uniqueness | one installed version per plugin — a second version cannot be installed | decided (D39) |
 | Plugin data dir | a per-plugin directory under the router's managed directory | decided (D48) |
 | Bundled skills | a small set of `SKILL.md` skills shipped by the router; the MCP `instructions` field tells agents to read them first | decided (D47); the initial set open — Q68 |
+| List refresh | on demand only: install/reinstall, an admin refresh call, or a lazy miss | decided (D49); lazy mechanics open — Q70 |
 | MCP tool name | `<org>_<repo>__<asset>__<tool>` | decided (D39) |
 | Local plugin | a `.wasm` file installed into a managed directory + a DB record; the module's `install` hook is called once (initialize local data, check the connection); each plugin gets a private data directory under the managed directory | decided (D40, D48); hook contract open — Q69 |
 | Wasm isolation | default-deny WASI, per-request outbound-host allowlist, epoch preemption with a per-invocation CPU budget (structured abort kind), per-instance memory limit | decided (D31); numbers and host declaration open — Q52 |

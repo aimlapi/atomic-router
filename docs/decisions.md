@@ -934,3 +934,18 @@ can set itself up once instead of on every call; its data stays its own.
 
 **Cost.** A failing hook leaves an installed-but-broken plugin — the failure contract is
 still open (Q69). The directory is another capability grant to define (Q52).
+
+---
+
+## D49 — Provider lists refresh on demand only
+
+*2026-12-21*
+
+**Decision.** A plugin's model/tool list is re-read on demand only (Q62 = B): when the plugin
+is installed or reinstalled, when the admin calls a refresh, or lazily when a lookup misses.
+
+**Why.** No timer burning CPU and network on every provider; the router only learns a list
+when something needs it.
+
+**Cost.** A provider that quietly adds a model stays invisible until a refresh or a miss.
+The lazy path's exact mechanics are still open — Q70.
