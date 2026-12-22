@@ -40,7 +40,8 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | --- | --- | --- |
 | Model id | bare name (e.g. `claude-sonnet-5.5`); one name may be served by several providers | decided (D14) |
 | Request validation | none in the router beyond what routing needs (the model name); the provider answers error or success | decided (D16) |
-| Admin API | local HTTP surface for every operator action — no CLI; REST resources under a prefix (`/<prefix>/plugins`, `/<prefix>/settings`, `/<prefix>/aliases`, `/<prefix>/models`, `/<prefix>/tools`, `/<prefix>/records`) | decided (D19, D34); listener/port open — Q55 |
+| Admin API | local HTTP surface for every operator action — no CLI; REST under `/api/v1/admin` (plugins, settings, aliases, models, tools, records) | decided (D19, D34, D37); listener/port open — Q55 |
+| Admin parity | each admin operation is an annotated Rust function; one macro generates both the REST route and the MCP admin tool | decided (D37) |
 | Extensibility | only provider modules are wasm; routing, translation, telemetry are built-in | decided (D23) |
 | Provider descriptor | models, tools, capabilities, prices (per surface), credentials and settings it needs | decided (D15, D18, D24, D26); value shape open — Q40 |
 | Provider invoke | `invoke(surface, model, payload)` — one generic, opaque entry point | decided (D26) |

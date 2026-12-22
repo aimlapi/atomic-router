@@ -49,7 +49,7 @@ first**, and **Switchyard** as the only translator (D26, D27).
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
 | `provider_host` | wasm lifecycle, calls, streams, timeouts; all Wasmtime types | API-format parsing, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; exposed whole to clients (D15, D27) | serving requests |
-| `control` | operator operations over the local admin HTTP API and the MCP admin tools (D19, D27): providers, keys, settings, catalog, aliases, records | the data path |
+| `control` | operator operations over the local admin HTTP API (`/api/v1/admin`) and the MCP admin tools (D19, D27, D34, D37): install a provider, search tools, logs, fallback chains, model tables, settings, aliases, records. One macro generates both surfaces | the data path |
 | `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |
 | `config` | boot settings from flags/env: listen addresses, database path; optional defaults files | owning runtime state |
 | `store` | the local SQLite database — providers, keys, settings, aliases, records (D20, D24) | business logic |

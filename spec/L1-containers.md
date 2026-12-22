@@ -54,6 +54,7 @@ flowchart TB
 - **Data plane and control plane are separate listeners** so operator traffic can never block
   agent traffic.
 - **The operator's door is a local admin HTTP API only — no CLI** (D19) — plus the MCP admin
-  tools that mirror it (D27). It is REST over the state under a prefix (D34), leaving room
-  for a web UI later.
+  tools that mirror it (D27). It is REST over the state under `/api/v1/admin` (D34, D37):
+  every admin operation is an annotated Rust function from which one macro generates both
+  the REST route and the MCP admin tool (D37). The prefix leaves room for a web UI later.
 - Open: realtime sessions need a WebSocket path — mechanics Q9.

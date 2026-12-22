@@ -713,3 +713,21 @@ configured; a provider's model means better quality when it exists.
 
 **Cost.** A lazy download is a first-run network dependency to explain (Q57). The index's
 place and rebuild policy are still open — Q58.
+
+---
+
+## D37 — Admin operations are Rust functions; one macro generates the REST route and the MCP tool
+
+*2026-12-21*
+
+**Decision.** Admin operations are written once as Rust functions annotated with a macro that
+generates **both** the admin REST route (under `/api/v1/admin`) and the admin MCP tool. The
+two surfaces are on par structurally — parity by construction (Q44). The operations include:
+install / remove a provider, search tools, see the logs, edit the fallback chains and model
+tables, settings, aliases, records — the router's whole administration.
+
+**Why.** "Feature parity with the HTTP API" is only credible if it is not a checklist: one
+annotation, two faces. The MCP surface is how an agent edits the router's settings.
+
+**Cost.** The macro has to understand argument and result types well enough to emit both a
+REST schema and an MCP input schema. The complete operation list is still open — Q59.
