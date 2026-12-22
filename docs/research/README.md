@@ -14,3 +14,4 @@ Every note ends with **what it means for atomic-router** and its sources.
 | 2026-12-21 | [spec-as-diagrams.md](./2026-12-21-spec-as-diagrams.md) | What prior art exists for spec-driven development and diagram-as-spec? |
 | 2026-12-21 | [aimlapi-surface-map.md](./2026-12-21-aimlapi-surface-map.md) | What do the five surfaces (LLM, decision, tools, media, realtime) mean — grounded in aimlapi? |
 | 2026-12-21 | [tool-search.md](./2026-12-21-tool-search.md) | How does an agent find a tool among billions — full-text + semantic search? |
+| 2026-12-21 | [wasm-isolation.md](./2026-12-21-wasm-isolation.md) | What does strong isolation for third-party provider modules mean in Wasmtime? |

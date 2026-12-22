@@ -114,7 +114,9 @@ The same picture, drawn as the system context layer: [`spec/L0-context.md`](../s
    the core. Extensions are wasm modules, not services.
 2. **Providers are wasm — and only providers.** The connector is the module; no other plugin
    kind exists. Untrusted-by-default: a provider runs sandboxed in the router's Wasmtime host
-   and gets only the capabilities it is granted (D23).
+   — default-deny capabilities, a per-request host allowlist, an epoch CPU budget, a memory
+   limit — and gets only what it is granted (D23, D31). Installed from a GitHub release asset
+   by id (D31).
 3. **Format-agnostic by construction.** Switchyard is the translation core; the router never
    hand-rolls a wire format.
 4. **Passthrough by default.** The router is a transparent pipe: it validates nothing beyond

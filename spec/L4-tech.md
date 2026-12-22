@@ -53,7 +53,8 @@ the **MCP server** (everything non-standard, the standardised models too, and ro
 | Provider model table | each provider module defines the table of models it serves | decided (D18) |
 | Tool search | `search_tool(query)` — hybrid: full-text (SQLite FTS5 / BM25) + semantic (Vamana / DiskANN graph index over embeddings) on tool definitions and provider text | decided (D28); embeddings open — Q47; ranking merge open — Q48 |
 | Opaque call | manifest `name`, `description`, `input_schema` (JSON Schema → the MCP tool's `inputSchema`); JSON input (binary via URL or base64) → JSON/text output as MCP content | decided (D30); manifest details open — Q50 |
-| Plugin install | provider modules install from git repositories | decided (D29); repo shape open — Q46 |
+| Plugin id | `github:<org>/<repo>:<release-tag>:<release-asset-name>` — a release asset that must be a compiled `.wasm` component; one release can carry several plugins | decided (D31) |
+| Wasm isolation | default-deny WASI, per-request outbound-host allowlist, epoch preemption with a per-invocation CPU budget (structured abort kind), per-instance memory limit | decided (D31); numbers and host declaration open — Q52 |
 
 ## Storage
 
@@ -79,7 +80,7 @@ in the database hot-swaps it. No config files for configuration; they may only d
 | HTTP server | Axum over Hyper | tentative |
 | Wasm host | `wasmtime` 52 + `wasmtime-wasi` 52 (WASI 0.3 async) | decided (D3) |
 | Wasm tooling | `wit-bindgen` 0.64, `cargo-component` 0.21 | decided (D3) |
-| Wasm boundary | Switchyard-normalized model mirrored in WIT — no wire formats cross | decided (D13) |
+| Wasm boundary | one generic opaque `invoke(surface, model, payload)`; normalized model is the payload for standardised surfaces | decided (D13, D26) |
 | Formats + routing | `switchyard-libsy` / `-protocol` / `-translation` 0.5.x | decided (D2) |
 | Serialization | serde / serde_json | tentative |
 

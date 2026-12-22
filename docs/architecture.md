@@ -87,8 +87,10 @@ routing, translation and telemetry are built-in code (D23).
 - **Invoked**: `invoke(surface, model, payload)` — one generic entry, opaque payload. For the
   standardised surfaces the payload is the normalized model (Switchyard's `LlmRequest` /
   `LlmResponseStream` for chat); for opaque surfaces it is whatever the module defines (D26).
-- **Sandboxed**: it reaches the network only through the capability granted by the host
-  (`wasi:http`); it sees only the configuration routed to it.
+- **Sandboxed (D31)**: default-deny WASI; outbound HTTP only through the host's capability,
+  gated per request by a per-provider host allowlist; a per-invocation CPU budget on
+  Wasmtime epochs that aborts with a structured kind; a per-instance memory limit; no
+  filesystem preopens.
 - **Open**: the exact WIT world and how streams cross — Q25.
 
 ## 5. Request lifecycle (LLM)

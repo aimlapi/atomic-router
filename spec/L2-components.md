@@ -63,7 +63,7 @@ flowchart LR
 | `mcp` | the MCP server: tools for media, tools and standardised models; `search_tool` — hybrid full-text + semantic search (D28); router-admin tools with HTTP-API parity (D27) | bytes, formats |
 | `routing` | walks the price-sorted fallback chain for the named model; fails over on the first error or timeout, no retries (D18, D22) | bytes, formats |
 | `translation` | Switchyard codecs: client wire format ↔ normalized request/stream | network, policy, wasm |
-| `provider_host` | wasm lifecycle, the generic opaque `invoke`, streams, timeouts; supplies the settings a module declares from `store` (D24) | wire formats, policy |
+| `provider_host` | wasm lifecycle, the generic opaque `invoke`, streams, timeouts; sandbox: default-deny WASI, per-request host allowlist, epoch CPU budget, memory limit (D31); supplies the settings a module declares from `store` (D24) | wire formats, policy |
 | `catalog` | models by bare name, each with a fallback chain across the providers that serve it, plus operator aliases (D18); tools, capabilities, prices; the tool search index — full-text + semantic (D28); exposed whole to clients (D15) | serving requests |
 | `control` | operator operations over the admin HTTP API: providers, keys, catalog, aliases, records | the data path |
 | `telemetry` | one record per request in `store`: model, provider, wire format, status, latency, tokens, cost, error — no content; read via the admin API (D25) | blocking a request |

@@ -598,3 +598,26 @@ code. Same manifest idea as aimlapi's Agent Tools (research:
 
 **Cost.** Manifest quality is the plugin author's job; a bad schema makes a tool unusable to
 agents. The full field set beyond these three is open — Q50.
+
+---
+
+## D31 — Plugins are GitHub release assets by id; the wasm host isolates them hard
+
+*2026-12-21*
+
+**Decision.** A plugin is addressed by an id of the form
+`github:<org>/<repo>:<release-tag>:<release-asset-name>`. The router fetches that release asset
+for that exact release tag from that repo; the asset must be a compiled `.wasm` component
+(Q46 = B). One repo can publish several plugins in the same release — one release asset each.
+Installing or updating means naming a different tag. Because a plugin is third-party code,
+the wasm host isolates it strongly: default-deny WASI (no ambient authority), outbound HTTP
+only through a host capability gated by a per-provider host allowlist evaluated per request,
+epoch-based preemption with a per-invocation CPU budget that aborts with a structured kind,
+and a per-instance memory limit.
+
+**Why.** No registry needed — GitHub releases are the distribution. Strong isolation makes a
+random repo's plugin safe enough to run next to your keys (D15). Research:
+[wasm-isolation](./research/2026-12-21-wasm-isolation.md).
+
+**Cost.** GitHub is the only source in v1 (a local path or another host — Q51). Trust is the
+capability boundary, not a signature — nothing verifies the asset's hash yet (Q52).
