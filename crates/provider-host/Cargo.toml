@@ -1,0 +1,7 @@
+[package]
+name = "atomic-router-provider-host"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true

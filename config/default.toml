@@ -1,0 +1,41 @@
+[listen]
+data  = "127.0.0.1:8787"   # standardized APIs (D76); port 0 = OS-assigned
+mcp   = "127.0.0.1:8788"   # MCP Streamable HTTP, endpoint /mcp
+admin = "127.0.0.1:8789"   # REST under /api/v1/admin
+
+[database]
+path = "~/.atomic-router/router.sqlite3"
+
+[paths]
+managed_dir = "~/.atomic-router"
+
+[plugins]
+default = []               # plugin ids installed at boot when missing (D43, D77)
+
+[timeouts]                 # ms unless suffixed _s (D59, D82)
+first_event_ms  = 30000
+idle_ms         = 60000
+total_ms        = 600000
+tool_run_ms     = 60000
+media_ms        = 300000
+decision_ms     = 30000
+audio_ms        = 300000
+embedding_ms    = 30000
+realtime_idle_s = 300
+realtime_max_s  = 3600
+describe_ms     = 5000
+install_ms      = 30000
+
+[limits]                   # (D59, D61, D68, D77, D82)
+max_instances           = 64
+max_realtime_sessions   = 16
+body_limit_bytes        = 10485760
+max_plugin_bytes        = 67108864
+telemetry_queue         = 1024
+tool_rounds             = 5
+cpu_budget_ms           = 5000
+memory_mib              = 256
+refresh_min_interval_ms = 10000
+
+[telemetry]
+retention_days = 30        # 0 = keep forever

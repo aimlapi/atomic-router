@@ -1,0 +1,7 @@
+[package]
+name = "atomic-router-conformance"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true

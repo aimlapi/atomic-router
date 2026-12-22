@@ -1,0 +1,177 @@
+//! Request records: `requests` and `request_attempts` (data-shapes §1/§8, D68, D105, D109).
+
+use atomic_router_shared::surface::{RequestKind, RequestStatus};
+use rusqlite::params;
+use rusqlite::types::Value;
+
+use crate::rows::{AttemptRow, RequestRow};
+use crate::{Db, Result};
+
+/// Filters for `admin_records_list` (data-shapes §6, D105).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordFilter {
+    /// Requested page size; clamped to 1..=500 in `list_records` (D105).
+    pub limit: i64,
+    /// Exclusive cursor `(started_at, id)` in `started_at DESC, id DESC` order.
+    pub before: Option<(i64, String)>,
+    pub model: Option<String>,
+    pub kind: Option<RequestKind>,
+    pub status: Option<RequestStatus>,
+}
+
+impl Default for RecordFilter {
+    fn default() -> Self {
+        Self {
+            limit: 50,
+            before: None,
+            model: None,
+            kind: None,
+            status: None,
+        }
+    }
+}
+
+impl Db {
+    /// Inserts a request and its attempts in one transaction.
+    pub fn insert_request(&self, request: &RequestRow, attempts: &[AttemptRow]) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                &request.id,
+                request.started_at,
+                request.finished_at,
+                request.kind.as_str(),
+                request.wire_format.as_str(),
+                request.model.as_deref(),
+                request.status.as_str(),
+                request.http_status,
+                request.latency_ms,
+                request.tokens_in,
+                request.tokens_out,
+                request.cached_tokens_in,
+                request.cost_usd,
+                request.error_code.as_deref(),
+                request.error_message.as_deref(),
+                request.attempts,
+                request.tool_rounds,
+            ],
+        )?;
+        for attempt in attempts {
+            let usage = attempt
+                .usage
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?;
+            tx.execute(
+                "INSERT INTO request_attempts (id, request_id, attempt_index, kind, plugin_id, provider_model, entry, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, usage, error_code, error_message, started_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                params![
+                    &attempt.id,
+                    &attempt.request_id,
+                    attempt.attempt_index,
+                    attempt.kind.as_str(),
+                    attempt.plugin_id.as_deref(),
+                    attempt.provider_model.as_deref(),
+                    attempt.entry.as_deref(),
+                    attempt.status.as_str(),
+                    attempt.http_status,
+                    attempt.latency_ms,
+                    attempt.tokens_in,
+                    attempt.tokens_out,
+                    attempt.cached_tokens_in,
+                    attempt.cost_usd,
+                    usage,
+                    attempt.error_code.as_deref(),
+                    attempt.error_message.as_deref(),
+                    attempt.started_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_record(&self, id: &str) -> Result<Option<RequestRow>> {
+        let conn = self.lock();
+        let sql = format!("SELECT {} FROM requests WHERE id = ?1", RequestRow::COLUMNS);
+        Ok(conn
+            .query_row(&sql, params![id], RequestRow::from_row)
+            .optional_or_none()?)
+    }
+
+    /// Attempts of a request, ordered by `attempt_index` ascending (D109).
+    pub fn list_attempts(&self, request_id: &str) -> Result<Vec<AttemptRow>> {
+        let conn = self.lock();
+        let sql = format!(
+            "SELECT {} FROM request_attempts WHERE request_id = ?1 ORDER BY attempt_index ASC",
+            AttemptRow::COLUMNS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![request_id], AttemptRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Lists request records ordered `started_at DESC, id DESC`, exclusive cursor under
+    /// that order (D105).
+    pub fn list_records(&self, filter: &RecordFilter) -> Result<Vec<RequestRow>> {
+        let mut sql = format!("SELECT {} FROM requests WHERE 1 = 1", RequestRow::COLUMNS);
+        let mut args: Vec<Value> = Vec::new();
+        if let Some((started_at, id)) = &filter.before {
+            sql.push_str(" AND (started_at < ? OR (started_at = ? AND id < ?))");
+            args.push(Value::Integer(*started_at));
+            args.push(Value::Integer(*started_at));
+            args.push(Value::Text(id.clone()));
+        }
+        if let Some(model) = &filter.model {
+            sql.push_str(" AND model = ?");
+            args.push(Value::Text(model.clone()));
+        }
+        if let Some(kind) = filter.kind {
+            sql.push_str(" AND kind = ?");
+            args.push(Value::Text(kind.as_str().to_string()));
+        }
+        if let Some(status) = filter.status {
+            sql.push_str(" AND status = ?");
+            args.push(Value::Text(status.as_str().to_string()));
+        }
+        sql.push_str(" ORDER BY started_at DESC, id DESC LIMIT ?");
+        args.push(Value::Integer(filter.limit.clamp(1, 500)));
+        let conn = self.lock();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), RequestRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Deletes requests with `started_at < cutoff_ms`; attempts cascade. Returns the number
+    /// of requests removed (D68 retention).
+    pub fn prune_records_before(&self, cutoff_ms: i64) -> Result<usize> {
+        let conn = self.lock();
+        Ok(conn.execute(
+            "DELETE FROM requests WHERE started_at < ?1",
+            params![cutoff_ms],
+        )?)
+    }
+
+    /// Deletes one request; attempts cascade.
+    pub fn delete_request(&self, id: &str) -> Result<bool> {
+        let conn = self.lock();
+        Ok(conn.execute("DELETE FROM requests WHERE id = ?1", params![id])? > 0)
+    }
+}
+
+trait OptionalRow<T> {
+    fn optional_or_none(self) -> rusqlite::Result<Option<T>>;
+}
+
+impl<T> OptionalRow<T> for rusqlite::Result<T> {
+    fn optional_or_none(self) -> rusqlite::Result<Option<T>> {
+        match self {
+            Ok(value) => Ok(Some(value)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}

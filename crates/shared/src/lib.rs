@@ -1,0 +1,14 @@
+//! Cross-cutting types: the router error model, surface/kind enums, pricing, naming,
+//! descriptor validation and the settings snapshot source (glossary, D54).
+
+pub mod error;
+pub mod naming;
+pub mod price;
+pub mod settings;
+pub mod surface;
+pub mod validate;
+
+pub use error::{ErrorKind, RouterError};
+pub use price::{Price, PriceRule, sort_price};
+pub use settings::{SettingsSnapshot, SettingsSource};
+pub use surface::{EntryKind, SettingKind, Surface, WireFormat};

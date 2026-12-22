@@ -4,7 +4,10 @@ A local router for everything an agent needs — LLMs, tools, media models, real
 decision models — in one Rust binary, with WebAssembly providers and Switchyard for every API
 format.
 
-**Status: design. Docs-first, no code yet.** The gap ledger
+**Status: P0 skeleton.** The workspace builds: `shared`, `config`, `store` and the
+`atomic-router` binary (boot config, SQLite migrations, three listeners answering 404/405).
+Provider host, translation, routing, ingress, MCP and control land in P1–P6
+([`spec/implementation-plan.md`](./spec/implementation-plan.md)). The gap ledger
 [`spec/open-questions.md`](./spec/open-questions.md) is closed (Q1–Q80 answered); new gaps
 there get the next number.
 

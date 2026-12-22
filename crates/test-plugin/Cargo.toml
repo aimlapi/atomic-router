@@ -1,0 +1,7 @@
+[package]
+name = "atomic-router-test-plugin"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true

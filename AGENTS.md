@@ -47,8 +47,20 @@ Full flow: `.agents/skills/change/SKILL.md`.
 
 ## Commands
 
-No code yet — the repo is docs-first. When crates exist, put `cargo check`, `cargo test` and
-the exact verification command here. Never invent a command that does not run.
+P0 lands the workspace. The two guest crates (`atomic-router-provider-sdk`,
+`atomic-router-test-plugin`) build only for `wasm32-wasip2`, so host commands exclude them.
+
+```sh
+cargo fmt --check
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
+cargo test -p atomic-router
+```
+
+P1+ adds `cargo component build --release -p atomic-router-test-plugin` before the test step
+(`spec/implementation-plan.md` "Verification commands"). Never invent a command that does not
+run.
 
 ## Do not
 

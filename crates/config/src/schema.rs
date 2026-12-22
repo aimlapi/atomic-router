@@ -1,0 +1,523 @@
+//! Boot config schema and validation (data-shapes §2, D82, D101).
+
+use std::fmt;
+
+use serde::Deserialize;
+
+/// The embedded default boot config (`config/default.toml`).
+pub const DEFAULT_CONFIG: &str = include_str!("../../../config/default.toml");
+
+/// A boot config error; `key` is the dotted key path when known (e.g. `timeouts.total_ms`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigError {
+    pub key: Option<String>,
+    pub message: String,
+}
+
+impl ConfigError {
+    pub fn new(key: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            key: Some(key.into()),
+            message: message.into(),
+        }
+    }
+
+    pub fn file(message: impl Into<String>) -> Self {
+        Self {
+            key: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.key {
+            Some(key) => write!(f, "config key `{key}`: {}", self.message),
+            None => write!(f, "config: {}", self.message),
+        }
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub listen: ListenConfig,
+    pub database: DatabaseConfig,
+    pub paths: PathsConfig,
+    pub plugins: PluginsConfig,
+    pub timeouts: TimeoutsConfig,
+    pub limits: LimitsConfig,
+    pub telemetry: TelemetryConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ListenConfig {
+    pub data: String,
+    pub mcp: String,
+    pub admin: String,
+}
+
+impl Default for ListenConfig {
+    fn default() -> Self {
+        Self {
+            data: "127.0.0.1:8787".to_string(),
+            mcp: "127.0.0.1:8788".to_string(),
+            admin: "127.0.0.1:8789".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DatabaseConfig {
+    pub path: String,
+}
+
+impl Default for DatabaseConfig {
+    fn default() -> Self {
+        Self {
+            path: "~/.atomic-router/router.sqlite3".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PathsConfig {
+    pub managed_dir: String,
+}
+
+impl Default for PathsConfig {
+    fn default() -> Self {
+        Self {
+            managed_dir: "~/.atomic-router".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PluginsConfig {
+    pub default: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TimeoutsConfig {
+    pub first_event_ms: i64,
+    pub idle_ms: i64,
+    pub total_ms: i64,
+    pub tool_run_ms: i64,
+    pub media_ms: i64,
+    pub decision_ms: i64,
+    pub audio_ms: i64,
+    pub embedding_ms: i64,
+    pub realtime_idle_s: i64,
+    pub realtime_max_s: i64,
+    pub describe_ms: i64,
+    pub install_ms: i64,
+}
+
+impl TimeoutsConfig {
+    /// Every timeout as `(key, value)` for validation and naming.
+    pub fn entries(&self) -> [(&'static str, i64); 12] {
+        [
+            ("first_event_ms", self.first_event_ms),
+            ("idle_ms", self.idle_ms),
+            ("total_ms", self.total_ms),
+            ("tool_run_ms", self.tool_run_ms),
+            ("media_ms", self.media_ms),
+            ("decision_ms", self.decision_ms),
+            ("audio_ms", self.audio_ms),
+            ("embedding_ms", self.embedding_ms),
+            ("realtime_idle_s", self.realtime_idle_s),
+            ("realtime_max_s", self.realtime_max_s),
+            ("describe_ms", self.describe_ms),
+            ("install_ms", self.install_ms),
+        ]
+    }
+}
+
+impl Default for TimeoutsConfig {
+    fn default() -> Self {
+        Self {
+            first_event_ms: 30000,
+            idle_ms: 60000,
+            total_ms: 600000,
+            tool_run_ms: 60000,
+            media_ms: 300000,
+            decision_ms: 30000,
+            audio_ms: 300000,
+            embedding_ms: 30000,
+            realtime_idle_s: 300,
+            realtime_max_s: 3600,
+            describe_ms: 5000,
+            install_ms: 30000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LimitsConfig {
+    pub max_instances: i64,
+    pub max_realtime_sessions: i64,
+    pub body_limit_bytes: i64,
+    pub max_plugin_bytes: i64,
+    pub telemetry_queue: i64,
+    pub tool_rounds: i64,
+    pub cpu_budget_ms: i64,
+    pub memory_mib: i64,
+    pub refresh_min_interval_ms: i64,
+}
+
+impl Default for LimitsConfig {
+    fn default() -> Self {
+        Self {
+            max_instances: 64,
+            max_realtime_sessions: 16,
+            body_limit_bytes: 10485760,
+            max_plugin_bytes: 67108864,
+            telemetry_queue: 1024,
+            tool_rounds: 5,
+            cpu_budget_ms: 5000,
+            memory_mib: 256,
+            refresh_min_interval_ms: 10000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelemetryConfig {
+    pub retention_days: i64,
+}
+
+impl Default for TelemetryConfig {
+    fn default() -> Self {
+        Self { retention_days: 30 }
+    }
+}
+
+const SECTIONS: &[(&str, &[&str])] = &[
+    ("listen", &["data", "mcp", "admin"]),
+    ("database", &["path"]),
+    ("paths", &["managed_dir"]),
+    ("plugins", &["default"]),
+    (
+        "timeouts",
+        &[
+            "first_event_ms",
+            "idle_ms",
+            "total_ms",
+            "tool_run_ms",
+            "media_ms",
+            "decision_ms",
+            "audio_ms",
+            "embedding_ms",
+            "realtime_idle_s",
+            "realtime_max_s",
+            "describe_ms",
+            "install_ms",
+        ],
+    ),
+    (
+        "limits",
+        &[
+            "max_instances",
+            "max_realtime_sessions",
+            "body_limit_bytes",
+            "max_plugin_bytes",
+            "telemetry_queue",
+            "tool_rounds",
+            "cpu_budget_ms",
+            "memory_mib",
+            "refresh_min_interval_ms",
+        ],
+    ),
+    ("telemetry", &["retention_days"]),
+];
+
+/// Parses and validates boot config text; unknown keys and invalid values name the key.
+pub fn parse_toml(text: &str) -> Result<Config, ConfigError> {
+    check_unknown_keys(text)?;
+    let config: Config =
+        toml::from_str(text).map_err(|error| ConfigError::file(error.to_string()))?;
+    validate(&config)?;
+    Ok(config)
+}
+
+fn check_unknown_keys(text: &str) -> Result<(), ConfigError> {
+    let root: toml::Table =
+        toml::from_str(text).map_err(|error| ConfigError::file(error.to_string()))?;
+    for (section, value) in &root {
+        let Some((_, keys)) = SECTIONS.iter().find(|(name, _)| name == section) else {
+            return Err(ConfigError::new(section.clone(), "unknown key"));
+        };
+        let Some(table) = value.as_table() else {
+            return Err(ConfigError::new(section.clone(), "must be a table"));
+        };
+        for (key, value) in table {
+            if !keys.contains(&key.as_str()) {
+                return Err(ConfigError::new(format!("{section}.{key}"), "unknown key"));
+            }
+            let expected = expected_type(key);
+            if !expected.matches(value) {
+                return Err(ConfigError::new(
+                    format!("{section}.{key}"),
+                    format!("must be {}", expected.label()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+enum Expected {
+    String,
+    Integer,
+    StringArray,
+}
+
+impl Expected {
+    fn matches(&self, value: &toml::Value) -> bool {
+        match self {
+            Expected::String => matches!(value, toml::Value::String(_)),
+            Expected::Integer => matches!(value, toml::Value::Integer(_)),
+            Expected::StringArray => match value {
+                toml::Value::Array(items) => items
+                    .iter()
+                    .all(|item| matches!(item, toml::Value::String(_))),
+                _ => false,
+            },
+        }
+    }
+
+    fn label(&self) -> &'static str {
+        match self {
+            Expected::String => "a string",
+            Expected::Integer => "an integer",
+            Expected::StringArray => "an array of strings",
+        }
+    }
+}
+
+fn expected_type(key: &str) -> Expected {
+    match key {
+        "data" | "mcp" | "admin" | "path" | "managed_dir" => Expected::String,
+        "default" => Expected::StringArray,
+        _ => Expected::Integer,
+    }
+}
+
+/// Total validation of boot config values (D101).
+pub fn validate(config: &Config) -> Result<(), ConfigError> {
+    for (key, value) in config.timeouts.entries() {
+        if value <= 0 {
+            return Err(ConfigError::new(
+                format!("timeouts.{key}"),
+                format!("must be > 0, got {value}"),
+            ));
+        }
+    }
+
+    let limits = &config.limits;
+    if limits.max_instances < 1 {
+        return Err(ConfigError::new(
+            "limits.max_instances",
+            format!("must be >= 1, got {}", limits.max_instances),
+        ));
+    }
+    if limits.max_realtime_sessions < 1 || limits.max_realtime_sessions > limits.max_instances {
+        return Err(ConfigError::new(
+            "limits.max_realtime_sessions",
+            format!(
+                "must be in 1..=max_instances ({}), got {}",
+                limits.max_instances, limits.max_realtime_sessions
+            ),
+        ));
+    }
+    for (key, value) in [
+        ("body_limit_bytes", limits.body_limit_bytes),
+        ("max_plugin_bytes", limits.max_plugin_bytes),
+        ("telemetry_queue", limits.telemetry_queue),
+        ("tool_rounds", limits.tool_rounds),
+        ("cpu_budget_ms", limits.cpu_budget_ms),
+        ("memory_mib", limits.memory_mib),
+    ] {
+        if value < 1 {
+            return Err(ConfigError::new(
+                format!("limits.{key}"),
+                format!("must be >= 1, got {value}"),
+            ));
+        }
+    }
+    if limits.refresh_min_interval_ms < 0 {
+        return Err(ConfigError::new(
+            "limits.refresh_min_interval_ms",
+            format!("must be >= 0, got {}", limits.refresh_min_interval_ms),
+        ));
+    }
+    if config.telemetry.retention_days < 0 {
+        return Err(ConfigError::new(
+            "telemetry.retention_days",
+            format!("must be >= 0, got {}", config.telemetry.retention_days),
+        ));
+    }
+
+    let listeners = [
+        ("data", config.listen.data.as_str()),
+        ("mcp", config.listen.mcp.as_str()),
+        ("admin", config.listen.admin.as_str()),
+    ];
+    let mut parsed: Vec<(&str, &str, u16)> = Vec::new();
+    for (name, value) in listeners {
+        let (host, port) = parse_listen(value)
+            .map_err(|reason| ConfigError::new(format!("listen.{name}"), reason))?;
+        if port != 0
+            && parsed
+                .iter()
+                .any(|(other_host, _, other_port)| *other_host == host && *other_port == port)
+        {
+            return Err(ConfigError::new(
+                format!("listen.{name}"),
+                format!("duplicates another listener address {host}:{port}"),
+            ));
+        }
+        parsed.push((host, value, port));
+    }
+
+    if config.database.path.is_empty() {
+        return Err(ConfigError::new("database.path", "must not be empty"));
+    }
+    let managed = config.paths.managed_dir.as_str();
+    if managed.is_empty()
+        || !(managed.starts_with('/') || managed == "~" || managed.starts_with("~/"))
+    {
+        return Err(ConfigError::new(
+            "paths.managed_dir",
+            format!("must be absolute or ~-rooted, got {managed:?}"),
+        ));
+    }
+    for (i, id) in config.plugins.default.iter().enumerate() {
+        if !valid_plugin_id(id) {
+            return Err(ConfigError::new(
+                "plugins.default",
+                format!("entry {i} is not a plugin id: {id:?}"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_listen(value: &str) -> Result<(&str, u16), String> {
+    let Some((host, port)) = value.rsplit_once(':') else {
+        return Err(format!("must be host:port, got {value:?}"));
+    };
+    if host.is_empty() {
+        return Err(format!("host must be non-empty, got {value:?}"));
+    }
+    let port: u16 = port
+        .parse()
+        .map_err(|_| format!("port must be 0..=65535, got {value:?}"))?;
+    Ok((host, port))
+}
+
+fn valid_plugin_id(id: &str) -> bool {
+    if let Some(rest) = id.strip_prefix("github:") {
+        let mut parts = rest.split(':');
+        let (Some(repo_path), Some(tag), Some(asset), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        let Some((org, repo)) = repo_path.split_once('/') else {
+            return false;
+        };
+        !org.is_empty()
+            && !repo.is_empty()
+            && !repo.contains('/')
+            && !tag.is_empty()
+            && !asset.is_empty()
+    } else {
+        id.starts_with('/') && id.ends_with(".wasm")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_toml_matches_default_config() {
+        let config = parse_toml(DEFAULT_CONFIG).expect("embedded default parses");
+        assert_eq!(config, Config::default());
+    }
+
+    #[test]
+    fn missing_keys_take_defaults() {
+        let config = parse_toml("[telemetry]\nretention_days = 7\n").unwrap();
+        assert_eq!(config.telemetry.retention_days, 7);
+        assert_eq!(config.listen.data, "127.0.0.1:8787");
+        assert_eq!(config.timeouts.total_ms, 600000);
+        assert_eq!(config.limits.max_instances, 64);
+    }
+
+    #[test]
+    fn unknown_keys_are_named() {
+        let err = parse_toml("[refresh]\nrefresh_min_interval_ms = 5000\n").unwrap_err();
+        assert!(err.to_string().contains("refresh"), "{err}");
+        let err = parse_toml("[timeouts]\nbogus = 1\n").unwrap_err();
+        assert!(err.to_string().contains("timeouts.bogus"), "{err}");
+    }
+
+    #[test]
+    fn bad_types_are_named() {
+        let err = parse_toml("[plugins]\ndefault = [\n  1,\n]\n").unwrap_err();
+        assert!(err.to_string().contains("plugins.default"), "{err}");
+        let err = parse_toml("[timeouts]\ntotal_ms = \"soon\"\n").unwrap_err();
+        assert!(err.to_string().contains("timeouts.total_ms"), "{err}");
+        let err = parse_toml("[listen]\ndata = 80\n").unwrap_err();
+        assert!(err.to_string().contains("listen.data"), "{err}");
+    }
+
+    #[test]
+    fn invalid_values_are_named() {
+        let err = parse_toml("[timeouts]\ntotal_ms = 0\n").unwrap_err();
+        assert!(err.to_string().contains("total_ms"), "{err}");
+        let err =
+            parse_toml("[limits]\nmax_instances = 4\nmax_realtime_sessions = 8\n").unwrap_err();
+        assert!(err.to_string().contains("max_realtime_sessions"), "{err}");
+        let err = parse_toml("[listen]\ndata = \"nope\"\n").unwrap_err();
+        assert!(err.to_string().contains("listen.data"), "{err}");
+        let err = parse_toml("[paths]\nmanaged_dir = \"rel\"\n").unwrap_err();
+        assert!(err.to_string().contains("paths.managed_dir"), "{err}");
+        let err = parse_toml("[plugins]\ndefault = [\"nope\"]\n").unwrap_err();
+        assert!(err.to_string().contains("plugins.default"), "{err}");
+    }
+
+    #[test]
+    fn listeners_may_not_share_a_nonzero_address() {
+        let err = parse_toml("[listen]\ndata = \"127.0.0.1:9000\"\nmcp = \"127.0.0.1:9000\"\n")
+            .unwrap_err();
+        assert!(err.to_string().contains("listen.mcp"), "{err}");
+        // port 0 may repeat (OS-assigned)
+        parse_toml(
+            "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn plugin_ids_parse() {
+        assert!(valid_plugin_id("github:org/repo:v1:asset.wasm"));
+        assert!(valid_plugin_id("/abs/plugin.wasm"));
+        assert!(!valid_plugin_id("github:org/repo:asset"));
+        assert!(!valid_plugin_id("relative/plugin.wasm"));
+        assert!(!valid_plugin_id("local:demo"));
+    }
+}

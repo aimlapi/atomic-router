@@ -1,0 +1,29 @@
+[package]
+name = "atomic-router"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+atomic-router-config = { path = "../config" }
+atomic-router-control = { path = "../control" }
+atomic-router-ingress = { path = "../ingress" }
+atomic-router-mcp = { path = "../mcp" }
+atomic-router-shared = { path = "../shared" }
+atomic-router-store = { path = "../store" }
+axum = { workspace = true }
+clap = { workspace = true }
+getrandom = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+reqwest = { workspace = true }
+serde_json = { workspace = true }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

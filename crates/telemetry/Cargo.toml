@@ -1,0 +1,7 @@
+[package]
+name = "atomic-router-telemetry"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
