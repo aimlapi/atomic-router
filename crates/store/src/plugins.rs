@@ -1,10 +1,11 @@
 //! Plugin rows: install/update record writes and lookups (data-shapes §1, D80, D105).
 
+use atomic_router_shared::price::Price;
 use rusqlite::OptionalExtension;
 use rusqlite::params;
 
 use crate::catalog::rebuild_fts_tx;
-use crate::rows::PluginRow;
+use crate::rows::{EntryRow, ModelRow, PluginRow, SettingDesc, SkillRow};
 use crate::{Db, Result};
 
 const SELECT_PLUGIN: &str = "SELECT id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at FROM plugins";
@@ -117,5 +118,487 @@ fn insert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
             plugin.described_at,
         ],
     )?;
+    Ok(())
+}
+
+/// One setting row of a plugin snapshot: descriptor + operator value + `updated_at`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingState {
+    pub descriptor: SettingDesc,
+    pub value: Option<String>,
+    pub updated_at: i64,
+}
+
+/// Exact persisted state of one plugin (record + children), used to restore a previous
+/// install when an update's `install()` hook fails (D99).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginState {
+    pub plugin: PluginRow,
+    pub models: Vec<ModelRow>,
+    pub entries: Vec<EntryRow>,
+    pub skills: Vec<SkillRow>,
+    pub settings: Vec<SettingState>,
+}
+
+impl Db {
+    /// Reads the exact persisted state of `plugin_key`: record, models, entries, skills and
+    /// settings (descriptors, operator values, `updated_at`).
+    pub fn snapshot_plugin(&self, plugin_key: &str) -> Result<Option<PluginState>> {
+        let conn = self.lock();
+        let Some(plugin) = conn
+            .query_row(
+                &format!(
+                    "SELECT {} FROM plugins WHERE plugin_key = ?1",
+                    PluginRow::COLUMNS
+                ),
+                params![plugin_key],
+                PluginRow::from_row,
+            )
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let models = {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {} FROM models WHERE plugin_key = ?1",
+                ModelRow::COLUMNS
+            ))?;
+            let rows = stmt.query_map(params![plugin_key], ModelRow::from_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let entries = {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {} FROM entries WHERE plugin_key = ?1",
+                EntryRow::COLUMNS
+            ))?;
+            let rows = stmt.query_map(params![plugin_key], EntryRow::from_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let skills = {
+            let mut stmt = conn.prepare(&format!(
+                "SELECT {} FROM skills WHERE plugin_key = ?1",
+                SkillRow::COLUMNS
+            ))?;
+            let rows = stmt.query_map(params![plugin_key], SkillRow::from_row)?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let settings = {
+            let mut stmt = conn.prepare(
+                "SELECT name, kind, required, default_value, description, value, updated_at FROM settings WHERE plugin_key = ?1 ORDER BY name ASC",
+            )?;
+            let rows = stmt.query_map(params![plugin_key], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, i64>(6)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (name, kind, required, default, description, value, updated_at) = row?;
+                out.push(SettingState {
+                    descriptor: SettingDesc {
+                        name,
+                        kind: kind.parse().map_err(crate::StoreError::Data)?,
+                        required: required != 0,
+                        default,
+                        description,
+                    },
+                    value,
+                    updated_at,
+                });
+            }
+            out
+        };
+        Ok(Some(PluginState {
+            plugin,
+            models,
+            entries,
+            skills,
+            settings,
+        }))
+    }
+
+    /// Restores a snapshot exactly: record, models, entries, skills, settings (descriptors
+    /// and values) and the FTS index, all in one transaction (D99, D104).
+    pub fn restore_plugin(&self, state: &PluginState) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        upsert_plugin_conn(&tx, &state.plugin)?;
+        let key = &state.plugin.plugin_key;
+        tx.execute("DELETE FROM models WHERE plugin_key = ?1", params![key])?;
+        tx.execute("DELETE FROM entries WHERE plugin_key = ?1", params![key])?;
+        tx.execute("DELETE FROM skills WHERE plugin_key = ?1", params![key])?;
+        tx.execute("DELETE FROM settings WHERE plugin_key = ?1", params![key])?;
+        for model in &state.models {
+            insert_model_exact(&tx, model)?;
+        }
+        for entry in &state.entries {
+            insert_entry_exact(&tx, entry)?;
+        }
+        for skill in &state.skills {
+            insert_skill(&tx, skill)?;
+        }
+        for setting in &state.settings {
+            tx.execute(
+                "INSERT INTO settings (plugin_key, name, kind, required, default_value, description, value, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    key,
+                    &setting.descriptor.name,
+                    setting.descriptor.kind.as_str(),
+                    i64::from(setting.descriptor.required),
+                    setting.descriptor.default.as_deref(),
+                    setting.descriptor.description.as_deref(),
+                    setting.value.as_deref(),
+                    setting.updated_at,
+                ],
+            )?;
+        }
+        rebuild_fts_tx(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// One transaction for a successful pre-hook install write: plugin record, setting
+    /// descriptors (values preserved), the install request's setting values, catalog rows
+    /// (operator prices preserved) and the FTS index (D77, D107).
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_plugin_install(
+        &self,
+        plugin: &PluginRow,
+        descriptors: &[SettingDesc],
+        values: &std::collections::BTreeMap<String, String>,
+        models: &[ModelRow],
+        entries: &[EntryRow],
+        skills: &[SkillRow],
+        now_ms: i64,
+    ) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let plugin_key = &plugin.plugin_key;
+        upsert_plugin_conn(&tx, plugin)?;
+        replace_descriptors_tx(&tx, plugin_key, descriptors)?;
+        for (name, value) in values {
+            tx.execute(
+                "UPDATE settings SET value = ?3, updated_at = ?4 WHERE plugin_key = ?1 AND name = ?2",
+                params![plugin_key, name, value, now_ms],
+            )?;
+        }
+        replace_models_preserving_operator(&tx, plugin_key, models)?;
+        replace_entries_preserving_operator(&tx, plugin_key, entries)?;
+        tx.execute(
+            "DELETE FROM skills WHERE plugin_key = ?1",
+            params![plugin_key],
+        )?;
+        for skill in skills {
+            insert_skill(&tx, skill)?;
+        }
+        rebuild_fts_tx(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// One transaction for an admin/boot refresh: plugin record, setting descriptors
+    /// (values preserved), catalog rows (operator prices preserved) and the FTS index.
+    pub fn apply_plugin_refresh(
+        &self,
+        plugin: &PluginRow,
+        descriptors: &[SettingDesc],
+        models: &[ModelRow],
+        entries: &[EntryRow],
+        skills: &[SkillRow],
+    ) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let plugin_key = &plugin.plugin_key;
+        upsert_plugin_conn(&tx, plugin)?;
+        replace_descriptors_tx(&tx, plugin_key, descriptors)?;
+        replace_models_preserving_operator(&tx, plugin_key, models)?;
+        replace_entries_preserving_operator(&tx, plugin_key, entries)?;
+        tx.execute(
+            "DELETE FROM skills WHERE plugin_key = ?1",
+            params![plugin_key],
+        )?;
+        for skill in skills {
+            insert_skill(&tx, skill)?;
+        }
+        rebuild_fts_tx(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Writes an `incompatible` plugin record and clears any previous catalog rows,
+    /// setting descriptors and FTS entries for its key in one transaction (D105).
+    pub fn apply_plugin_incompatible(&self, plugin: &PluginRow) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        upsert_plugin_conn(&tx, plugin)?;
+        let key = &plugin.plugin_key;
+        tx.execute("DELETE FROM settings WHERE plugin_key = ?1", params![key])?;
+        tx.execute("DELETE FROM models WHERE plugin_key = ?1", params![key])?;
+        tx.execute("DELETE FROM entries WHERE plugin_key = ?1", params![key])?;
+        tx.execute("DELETE FROM skills WHERE plugin_key = ?1", params![key])?;
+        rebuild_fts_tx(&tx)?;
+        tx.commit()?;
+        Ok(())
+    }
+}
+
+fn upsert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result<()> {
+    let hosts = serde_json::to_string(&plugin.hosts)?;
+    conn.execute(
+        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+         ON CONFLICT(plugin_key) DO UPDATE SET
+           id = excluded.id,
+           slug = excluded.slug,
+           source = excluded.source,
+           source_ref = excluded.source_ref,
+           version = excluded.version,
+           sha256 = excluded.sha256,
+           status = excluded.status,
+           status_error = excluded.status_error,
+           contract = excluded.contract,
+           hosts = excluded.hosts,
+           installed_at = excluded.installed_at,
+           updated_at = excluded.updated_at,
+           described_at = excluded.described_at",
+        params![
+            &plugin.id,
+            &plugin.plugin_key,
+            &plugin.slug,
+            plugin.source.as_str(),
+            &plugin.source_ref,
+            plugin.version.as_deref(),
+            &plugin.sha256,
+            plugin.status.as_str(),
+            plugin.status_error.as_deref(),
+            &plugin.contract,
+            hosts,
+            plugin.installed_at,
+            plugin.updated_at,
+            plugin.described_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn replace_descriptors_tx(
+    conn: &rusqlite::Connection,
+    plugin_key: &str,
+    descriptors: &[SettingDesc],
+) -> Result<()> {
+    let existing: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT name FROM settings WHERE plugin_key = ?1")?;
+        let rows = stmt.query_map(params![plugin_key], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for name in existing {
+        if !descriptors.iter().any(|d| d.name == name) {
+            conn.execute(
+                "DELETE FROM settings WHERE plugin_key = ?1 AND name = ?2",
+                params![plugin_key, name],
+            )?;
+        }
+    }
+    for descriptor in descriptors {
+        conn.execute(
+            "INSERT INTO settings (plugin_key, name, kind, required, default_value, description, value, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, 0)
+             ON CONFLICT(plugin_key, name) DO UPDATE SET
+               kind = excluded.kind,
+               required = excluded.required,
+               default_value = excluded.default_value,
+               description = excluded.description",
+            params![
+                plugin_key,
+                &descriptor.name,
+                descriptor.kind.as_str(),
+                i64::from(descriptor.required),
+                descriptor.default.as_deref(),
+                descriptor.description.as_deref(),
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+fn insert_model_exact(conn: &rusqlite::Connection, model: &ModelRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO models (plugin_key, surface, declared_name, name, capabilities, plugin_price, price, price_source, sort_price, refreshed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![
+            &model.plugin_key,
+            model.surface.as_str(),
+            &model.declared_name,
+            &model.name,
+            serde_json::to_string(&model.capabilities)?,
+            serde_json::to_string(&model.plugin_price)?,
+            serde_json::to_string(&model.price)?,
+            model.price_source.as_str(),
+            model.sort_price,
+            model.refreshed_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_entry_exact(conn: &rusqlite::Connection, entry: &EntryRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO entries (plugin_key, kind, local_name, mcp_name, description, input_schema, output_schema, tags, plugin_price, price, price_source, sort_price, refreshed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            &entry.plugin_key,
+            entry.kind.as_str(),
+            &entry.local_name,
+            &entry.mcp_name,
+            &entry.description,
+            serde_json::to_string(&entry.input_schema)?,
+            entry
+                .output_schema
+                .as_ref()
+                .map(serde_json::to_string)
+                .transpose()?,
+            serde_json::to_string(&entry.tags)?,
+            serde_json::to_string(&entry.plugin_price)?,
+            serde_json::to_string(&entry.price)?,
+            entry.price_source.as_str(),
+            entry.sort_price,
+            entry.refreshed_at,
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_skill(conn: &rusqlite::Connection, skill: &SkillRow) -> Result<()> {
+    conn.execute(
+        "INSERT INTO skills (plugin_key, name, description, files) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            &skill.plugin_key,
+            &skill.name,
+            &skill.description,
+            serde_json::to_string(&skill.files)?,
+        ],
+    )?;
+    Ok(())
+}
+
+fn replace_models_preserving_operator(
+    conn: &rusqlite::Connection,
+    plugin_key: &str,
+    models: &[ModelRow],
+) -> Result<()> {
+    let mut operator: std::collections::HashMap<
+        (atomic_router_shared::surface::Surface, String),
+        (Price, f64),
+    > = std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT surface, declared_name, price, sort_price FROM models WHERE plugin_key = ?1 AND price_source = 'operator'",
+        )?;
+        let rows = stmt.query_map(params![plugin_key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (surface, declared_name, price, sort_price) = row?;
+            operator.insert(
+                (
+                    surface.parse().map_err(crate::StoreError::Data)?,
+                    declared_name,
+                ),
+                (serde_json::from_str(&price)?, sort_price),
+            );
+        }
+    }
+    conn.execute(
+        "DELETE FROM models WHERE plugin_key = ?1",
+        params![plugin_key],
+    )?;
+    for model in models {
+        let key = (model.surface, model.declared_name.clone());
+        let (price, price_source, sort_price) = match operator.get(&key) {
+            Some((price, sort_price)) => (
+                price.clone(),
+                atomic_router_shared::surface::PriceSource::Operator,
+                *sort_price,
+            ),
+            None => (
+                model.price.clone(),
+                atomic_router_shared::surface::PriceSource::Plugin,
+                model.sort_price,
+            ),
+        };
+        let mut row = model.clone();
+        row.price = price;
+        row.price_source = price_source;
+        row.sort_price = sort_price;
+        insert_model_exact(conn, &row)?;
+    }
+    Ok(())
+}
+
+fn replace_entries_preserving_operator(
+    conn: &rusqlite::Connection,
+    plugin_key: &str,
+    entries: &[EntryRow],
+) -> Result<()> {
+    let mut operator: std::collections::HashMap<
+        (atomic_router_shared::surface::EntryKind, String),
+        (Price, f64),
+    > = std::collections::HashMap::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT kind, local_name, price, sort_price FROM entries WHERE plugin_key = ?1 AND price_source = 'operator'",
+        )?;
+        let rows = stmt.query_map(params![plugin_key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, f64>(3)?,
+            ))
+        })?;
+        for row in rows {
+            let (kind, local_name, price, sort_price) = row?;
+            operator.insert(
+                (kind.parse().map_err(crate::StoreError::Data)?, local_name),
+                (serde_json::from_str(&price)?, sort_price),
+            );
+        }
+    }
+    conn.execute(
+        "DELETE FROM entries WHERE plugin_key = ?1",
+        params![plugin_key],
+    )?;
+    for entry in entries {
+        let key = (entry.kind, entry.local_name.clone());
+        let (price, price_source, sort_price) = match operator.get(&key) {
+            Some((price, sort_price)) => (
+                price.clone(),
+                atomic_router_shared::surface::PriceSource::Operator,
+                *sort_price,
+            ),
+            None => (
+                entry.price.clone(),
+                atomic_router_shared::surface::PriceSource::Plugin,
+                entry.sort_price,
+            ),
+        };
+        let mut row = entry.clone();
+        row.price = price;
+        row.price_source = price_source;
+        row.sort_price = sort_price;
+        insert_entry_exact(conn, &row)?;
+    }
     Ok(())
 }

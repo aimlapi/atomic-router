@@ -1,1 +1,401 @@
-//! Test-double wasm provider module used by integration tests (P1).
+//! Test-double wasm provider module used by integration tests (P1, D98, D107).
+//!
+//! Descriptor: six models, the `echo` tool and `image` media entries, the
+//! `test-skill` skill, four settings and the `127.0.0.1` host. `install()`
+//! calls `GET {upstream_url}/install`; `invoke()` checks `api_key`, applies the
+//! chat-only `behavior` overrides and otherwise forwards to `{upstream_url}`.
+//! The `incompatible` feature makes `describe().contract` return a 0.2.0
+//! string while the module stays typed by the 0.1.0 WIT package.
+
+use atomic_router_provider_sdk::atomic_router::provider::host_api;
+use atomic_router_provider_sdk::atomic_router::provider::types::*;
+
+struct Component;
+
+const CONTRACT: &str = "atomic-router:provider@0.1.0";
+const INCOMPATIBLE_CONTRACT: &str = "atomic-router:provider@0.2.0";
+const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:18080";
+
+fn price(rules: &[(&str, f64, f64)]) -> Price {
+    Price {
+        currency: "USD".to_string(),
+        rules: rules
+            .iter()
+            .map(|(measure, rate, per)| PriceRule {
+                measure: (*measure).to_string(),
+                rate: *rate,
+                per: *per,
+            })
+            .collect(),
+    }
+}
+
+fn setting(
+    name: &str,
+    kind: SettingKind,
+    required: bool,
+    default: Option<&str>,
+    description: &str,
+) -> Setting {
+    Setting {
+        name: name.to_string(),
+        kind,
+        required,
+        default: default.map(str::to_string),
+        description: Some(description.to_string()),
+    }
+}
+
+fn descriptor() -> Descriptor {
+    let contract = if cfg!(feature = "incompatible") {
+        INCOMPATIBLE_CONTRACT
+    } else {
+        CONTRACT
+    };
+    Descriptor {
+        contract: contract.to_string(),
+        models: vec![
+            Model {
+                declared_name: "test-chat".to_string(),
+                surface: Surface::Chat,
+                capabilities: vec!["streaming".to_string(), "tools".to_string()],
+                price: price(&[
+                    ("input_tokens", 1.0, 1000.0),
+                    ("output_tokens", 2.0, 1000.0),
+                ]),
+            },
+            Model {
+                declared_name: "test-embed".to_string(),
+                surface: Surface::Embedding,
+                capabilities: vec![],
+                price: price(&[("input_tokens", 1.0, 1000.0)]),
+            },
+            Model {
+                declared_name: "test-decide".to_string(),
+                surface: Surface::Decision,
+                capabilities: vec![],
+                price: price(&[("requests", 0.01, 1.0)]),
+            },
+            Model {
+                declared_name: "test-tts".to_string(),
+                surface: Surface::AudioTts,
+                capabilities: vec![],
+                price: price(&[("seconds", 0.01, 1.0)]),
+            },
+            Model {
+                declared_name: "test-stt".to_string(),
+                surface: Surface::AudioStt,
+                capabilities: vec![],
+                price: price(&[("seconds", 0.01, 1.0)]),
+            },
+            Model {
+                declared_name: "test-realtime".to_string(),
+                surface: Surface::Realtime,
+                capabilities: vec![],
+                price: price(&[("seconds", 0.01, 1.0)]),
+            },
+        ],
+        entries: vec![
+            Entry {
+                kind: EntryKind::Tool,
+                manifest: Manifest {
+                    name: "echo".to_string(),
+                    description: "Echo the arguments back".to_string(),
+                    input_schema: r#"{"type":"object"}"#.to_string(),
+                    output_schema: None,
+                    tags: vec!["echo".to_string(), "test".to_string()],
+                    price: price(&[("calls", 0.01, 1.0)]),
+                },
+            },
+            Entry {
+                kind: EntryKind::Media,
+                manifest: Manifest {
+                    name: "image".to_string(),
+                    description: "Generate an image".to_string(),
+                    input_schema: r#"{"type":"object"}"#.to_string(),
+                    output_schema: None,
+                    tags: vec!["image".to_string(), "media".to_string()],
+                    price: price(&[("calls", 0.01, 1.0)]),
+                },
+            },
+        ],
+        skills: vec![Skill {
+            name: "test-skill".to_string(),
+            description: "A test skill".to_string(),
+            files: vec![SkillFile {
+                path: "SKILL.md".to_string(),
+                contents:
+                    "---\nname: test-skill\ndescription: A test skill\n---\n\nTest skill body.\n"
+                        .to_string(),
+            }],
+        }],
+        settings: vec![
+            setting(
+                "upstream_url",
+                SettingKind::Url,
+                false,
+                Some(DEFAULT_UPSTREAM),
+                "Fake upstream base URL",
+            ),
+            setting("api_key", SettingKind::Secret, true, None, "API key"),
+            setting(
+                "behavior",
+                SettingKind::String,
+                false,
+                Some("ok"),
+                "Chat behavior override",
+            ),
+            setting(
+                "tool_name",
+                SettingKind::String,
+                false,
+                Some(""),
+                "Tool name emitted by the tool_call behavior",
+            ),
+        ],
+        hosts: vec!["127.0.0.1".to_string()],
+    }
+}
+
+fn upstream_url() -> String {
+    host_api::get_setting("upstream_url")
+        .unwrap_or_else(|| DEFAULT_UPSTREAM.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn provider_error(status: u16, code: &str, message: impl Into<String>) -> ProviderError {
+    ProviderError {
+        status,
+        code: code.to_string(),
+        message: message.into(),
+    }
+}
+
+fn http_post(url: &str, body: Vec<u8>) -> Result<host_api::HttpResponse, ProviderError> {
+    let request = host_api::HttpRequest {
+        method: "POST".to_string(),
+        url: url.to_string(),
+        headers: vec![("content-type".to_string(), "application/json".to_string())],
+        body: Some(body),
+    };
+    host_api::http_fetch(&request).map_err(|error| provider_error(502, "upstream_error", error))
+}
+
+fn surface_token(surface: Surface) -> &'static str {
+    match surface {
+        Surface::Chat => "chat",
+        Surface::Realtime => "realtime",
+        Surface::Decision => "decision",
+        Surface::AudioTts => "audio_tts",
+        Surface::AudioStt => "audio_stt",
+        Surface::Embedding => "embedding",
+        Surface::Tool => "tool",
+        Surface::Media => "media",
+    }
+}
+
+/// Minimal check for a top-level `"stream": true` in the request payload.
+fn wants_stream(payload: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(payload);
+    let Some(pos) = text.find("\"stream\"") else {
+        return false;
+    };
+    let rest = text[pos + "\"stream\"".len()..].trim_start();
+    let Some(rest) = rest.strip_prefix(':') else {
+        return false;
+    };
+    rest.trim_start().starts_with("true")
+}
+
+fn event(json: &str) -> Vec<u8> {
+    json.as_bytes().to_vec()
+}
+
+fn spawn_stream(items: Vec<Vec<u8>>) -> CallResult {
+    let (mut writer, reader) = atomic_router_provider_sdk::wit_stream::new::<Vec<u8>>();
+    atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
+        let _ = writer.write_all(items).await;
+    });
+    CallResult::Stream(reader)
+}
+
+fn behavior_result(
+    base: &str,
+    behavior: &str,
+    payload: Vec<u8>,
+) -> Result<CallResult, ProviderError> {
+    match behavior {
+        "error" => Err(provider_error(500, "upstream_error", "upstream error")),
+        "timeout" => loop {
+            std::hint::spin_loop();
+        },
+        "trap" => unreachable!("test-plugin trap behavior"),
+        "bad_payload" => Ok(CallResult::Complete(b"not a json envelope".to_vec())),
+        "stream_error" => Ok(spawn_stream(vec![
+            event(
+                r#"{"schema":"atomic-router.chat.event/v1","type":"text_delta","text":"partial"}"#,
+            ),
+            event(
+                r#"{"schema":"atomic-router.chat.event/v1","type":"finish","reason":"error","error":{"code":"upstream_error","message":"stream error"}}"#,
+            ),
+        ])),
+        "tool_call" => {
+            let tool_name = host_api::get_setting("tool_name").unwrap_or_default();
+            Ok(spawn_stream(vec![
+                event(&format!(
+                    r#"{{"schema":"atomic-router.chat.event/v1","type":"tool_call_start","index":0,"id":"call_1","name":"{}"}}"#,
+                    tool_name.replace('"', "\\\"")
+                )),
+                event(
+                    r#"{"schema":"atomic-router.chat.event/v1","type":"tool_call_delta","index":0,"arguments_delta":"{}"}"#,
+                ),
+                event(
+                    r#"{"schema":"atomic-router.chat.event/v1","type":"finish","reason":"tool_calls"}"#,
+                ),
+            ]))
+        }
+        _ => forward_chat(base, payload),
+    }
+}
+
+fn forward_chat(base: &str, payload: Vec<u8>) -> Result<CallResult, ProviderError> {
+    let response = http_post(&format!("{base}/chat"), payload.clone())?;
+    if !(200..300).contains(&response.status) {
+        return Err(provider_error(
+            response.status,
+            "upstream_error",
+            format!("upstream returned {}", response.status),
+        ));
+    }
+    if !wants_stream(&payload) {
+        return Ok(CallResult::Complete(response.body));
+    }
+    let items: Vec<Vec<u8>> = response
+        .body
+        .split(|byte| *byte == b'\n')
+        .filter(|line| !line.is_empty())
+        .map(|line| line.to_vec())
+        .collect();
+    Ok(spawn_stream(items))
+}
+
+fn realtime(
+    base: &str,
+    inbound: Option<
+        atomic_router_provider_sdk::wit_bindgen::rt::async_support::RawStreamReader<
+            &'static atomic_router_provider_sdk::wit_bindgen::rt::async_support::StreamVtable<
+                Vec<u8>,
+            >,
+        >,
+    >,
+) -> Result<CallResult, ProviderError> {
+    let ws_base = if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else {
+        base.to_string()
+    };
+    let handle = std::rc::Rc::new(
+        host_api::ws_connect(&format!("{ws_base}/realtime"), &[])
+            .map_err(|error| provider_error(502, "upstream_error", error))?,
+    );
+    let (mut outbound_writer, outbound_reader) =
+        atomic_router_provider_sdk::wit_stream::new::<Vec<u8>>();
+    let inbound_handle = handle.clone();
+    // Upstream -> host: relay WebSocket messages into the returned outbound stream.
+    atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
+        loop {
+            match handle.recv() {
+                Ok(Some(message)) => {
+                    let bytes = match (message.text, message.binary) {
+                        (Some(text), _) => text.into_bytes(),
+                        (None, Some(binary)) => binary,
+                        (None, None) => continue,
+                    };
+                    if outbound_writer.write_all(vec![bytes]).await.len() < 1 {
+                        break;
+                    }
+                }
+                _ => break,
+            }
+        }
+        handle.close();
+    });
+    // Host -> upstream: relay client events coming in through `invocation.inbound`.
+    if let Some(mut inbound) = inbound {
+        atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
+            loop {
+                let (_, mut items) = inbound.read(vec![Vec::new()]).await;
+                let Some(bytes) = items.pop() else { break };
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                if inbound_handle
+                    .send(&host_api::WsMessage {
+                        text: Some(text),
+                        binary: None,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    }
+    Ok(CallResult::Session(SessionHandle {
+        outbound: outbound_reader,
+    }))
+}
+
+impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Guest for Component {
+    fn describe() -> Result<Descriptor, ProviderError> {
+        Ok(descriptor())
+    }
+
+    fn install() -> Result<InstallReport, ProviderError> {
+        let url = format!("{}/install", upstream_url());
+        let request = host_api::HttpRequest {
+            method: "GET".to_string(),
+            url: url.clone(),
+            headers: vec![],
+            body: None,
+        };
+        let response = host_api::http_fetch(&request)
+            .map_err(|error| provider_error(502, "install_http_error", error))?;
+        if response.status != 200 {
+            return Err(provider_error(
+                502,
+                "install_http_error",
+                format!("GET {url} returned {}", response.status),
+            ));
+        }
+        Ok(InstallReport { message: None })
+    }
+
+    fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
+        // The required `api_key` is checked for every surface/behavior.
+        if host_api::get_setting("api_key").is_none() {
+            return Err(provider_error(400, "missing_setting", "api_key"));
+        }
+        let base = upstream_url();
+        if call.surface == Surface::Realtime {
+            return realtime(&base, call.inbound);
+        }
+        if call.surface == Surface::Chat {
+            let behavior = host_api::get_setting("behavior").unwrap_or_else(|| "ok".to_string());
+            return behavior_result(&base, &behavior, call.payload);
+        }
+        let token = surface_token(call.surface);
+        let response = http_post(&format!("{base}/{token}"), call.payload)?;
+        if !(200..300).contains(&response.status) {
+            return Err(provider_error(
+                response.status,
+                "upstream_error",
+                format!("upstream returned {}", response.status),
+            ));
+        }
+        Ok(CallResult::Complete(response.body))
+    }
+}
+
+atomic_router_provider_sdk::export!(Component);

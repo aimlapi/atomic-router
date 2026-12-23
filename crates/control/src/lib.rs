@@ -1,81 +1,61 @@
-//! Admin REST plane under `/api/v1/admin` (D63, D79). P0 stub: the 19 admin paths answer
-//! 404/405 in the admin envelope (D107); auth and operations land in P1/P4.
+//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, the 19 admin
+//! operations as annotated functions (7 wired in P1: plugins and settings), the bearer
+//! token check and the axum router.
 
-use atomic_router_shared::error::{ErrorKind, RouterError};
+pub mod auth;
+pub mod plugins;
+pub mod router;
+pub mod settings;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use atomic_router_provider_host::ProviderHost;
+use atomic_router_store::Db;
 use axum::Router;
-use axum::extract::Request;
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 
-/// The 19 admin routes (data-shapes §6): `(method, path pattern)`.
-const ROUTES: &[(&str, &str)] = &[
-    ("GET", "/api/v1/admin/plugins"),
-    ("POST", "/api/v1/admin/plugins"),
-    ("GET", "/api/v1/admin/plugins/{plugin_id}"),
-    ("DELETE", "/api/v1/admin/plugins/{plugin_id}"),
-    ("POST", "/api/v1/admin/plugins/{plugin_id}/refresh"),
-    ("GET", "/api/v1/admin/settings"),
-    ("PUT", "/api/v1/admin/settings/{plugin_id}/{name}"),
-    ("GET", "/api/v1/admin/aliases"),
-    ("PUT", "/api/v1/admin/aliases/{alias}"),
-    ("DELETE", "/api/v1/admin/aliases/{alias}"),
-    ("GET", "/api/v1/admin/models"),
-    (
-        "PUT",
-        "/api/v1/admin/models/{plugin_id}/{surface}/{declared_name}/price",
-    ),
-    (
-        "DELETE",
-        "/api/v1/admin/models/{plugin_id}/{surface}/{declared_name}/price",
-    ),
-    ("GET", "/api/v1/admin/tools"),
-    ("GET", "/api/v1/admin/tools/search"),
-    (
-        "PUT",
-        "/api/v1/admin/tools/{plugin_id}/{kind}/{local_name}/price",
-    ),
-    (
-        "DELETE",
-        "/api/v1/admin/tools/{plugin_id}/{kind}/{local_name}/price",
-    ),
-    ("GET", "/api/v1/admin/records"),
-    ("GET", "/api/v1/admin/records/{id}"),
-];
+pub use router::router;
 
-/// The P0 admin stub router.
-pub fn router() -> Router {
-    Router::new().fallback(handle)
+/// Shared admin state: the store, the provider host and the boot-time limits.
+pub struct Control {
+    pub db: Arc<Db>,
+    pub host: Arc<ProviderHost>,
+    pub managed_dir: PathBuf,
+    pub admin_token: String,
+    pub max_plugin_bytes: u64,
+    pub refresh_min_interval_ms: u64,
+    /// Serializes plugin lifecycle mutations (install / update / remove / refresh).
+    pub lifecycle: tokio::sync::Mutex<()>,
 }
 
-fn path_matches(pattern: &str, path: &str) -> bool {
-    let pattern_parts: Vec<&str> = pattern.split('/').collect();
-    let path_parts: Vec<&str> = path.split('/').collect();
-    if pattern_parts.len() != path_parts.len() {
-        return false;
-    }
-    pattern_parts.iter().zip(path_parts.iter()).all(|(pp, sp)| {
-        if pp.starts_with('{') && pp.ends_with('}') {
-            !sp.is_empty()
-        } else {
-            pp == sp
+impl Control {
+    pub fn new(
+        db: Arc<Db>,
+        host: Arc<ProviderHost>,
+        managed_dir: PathBuf,
+        admin_token: String,
+        max_plugin_bytes: u64,
+        refresh_min_interval_ms: u64,
+    ) -> Self {
+        Self {
+            db,
+            host,
+            managed_dir,
+            admin_token,
+            max_plugin_bytes,
+            refresh_min_interval_ms,
+            lifecycle: tokio::sync::Mutex::new(()),
         }
-    })
-}
+    }
 
-async fn handle(request: Request) -> Response {
-    let method = request.method().as_str();
-    let path = request.uri().path();
-    let known = ROUTES
-        .iter()
-        .any(|(_, pattern)| path_matches(pattern, path));
-    let allowed = ROUTES
-        .iter()
-        .any(|(route_method, pattern)| *route_method == method && path_matches(pattern, path));
-    let error = if known && !allowed {
-        RouterError::new(ErrorKind::MethodNotAllowed, "method not allowed")
-    } else {
-        RouterError::new(ErrorKind::NotFound, "not found")
-    };
-    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    (status, axum::Json(error.admin_envelope())).into_response()
+    /// Registers every admin op route on `router` (state `Arc<Control>`).
+    pub(crate) fn routes(router: Router<Arc<Control>>) -> Router<Arc<Control>> {
+        let router = Self::__admin_op_plugins_list_route(router);
+        let router = Self::__admin_op_plugins_install_route(router);
+        let router = Self::__admin_op_plugins_get_route(router);
+        let router = Self::__admin_op_plugins_remove_route(router);
+        let router = Self::__admin_op_plugins_refresh_route(router);
+        let router = Self::__admin_op_settings_list_route(router);
+        Self::__admin_op_settings_set_route(router)
+    }
 }

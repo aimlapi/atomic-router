@@ -1,0 +1,126 @@
+//! Settings admin operations: list (masked secrets unless `reveal=true`) and set
+//! (`{"value": null}` clears; otherwise kind-validated) — data-shapes §6 ops 6–7, D73, D102.
+
+use atomic_router_control_macros::{admin_args, admin_op};
+use atomic_router_shared::error::{ErrorKind, RouterError};
+use atomic_router_shared::surface::SettingKind;
+use atomic_router_shared::validate::validate_setting_value;
+use atomic_router_store::rows::SettingRow;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::Control;
+use crate::plugins::now_ms;
+
+const SECRET_MASK: &str = "••••";
+
+fn store_internal(error: impl std::fmt::Display) -> RouterError {
+    RouterError::new(ErrorKind::Internal, format!("store: {error}"))
+}
+
+/// The admin `Setting` shape: the operator value, secret values masked unless revealed
+/// (data-shapes §6).
+fn setting_json(row: &SettingRow, reveal: bool) -> Value {
+    let value = match (row.kind, reveal) {
+        (SettingKind::Secret, false) => row.value.as_ref().map(|_| SECRET_MASK.to_string()),
+        _ => row.value.clone(),
+    };
+    json!({
+        "plugin_id": row.plugin_id,
+        "plugin_key": row.plugin_key,
+        "name": row.name,
+        "kind": row.kind.as_str(),
+        "required": row.required,
+        "default": row.default,
+        "description": row.description,
+        "value": value,
+    })
+}
+
+#[admin_args]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SettingsListArgs {
+    #[arg(query)]
+    pub plugin_id: Option<String>,
+    #[arg(query)]
+    pub reveal: Option<bool>,
+}
+
+#[admin_args]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct SettingSetArgs {
+    #[arg(path)]
+    pub plugin_id: String,
+    #[arg(path)]
+    pub name: String,
+    #[arg(body)]
+    pub value: Value,
+}
+
+impl Control {
+    /// Lists setting descriptors with their operator values; secrets are masked unless
+    #[admin_op(mcp = "admin_settings_list", method = "GET", path = "/settings")]
+    /// Lists setting descriptors with their operator values; secrets masked unless reveal=true.
+    async fn settings_list(&self, args: SettingsListArgs) -> Result<Value, RouterError> {
+        let reveal = args.reveal.unwrap_or(false);
+        let rows = self
+            .db
+            .list_settings(args.plugin_id.as_deref())
+            .map_err(store_internal)?;
+        Ok(json!({
+            "items": rows.iter().map(|row| setting_json(row, reveal)).collect::<Vec<_>>(),
+        }))
+    }
+
+    #[admin_op(
+        mcp = "admin_settings_set",
+        method = "PUT",
+        path = "/settings/{plugin_id}/{name}"
+    )]
+    /// Sets the operator value of a declared setting; null clears it.
+    async fn settings_set(&self, args: SettingSetArgs) -> Result<Value, RouterError> {
+        let plugin = self
+            .db
+            .get_plugin(&args.plugin_id)
+            .map_err(store_internal)?
+            .ok_or_else(|| RouterError::not_found("plugin", &args.plugin_id))?;
+        let existing = self
+            .db
+            .get_setting(&plugin.plugin_key, &args.name)
+            .map_err(store_internal)?
+            .ok_or_else(|| RouterError::not_found("setting", &args.name))?;
+        let value: Option<String> = match &args.value {
+            Value::Null => None,
+            Value::String(text) => Some(text.clone()),
+            _ => {
+                return Err(RouterError::new(
+                    ErrorKind::InvalidRequest,
+                    "value must be a string or null",
+                )
+                .with_field("value"));
+            }
+        };
+        if let Some(text) = &value
+            && !validate_setting_value(existing.kind, text)
+        {
+            return Err(
+                RouterError::new(ErrorKind::InvalidRequest, "invalid setting value")
+                    .with_field("value"),
+            );
+        }
+        let now = now_ms();
+        let updated = self
+            .db
+            .set_setting_value(&plugin.plugin_key, &args.name, value.as_deref(), now)
+            .map_err(store_internal)?;
+        if !updated {
+            return Err(RouterError::not_found("setting", &args.name));
+        }
+        let row = self
+            .db
+            .get_setting(&plugin.plugin_key, &args.name)
+            .map_err(store_internal)?
+            .ok_or_else(|| RouterError::not_found("setting", &args.name))?;
+        Ok(setting_json(&row, false))
+    }
+}

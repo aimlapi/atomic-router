@@ -104,6 +104,21 @@ pub fn is_reserved_mcp_name(name: &str) -> bool {
     name == "search_tool" || name.starts_with("admin_")
 }
 
+/// The plugin key of a GitHub installed id: `github:<org>/<repo>:<asset>` (D77).
+pub fn github_plugin_key(id: &str) -> Option<String> {
+    let (org, repo, _, asset) = parse_github_id(id)?;
+    Some(format!("github:{org}/{repo}:{asset}"))
+}
+
+/// The plugin key of a local `.wasm` path: `local:<stem>` (D77, D40).
+pub fn local_plugin_key(path: &str) -> Option<String> {
+    let stem = std::path::Path::new(path).file_stem()?.to_str()?;
+    if stem.is_empty() {
+        return None;
+    }
+    Some(format!("local:{stem}"))
+}
+
 /// Lowercase hex of the SHA-256 digest of `data`.
 pub fn sha256_hex(data: &[u8]) -> String {
     let digest = Sha256::digest(data);

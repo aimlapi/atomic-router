@@ -1,0 +1,318 @@
+//! The host-api imports: settings snapshot, allowlisted HTTP/WebSocket, log and clock
+//! (provider-contract.md, D69, D102, D105).
+
+use std::future::Future;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use atomic_router_shared::settings::SettingsSnapshot;
+use wasmtime::component::{Resource, ResourceTable};
+use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
+
+use crate::bindings::WsHandle;
+use crate::bindings::atomic_router::provider::host_api::{
+    Host, HostWsHandle, HttpRequest, HttpResponse, LogLevel, WsMessage,
+};
+
+/// Per-call store data: the settings snapshot taken at the call start, the WASI context,
+/// the resource table (shared by WASI and `ws-handle`) and the plugin's host allowlist.
+pub struct HostState {
+    pub ctx: WasiCtx,
+    pub table: ResourceTable,
+    pub settings: SettingsSnapshot,
+    pub plugin_key: String,
+    pub hosts: Vec<String>,
+    pub limits: wasmtime::StoreLimits,
+}
+
+impl WasiView for HostState {
+    fn ctx(&mut self) -> WasiCtxView<'_> {
+        WasiCtxView {
+            ctx: &mut self.ctx,
+            table: &mut self.table,
+        }
+    }
+}
+
+/// Maximum response body accepted from an allowlisted upstream (64 MiB).
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Checks `url` against the descriptor's `hosts` allowlist (provider-contract.md):
+/// schemes `http`/`https`/`ws`/`wss`; a bare host entry matches any port, a `host:port`
+/// entry matches only that port. Parsed with the same URL parser reqwest uses so no
+/// alternative authority spelling can bypass the allowlist.
+pub fn url_allowed(url: &str, hosts: &[String]) -> Result<(), String> {
+    let parsed =
+        reqwest::Url::parse(url).map_err(|error| format!("invalid url {url:?}: {error}"))?;
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https" | "ws" | "wss") {
+        return Err(format!("url scheme {scheme:?} is not allowed"));
+    }
+    let Some(host) = parsed.host_str() else {
+        return Err(format!("invalid url {url:?}: missing host"));
+    };
+    let host = host.to_ascii_lowercase();
+    let port = parsed.port_or_known_default();
+    for entry in hosts {
+        let entry = entry.to_ascii_lowercase();
+        match entry.rsplit_once(':') {
+            Some((entry_host, entry_port)) => {
+                if entry_host == host && entry_port.parse::<u16>().ok() == port {
+                    return Ok(());
+                }
+            }
+            None => {
+                if entry == host {
+                    return Ok(());
+                }
+            }
+        }
+    }
+    Err(format!("host {host:?} is not in the plugin's allowlist"))
+}
+
+fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_string(),
+                String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            )
+        })
+        .collect()
+}
+
+impl Host for HostState {
+    fn get_setting(&mut self, name: String) -> impl Future<Output = Option<String>> + Send {
+        let value = self.settings.get(&name).map(str::to_string);
+        async move { value }
+    }
+
+    fn http_fetch(
+        &mut self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, String>> + Send {
+        let hosts = self.hosts.clone();
+        async move {
+            url_allowed(&request.url, &hosts)?;
+            let policy_hosts = hosts.clone();
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() >= 10 {
+                        return attempt.error("too many redirects".to_string());
+                    }
+                    if url_allowed(attempt.url().as_str(), &policy_hosts).is_err() {
+                        return attempt
+                            .error("redirect target is not in the plugin's allowlist".to_string());
+                    }
+                    attempt.follow()
+                }))
+                .build()
+                .map_err(|error| error.to_string())?;
+            let method = reqwest::Method::from_bytes(request.method.as_bytes())
+                .map_err(|error| format!("invalid method: {error}"))?;
+            let mut builder = client.request(method, &request.url);
+            for (name, value) in &request.headers {
+                builder = builder.header(name.as_str(), value.as_str());
+            }
+            if let Some(body) = request.body {
+                builder = builder.body(body);
+            }
+            let mut response = builder.send().await.map_err(|error| error.to_string())?;
+            let status = response.status().as_u16();
+            let headers = header_pairs(response.headers());
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+                if body.len() + chunk.len() > MAX_HTTP_RESPONSE_BYTES {
+                    return Err(format!(
+                        "response body exceeds {MAX_HTTP_RESPONSE_BYTES} bytes"
+                    ));
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(HttpResponse {
+                status,
+                headers,
+                body,
+            })
+        }
+    }
+
+    fn ws_connect(
+        &mut self,
+        url: String,
+        headers: Vec<(String, String)>,
+    ) -> impl Future<Output = Result<Resource<WsHandle>, String>> + Send {
+        let hosts = self.hosts.clone();
+        let table = &mut self.table;
+        async move {
+            url_allowed(&url, &hosts)?;
+            use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+            let mut request = url
+                .as_str()
+                .into_client_request()
+                .map_err(|error| error.to_string())?;
+            for (name, value) in headers {
+                let name =
+                    tokio_tungstenite::tungstenite::http::HeaderName::from_bytes(name.as_bytes())
+                        .map_err(|error| error.to_string())?;
+                let value = tokio_tungstenite::tungstenite::http::HeaderValue::from_str(&value)
+                    .map_err(|error| error.to_string())?;
+                request.headers_mut().append(name, value);
+            }
+            let (stream, _) = tokio_tungstenite::connect_async(request)
+                .await
+                .map_err(|error| error.to_string())?;
+            table
+                .push(WsHandle {
+                    stream: Some(stream),
+                })
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    fn log(&mut self, level: LogLevel, message: String) -> impl Future<Output = ()> + Send {
+        let plugin_key = self.plugin_key.clone();
+        async move {
+            match level {
+                LogLevel::Trace => tracing::trace!(plugin = %plugin_key, "{message}"),
+                LogLevel::Debug => tracing::debug!(plugin = %plugin_key, "{message}"),
+                LogLevel::Info => tracing::info!(plugin = %plugin_key, "{message}"),
+                LogLevel::Warn => tracing::warn!(plugin = %plugin_key, "{message}"),
+                LogLevel::Error => tracing::error!(plugin = %plugin_key, "{message}"),
+            }
+        }
+    }
+
+    fn now_ms(&mut self) -> impl Future<Output = u64> + Send {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        async move { now }
+    }
+}
+
+impl HostWsHandle for HostState {
+    fn send(
+        &mut self,
+        handle: Resource<WsHandle>,
+        message: WsMessage,
+    ) -> impl Future<Output = Result<(), String>> + Send {
+        let state: &mut Self = self;
+        async move {
+            use futures_util::SinkExt;
+            let ws = state
+                .table
+                .get_mut(&handle)
+                .map_err(|error| error.to_string())?;
+            let stream = ws
+                .stream
+                .as_mut()
+                .ok_or_else(|| "ws-handle is closed".to_string())?;
+            let outgoing = match (message.text, message.binary) {
+                (Some(text), _) => tokio_tungstenite::tungstenite::Message::text(text),
+                (None, Some(binary)) => tokio_tungstenite::tungstenite::Message::binary(binary),
+                (None, None) => return Ok(()),
+            };
+            stream
+                .send(outgoing)
+                .await
+                .map_err(|error| error.to_string())
+        }
+    }
+
+    fn recv(
+        &mut self,
+        handle: Resource<WsHandle>,
+    ) -> impl Future<Output = Result<Option<WsMessage>, String>> + Send {
+        let state: &mut Self = self;
+        async move {
+            use futures_util::StreamExt;
+            let ws = state
+                .table
+                .get_mut(&handle)
+                .map_err(|error| error.to_string())?;
+            let stream = ws
+                .stream
+                .as_mut()
+                .ok_or_else(|| "ws-handle is closed".to_string())?;
+            loop {
+                match stream.next().await {
+                    Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                        return Ok(Some(WsMessage {
+                            text: Some(text.to_string()),
+                            binary: None,
+                        }));
+                    }
+                    Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
+                        return Ok(Some(WsMessage {
+                            text: None,
+                            binary: Some(bytes.to_vec()),
+                        }));
+                    }
+                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => {
+                        return Ok(None);
+                    }
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => return Err(error.to_string()),
+                }
+            }
+        }
+    }
+
+    fn close(&mut self, handle: Resource<WsHandle>) -> impl Future<Output = ()> + Send {
+        let state: &mut Self = self;
+        async move {
+            if let Ok(ws) = state.table.get_mut(&handle)
+                && let Some(mut stream) = ws.stream.take()
+            {
+                let _ = stream.close(None).await;
+            }
+        }
+    }
+
+    fn drop(
+        &mut self,
+        rep: Resource<WsHandle>,
+    ) -> impl Future<Output = wasmtime::Result<()>> + Send {
+        let result = self
+            .table
+            .delete(rep)
+            .map(|_| ())
+            .map_err(wasmtime::Error::from);
+        async move { result }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::url_allowed;
+
+    #[test]
+    fn allowlist_matching() {
+        let hosts = vec!["127.0.0.1".to_string()];
+        assert!(url_allowed("http://127.0.0.1:8080/x", &hosts).is_ok());
+        assert!(url_allowed("https://127.0.0.1/x", &hosts).is_ok());
+        assert!(url_allowed("ws://127.0.0.1:9000/realtime", &hosts).is_ok());
+        assert!(url_allowed("wss://127.0.0.1/realtime", &hosts).is_ok());
+        assert!(url_allowed("http://evil.example/x", &hosts).is_err());
+        assert!(url_allowed("http://127.0.0.1.evil.example/x", &hosts).is_err());
+        assert!(url_allowed("ftp://127.0.0.1/x", &hosts).is_err());
+        // Same parser as reqwest: a backslash does not end the authority.
+        assert!(url_allowed("http://evil.com\\@127.0.0.1/", &hosts).is_err());
+
+        let ported = vec!["example.com:443".to_string()];
+        assert!(url_allowed("https://example.com/x", &ported).is_ok());
+        assert!(url_allowed("http://example.com/x", &ported).is_err());
+        assert!(url_allowed("https://example.com:443/x", &ported).is_ok());
+        assert!(url_allowed("https://example.com:8443/x", &ported).is_err());
+
+        let multi = vec![
+            "example.com:443".to_string(),
+            "example.com:8443".to_string(),
+        ];
+        assert!(url_allowed("https://example.com:8443/x", &multi).is_ok());
+        assert!(url_allowed("https://example.com:444/x", &multi).is_err());
+    }
+}

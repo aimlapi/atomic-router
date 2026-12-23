@@ -101,6 +101,12 @@ impl Harness {
 
     /// Starts with additional TOML appended to the base config.
     pub fn start_with(extra_toml: &str) -> Self {
+        Self::start_with_env(extra_toml, &[])
+    }
+
+    /// Starts with additional TOML appended to the base config and extra environment
+    /// variables for the child (e.g. `ATOMIC_ROUTER_GITHUB_BASE_URL`).
+    pub fn start_with_env(extra_toml: &str, envs: &[(&str, &str)]) -> Self {
         let home = tempfile::tempdir().expect("temp home");
         let managed_dir = home.path().join("managed");
         let database_path = managed_dir.join("router.sqlite3");
@@ -109,7 +115,7 @@ impl Harness {
         text.push('\n');
         text.push_str(extra_toml);
         std::fs::write(&config_path, text).expect("write config");
-        Self::spawn(home, managed_dir, database_path, config_path)
+        Self::spawn_env(home, managed_dir, database_path, config_path, envs)
     }
 
     /// Spawns the binary with `--config <config_path>` and waits for the readiness line
@@ -120,15 +126,29 @@ impl Harness {
         database_path: PathBuf,
         config_path: PathBuf,
     ) -> Self {
-        let mut child = Command::new(BIN)
+        Self::spawn_env(home, managed_dir, database_path, config_path, &[])
+    }
+
+    /// [`Harness::spawn`] plus extra environment variables for the child.
+    pub fn spawn_env(
+        home: TempDir,
+        managed_dir: PathBuf,
+        database_path: PathBuf,
+        config_path: PathBuf,
+        envs: &[(&str, &str)],
+    ) -> Self {
+        let mut command = Command::new(BIN);
+        command
             .arg("--config")
             .arg(&config_path)
             .env("HOME", home.path())
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("spawn atomic-router");
+            .stderr(Stdio::piped());
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("spawn atomic-router");
 
         let stderr = child.stderr.take().expect("stderr piped");
         let (tx, rx) = mpsc::channel::<String>();

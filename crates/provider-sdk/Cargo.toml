@@ -3,5 +3,8 @@ name = "atomic-router-provider-sdk"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+wit-bindgen = { workspace = true, features = ["async-spawn"] }
+
 [lints]
 workspace = true

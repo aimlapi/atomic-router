@@ -3,5 +3,20 @@ name = "atomic-router-test-plugin"
 version.workspace = true
 edition.workspace = true
 
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+atomic-router-provider-sdk = { path = "../provider-sdk" }
+
+[features]
+incompatible = []
+
+[package.metadata.component]
+[package.metadata.component.target]
+path = "../../wit"
+world = "provider-world"
+dependencies = { "wasi:clocks" = { path = "../../wit/deps/clocks.wit" }, "wasi:random" = { path = "../../wit/deps/random.wit" }, "wasi:filesystem" = { path = "../../wit/deps/filesystem.wit" } }
+
 [lints]
 workspace = true

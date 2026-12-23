@@ -9,6 +9,7 @@ atomic-router-config = { path = "../config" }
 atomic-router-control = { path = "../control" }
 atomic-router-ingress = { path = "../ingress" }
 atomic-router-mcp = { path = "../mcp" }
+atomic-router-provider-host = { path = "../provider-host" }
 atomic-router-shared = { path = "../shared" }
 atomic-router-store = { path = "../store" }
 axum = { workspace = true }

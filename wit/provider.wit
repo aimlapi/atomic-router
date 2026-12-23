@@ -1,0 +1,112 @@
+package atomic-router:provider@0.1.0;
+
+interface host-api {
+  enum log-level { trace, debug, info, warn, error }
+
+  record http-request {
+    method: string,
+    url: string,
+    headers: list<tuple<string, string>>,
+    body: option<list<u8>>,
+  }
+  record http-response {
+    status: u16,
+    headers: list<tuple<string, string>>,
+    body: list<u8>,
+  }
+  record ws-message {
+    text: option<string>,
+    binary: option<list<u8>>,
+  }
+  resource ws-handle {
+    send: func(message: ws-message) -> result<_, string>;
+    recv: func() -> result<option<ws-message>, string>;
+    close: func();
+  }
+
+  get-setting: func(name: string) -> option<string>;
+  http-fetch: func(request: http-request) -> result<http-response, string>;
+  ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
+  log: func(level: log-level, message: string);
+  now-ms: func() -> u64;
+}
+
+interface types {
+  enum surface { chat, realtime, decision, audio-tts, audio-stt, embedding, tool, media }
+  enum entry-kind { tool, media }
+  enum setting-kind { %string, secret, %bool, number, url }
+
+  record setting {
+    name: string,
+    kind: setting-kind,
+    required: bool,
+    default: option<string>,
+    description: option<string>,
+  }
+
+  record price-rule { measure: string, rate: f64, per: f64 }
+  record price { currency: string, rules: list<price-rule> }
+
+  record model {
+    declared-name: string,
+    surface: surface,
+    capabilities: list<string>,
+    price: price,
+  }
+
+  record manifest {
+    name: string,
+    description: string,
+    input-schema: string,
+    output-schema: option<string>,
+    tags: list<string>,
+    price: price,
+  }
+  record entry { kind: entry-kind, manifest: manifest }
+
+  record skill-file { path: string, contents: string }
+  record skill { name: string, description: string, files: list<skill-file> }
+
+  record descriptor {
+    contract: string,
+    models: list<model>,
+    entries: list<entry>,
+    skills: list<skill>,
+    settings: list<setting>,
+    hosts: list<string>,
+  }
+
+  record install-report { message: option<string> }
+  record provider-error { status: u16, code: string, message: string }
+
+  record invocation {
+    surface: surface,
+    model: option<string>,
+    entry: option<string>,
+    payload: list<u8>,
+    inbound: option<stream<list<u8>>>,
+  }
+  record session-handle {
+    outbound: stream<list<u8>>,
+  }
+  variant call-result {
+    complete(list<u8>),
+    %stream(stream<list<u8>>),
+    session(session-handle),
+  }
+}
+
+interface provider {
+  use types.{descriptor, provider-error, install-report, invocation, call-result};
+  describe: func() -> result<descriptor, provider-error>;
+  install: func() -> result<install-report, provider-error>;
+  invoke: func(call: invocation) -> result<call-result, provider-error>;
+}
+
+world provider-world {
+  import host-api;
+  include wasi:clocks/imports@0.3.0;
+  include wasi:random/imports@0.3.0;
+  include wasi:filesystem/imports@0.3.0;
+  export provider;
+}

@@ -172,6 +172,64 @@ impl RouterError {
         self.with_details(json!({ "field": field }))
     }
 
+    /// `invalid_descriptor` 400 with `details { errors }` (D84, D108).
+    pub fn invalid_descriptor(errors: Vec<String>) -> Self {
+        Self::new(
+            ErrorKind::InvalidDescriptor,
+            format!("invalid descriptor: {}", errors.join("; ")),
+        )
+        .with_details(json!({ "errors": errors }))
+    }
+
+    /// `invalid_skill` 400 with `details { errors }` (D84, D108).
+    pub fn invalid_skill(errors: Vec<String>) -> Self {
+        Self::new(
+            ErrorKind::InvalidSkill,
+            format!("invalid skill: {}", errors.join("; ")),
+        )
+        .with_details(json!({ "errors": errors }))
+    }
+
+    /// `conflict` 409 for a colliding or reserved `mcp_name`, `details { mcp_name }` (D105).
+    pub fn conflict_mcp_name(mcp_name: impl Into<String>) -> Self {
+        let mcp_name = mcp_name.into();
+        Self::new(
+            ErrorKind::Conflict,
+            format!("mcp_name already registered: {mcp_name}"),
+        )
+        .with_details(json!({ "mcp_name": mcp_name }))
+    }
+
+    /// `conflict` 409 for a plugin slug owned by another plugin, `details { slug }` (D105).
+    pub fn conflict_slug(slug: impl Into<String>) -> Self {
+        let slug = slug.into();
+        Self::new(
+            ErrorKind::Conflict,
+            format!("plugin slug already taken: {slug}"),
+        )
+        .with_details(json!({ "slug": slug }))
+    }
+
+    /// `install_failed` 502 with `details { stage }` (`fetch` | `describe` | `install`, D109).
+    pub fn install_failed(stage: &str, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::InstallFailed, message).with_details(json!({ "stage": stage }))
+    }
+
+    /// `not_found` 404 with `details { resource, id }` (D81).
+    pub fn not_found(resource: &str, id: impl Into<String>) -> Self {
+        let id = id.into();
+        Self::new(ErrorKind::NotFound, format!("{resource} not found: {id}"))
+            .with_details(json!({ "resource": resource, "id": id }))
+    }
+
+    /// `unauthorized` 401 (REST admin bearer check, D79).
+    pub fn unauthorized() -> Self {
+        Self::new(
+            ErrorKind::Unauthorized,
+            "missing or invalid admin bearer token",
+        )
+    }
+
     /// The OpenAI error envelope (Chat, Responses, Embeddings, Audio, Realtime rejects, `/v1/models`).
     pub fn openai_envelope(&self) -> Value {
         json!({

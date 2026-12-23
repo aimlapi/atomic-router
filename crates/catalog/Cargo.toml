@@ -3,5 +3,10 @@ name = "atomic-router-catalog"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+atomic-router-shared = { path = "../shared" }
+atomic-router-store = { path = "../store" }
+serde_json = { workspace = true }
+
 [lints]
 workspace = true

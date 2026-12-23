@@ -4,9 +4,17 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+atomic-router-catalog = { path = "../catalog" }
+atomic-router-control-macros = { path = "../control-macros" }
+atomic-router-provider-host = { path = "../provider-host" }
 atomic-router-shared = { path = "../shared" }
+atomic-router-store = { path = "../store" }
 axum = { workspace = true }
+reqwest = { workspace = true, features = ["rustls"] }
+schemars = { workspace = true }
+serde = { workspace = true }
 serde_json = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

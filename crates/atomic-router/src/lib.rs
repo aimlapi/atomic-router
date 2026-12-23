@@ -3,9 +3,13 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Context;
 use atomic_router_config::bootstrap::ResolvedConfig;
+use atomic_router_provider_host::{HostConfig, ProviderHost};
+use atomic_router_shared::settings::SettingsSource;
+use atomic_router_shared::surface::PluginStatus;
 use tokio::net::TcpListener;
 
 /// Runs the router: resolves the boot config, boots, and serves until killed.
@@ -22,7 +26,8 @@ pub async fn run(cli_config: Option<PathBuf>) -> anyhow::Result<()> {
 /// load or create `admin.token`, bind the three listeners, finish boot work, log the
 /// readiness line to stderr, then serve.
 pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
-    let db = atomic_router_store::Db::open(&resolved.database_path).context("open database")?;
+    let db =
+        Arc::new(atomic_router_store::Db::open(&resolved.database_path).context("open database")?);
     db.rebuild_entries_fts().context("rebuild entries FTS")?;
 
     let admin_token =
@@ -43,15 +48,79 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let mcp_addr = mcp_listener.local_addr().context("mcp local_addr")?;
     let admin_addr = admin_listener.local_addr().context("admin local_addr")?;
 
-    // P1+ installs `[plugins] default` and describes active plugins here, before the
-    // readiness line (P0 has no provider host yet).
+    let limits = &resolved.config.limits;
+    let timeouts = &resolved.config.timeouts;
+    let host_config = HostConfig {
+        cpu_budget_ms: limits.cpu_budget_ms.max(1) as u64,
+        memory_mib: limits.memory_mib.max(1) as u64,
+        max_instances: limits.max_instances.max(1) as usize,
+        describe_ms: timeouts.describe_ms.max(1) as u64,
+        install_ms: timeouts.install_ms.max(1) as u64,
+    };
+    let settings_source: Arc<dyn SettingsSource> = db.clone();
+    let host = Arc::new(
+        ProviderHost::new(host_config, settings_source).map_err(|error| anyhow::anyhow!(error))?,
+    );
+    let control = Arc::new(atomic_router_control::Control::new(
+        db.clone(),
+        host.clone(),
+        resolved.managed_dir.clone(),
+        admin_token,
+        limits.max_plugin_bytes.max(1) as u64,
+        limits.refresh_min_interval_ms.max(0) as u64,
+    ));
+
+    // Boot: install `[plugins] default` ids whose plugin key is missing (D77); a failed
+    // fetch/install warns and boot continues.
+    for id in &resolved.config.plugins.default {
+        let key = if id.starts_with("github:") {
+            atomic_router_shared::naming::github_plugin_key(id)
+        } else {
+            atomic_router_shared::naming::local_plugin_key(id)
+        };
+        let Some(key) = key else {
+            tracing::warn!(plugin = %id, "boot default plugin id is not recognized");
+            continue;
+        };
+        let installed = db
+            .list_plugins()
+            .map(|plugins| plugins.iter().any(|plugin| plugin.plugin_key == key))
+            .unwrap_or(false);
+        if installed {
+            continue;
+        }
+        if let Err(error) = control.install_source(id, None).await {
+            tracing::warn!(plugin = %id, error = %error, "boot default plugin install failed");
+        }
+    }
+
+    // Boot: describe every active plugin before the readiness line; failures set
+    // `status = 'error'` (kept by `refresh_plugin`) and boot continues (D82, D99, D109).
+    let plugins = db.list_plugins().unwrap_or_default();
+    for plugin in plugins
+        .into_iter()
+        .filter(|plugin| plugin.status == PluginStatus::Active)
+    {
+        match control.refresh_plugin(&plugin.id).await {
+            Err(error) => {
+                tracing::warn!(plugin = %plugin.id, error = %error, "boot describe failed");
+            }
+            Ok(value) if value["status"] == "error" => {
+                tracing::warn!(
+                    plugin = %plugin.id,
+                    status_error = value["status_error"].as_str().unwrap_or_default(),
+                    "boot describe failed"
+                );
+            }
+            Ok(_) => {}
+        }
+    }
 
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
 
     let data_router = atomic_router_ingress::router();
     let mcp_router = atomic_router_mcp::router();
-    let admin_router = atomic_router_control::router();
-    let _ = admin_token;
+    let admin_router = atomic_router_control::router(control.clone());
 
     tokio::try_join!(
         async {
