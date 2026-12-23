@@ -3291,3 +3291,94 @@ implementation-plan to D124.
 
 **Cost.** One wasm store + driver task per session (unchanged), one extra `poke` channel and
 one `shutdown` oneshot; WIT ABI change for `ws-handle.recv` (all in-repo plugins rebuilt).
+
+
+---
+
+## D125 — OpenRouter provider module (`crates/provider-openrouter`)
+
+*2026-12-24*
+
+**Decision.** Add a second real guest wasm provider module, package
+`atomic-router-provider-openrouter` (workspace member 18, `cdylib`, `wasm32-wasip2`, plain
+cargo like D112; built wasm
+`target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm`). It targets
+OpenRouter's OpenAI-compatible API at `https://openrouter.ai/api/v1`.
+
+- **Surfaces**: `chat` (non-streaming + SSE streaming, client tools + `tool_choice`,
+  `extensions` forwarded top-level verbatim exactly as provider-aimlapi — e.g.
+  `reasoning_effort` / `reasoning` reasoning controls, mapped fields win on collision,
+  tool/image/tool-result message mapping, usage/cost, finish reasons, upstream error
+  mapping) and `embedding` (`POST /embeddings`). Decision, audio, realtime and opaque
+  entries are not declared; other surfaces return `provider_error{400,
+  unsupported_surface}`. `describe()` is static (D119): no `/v1/models` call at
+  describe, install or request time.
+- **Models — 16 static**: 4 cheapest paid chat, 8 strong popular chat across vendors, 2
+  free `:free` chat, 2 cheap embeddings. Prices and context lengths are a live snapshot
+  of `GET https://openrouter.ai/api/v1/models` (489 models) and `GET
+  https://openrouter.ai/api/v1/embeddings/models` (43 models) taken 2026-12-24, converted
+  from per-token USD to per-1M-token rules (`prompt` → `input_tokens`, `completion` →
+  `output_tokens`, `input_cache_read` → `cached_input_tokens`). A model whose catalogue
+  record has no `input_cache_read` ships no cached rule (the measure then costs 0 by the
+  `data-shapes.md` §3 rule; listed `—` below). The WIT `model` record has no context
+  field, so context lengths are recorded here (`context_length` from the live record;
+  `top_provider.context_length` can be lower, e.g. `qwen/qwen4-35b-a3b` 500,000 vs
+  1,048,576); upstream tiered long-context overrides are not represented in the flat
+  descriptor (base rate below; `openai/gpt-5.5` doubles ≥272k prompt tokens and
+  `x-ai/grok-4.7` doubles ≥200k). Live `usage.cost` can differ from descriptor-rate
+  multiplication (observed ~4.3× on `deepseek/deepseek-v4.1-flash-1214`) and is carried
+  as `measures.usd`.
+
+| declared_name | surface | capabilities | ctx | in / cached / out ($/1M) |
+| --- | --- | --- | --- | --- |
+| `deepseek/deepseek-v4.1-flash-1214` | chat | streaming, tools, vision, reasoning | 1,048,576 | 0.02 / 0.018 / 0.10 |
+| `qwen/qwen4-35b-a3b` | chat | streaming, tools, vision, reasoning | 1,048,576 | 0.02 / — / 0.15 |
+| `nvidia/nemotron-3.5-lightning` | chat | streaming, tools, reasoning | 262,144 | 0.025 / 0.005 / 0.10 |
+| `mistralai/mistral-nemo` | chat | streaming, tools | 131,072 | 0.029 / — / 0.03 |
+| `anthropic/claude-sonnet-4.6` | chat | streaming, tools, vision, reasoning | 1,000,000 | 3.0 / 0.30 / 15.0 |
+| `openai/gpt-5.5` | chat | streaming, tools, vision, reasoning | 1,050,000 | 5.0 / 0.50 / 30.0 |
+| `google/gemini-3.5-flash` | chat | streaming, tools, vision, reasoning, audio_in | 1,048,576 | 1.5 / 0.15 / 9.0 |
+| `deepseek/deepseek-v3.2` | chat | streaming, tools, reasoning | 163,840 | 0.26 / 0.13 / 0.38 |
+| `meta-llama/llama-4-maverick` | chat | streaming, tools, vision | 524,288 | 0.35 / 0.17 / 1.0 |
+| `qwen/qwen3.8-max-0902` | chat | streaming, tools, vision, reasoning | 1,000,000 | 2.0 / 0.25 / 6.0 |
+| `x-ai/grok-4.7` | chat | streaming, tools, vision, reasoning | 500,000 | 2.0 / 0.50 / 6.0 |
+| `mistralai/mistral-large-4-0` | chat | streaming, tools, vision, reasoning | 1,048,576 | 0.70 / 0.07 / 2.10 |
+| `z-ai/glm-5.3:free` | chat | streaming, tools, reasoning | 1,048,576 | 0 / — / 0 |
+| `google/gemma-4-31b-it:free` | chat | streaming, tools, vision, reasoning | 262,144 | 0 / — / 0 |
+| `perplexity/pplx-embed-v1-0.6b` | embedding | — | 32,000 | 0.004 (input only) |
+| `openai/text-embedding-3-small` | embedding | — | 8,192 | 0.02 (input only) |
+
+- **Settings**: `api_key` (secret, required, no default), `base_url` (url, default
+  `https://openrouter.ai/api/v1`), plus optional `http_referer` (string) and `title`
+  (string) — sent as `HTTP-Referer` and `X-Title` attribution headers when non-empty.
+  **Hosts**: `["openrouter.ai"]`. `install()` validates present settings only: absent
+  `api_key` is tolerated with a warning (D87), a present empty `api_key`, a non-http(s)
+  `base_url`, or a control character in `http_referer`/`title` is `provider_error{400,
+  invalid_setting}`.
+- **Usage/cost**: `usage` normalizes as in provider-aimlapi (uncached `input_tokens`,
+  `cached_input_tokens`, `output_tokens`; `prompt_tokens_details.cached_tokens`,
+  `cached_tokens`, `prompt_cache_hit/miss_tokens`); OpenRouter's numeric `usage.cost`
+  (also on the final streaming chunk via `stream_options.include_usage`) is carried as
+  `measures.usd`. Chat/embedding price rules are token-based and carry no `usd` rule, so
+  `request_attempts.cost_usd` / `requests.cost_usd` stay the descriptor-rate estimate
+  (`data-shapes.md` §3) while the upstream-reported USD is preserved on the attempt
+  `usage.measures.usd` (record-only; matching the D121/D122 entry pattern would need a
+  `usd` price rule and a double-count-free `compute_cost`). Error mapping preserves an
+  upstream `error.code` string or numeric code as a string plus the message, otherwise
+  `upstream_error`; the provider-error `status` is the upstream HTTP status.
+- **Tests/wiring**: 17 provider-crate unit tests (descriptor/data-shapes validity,
+  settings validation, attribution headers, chat/embedding request translation,
+  extensions passthrough, SSE text/reasoning/tools/usage/cost/finish, stream errors, plain
+  JSON fallback, non-stream response, error mapping, embedding response). Workspace
+  wiring: root `Cargo.toml` member; `workspace_deps` allowlist gains the crate (18
+  members); `AGENTS.md`, `README.md` and `spec/implementation-plan.md` verification
+  commands list the build, the `cargo test -p atomic-router-provider-openrouter --lib`
+  unit-test line and the new exclusions.
+
+**Why.** Second real provider module exercising the same contract against a
+multi-vendor catalogue; needed for real chat/embeddings traffic through the router.
+
+**Cost.** `hosts` is fixed to `openrouter.ai`, so a `base_url` override on another host
+(e.g. a local stub) is rejected by the host allowlist unless the descriptor is extended
+(as D117). Catalogue prices are a dated static snapshot and can drift; operators override
+via `admin_models_set_price`. No entries/skills, no decision/audio/realtime.

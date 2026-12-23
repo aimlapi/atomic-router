@@ -270,6 +270,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-router-provider-openrouter"
+version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "atomic-router-provider-sdk"
 version = "0.1.0"
 dependencies = [
