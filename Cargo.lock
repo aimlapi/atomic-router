@@ -135,6 +135,7 @@ dependencies = [
  "atomic-router-shared",
  "atomic-router-store",
  "atomic-router-telemetry",
+ "atomic-router-translation",
  "axum",
  "clap",
  "getrandom 0.4.4",

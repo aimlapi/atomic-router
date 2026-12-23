@@ -1,0 +1,1629 @@
+//! Three chat wire formats and router-side tool resolution (P3: D56, D59, D60, D61, D88,
+//! D90, D103). Decode → catalog tool merge → plan (+ one lazy refresh on a miss) → the
+//! attempt loop with commit point → tool-resolution rounds (at most `tool_rounds`) → final
+//! encoding → request/attempt records.
+
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use atomic_router_catalog::ToolEntry;
+use atomic_router_catalog::refresh::lazy_refresh;
+use atomic_router_provider_host::{CallOutcome, HostError, HostInvocation, InvokeStream};
+use atomic_router_routing::Target;
+use atomic_router_shared::error::{ErrorKind, RouterError};
+use atomic_router_shared::naming;
+use atomic_router_shared::price::Price;
+use atomic_router_shared::surface::{
+    AttemptKind, AttemptStatus, EntryKind, RequestKind, RequestStatus, Surface, WireFormat,
+};
+use atomic_router_telemetry::{AttemptDraft, RequestDraft, Usage};
+use atomic_router_translation::{
+    CatalogTool, ChatStreamEncoder, DecodedChat, Extensions, ToolCall, ToolCallCollector,
+    assistant_message, assistant_message_from_content, complete_tool_calls, decode_chat_request,
+    decode_chat_response, encode_chat_response, merge_catalog_tools, opaque_error_text,
+    opaque_request, parse_chat_event, tool_result_content, tool_result_message, usage_json,
+};
+use axum::body::{Body, Bytes};
+use axum::extract::Request;
+use axum::http::{StatusCode, header};
+use axum::response::Response;
+use serde_json::{Value, json};
+
+use crate::attempts::{self, AttemptFailure};
+use crate::{IngressState, errors, now_ms, routes};
+
+/// The chat entry point for one wire format: maps early errors to the route's envelope.
+pub(crate) async fn handle(
+    state: std::sync::Arc<IngressState>,
+    request_id: String,
+    request: Request,
+    wire_format: WireFormat,
+) -> Response {
+    let started_at = now_ms();
+    let total_deadline = tokio::time::Instant::now() + Duration::from_millis(state.config.total_ms);
+    match run(
+        state.clone(),
+        request_id.clone(),
+        request,
+        wire_format,
+        started_at,
+        total_deadline,
+    )
+    .await
+    {
+        Ok(response) => response,
+        Err(error) => routes::wire_error_response(wire_format, &error, &request_id),
+    }
+}
+
+fn elapsed_ms(started: Instant) -> i64 {
+    started.elapsed().as_millis() as i64
+}
+
+fn internal(message: impl Into<String>) -> RouterError {
+    RouterError::new(ErrorKind::Internal, message)
+}
+
+/// The `total_ms` expiry outcome (D81, D105).
+fn total_timeout_error() -> RouterError {
+    AttemptFailure::Timeout {
+        deadline: "total_ms",
+    }
+    .to_router_error()
+}
+
+fn add_usage(total: &mut Usage, usage: &Usage) {
+    total.input_tokens += usage.input_tokens;
+    total.output_tokens += usage.output_tokens;
+    total.cached_tokens_in += usage.cached_tokens_in;
+    for (name, quantity) in &usage.measures {
+        *total.measures.entry(name.clone()).or_insert(0.0) += *quantity;
+    }
+}
+
+/// The summed usage as a `chat.event/v1` `usage` event.
+fn usage_event(usage: &Usage) -> Value {
+    let mut value = usage_json(
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cached_tokens_in,
+        &usage.measures,
+    );
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "schema".to_string(),
+            Value::String("atomic-router.chat.event/v1".to_string()),
+        );
+        object.insert("type".to_string(), Value::String("usage".to_string()));
+    }
+    value
+}
+
+/// The decoded, tool-merged request after planning.
+struct Prepared {
+    model: String,
+    stream: bool,
+    extensions: Extensions,
+    normalized: Value,
+    client_tools: HashSet<String>,
+    canonical_model: String,
+}
+
+async fn prepare(
+    state: &std::sync::Arc<IngressState>,
+    request: Request,
+    wire_format: WireFormat,
+    total_deadline: tokio::time::Instant,
+) -> Result<Prepared, RouterError> {
+    let content_type = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    let media_type = content_type.split(';').next().unwrap_or("").trim();
+    if !media_type.eq_ignore_ascii_case("application/json") {
+        return Err(RouterError::new(
+            ErrorKind::UnsupportedMediaType,
+            "chat requests must use Content-Type: application/json",
+        ));
+    }
+    let raw_body = match tokio::time::timeout_at(
+        total_deadline,
+        routes::read_body(request, state.config.body_limit_bytes),
+    )
+    .await
+    {
+        Ok(result) => result?,
+        Err(_) => return Err(total_timeout_error()),
+    };
+    let body: Value = serde_json::from_slice(&raw_body).map_err(|error| {
+        RouterError::new(
+            ErrorKind::InvalidRequest,
+            format!("body is not valid JSON: {error}"),
+        )
+    })?;
+    let DecodedChat {
+        mut normalized,
+        model,
+        stream,
+        extensions,
+    } = decode_chat_request(wire_format, &body)?;
+    // Client-declared tools are captured before the catalog merge: they shadow the catalog.
+    let client_tools: HashSet<String> = normalized
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|tool| tool.get("name").and_then(Value::as_str).map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let catalog_tools: Vec<CatalogTool> = state
+        .catalog
+        .tools_for_merge()?
+        .into_iter()
+        .map(|tool| CatalogTool {
+            mcp_name: tool.mcp_name,
+            description: tool.description,
+            input_schema: tool.input_schema,
+        })
+        .collect();
+    merge_catalog_tools(&mut normalized, &catalog_tools);
+
+    // Plan: alias → canonical chain; on an unknown model run one lazy refresh and retry
+    // (D77, D99).
+    let plan = match atomic_router_routing::plan(state.catalog.as_ref(), Surface::Chat, &model) {
+        Ok(plan) => plan,
+        Err(error) if error.kind == ErrorKind::UnknownModel => {
+            let refreshed = tokio::time::timeout_at(
+                total_deadline,
+                lazy_refresh(
+                    state.catalog.db(),
+                    &state.host,
+                    &state.managed_dir,
+                    state.config.refresh_min_interval_ms,
+                    now_ms(),
+                ),
+            )
+            .await;
+            match refreshed {
+                Ok(result) => {
+                    result?;
+                }
+                Err(_) => return Err(total_timeout_error()),
+            }
+            atomic_router_routing::plan(state.catalog.as_ref(), Surface::Chat, &model)?
+        }
+        Err(error) => return Err(error),
+    };
+    let canonical_model = plan.canonical_model.clone();
+    normalized["model"] = Value::String(canonical_model.clone());
+    Ok(Prepared {
+        model,
+        stream,
+        extensions,
+        normalized,
+        client_tools,
+        canonical_model,
+    })
+}
+
+async fn run(
+    state: std::sync::Arc<IngressState>,
+    request_id: String,
+    request: Request,
+    wire_format: WireFormat,
+    started_at: i64,
+    total_deadline: tokio::time::Instant,
+) -> Result<Response, RouterError> {
+    let prepared = prepare(&state, request, wire_format, total_deadline).await?;
+    if prepared.stream {
+        run_stream(
+            state,
+            request_id,
+            wire_format,
+            prepared,
+            started_at,
+            total_deadline,
+        )
+        .await
+    } else {
+        run_complete(
+            state,
+            request_id,
+            wire_format,
+            prepared,
+            started_at,
+            total_deadline,
+        )
+        .await
+    }
+}
+
+/// An attempt that started but has not produced its final attempt row yet.
+enum PendingAttempt {
+    Model {
+        meta: InvokeMeta,
+        usage: Option<Usage>,
+    },
+    Tool {
+        entry: ToolEntry,
+        started_at: i64,
+        started: Instant,
+    },
+}
+
+/// Request recorder with a disconnect drop guard: an unfinished request is recorded as
+/// `cancelled` 499 with the attempts gathered so far, including the in-flight attempt
+/// (D68, D105).
+struct Recorder {
+    state: std::sync::Arc<IngressState>,
+    request_id: String,
+    requested_model: String,
+    wire_format: WireFormat,
+    started_at: i64,
+    drafts: Vec<AttemptDraft>,
+    tool_rounds: i64,
+    finished: bool,
+    pending: Option<PendingAttempt>,
+}
+
+impl Recorder {
+    fn new(
+        state: std::sync::Arc<IngressState>,
+        request_id: String,
+        requested_model: String,
+        wire_format: WireFormat,
+        started_at: i64,
+    ) -> Self {
+        Self {
+            state,
+            request_id,
+            requested_model,
+            wire_format,
+            started_at,
+            drafts: Vec::new(),
+            tool_rounds: 0,
+            finished: false,
+            pending: None,
+        }
+    }
+
+    fn push_attempt(&mut self, draft: AttemptDraft) {
+        self.drafts.push(draft);
+    }
+
+    fn set_pending_model(&mut self, meta: InvokeMeta) {
+        self.pending = Some(PendingAttempt::Model { meta, usage: None });
+    }
+
+    fn set_pending_tool(&mut self, entry: &ToolEntry, started_at: i64, started: Instant) {
+        self.pending = Some(PendingAttempt::Tool {
+            entry: entry.clone(),
+            started_at,
+            started,
+        });
+    }
+
+    fn set_pending_usage(&mut self, usage: &Usage) {
+        if let Some(PendingAttempt::Model { usage: slot, .. }) = &mut self.pending {
+            *slot = Some(usage.clone());
+        }
+    }
+
+    fn clear_pending(&mut self) {
+        self.pending = None;
+    }
+
+    fn finish(
+        &mut self,
+        status: RequestStatus,
+        http_status: Option<i64>,
+        error_code: Option<String>,
+        error_message: Option<String>,
+    ) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        if let Some(pending) = self.pending.take() {
+            self.drafts.push(match pending {
+                PendingAttempt::Model { meta, usage } => model_attempt_draft(
+                    &meta,
+                    usage,
+                    AttemptStatus::Cancelled,
+                    Some("cancelled".to_string()),
+                    Some("client disconnected".to_string()),
+                ),
+                PendingAttempt::Tool {
+                    entry,
+                    started_at,
+                    started,
+                } => tool_attempt_draft(
+                    &entry,
+                    started_at,
+                    started,
+                    AttemptStatus::Cancelled,
+                    None,
+                    None,
+                    Some("cancelled".to_string()),
+                    Some("client disconnected".to_string()),
+                ),
+            });
+        }
+        let draft = RequestDraft {
+            id: self.request_id.clone(),
+            started_at: self.started_at,
+            finished_at: now_ms(),
+            kind: RequestKind::Chat,
+            wire_format: self.wire_format,
+            model: Some(self.requested_model.clone()),
+            status,
+            http_status,
+            error_code,
+            error_message,
+            tool_rounds: self.tool_rounds,
+            attempts: std::mem::take(&mut self.drafts),
+        };
+        self.state.telemetry.record(&draft);
+    }
+
+    fn finish_error(&mut self, error: &RouterError, http_status: i64) {
+        self.finish(
+            RequestStatus::Error,
+            Some(http_status),
+            Some(error.code.clone()),
+            Some(error.message.clone()),
+        );
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish(
+                RequestStatus::Cancelled,
+                Some(499),
+                Some("cancelled".to_string()),
+                Some("client disconnected".to_string()),
+            );
+        }
+    }
+}
+
+/// Per-attempt metadata kept while a model attempt is in flight.
+#[derive(Clone)]
+struct InvokeMeta {
+    plugin_id: String,
+    declared_name: String,
+    price: Option<Price>,
+    started_at: i64,
+    started: Instant,
+}
+
+enum ModelInvoke {
+    Complete {
+        bytes: Vec<u8>,
+    },
+    Stream {
+        stream: InvokeStream,
+    },
+    Failed {
+        failure: AttemptFailure,
+        draft: AttemptDraft,
+    },
+    TimedOutTotal {
+        failure: AttemptFailure,
+        draft: AttemptDraft,
+    },
+}
+
+fn model_attempt_draft(
+    meta: &InvokeMeta,
+    usage: Option<Usage>,
+    status: AttemptStatus,
+    error_code: Option<String>,
+    error_message: Option<String>,
+) -> AttemptDraft {
+    AttemptDraft {
+        kind: AttemptKind::Model,
+        plugin_id: Some(meta.plugin_id.clone()),
+        provider_model: Some(meta.declared_name.clone()),
+        entry: None,
+        status,
+        http_status: None,
+        latency_ms: elapsed_ms(meta.started),
+        usage,
+        price: meta.price.clone(),
+        error_code,
+        error_message,
+        started_at: meta.started_at,
+    }
+}
+
+fn model_ok_draft(meta: &InvokeMeta, usage: Option<Usage>) -> AttemptDraft {
+    model_attempt_draft(meta, usage, AttemptStatus::Ok, None, None)
+}
+
+fn model_error_draft(
+    meta: &InvokeMeta,
+    usage: Option<Usage>,
+    code: String,
+    message: String,
+) -> AttemptDraft {
+    model_attempt_draft(meta, usage, AttemptStatus::Error, Some(code), Some(message))
+}
+
+fn model_failure_draft(
+    meta: &InvokeMeta,
+    failure: &AttemptFailure,
+    usage: Option<Usage>,
+) -> AttemptDraft {
+    AttemptDraft {
+        kind: AttemptKind::Model,
+        plugin_id: Some(meta.plugin_id.clone()),
+        provider_model: Some(meta.declared_name.clone()),
+        entry: None,
+        status: failure.status(),
+        http_status: failure.http_status(),
+        latency_ms: elapsed_ms(meta.started),
+        usage,
+        price: meta.price.clone(),
+        error_code: Some(failure.error_code()),
+        error_message: Some(failure.error_message()),
+        started_at: meta.started_at,
+    }
+}
+
+/// Builds the per-attempt metadata (price row, timestamps) before the invocation starts,
+/// so the in-flight attempt can be recorded on a client disconnect.
+fn model_meta(state: &IngressState, target: &Target) -> Result<InvokeMeta, RouterError> {
+    let price =
+        state
+            .catalog
+            .model_price(&target.plugin_key, Surface::Chat, &target.declared_name)?;
+    Ok(InvokeMeta {
+        plugin_id: target.plugin_id.clone(),
+        declared_name: target.declared_name.clone(),
+        price,
+        started_at: now_ms(),
+        started: Instant::now(),
+    })
+}
+
+/// Invokes one chat target within `attempt_deadline` and `total_deadline` (D56, D59, D82).
+async fn invoke_model(
+    state: &std::sync::Arc<IngressState>,
+    target: &Target,
+    meta: &InvokeMeta,
+    payload: &[u8],
+    attempt_deadline: Duration,
+    total_deadline: tokio::time::Instant,
+    expect_stream: bool,
+) -> Result<ModelInvoke, RouterError> {
+    let slug = naming::slug(&target.plugin_key);
+    let module_path = state
+        .managed_dir
+        .join("plugins")
+        .join(&slug)
+        .join("module.wasm");
+    let wasm = match std::fs::read(&module_path) {
+        Ok(wasm) => wasm,
+        Err(error) => {
+            let failure =
+                AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
+            let draft = model_failure_draft(meta, &failure, None);
+            return Ok(ModelInvoke::Failed { failure, draft });
+        }
+    };
+    let hosts = state
+        .catalog
+        .plugin_hosts(&target.plugin_key)?
+        .unwrap_or_default();
+    let data_dir = atomic_router_provider_host::data_dir(&state.managed_dir, &slug);
+    let invocation = HostInvocation {
+        surface: Surface::Chat,
+        model: Some(target.declared_name.clone()),
+        entry: None,
+        payload: payload.to_vec(),
+    };
+    let outcome = tokio::time::timeout_at(
+        total_deadline,
+        state.host.invoke(
+            &target.plugin_key,
+            &wasm,
+            &data_dir,
+            &hosts,
+            &invocation,
+            attempt_deadline,
+        ),
+    )
+    .await;
+    match outcome {
+        Err(_elapsed) => {
+            let failure = AttemptFailure::Timeout {
+                deadline: "total_ms",
+            };
+            let draft = model_failure_draft(meta, &failure, None);
+            Ok(ModelInvoke::TimedOutTotal { failure, draft })
+        }
+        Ok(Err(host_error)) => {
+            let failure = attempts::classify_host_error(&target.plugin_id, host_error);
+            let draft = model_failure_draft(meta, &failure, None);
+            Ok(ModelInvoke::Failed { failure, draft })
+        }
+        Ok(Ok(CallOutcome::Complete(bytes))) => {
+            if expect_stream {
+                let failure = AttemptFailure::Protocol(
+                    "module returned a complete response for a streaming request".to_string(),
+                );
+                let draft = model_failure_draft(meta, &failure, None);
+                Ok(ModelInvoke::Failed { failure, draft })
+            } else {
+                Ok(ModelInvoke::Complete { bytes })
+            }
+        }
+        Ok(Ok(CallOutcome::Stream(stream))) => {
+            if expect_stream {
+                Ok(ModelInvoke::Stream { stream })
+            } else {
+                let failure = AttemptFailure::Protocol(
+                    "module returned a stream for a non-streaming request".to_string(),
+                );
+                let draft = model_failure_draft(meta, &failure, None);
+                Ok(ModelInvoke::Failed { failure, draft })
+            }
+        }
+        Ok(Ok(CallOutcome::Session(_))) => {
+            let failure =
+                AttemptFailure::Protocol("chat invoke returned a realtime session".to_string());
+            let draft = model_failure_draft(meta, &failure, None);
+            Ok(ModelInvoke::Failed { failure, draft })
+        }
+    }
+}
+
+fn tool_attempt_kind(entry: &ToolEntry) -> AttemptKind {
+    match entry.kind {
+        EntryKind::Tool => AttemptKind::Tool,
+        EntryKind::Media => AttemptKind::Media,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tool_attempt_draft(
+    entry: &ToolEntry,
+    started_at: i64,
+    started: Instant,
+    status: AttemptStatus,
+    http_status: Option<i64>,
+    usage: Option<Usage>,
+    error_code: Option<String>,
+    error_message: Option<String>,
+) -> AttemptDraft {
+    AttemptDraft {
+        kind: tool_attempt_kind(entry),
+        plugin_id: Some(entry.plugin_id.clone()),
+        provider_model: None,
+        entry: Some(entry.local_name.clone()),
+        status,
+        http_status,
+        latency_ms: elapsed_ms(started),
+        usage,
+        price: Some(entry.price.clone()),
+        error_code,
+        error_message,
+        started_at,
+    }
+}
+
+struct ToolRun {
+    draft: AttemptDraft,
+    content: Vec<Value>,
+    is_error: bool,
+}
+
+enum ToolInvoke {
+    Done(ToolRun),
+    TotalTimeout {
+        failure: AttemptFailure,
+        draft: AttemptDraft,
+    },
+}
+
+fn tool_error_run(
+    entry: &ToolEntry,
+    started_at: i64,
+    started: Instant,
+    failure: &AttemptFailure,
+) -> ToolRun {
+    let code = failure.error_code();
+    let message = failure.error_message();
+    ToolRun {
+        draft: tool_attempt_draft(
+            entry,
+            started_at,
+            started,
+            failure.status(),
+            failure.http_status(),
+            None,
+            Some(code.clone()),
+            Some(message.clone()),
+        ),
+        content: vec![json!({
+            "type": "text",
+            "text": opaque_error_text(&code, &message),
+        })],
+        is_error: true,
+    }
+}
+
+/// Runs one catalog entry for a resolved tool call (D61, D90): `surface = entry.kind`,
+/// `entry = manifest.name`, full opaque request envelope, `tool_run_ms`/`media_ms`.
+/// Failures become an error result fed back to the model; only `total_ms` aborts.
+async fn run_tool(
+    state: &std::sync::Arc<IngressState>,
+    entry: &ToolEntry,
+    call: &ToolCall,
+    total_deadline: tokio::time::Instant,
+) -> Result<ToolInvoke, RouterError> {
+    let started_at = now_ms();
+    let started = Instant::now();
+    let (surface, deadline_key, deadline_ms) = match entry.kind {
+        EntryKind::Tool => (Surface::Tool, "tool_run_ms", state.config.tool_run_ms),
+        EntryKind::Media => (Surface::Media, "media_ms", state.config.media_ms),
+    };
+    let slug = naming::slug(&entry.plugin_key);
+    let module_path = state
+        .managed_dir
+        .join("plugins")
+        .join(&slug)
+        .join("module.wasm");
+    let wasm = match std::fs::read(&module_path) {
+        Ok(wasm) => wasm,
+        Err(error) => {
+            let failure =
+                AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
+            return Ok(ToolInvoke::Done(tool_error_run(
+                entry, started_at, started, &failure,
+            )));
+        }
+    };
+    let hosts = state
+        .catalog
+        .plugin_hosts(&entry.plugin_key)?
+        .unwrap_or_default();
+    let data_dir = atomic_router_provider_host::data_dir(&state.managed_dir, &slug);
+    let payload = serde_json::to_vec(&opaque_request(call.arguments_value()))
+        .map_err(|error| internal(format!("serialize opaque request: {error}")))?;
+    let invocation = HostInvocation {
+        surface,
+        model: None,
+        entry: Some(entry.local_name.clone()),
+        payload,
+    };
+    let outcome = tokio::time::timeout_at(
+        total_deadline,
+        state.host.invoke(
+            &entry.plugin_key,
+            &wasm,
+            &data_dir,
+            &hosts,
+            &invocation,
+            Duration::from_millis(deadline_ms),
+        ),
+    )
+    .await;
+    match outcome {
+        Err(_elapsed) => {
+            let failure = AttemptFailure::Timeout {
+                deadline: "total_ms",
+            };
+            let draft = tool_attempt_draft(
+                entry,
+                started_at,
+                started,
+                failure.status(),
+                failure.http_status(),
+                None,
+                Some(failure.error_code()),
+                Some(failure.error_message()),
+            );
+            Ok(ToolInvoke::TotalTimeout { failure, draft })
+        }
+        Ok(Err(host_error)) => {
+            let failure = match host_error {
+                HostError::Timeout => AttemptFailure::Timeout {
+                    deadline: deadline_key,
+                },
+                other => attempts::classify_host_error(&entry.plugin_id, other),
+            };
+            Ok(ToolInvoke::Done(tool_error_run(
+                entry, started_at, started, &failure,
+            )))
+        }
+        Ok(Ok(CallOutcome::Complete(bytes))) => {
+            let response = serde_json::from_slice::<Value>(&bytes)
+                .ok()
+                .filter(|value| {
+                    value.get("schema").and_then(Value::as_str)
+                        == Some("atomic-router.opaque.response/v1")
+                });
+            let Some(response) = response else {
+                let failure =
+                    AttemptFailure::Protocol("invalid opaque response envelope".to_string());
+                return Ok(ToolInvoke::Done(tool_error_run(
+                    entry, started_at, started, &failure,
+                )));
+            };
+            let blocks = response
+                .get("content")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let content = tool_result_content(&blocks);
+            let is_error = response
+                .get("is_error")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let usage = Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
+            let draft = tool_attempt_draft(
+                entry,
+                started_at,
+                started,
+                AttemptStatus::Ok,
+                None,
+                Some(usage),
+                None,
+                None,
+            );
+            Ok(ToolInvoke::Done(ToolRun {
+                draft,
+                content,
+                is_error,
+            }))
+        }
+        Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {
+            let failure =
+                AttemptFailure::Protocol("tool invoke returned a non-complete result".to_string());
+            Ok(ToolInvoke::Done(tool_error_run(
+                entry, started_at, started, &failure,
+            )))
+        }
+    }
+}
+
+fn resolve_tool_entries(
+    state: &IngressState,
+    calls: &[ToolCall],
+    client_tools: &HashSet<String>,
+) -> Result<Option<Vec<ToolEntry>>, RouterError> {
+    let mut entries = Vec::with_capacity(calls.len());
+    for call in calls {
+        if client_tools.contains(&call.name) {
+            return Ok(None);
+        }
+        match state.catalog.tool_entry_by_mcp_name(&call.name)? {
+            Some(entry) => entries.push(entry),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(entries))
+}
+
+// ---------------------------------------------------------------------------------------
+// Non-streaming chat: one complete response in the client wire format.
+// ---------------------------------------------------------------------------------------
+
+async fn run_complete(
+    state: std::sync::Arc<IngressState>,
+    request_id: String,
+    wire_format: WireFormat,
+    prepared: Prepared,
+    started_at: i64,
+    total_deadline: tokio::time::Instant,
+) -> Result<Response, RouterError> {
+    let Prepared {
+        model,
+        extensions,
+        mut normalized,
+        client_tools,
+        ..
+    } = prepared;
+    let requested_model = model.clone();
+    let mut recorder = Recorder::new(
+        state.clone(),
+        request_id.clone(),
+        model,
+        wire_format,
+        started_at,
+    );
+    let mut total_usage = Usage::default();
+    loop {
+        // The chain is ordered once per round (architecture §7).
+        let plan = match atomic_router_routing::plan(
+            state.catalog.as_ref(),
+            Surface::Chat,
+            &requested_model,
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                recorder.finish_error(&error, error.status as i64);
+                return Err(error);
+            }
+        };
+        normalized["model"] = Value::String(plan.canonical_model.clone());
+        let payload = match serde_json::to_vec(&normalized) {
+            Ok(payload) => payload,
+            Err(error) => {
+                let error = internal(format!("serialize chat request: {error}"));
+                recorder.finish_error(&error, error.status as i64);
+                return Err(error);
+            }
+        };
+        let mut complete: Option<Value> = None;
+        let mut last_failure: Option<AttemptFailure> = None;
+        for target in &plan.targets {
+            if tokio::time::Instant::now() >= total_deadline {
+                last_failure = Some(AttemptFailure::Timeout {
+                    deadline: "total_ms",
+                });
+                break;
+            }
+            let meta = match model_meta(&state, target) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    recorder.finish_error(&error, error.status as i64);
+                    return Err(error);
+                }
+            };
+            recorder.set_pending_model(meta.clone());
+            let deadline = Duration::from_millis(state.config.first_event_ms);
+            let outcome = match invoke_model(
+                &state,
+                target,
+                &meta,
+                &payload,
+                deadline,
+                total_deadline,
+                false,
+            )
+            .await
+            {
+                Ok(outcome) => {
+                    recorder.clear_pending();
+                    outcome
+                }
+                Err(error) => {
+                    recorder.clear_pending();
+                    recorder.finish_error(&error, error.status as i64);
+                    return Err(error);
+                }
+            };
+            match outcome {
+                ModelInvoke::Complete { bytes } => match decode_chat_response(&bytes) {
+                    Ok(response) => {
+                        let round_usage =
+                            Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
+                        add_usage(&mut total_usage, &round_usage);
+                        recorder.push_attempt(model_ok_draft(&meta, Some(round_usage)));
+                        complete = Some(response);
+                        break;
+                    }
+                    Err(error) => {
+                        let failure = AttemptFailure::Protocol(error.message);
+                        recorder.push_attempt(model_failure_draft(&meta, &failure, None));
+                        last_failure = Some(failure);
+                    }
+                },
+                ModelInvoke::Failed { failure, draft } => {
+                    recorder.push_attempt(draft);
+                    last_failure = Some(failure);
+                }
+                ModelInvoke::TimedOutTotal { failure, draft } => {
+                    recorder.push_attempt(draft);
+                    last_failure = Some(failure);
+                    break;
+                }
+                ModelInvoke::Stream { .. } => unreachable!("complete expected"),
+            }
+        }
+        let Some(mut response) = complete else {
+            let failure = last_failure.unwrap_or(AttemptFailure::Timeout {
+                deadline: "total_ms",
+            });
+            let error = failure.to_router_error();
+            recorder.finish_error(&error, error.status as i64);
+            return Err(error);
+        };
+
+        let calls = complete_tool_calls(&response);
+        let mut resolved_entries: Option<Vec<ToolEntry>> = None;
+        if !calls.is_empty() && (recorder.tool_rounds.max(0) as usize) < state.config.tool_rounds {
+            match resolve_tool_entries(&state, &calls, &client_tools) {
+                Ok(entries) => resolved_entries = entries,
+                Err(error) => {
+                    recorder.finish_error(&error, error.status as i64);
+                    return Err(error);
+                }
+            }
+        }
+        if let Some(entries) = resolved_entries {
+            let blocks = response
+                .get("message")
+                .and_then(|message| message.get("content"))
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let assistant = assistant_message_from_content(&blocks);
+            let mut tool_messages = Vec::new();
+            let mut aborted: Option<RouterError> = None;
+            for (call, entry) in calls.iter().zip(entries.iter()) {
+                if tokio::time::Instant::now() >= total_deadline {
+                    aborted = Some(total_timeout_error());
+                    break;
+                }
+                recorder.set_pending_tool(entry, now_ms(), Instant::now());
+                let outcome = match run_tool(&state, entry, call, total_deadline).await {
+                    Ok(outcome) => {
+                        recorder.clear_pending();
+                        outcome
+                    }
+                    Err(error) => {
+                        recorder.clear_pending();
+                        aborted = Some(error);
+                        break;
+                    }
+                };
+                match outcome {
+                    ToolInvoke::TotalTimeout { failure, draft } => {
+                        recorder.push_attempt(draft);
+                        aborted = Some(failure.to_router_error());
+                        break;
+                    }
+                    ToolInvoke::Done(run) => {
+                        recorder.push_attempt(run.draft);
+                        tool_messages.push(tool_result_message(
+                            &call.id,
+                            run.content,
+                            run.is_error,
+                        ));
+                    }
+                }
+            }
+            if let Some(error) = aborted {
+                recorder.finish_error(&error, error.status as i64);
+                return Err(error);
+            }
+            if let Some(messages) = normalized.get_mut("messages").and_then(Value::as_array_mut) {
+                messages.push(assistant);
+                messages.extend(tool_messages);
+            }
+            recorder.tool_rounds += 1;
+            continue;
+        }
+
+        response["usage"] = usage_json(
+            total_usage.input_tokens,
+            total_usage.output_tokens,
+            total_usage.cached_tokens_in,
+            &total_usage.measures,
+        );
+        let body = match encode_chat_response(
+            wire_format,
+            &plan.canonical_model,
+            &response,
+            &extensions,
+        ) {
+            Ok(body) => body,
+            Err(error) => {
+                recorder.finish_error(&error, error.status as i64);
+                return Err(error);
+            }
+        };
+        recorder.finish(RequestStatus::Ok, Some(200), None, None);
+        return Ok(errors::json_ok(body, &request_id));
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Streaming chat: a state machine that drives rounds and tool runs while emitting SSE.
+// ---------------------------------------------------------------------------------------
+
+enum Stage {
+    StartRound,
+    Read,
+    RunTools,
+}
+
+struct PendingTools {
+    calls: Vec<ToolCall>,
+    entries: Vec<ToolEntry>,
+    text: String,
+}
+
+struct ChatSession {
+    state: std::sync::Arc<IngressState>,
+    recorder: Recorder,
+    normalized: Value,
+    client_tools: HashSet<String>,
+    total_deadline: tokio::time::Instant,
+    encoder: ChatStreamEncoder,
+    frames: VecDeque<Bytes>,
+    finished: bool,
+    fatal: Option<RouterError>,
+    committed: bool,
+    total_usage: Usage,
+    saw_usage: bool,
+    stage: Stage,
+    target_index: usize,
+    last_failure: Option<AttemptFailure>,
+    stream: Option<InvokeStream>,
+    attempt_deadline_at: tokio::time::Instant,
+    first_item: bool,
+    current_meta: Option<InvokeMeta>,
+    round_usage: Option<Usage>,
+    collector: ToolCallCollector,
+    held_tool_events: Vec<Value>,
+    round_text: String,
+    pending_tools: Option<PendingTools>,
+}
+
+impl ChatSession {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        state: std::sync::Arc<IngressState>,
+        request_id: String,
+        wire_format: WireFormat,
+        model: String,
+        canonical_model: String,
+        extensions: Extensions,
+        normalized: Value,
+        client_tools: HashSet<String>,
+        started_at: i64,
+        total_deadline: tokio::time::Instant,
+    ) -> Self {
+        let encoder = ChatStreamEncoder::new(wire_format, &canonical_model, extensions);
+        let recorder = Recorder::new(state.clone(), request_id, model, wire_format, started_at);
+        Self {
+            state,
+            recorder,
+            normalized,
+            client_tools,
+            total_deadline,
+            encoder,
+            frames: VecDeque::new(),
+            finished: false,
+            fatal: None,
+            committed: false,
+            total_usage: Usage::default(),
+            saw_usage: false,
+            stage: Stage::StartRound,
+            target_index: 0,
+            last_failure: None,
+            stream: None,
+            attempt_deadline_at: tokio::time::Instant::now(),
+            first_item: false,
+            current_meta: None,
+            round_usage: None,
+            collector: ToolCallCollector::new(),
+            held_tool_events: Vec::new(),
+            round_text: String::new(),
+            pending_tools: None,
+        }
+    }
+
+    /// Drives until the first frame is queued or a pre-commit failure occurs.
+    async fn start(mut self) -> Result<Self, RouterError> {
+        self.advance().await;
+        if let Some(error) = self.fatal.take() {
+            self.recorder.finish_error(&error, error.status as i64);
+            return Err(error);
+        }
+        Ok(self)
+    }
+
+    /// Returns the next SSE chunk, driving further rounds/tools as needed.
+    async fn next_frame(&mut self) -> Option<Bytes> {
+        loop {
+            if let Some(frame) = self.frames.pop_front() {
+                return Some(frame);
+            }
+            if self.finished {
+                return None;
+            }
+            self.advance().await;
+            if self.fatal.is_some() {
+                return None;
+            }
+        }
+    }
+
+    async fn advance(&mut self) {
+        while self.frames.is_empty() && !self.finished && self.fatal.is_none() {
+            match self.stage {
+                Stage::StartRound => self.begin_round().await,
+                Stage::Read => self.read_event().await,
+                Stage::RunTools => self.run_tools().await,
+            }
+        }
+    }
+
+    fn push_frames(&mut self, frames: Vec<u8>) {
+        if !frames.is_empty() {
+            self.committed = true;
+            self.frames.push_back(Bytes::from(frames));
+        }
+    }
+
+    fn reset_round_accumulators(&mut self) {
+        self.collector = ToolCallCollector::new();
+        self.held_tool_events.clear();
+        self.round_text.clear();
+        self.round_usage = None;
+        self.stream = None;
+        self.current_meta = None;
+    }
+
+    fn abort_router_error(&mut self, error: RouterError) {
+        self.stream = None;
+        self.recorder.clear_pending();
+        if self.committed {
+            let frame = self.encoder.error_frame(&error.code, &error.message);
+            if !frame.is_empty() {
+                self.frames.push_back(Bytes::from(frame));
+            }
+            self.recorder.finish(
+                RequestStatus::Error,
+                Some(200),
+                Some(error.code.clone()),
+                Some(error.message.clone()),
+            );
+            self.finished = true;
+        } else {
+            self.fatal = Some(error);
+        }
+    }
+
+    fn round_failure(&mut self, failure: AttemptFailure) {
+        self.stream = None;
+        self.current_meta = None;
+        self.recorder.clear_pending();
+        let error = failure.to_router_error();
+        if self.committed {
+            let frame = self.encoder.error_frame(&error.code, &error.message);
+            if !frame.is_empty() {
+                self.frames.push_back(Bytes::from(frame));
+            }
+            self.recorder.finish(
+                RequestStatus::Error,
+                Some(200),
+                Some(error.code.clone()),
+                Some(error.message.clone()),
+            );
+            self.finished = true;
+        } else {
+            self.fatal = Some(error);
+        }
+    }
+
+    fn round_attempt_failure(&mut self, failure: AttemptFailure) {
+        let usage = self.round_usage.take();
+        self.stream = None;
+        if let Some(meta) = self.current_meta.take() {
+            let draft = model_failure_draft(&meta, &failure, usage.clone());
+            self.recorder.push_attempt(draft);
+        }
+        self.recorder.clear_pending();
+        self.reset_round_accumulators();
+        if let Some(usage) = &usage {
+            self.saw_usage = true;
+            add_usage(&mut self.total_usage, usage);
+        }
+        if self.committed {
+            let error = failure.to_router_error();
+            let frame = self.encoder.error_frame(&error.code, &error.message);
+            if !frame.is_empty() {
+                self.frames.push_back(Bytes::from(frame));
+            }
+            self.recorder.finish(
+                RequestStatus::Error,
+                Some(200),
+                Some(error.code.clone()),
+                Some(error.message.clone()),
+            );
+            self.finished = true;
+        } else {
+            self.last_failure = Some(failure);
+            self.target_index += 1;
+            self.stage = Stage::StartRound;
+        }
+    }
+
+    async fn begin_round(&mut self) {
+        // The chain is ordered once per round (architecture §7).
+        let plan = match atomic_router_routing::plan(
+            self.state.catalog.as_ref(),
+            Surface::Chat,
+            &self.recorder.requested_model,
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.abort_router_error(error);
+                return;
+            }
+        };
+        self.normalized["model"] = Value::String(plan.canonical_model.clone());
+        let payload = match serde_json::to_vec(&self.normalized) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.abort_router_error(internal(format!("serialize chat request: {error}")));
+                return;
+            }
+        };
+        while self.target_index < plan.targets.len() {
+            if tokio::time::Instant::now() >= self.total_deadline {
+                self.round_failure(AttemptFailure::Timeout {
+                    deadline: "total_ms",
+                });
+                return;
+            }
+            let target = plan.targets[self.target_index].clone();
+            let meta = match model_meta(&self.state, &target) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    self.abort_router_error(error);
+                    return;
+                }
+            };
+            self.recorder.set_pending_model(meta.clone());
+            let deadline = Duration::from_millis(self.state.config.first_event_ms);
+            let outcome = invoke_model(
+                &self.state,
+                &target,
+                &meta,
+                &payload,
+                deadline,
+                self.total_deadline,
+                true,
+            )
+            .await;
+            match outcome {
+                Err(error) => {
+                    self.recorder.clear_pending();
+                    self.abort_router_error(error);
+                    return;
+                }
+                Ok(ModelInvoke::Failed { failure, draft }) => {
+                    self.recorder.clear_pending();
+                    self.recorder.push_attempt(draft);
+                    self.last_failure = Some(failure);
+                    self.target_index += 1;
+                }
+                Ok(ModelInvoke::TimedOutTotal { failure, draft }) => {
+                    self.recorder.clear_pending();
+                    self.recorder.push_attempt(draft);
+                    self.last_failure = Some(failure.clone());
+                    self.round_failure(failure);
+                    return;
+                }
+                Ok(ModelInvoke::Stream { stream }) => {
+                    self.stream = Some(stream);
+                    self.current_meta = Some(meta);
+                    self.attempt_deadline_at = tokio::time::Instant::now() + deadline;
+                    self.first_item = true;
+                    self.stage = Stage::Read;
+                    return;
+                }
+                Ok(ModelInvoke::Complete { .. }) => unreachable!("stream expected"),
+            }
+        }
+        let failure = self.last_failure.take().unwrap_or(AttemptFailure::Timeout {
+            deadline: "total_ms",
+        });
+        self.round_failure(failure);
+    }
+
+    async fn read_event(&mut self) {
+        let Some(mut stream) = self.stream.take() else {
+            self.stage = Stage::StartRound;
+            return;
+        };
+        let next = if self.first_item {
+            self.first_item = false;
+            stream.next_item().await
+        } else {
+            // idle_ms bounds the gap between events of an already-committed stream; pool
+            // queue wait and tool runs are bounded by total_ms and the tool deadline only.
+            let (deadline, deadline_name) = if self.committed {
+                let idle =
+                    tokio::time::Instant::now() + Duration::from_millis(self.state.config.idle_ms);
+                if idle <= self.total_deadline {
+                    (idle, "idle_ms")
+                } else {
+                    (self.total_deadline, "total_ms")
+                }
+            } else if self.attempt_deadline_at <= self.total_deadline {
+                (self.attempt_deadline_at, "first_event_ms")
+            } else {
+                (self.total_deadline, "total_ms")
+            };
+            match tokio::time::timeout_at(deadline, stream.next_item()).await {
+                Ok(result) => result,
+                Err(_) => {
+                    self.round_attempt_failure(AttemptFailure::Timeout {
+                        deadline: deadline_name,
+                    });
+                    return;
+                }
+            }
+        };
+        let bytes = match next {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                self.round_attempt_failure(AttemptFailure::Protocol(
+                    "chat event stream ended before finish".to_string(),
+                ));
+                return;
+            }
+            Err(host_error) => {
+                let failure = match self.current_meta.as_ref() {
+                    Some(meta) => attempts::classify_host_error(&meta.plugin_id, host_error),
+                    None => AttemptFailure::Protocol(host_error.to_string()),
+                };
+                self.round_attempt_failure(failure);
+                return;
+            }
+        };
+        self.stream = Some(stream);
+        match parse_chat_event(&bytes) {
+            Ok(event) => self.handle_event(event),
+            Err(error) => self.round_attempt_failure(AttemptFailure::Protocol(error.message)),
+        }
+    }
+
+    fn handle_event(&mut self, event: Value) {
+        let kind = event
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        match kind.as_str() {
+            "start" => {}
+            "text_delta" => {
+                if let Some(text) = event.get("text").and_then(Value::as_str) {
+                    self.round_text.push_str(text);
+                }
+                let frames = self.encoder.push(&event);
+                self.push_frames(frames);
+            }
+            "reasoning_delta" => {
+                let frames = self.encoder.push(&event);
+                self.push_frames(frames);
+            }
+            "tool_call_start" | "tool_call_delta" => {
+                self.collector.push_event(&event);
+                self.held_tool_events.push(event);
+            }
+            "usage" => {
+                let usage = Usage::from_json(&event);
+                self.recorder.set_pending_usage(&usage);
+                self.round_usage = Some(usage);
+            }
+            "finish" => self.handle_finish(&event),
+            _ => {}
+        }
+    }
+
+    fn handle_finish(&mut self, event: &Value) {
+        self.stream = None;
+        let meta = self.current_meta.take();
+        self.recorder.clear_pending();
+        let round_usage = self.round_usage.take();
+        if let Some(usage) = &round_usage {
+            self.saw_usage = true;
+            add_usage(&mut self.total_usage, usage);
+        }
+        let error_obj = event.get("error").filter(|error| !error.is_null());
+        let reason = event
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("stop");
+        if error_obj.is_some() || reason == "error" {
+            let (code, message) = match error_obj {
+                Some(error) => (
+                    error
+                        .get("code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("error")
+                        .to_string(),
+                    error
+                        .get("message")
+                        .and_then(Value::as_str)
+                        .unwrap_or("provider stream error")
+                        .to_string(),
+                ),
+                None => ("error".to_string(), "provider stream failed".to_string()),
+            };
+            if let Some(meta) = &meta {
+                self.recorder.push_attempt(model_error_draft(
+                    meta,
+                    round_usage,
+                    code.clone(),
+                    message.clone(),
+                ));
+            }
+            let frames = self.encoder.push(event);
+            self.push_frames(frames);
+            self.recorder
+                .finish(RequestStatus::Error, Some(200), Some(code), Some(message));
+            self.finished = true;
+            return;
+        }
+        if let Some(meta) = &meta {
+            self.recorder
+                .push_attempt(model_ok_draft(meta, round_usage));
+        }
+
+        let calls = self.collector.calls();
+        let can_resolve = !calls.is_empty()
+            && (self.recorder.tool_rounds.max(0) as usize) < self.state.config.tool_rounds;
+        if can_resolve {
+            let mut entries = Vec::with_capacity(calls.len());
+            let mut resolved = true;
+            for call in &calls {
+                if self.client_tools.contains(&call.name) {
+                    resolved = false;
+                    break;
+                }
+                match self.state.catalog.tool_entry_by_mcp_name(&call.name) {
+                    Ok(Some(entry)) => entries.push(entry),
+                    Ok(None) => {
+                        resolved = false;
+                        break;
+                    }
+                    Err(error) => {
+                        self.abort_router_error(error);
+                        return;
+                    }
+                }
+            }
+            if resolved {
+                self.pending_tools = Some(PendingTools {
+                    calls,
+                    entries,
+                    text: std::mem::take(&mut self.round_text),
+                });
+                self.collector = ToolCallCollector::new();
+                self.held_tool_events.clear();
+                self.stage = Stage::RunTools;
+                return;
+            }
+        }
+
+        // Final round: emit held tool-call events, the summed usage and the round finish.
+        for held in std::mem::take(&mut self.held_tool_events) {
+            let frames = self.encoder.push(&held);
+            self.push_frames(frames);
+        }
+        if self.saw_usage {
+            let usage_event = usage_event(&self.total_usage);
+            let frames = self.encoder.push(&usage_event);
+            self.push_frames(frames);
+        }
+        let frames = self.encoder.push(event);
+        self.push_frames(frames);
+        self.recorder
+            .finish(RequestStatus::Ok, Some(200), None, None);
+        self.finished = true;
+    }
+
+    async fn run_tools(&mut self) {
+        let Some(pending) = self.pending_tools.take() else {
+            self.stage = Stage::StartRound;
+            return;
+        };
+        let PendingTools {
+            calls,
+            entries,
+            text,
+        } = pending;
+        let assistant = assistant_message(
+            if text.is_empty() {
+                None
+            } else {
+                Some(text.as_str())
+            },
+            &calls,
+        );
+        let mut tool_messages = Vec::new();
+        for (call, entry) in calls.iter().zip(entries.iter()) {
+            if tokio::time::Instant::now() >= self.total_deadline {
+                self.abort_router_error(total_timeout_error());
+                return;
+            }
+            self.recorder
+                .set_pending_tool(entry, now_ms(), Instant::now());
+            let outcome = match run_tool(&self.state, entry, call, self.total_deadline).await {
+                Ok(outcome) => {
+                    self.recorder.clear_pending();
+                    outcome
+                }
+                Err(error) => {
+                    self.recorder.clear_pending();
+                    self.abort_router_error(error);
+                    return;
+                }
+            };
+            match outcome {
+                ToolInvoke::TotalTimeout { failure, draft } => {
+                    self.recorder.push_attempt(draft);
+                    self.abort_router_error(failure.to_router_error());
+                    return;
+                }
+                ToolInvoke::Done(run) => {
+                    self.recorder.push_attempt(run.draft);
+                    tool_messages.push(tool_result_message(&call.id, run.content, run.is_error));
+                }
+            }
+        }
+        if let Some(messages) = self
+            .normalized
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+        {
+            messages.push(assistant);
+            messages.extend(tool_messages);
+        }
+        self.recorder.tool_rounds += 1;
+        self.reset_round_accumulators();
+        self.target_index = 0;
+        self.last_failure = None;
+        self.stage = Stage::StartRound;
+    }
+}
+
+async fn run_stream(
+    state: std::sync::Arc<IngressState>,
+    request_id: String,
+    wire_format: WireFormat,
+    prepared: Prepared,
+    started_at: i64,
+    total_deadline: tokio::time::Instant,
+) -> Result<Response, RouterError> {
+    let Prepared {
+        model,
+        extensions,
+        normalized,
+        client_tools,
+        canonical_model,
+        ..
+    } = prepared;
+    let session = ChatSession::new(
+        state,
+        request_id.clone(),
+        wire_format,
+        model,
+        canonical_model,
+        extensions,
+        normalized,
+        client_tools,
+        started_at,
+        total_deadline,
+    );
+    let session = session.start().await?;
+    let body_stream = futures_util::stream::unfold(session, |mut session| async move {
+        session
+            .next_frame()
+            .await
+            .map(|bytes| (Ok::<Bytes, std::io::Error>(bytes), session))
+    });
+    let response = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from_stream(body_stream))
+        .map_err(|error| internal(format!("build stream response: {error}")))?;
+    Ok(errors::with_request_id(response, &request_id))
+}

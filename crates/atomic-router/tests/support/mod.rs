@@ -13,6 +13,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::StatusCode;
@@ -48,6 +49,7 @@ struct BaseState {
     install_hits: usize,
     queues: HashMap<String, VecDeque<String>>,
     recorded: HashMap<String, Vec<Value>>,
+    delays: HashMap<String, Duration>,
 }
 
 struct ServerState {
@@ -131,6 +133,18 @@ pub fn script_surface(id: &str, surface: &str, body: impl Into<String>) {
         .entry(surface.to_string())
         .or_default()
         .push_back(body.into());
+}
+
+/// Delays the response of `surface` under base `id` by `delay` (recorded payloads are
+/// kept; used by the media/tool deadline tests).
+pub fn set_surface_delay(id: &str, surface: &str, delay: Duration) {
+    let (_, state) = server();
+    let mut bases = state.bases.lock().unwrap();
+    bases
+        .entry(id.to_string())
+        .or_default()
+        .delays
+        .insert(surface.to_string(), delay);
 }
 
 /// Payloads received by base `id` on `POST /{surface}`.
@@ -251,30 +265,37 @@ async fn surface_post(
     body: axum::body::Bytes,
 ) -> Response {
     let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let mut bases = state.bases.lock().unwrap();
-    let entry = bases.entry(id).or_default();
-    entry
-        .recorded
-        .entry(surface.clone())
-        .or_default()
-        .push(request.clone());
-    let scripted = entry
-        .queues
-        .get_mut(&surface)
-        .and_then(|queue| queue.pop_front());
-    let (body, content_type) = match scripted {
-        Some(body) => {
-            let content_type = if surface == "chat" && !body.trim_start().starts_with('{') {
-                "application/x-ndjson"
-            } else if surface == "chat" && body.lines().count() > 1 {
-                "application/x-ndjson"
-            } else {
-                "application/json"
-            };
-            (body, content_type)
-        }
-        None => default_body(&surface, &request),
+    let (body, content_type, delay) = {
+        let mut bases = state.bases.lock().unwrap();
+        let entry = bases.entry(id).or_default();
+        entry
+            .recorded
+            .entry(surface.clone())
+            .or_default()
+            .push(request.clone());
+        let scripted = entry
+            .queues
+            .get_mut(&surface)
+            .and_then(|queue| queue.pop_front());
+        let delay = entry.delays.get(&surface).copied().unwrap_or_default();
+        let (body, content_type) = match scripted {
+            Some(body) => {
+                let content_type = if surface == "chat" && !body.trim_start().starts_with('{') {
+                    "application/x-ndjson"
+                } else if surface == "chat" && body.lines().count() > 1 {
+                    "application/x-ndjson"
+                } else {
+                    "application/json"
+                };
+                (body, content_type)
+            }
+            None => default_body(&surface, &request),
+        };
+        (body, content_type, delay)
     };
+    if !delay.is_zero() {
+        tokio::time::sleep(delay).await;
+    }
     (
         StatusCode::OK,
         [(axum::http::header::CONTENT_TYPE, content_type)],

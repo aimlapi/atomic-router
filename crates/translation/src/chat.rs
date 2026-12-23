@@ -15,7 +15,7 @@ use switchyard_translation::{
     Usage as SyUsage, WireFormat as SyWireFormat,
 };
 
-use crate::extensions::{self, Extensions, OPENAI_CHAT_TOP_LEVEL};
+use crate::extensions::{self, Extensions, known_top_level};
 use crate::tools;
 
 const CHAT_REQUEST_SCHEMA: &str = "atomic-router.chat.request/v1";
@@ -35,7 +35,7 @@ fn policy() -> &'static TranslationPolicy {
     })
 }
 
-/// The Switchyard format id of a chat wire format (P2: OpenAI Chat Completions).
+/// The Switchyard format id of a chat wire format (all three chat formats, D76).
 pub fn switchyard_format(wire_format: WireFormat) -> Option<FormatId> {
     match wire_format {
         WireFormat::OpenaiChat => Some(FormatId::known(SyWireFormat::OpenAiChat)),
@@ -201,7 +201,7 @@ pub fn decode_chat_request(
             )
         })?;
     let request = decoded.request;
-    let extensions = extensions::extract(OPENAI_CHAT_TOP_LEVEL, object);
+    let extensions = extensions::extract(known_top_level(wire_format), object);
 
     let mut normalized = Map::new();
     normalized.insert(
@@ -408,25 +408,34 @@ pub fn encode_chat_response(
             )
         })?;
     let mut body = output.body;
-    if finish == "error" {
+    if finish == "error" && wire_format == WireFormat::OpenaiChat {
         // Switchyard's buffered OpenAI encoder maps StopReason::Error to "stop"; the
         // normalized chat response enum includes "error" (provider-contract.md).
-        body["choices"][0]["finish_reason"] = Value::String("error".to_string());
+        if let Some(choice) = body
+            .get_mut("choices")
+            .and_then(|choices| choices.get_mut(0))
+        {
+            choice["finish_reason"] = Value::String("error".to_string());
+        }
     }
     extensions::apply(&mut body, extensions);
     Ok(body)
 }
 
 /// Translates normalized `chat.event/v1` envelopes into the client's chat SSE frames, one
-/// event at a time. `start` is synthesized by translation from the canonical model name
-/// (a module-emitted `start` is ignored, D108); extensions are re-emitted on every emitted
-/// chunk object (D108).
+/// event at a time. The `start` event is synthesized by translation from the canonical
+/// model name (a module-emitted `start` is ignored, D108); extensions are re-emitted on
+/// every emitted chunk object (D108). Frames follow each wire format: OpenAI Chat
+/// `data: <json>\n\n` + final `data: [DONE]\n\n`; OpenAI Responses and Anthropic Messages
+/// `event: <type>\ndata: <json>\n\n` (no `[DONE]`).
 pub struct ChatStreamEncoder {
     wire_format: WireFormat,
     format: FormatId,
     engine: TranslationEngine,
     state: StreamTranslationState,
     extensions: Extensions,
+    canonical_model: String,
+    started: bool,
     done: bool,
 }
 
@@ -443,6 +452,8 @@ impl ChatStreamEncoder {
             engine: TranslationEngine::default(),
             state,
             extensions,
+            canonical_model: canonical_model.to_string(),
+            started: false,
             done: false,
         }
     }
@@ -452,44 +463,69 @@ impl ChatStreamEncoder {
         if self.done {
             return Vec::new();
         }
+        let mut frames = Vec::new();
+        if !self.started {
+            self.started = true;
+            // Anthropic needs `message_start` before content; Responses turns this into
+            // `response.created`; OpenAI Chat emits nothing for it.
+            frames.extend(self.encode_chunk(LlmResponseChunk::MessageStart {
+                id: None,
+                model: Some(self.canonical_model.clone()),
+            }));
+        }
         let kind = event.get("type").and_then(Value::as_str).unwrap_or("");
         match kind {
-            "start" => Vec::new(),
-            "text_delta" => self.encode_chunk(LlmResponseChunk::TextDelta {
-                index: 0,
-                text: event
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            }),
-            "reasoning_delta" => self.encode_chunk(LlmResponseChunk::ReasoningDelta {
-                index: 0,
-                text: event
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_string(),
-            }),
-            "tool_call_start" => self.encode_chunk(LlmResponseChunk::ToolCallDelta {
-                index: event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
-                id: event.get("id").and_then(Value::as_str).map(str::to_string),
-                name: event
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                arguments_delta: None,
-            }),
-            "tool_call_delta" => self.encode_chunk(LlmResponseChunk::ToolCallDelta {
-                index: event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
-                id: None,
-                name: None,
-                arguments_delta: event
-                    .get("arguments_delta")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-            }),
-            "usage" => self.encode_chunk(LlmResponseChunk::Usage(sy_usage_from_json(event))),
+            "start" => {}
+            "text_delta" => {
+                let encoded = self.encode_chunk(LlmResponseChunk::TextDelta {
+                    index: 0,
+                    text: event
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                });
+                frames.extend(encoded);
+            }
+            "reasoning_delta" => {
+                let encoded = self.encode_chunk(LlmResponseChunk::ReasoningDelta {
+                    index: 0,
+                    text: event
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                });
+                frames.extend(encoded);
+            }
+            "tool_call_start" => {
+                let encoded = self.encode_chunk(LlmResponseChunk::ToolCallDelta {
+                    index: event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    id: event.get("id").and_then(Value::as_str).map(str::to_string),
+                    name: event
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    arguments_delta: None,
+                });
+                frames.extend(encoded);
+            }
+            "tool_call_delta" => {
+                let encoded = self.encode_chunk(LlmResponseChunk::ToolCallDelta {
+                    index: event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    id: None,
+                    name: None,
+                    arguments_delta: event
+                        .get("arguments_delta")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                });
+                frames.extend(encoded);
+            }
+            "usage" => {
+                let encoded = self.encode_chunk(LlmResponseChunk::Usage(sy_usage_from_json(event)));
+                frames.extend(encoded);
+            }
             "finish" => {
                 self.done = true;
                 let reason = event
@@ -502,27 +538,32 @@ impl ChatStreamEncoder {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    return self.error_frame(code, message);
+                    frames.extend(self.error_frame(code, message));
+                    return frames;
                 }
                 if reason == "error" {
-                    return self.error_frame("error", "provider stream failed");
+                    frames.extend(self.error_frame("error", "provider stream failed"));
+                    return frames;
                 }
-                let mut frames = self.encode_chunk(LlmResponseChunk::MessageStop {
+                let encoded = self.encode_chunk(LlmResponseChunk::MessageStop {
                     reason: Some(reason.to_string()),
                 });
+                frames.extend(encoded);
                 if let Ok(events) = self
                     .engine
                     .finish_stream(&mut self.state, self.format.clone())
                 {
                     for value in events {
-                        self.push_value(value, &mut frames);
+                        frames.extend(self.frame_value(value));
                     }
                 }
-                frames.extend_from_slice(b"data: [DONE]\n\n");
-                frames
+                if self.wire_format == WireFormat::OpenaiChat {
+                    frames.extend_from_slice(b"data: [DONE]\n\n");
+                }
             }
-            _ => Vec::new(),
+            _ => {}
         }
+        frames
     }
 
     /// True after a `finish` event was fed.
@@ -532,17 +573,18 @@ impl ChatStreamEncoder {
 
     /// The wire-format error event frame for an in-protocol error after commit (D67).
     pub fn error_frame(&self, code: &str, message: &str) -> Vec<u8> {
-        let mut value = crate::errors::mid_stream_error_body(self.wire_format, code, message);
+        let mut value = if self.wire_format == WireFormat::OpenaiResponses {
+            json!({
+                "type": "error",
+                "code": code,
+                "message": message,
+                "param": null,
+            })
+        } else {
+            crate::errors::mid_stream_error_body(self.wire_format, code, message)
+        };
         extensions::apply(&mut value, &self.extensions);
-        let mut out = Vec::new();
-        out.extend_from_slice(b"data: ");
-        out.extend_from_slice(
-            serde_json::to_string(&value)
-                .unwrap_or_else(|_| "{}".to_string())
-                .as_bytes(),
-        );
-        out.extend_from_slice(b"\n\n");
-        out
+        self.frame_value(value)
     }
 
     fn encode_chunk(&mut self, chunk: LlmResponseChunk) -> Vec<u8> {
@@ -554,7 +596,7 @@ impl ChatStreamEncoder {
             Ok(values) => {
                 let mut out = Vec::new();
                 for value in values {
-                    self.push_value(value, &mut out);
+                    out.extend(self.frame_value(value));
                 }
                 out
             }
@@ -562,15 +604,32 @@ impl ChatStreamEncoder {
         }
     }
 
-    fn push_value(&self, mut value: Value, out: &mut Vec<u8>) {
+    /// Applies extensions and frames one JSON event value as SSE bytes for the target
+    /// wire format.
+    fn frame_value(&self, mut value: Value) -> Vec<u8> {
         extensions::apply(&mut value, &self.extensions);
-        out.extend_from_slice(b"data: ");
+        let mut out = Vec::new();
+        match self.wire_format {
+            WireFormat::OpenaiChat => {
+                out.extend_from_slice(b"data: ");
+            }
+            _ => {
+                let event = value
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("message");
+                out.extend_from_slice(b"event: ");
+                out.extend_from_slice(event.as_bytes());
+                out.extend_from_slice(b"\ndata: ");
+            }
+        }
         out.extend_from_slice(
             serde_json::to_string(&value)
                 .unwrap_or_else(|_| "{}".to_string())
                 .as_bytes(),
         );
         out.extend_from_slice(b"\n\n");
+        out
     }
 }
 

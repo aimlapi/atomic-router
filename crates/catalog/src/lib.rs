@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::price::Price;
-use atomic_router_shared::surface::Surface;
+use atomic_router_shared::surface::{EntryKind, Surface};
 use atomic_router_store::Db;
 use serde_json::Value;
 
@@ -38,6 +38,16 @@ pub struct ToolForMerge {
     pub mcp_name: String,
     pub description: String,
     pub input_schema: Value,
+}
+
+/// One opaque entry resolved by its registered MCP name (D90 addressing).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolEntry {
+    pub plugin_id: String,
+    pub plugin_key: String,
+    pub kind: EntryKind,
+    pub local_name: String,
+    pub price: Price,
 }
 
 /// Catalog-shaped reads over the store for the data plane.
@@ -119,6 +129,23 @@ impl Catalog {
                 input_schema: entry.input_schema,
             })
             .collect())
+    }
+
+    /// Resolves an opaque entry (tool or media) by its registered MCP name.
+    pub fn tool_entry_by_mcp_name(&self, mcp_name: &str) -> Result<Option<ToolEntry>, RouterError> {
+        let Some(entry) = self.db.get_entry_by_mcp_name(mcp_name).map_err(internal)? else {
+            return Ok(None);
+        };
+        let Some(plugin) = self.db.get_plugin(&entry.plugin_key).map_err(internal)? else {
+            return Ok(None);
+        };
+        Ok(Some(ToolEntry {
+            plugin_id: plugin.id,
+            plugin_key: entry.plugin_key,
+            kind: entry.kind,
+            local_name: entry.local_name,
+            price: entry.price,
+        }))
     }
 
     /// The host allowlist of an installed plugin (provider-contract.md).

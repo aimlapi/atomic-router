@@ -1,0 +1,46 @@
+{
+  "provider_response": {
+    "schema": "atomic-router.chat.response/v1",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        }
+      ]
+    },
+    "finish_reason": "tool_calls",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "cached_input_tokens": 0,
+      "measures": {}
+    }
+  },
+  "client_response": {
+    "id": "msg_switchyard",
+    "type": "message",
+    "role": "assistant",
+    "model": "test-chat",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "call_1",
+        "name": "get_weather",
+        "input": {
+          "city": "Paris"
+        }
+      }
+    ],
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "stop_details": null,
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 5
+    }
+  }
+}

@@ -13,4 +13,8 @@ pub use chat::{
 };
 pub use errors::{error_body, mid_stream_error_body};
 pub use extensions::Extensions;
-pub use tools::{CatalogTool, merge_catalog_tools};
+pub use tools::{
+    CatalogTool, ToolCall, ToolCallCollector, arguments_string, assistant_message,
+    assistant_message_from_content, complete_tool_calls, merge_catalog_tools, opaque_error_text,
+    opaque_request, parse_arguments, tool_result_content, tool_result_message, usage_json,
+};

@@ -1,0 +1,19 @@
+{
+  "provider_events": [
+    {
+      "type": "text_delta",
+      "text": "partial",
+      "schema": "atomic-router.chat.event/v1"
+    },
+    {
+      "type": "finish",
+      "reason": "error",
+      "error": {
+        "code": "upstream_error",
+        "message": "stream error"
+      },
+      "schema": "atomic-router.chat.event/v1"
+    }
+  ],
+  "client_sse": "data: {\"id\":\"chatcmpl_switchyard\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"test-chat\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"stream error\",\"type\":\"upstream_error\",\"param\":null,\"code\":\"upstream_error\"}}\n\n"
+}

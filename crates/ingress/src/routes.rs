@@ -5,11 +5,13 @@
 use std::sync::Arc;
 
 use atomic_router_shared::error::{ErrorKind, RouterError};
+use atomic_router_shared::surface::WireFormat;
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::response::Response;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 
-use crate::{IngressState, chat, errors, models};
+use crate::{IngressState, errors, models, tool_loop};
 
 /// The data-plane route table (data-shapes §5, D76): `(method, path)`.
 const ROUTES: &[(&str, &str)] = &[
@@ -49,14 +51,34 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         );
     }
     match (method.as_str(), path.as_str()) {
-        ("POST", "/v1/chat/completions") => chat::handle(state, request_id, request).await,
+        ("POST", "/v1/chat/completions") => {
+            tool_loop::handle(state, request_id, request, WireFormat::OpenaiChat).await
+        }
+        ("POST", "/v1/responses") => {
+            tool_loop::handle(state, request_id, request, WireFormat::OpenaiResponses).await
+        }
+        ("POST", "/v1/messages") => {
+            tool_loop::handle(state, request_id, request, WireFormat::AnthropicMessages).await
+        }
         ("GET", "/v1/models") => models::handle(state, request_id, request.headers()),
-        // Routes of later phases (P3/P5): still 404 `not_found` (P0 behavior).
+        // Routes of later phases (P5): still 404 `not_found`.
         _ => errors::error_response(
             &RouterError::new(ErrorKind::NotFound, "not found"),
             &request_id,
         ),
     }
+}
+
+/// An error response rendered in the route's wire-format envelope (data-shapes §4):
+/// Anthropic Messages uses its mapped envelope; Chat and Responses use OpenAI's.
+pub(crate) fn wire_error_response(
+    wire_format: WireFormat,
+    error: &RouterError,
+    request_id: &str,
+) -> Response {
+    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    let body = atomic_router_translation::error_body(wire_format, error);
+    errors::with_request_id((status, axum::Json(body)).into_response(), request_id)
 }
 
 /// Reads the request body up to `limit` bytes; beyond it → 413 `payload_too_large`.

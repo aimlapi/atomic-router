@@ -1,0 +1,19 @@
+{
+  "provider_events": [
+    {
+      "type": "text_delta",
+      "text": "partial",
+      "schema": "atomic-router.chat.event/v1"
+    },
+    {
+      "type": "finish",
+      "reason": "error",
+      "error": {
+        "code": "upstream_error",
+        "message": "stream error"
+      },
+      "schema": "atomic-router.chat.event/v1"
+    }
+  ],
+  "client_sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_switchyard\",\"object\":\"response\",\"created_at\":0,\"completed_at\":null,\"error\":null,\"incomplete_details\":null,\"instructions\":null,\"metadata\":null,\"model\":\"test-chat\",\"output\":[],\"parallel_tool_calls\":true,\"frequency_penalty\":null,\"presence_penalty\":null,\"status\":\"in_progress\",\"temperature\":null,\"tool_choice\":\"auto\",\"tools\":[],\"top_p\":null,\"usage\":{\"input_tokens\":0,\"output_tokens\":0,\"total_tokens\":0,\"input_tokens_details\":{\"cached_tokens\":0,\"cache_write_tokens\":0},\"output_tokens_details\":{\"reasoning_tokens\":0}}},\"sequence_number\":0}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_switchyard_0\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]},\"sequence_number\":1}\n\nevent: response.content_part.added\ndata: {\"type\":\"response.content_part.added\",\"item_id\":\"msg_switchyard_0\",\"output_index\":0,\"content_index\":0,\"part\":{\"type\":\"output_text\",\"text\":\"\",\"annotations\":[],\"logprobs\":[]},\"sequence_number\":2}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_switchyard_0\",\"output_index\":0,\"content_index\":0,\"delta\":\"partial\",\"logprobs\":[],\"sequence_number\":3}\n\nevent: error\ndata: {\"type\":\"error\",\"code\":\"upstream_error\",\"message\":\"stream error\",\"param\":null}\n\n"
+}

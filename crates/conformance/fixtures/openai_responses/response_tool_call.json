@@ -1,0 +1,54 @@
+{
+  "provider_response": {
+    "schema": "atomic-router.chat.response/v1",
+    "message": {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "tool_call",
+          "id": "call_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        }
+      ]
+    },
+    "finish_reason": "tool_calls",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "cached_input_tokens": 0,
+      "measures": {}
+    }
+  },
+  "client_response": {
+    "id": "resp_switchyard",
+    "object": "response",
+    "created_at": 0,
+    "model": "test-chat",
+    "status": "completed",
+    "incomplete_details": null,
+    "output": [
+      {
+        "type": "function_call",
+        "call_id": "call_1",
+        "name": "get_weather",
+        "arguments": "{\"city\": \"Paris\"}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 5,
+      "total_tokens": 15,
+      "input_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 0
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    },
+    "parallel_tool_calls": true,
+    "tool_choice": "auto",
+    "tools": []
+  }
+}

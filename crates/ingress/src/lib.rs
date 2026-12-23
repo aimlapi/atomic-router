@@ -2,10 +2,10 @@
 //! attempt loop and commit point (D56), `/v1/models`, and error encoding (D67).
 
 pub mod attempts;
-pub mod chat;
 pub mod errors;
 pub mod models;
 pub mod routes;
+pub mod tool_loop;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -21,6 +21,9 @@ pub struct IngressConfig {
     pub first_event_ms: u64,
     pub idle_ms: u64,
     pub total_ms: u64,
+    pub tool_run_ms: u64,
+    pub media_ms: u64,
+    pub tool_rounds: usize,
     pub refresh_min_interval_ms: u64,
 }
 

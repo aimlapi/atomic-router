@@ -1,8 +1,9 @@
-//! Catalog tool merge into chat `tools` (D88) and tool-call helpers.
+//! Catalog tool merge into chat `tools` (D88), tool-call collection/injection and
+//! normalized conversation helpers for the tool-resolution loop (D61, D90).
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 /// One catalog entry offered to the model (built by `ingress` from catalog rows).
 #[derive(Debug, Clone, PartialEq)]
@@ -61,6 +62,239 @@ pub fn parse_arguments(arguments: &str) -> Value {
     serde_json::from_str(arguments).unwrap_or_else(|_| Value::String(arguments.to_string()))
 }
 
+/// One tool call collected from a model round (stream events or a complete response).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+impl ToolCall {
+    /// The normalized `arguments` string: an empty argument list is `"{}"`.
+    pub fn normalized_arguments(&self) -> String {
+        if self.arguments.trim().is_empty() {
+            "{}".to_string()
+        } else {
+            self.arguments.clone()
+        }
+    }
+
+    /// The parsed arguments object for the opaque request envelope.
+    pub fn arguments_value(&self) -> Value {
+        match parse_arguments(&self.normalized_arguments()) {
+            Value::Object(map) => Value::Object(map),
+            _ => json!({}),
+        }
+    }
+}
+
+/// Accumulates `tool_call_start` / `tool_call_delta` events of one streamed round.
+#[derive(Debug, Default)]
+pub struct ToolCallCollector {
+    calls: BTreeMap<usize, ToolCall>,
+}
+
+impl ToolCallCollector {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Applies one `chat.event/v1` event when it is a tool-call event.
+    pub fn push_event(&mut self, event: &Value) {
+        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+        match event.get("type").and_then(Value::as_str) {
+            Some("tool_call_start") => {
+                let call = self.calls.entry(index).or_insert_with(|| ToolCall {
+                    id: String::new(),
+                    name: String::new(),
+                    arguments: String::new(),
+                });
+                if let Some(id) = event.get("id").and_then(Value::as_str) {
+                    call.id = id.to_string();
+                }
+                if let Some(name) = event.get("name").and_then(Value::as_str) {
+                    call.name = name.to_string();
+                }
+            }
+            Some("tool_call_delta") => {
+                let call = self.calls.entry(index).or_insert_with(|| ToolCall {
+                    id: String::new(),
+                    name: String::new(),
+                    arguments: String::new(),
+                });
+                if let Some(delta) = event.get("arguments_delta").and_then(Value::as_str) {
+                    call.arguments.push_str(delta);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The round's calls in index order, with empty arguments normalized to `"{}"`.
+    pub fn calls(&self) -> Vec<ToolCall> {
+        self.calls
+            .values()
+            .cloned()
+            .map(|mut call| {
+                call.arguments = call.normalized_arguments();
+                call
+            })
+            .collect()
+    }
+}
+
+/// Extracts the `tool_call` blocks of a complete `chat.response/v1`.
+pub fn complete_tool_calls(response: &Value) -> Vec<ToolCall> {
+    let mut out = Vec::new();
+    let blocks = response
+        .get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array);
+    for block in blocks.into_iter().flatten() {
+        if block.get("type").and_then(Value::as_str) != Some("tool_call") {
+            continue;
+        }
+        let arguments = block
+            .get("arguments")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        out.push(ToolCall {
+            id: block
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            name: block
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            arguments: if arguments.trim().is_empty() {
+                "{}".to_string()
+            } else {
+                arguments.to_string()
+            },
+        });
+    }
+    out
+}
+
+/// Builds the assistant message appended to the normalized conversation for a streamed
+/// resolved round: the round's text (when non-empty) followed by its `tool_call` blocks.
+pub fn assistant_message(text: Option<&str>, calls: &[ToolCall]) -> Value {
+    let mut content = Vec::new();
+    if let Some(text) = text.filter(|text| !text.is_empty()) {
+        content.push(json!({"type": "text", "text": text}));
+    }
+    for call in calls {
+        content.push(json!({
+            "type": "tool_call",
+            "id": call.id,
+            "name": call.name,
+            "arguments": call.normalized_arguments(),
+        }));
+    }
+    json!({"role": "assistant", "content": content})
+}
+
+/// Builds the assistant message from a complete response's normalized content blocks
+/// (keeps `text` and `tool_call` blocks, normalizing empty tool arguments to `"{}"`).
+pub fn assistant_message_from_content(blocks: &[Value]) -> Value {
+    let mut content = Vec::new();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("text") => content.push(json!({
+                "type": "text",
+                "text": block.get("text").and_then(Value::as_str).unwrap_or_default(),
+            })),
+            Some("tool_call") => {
+                let arguments = block
+                    .get("arguments")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                content.push(json!({
+                    "type": "tool_call",
+                    "id": block.get("id").and_then(Value::as_str).unwrap_or_default(),
+                    "name": block.get("name").and_then(Value::as_str).unwrap_or_default(),
+                    "arguments": if arguments.trim().is_empty() { "{}" } else { arguments },
+                }));
+            }
+            _ => {}
+        }
+    }
+    json!({"role": "assistant", "content": content})
+}
+
+/// Maps opaque response content blocks (MCP shapes, `mimeType`) to normalized
+/// `tool_result` content blocks (D105 exception is the opaque boundary itself).
+pub fn tool_result_content(blocks: &[Value]) -> Vec<Value> {
+    blocks
+        .iter()
+        .filter_map(|block| match block.get("type").and_then(Value::as_str) {
+            Some("text") => Some(json!({
+                "type": "text",
+                "text": block.get("text").and_then(Value::as_str).unwrap_or_default(),
+            })),
+            Some("image") => Some(json!({
+                "type": "image",
+                "mime": block.get("mimeType").and_then(Value::as_str).unwrap_or_default(),
+                "data_base64": block.get("data").and_then(Value::as_str).unwrap_or_default(),
+            })),
+            Some("resource") => block
+                .get("text")
+                .and_then(Value::as_str)
+                .map(|text| json!({"type": "text", "text": text})),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The error text of a failed tool result: compact `{"error":{"code","message"}}`.
+pub fn opaque_error_text(code: &str, message: &str) -> String {
+    json!({"error": {"code": code, "message": message}}).to_string()
+}
+
+/// One `tool` message carrying a single `tool_result` block.
+pub fn tool_result_message(tool_call_id: &str, content: Vec<Value>, is_error: bool) -> Value {
+    json!({
+        "role": "tool",
+        "content": [{
+            "type": "tool_result",
+            "tool_call_id": tool_call_id,
+            "content": content,
+            "is_error": is_error,
+        }],
+    })
+}
+
+/// The full `atomic-router.opaque.request/v1` envelope (D90: schema included).
+pub fn opaque_request(arguments: Value) -> Value {
+    json!({
+        "schema": "atomic-router.opaque.request/v1",
+        "arguments": arguments,
+    })
+}
+
+/// Builds the normalized usage JSON block from token fields and measures.
+pub fn usage_json(
+    input_tokens: u64,
+    output_tokens: u64,
+    cached_input_tokens: u64,
+    measures: &BTreeMap<String, f64>,
+) -> Value {
+    let measures: Map<String, Value> = measures
+        .iter()
+        .map(|(name, quantity)| (name.clone(), json!(quantity)))
+        .collect();
+    json!({
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "cached_input_tokens": cached_input_tokens,
+        "measures": Value::Object(measures),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +333,91 @@ mod tests {
         assert_eq!(parse_arguments("{\"a\":1}"), json!({"a": 1}));
         assert_eq!(parse_arguments(""), json!({}));
         assert_eq!(arguments_string(&json!({"a": 1})), "{\"a\":1}");
+    }
+    #[test]
+    fn collector_accumulates_calls_and_normalizes_empty_arguments() {
+        let mut collector = ToolCallCollector::new();
+        collector.push_event(&json!({
+            "schema": "atomic-router.chat.event/v1", "type": "tool_call_start",
+            "index": 1, "id": "call_b", "name": "b"
+        }));
+        collector.push_event(&json!({
+            "schema": "atomic-router.chat.event/v1", "type": "tool_call_delta",
+            "index": 1, "arguments_delta": "{\"x\":"
+        }));
+        collector.push_event(&json!({
+            "schema": "atomic-router.chat.event/v1", "type": "tool_call_delta",
+            "index": 1, "arguments_delta": "1}"
+        }));
+        collector.push_event(&json!({
+            "schema": "atomic-router.chat.event/v1", "type": "tool_call_start",
+            "index": 0, "id": "call_a", "name": "a"
+        }));
+        collector.push_event(&json!({
+            "schema": "atomic-router.chat.event/v1", "type": "text_delta", "text": "x"
+        }));
+        let calls = collector.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].name, "a");
+        assert_eq!(calls[0].arguments, "{}");
+        assert_eq!(calls[1].arguments, "{\"x\":1}");
+        assert_eq!(calls[1].arguments_value(), json!({"x": 1}));
+        assert_eq!(calls[0].arguments_value(), json!({}));
+    }
+
+    #[test]
+    fn complete_response_tool_calls_and_messages() {
+        let response = json!({
+            "message": {"role": "assistant", "content": [
+                {"type": "text", "text": "checking"},
+                {"type": "tool_call", "id": "c1", "name": "echo", "arguments": ""},
+                {"type": "image", "mime": "image/png", "data_base64": "AA=="}
+            ]}
+        });
+        let calls = complete_tool_calls(&response);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].id, "c1");
+        assert_eq!(calls[0].arguments, "{}");
+        let assistant =
+            assistant_message_from_content(response["message"]["content"].as_array().unwrap());
+        assert_eq!(assistant["content"].as_array().unwrap().len(), 2);
+        assert_eq!(assistant["content"][1]["arguments"], "{}");
+
+        let streamed = assistant_message(Some("hi"), &calls);
+        assert_eq!(
+            streamed["content"][0],
+            json!({"type": "text", "text": "hi"})
+        );
+        assert_eq!(streamed["content"][1]["name"], "echo");
+    }
+
+    #[test]
+    fn tool_result_content_maps_mcp_blocks_and_error_text() {
+        let mapped = tool_result_content(&[
+            json!({"type": "text", "text": "ok"}),
+            json!({"type": "image", "data": "AA==", "mimeType": "image/png"}),
+            json!({"type": "resource", "uri": "file://x", "mimeType": "text/plain", "text": "body"}),
+            json!({"type": "resource", "uri": "file://y", "mimeType": "application/pdf"}),
+            json!({"type": "unknown"}),
+        ]);
+        assert_eq!(
+            mapped,
+            vec![
+                json!({"type": "text", "text": "ok"}),
+                json!({"type": "image", "mime": "image/png", "data_base64": "AA=="}),
+                json!({"type": "text", "text": "body"}),
+            ]
+        );
+        assert_eq!(
+            opaque_error_text("timeout", "slow"),
+            "{\"error\":{\"code\":\"timeout\",\"message\":\"slow\"}}"
+        );
+        let message = tool_result_message("c1", mapped, true);
+        assert_eq!(message["role"], "tool");
+        assert_eq!(message["content"][0]["is_error"], true);
+        assert_eq!(
+            opaque_request(json!({"a": 1}))["schema"],
+            "atomic-router.opaque.request/v1"
+        );
     }
 }
