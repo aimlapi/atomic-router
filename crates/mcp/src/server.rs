@@ -36,9 +36,11 @@ use crate::{McpRequestId, McpState, skills};
 pub const INSTRUCTIONS: &str = "\
 atomic-router is a local router for LLM, tool, media and realtime providers. \
 The router bundles two skills: `atomic-router` (endpoints, models, search_tool and the admin \
-tools) and `add-a-plugin` (build and install a provider module). Read them with `skills/get` \
-and `resources/read` before using the router. Use `search_tool` to find catalog tools and \
-media entries, then `tools/call` with the registered name.";
+tools) and `add-a-plugin` (build and install a provider module), and installed plugins may \
+declare their own (listed by `skills/list` under `skill://<owner>/<skill>/SKILL.md`). Read \
+the relevant skills with `skills/get` and `resources/read` before using the router. Use \
+`search_tool` to find catalog tools and media entries, then `tools/call` with the registered \
+name.";
 
 /// The MCP server handler: one cheap cloneable handle over the shared state.
 #[derive(Clone)]

@@ -82,6 +82,10 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "atomic-router-provider-fal",
         &["atomic-router-provider-sdk"],
     ),
+    (
+        "atomic-router-provider-monid",
+        &["atomic-router-provider-sdk"],
+    ),
 ];
 
 fn metadata() -> Value {
@@ -106,8 +110,8 @@ fn p4_workspace_dependency_allowlist() {
         .iter()
         .map(|package| package["name"].as_str().expect("package name").to_string())
         .collect();
-    // The 19 workspace members of the layout table.
-    assert_eq!(workspace_names.len(), 19, "{workspace_names:?}");
+    // The 20 workspace members of the layout table.
+    assert_eq!(workspace_names.len(), 20, "{workspace_names:?}");
 
     let allowed: BTreeMap<&str, BTreeSet<&str>> = ALLOWED
         .iter()

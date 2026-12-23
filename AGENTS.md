@@ -47,24 +47,27 @@ Full flow: `.agents/skills/change/SKILL.md`.
 
 ## Commands
 
-The five guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
+The six guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
 `atomic-router-provider-aimlapi`, `atomic-router-provider-openrouter`,
-`atomic-router-provider-fal`) ship wasm32-wasip2 components, so the host workspace commands
-exclude them (they still compile and run unit tests on the host target; the OpenRouter and
-fal crates' unit-test lines are in the sequence below).
+`atomic-router-provider-fal`, `atomic-router-provider-monid`) ship wasm32-wasip2
+components, so the host workspace commands exclude them (they still compile and run unit
+tests on the host target; the OpenRouter, fal and Monid crates' unit-test lines are in the
+sequence below).
 Run in this order (`spec/implementation-plan.md` "Verification commands"):
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal -- -D warnings
-cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
 cargo test -p atomic-router-provider-openrouter --lib
 cargo test -p atomic-router-provider-fal --lib
-cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal
+cargo test -p atomic-router-provider-monid --lib
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid
 cargo test -p atomic-router-conformance
 ```
 
@@ -77,10 +80,13 @@ atomic-router-provider-aimlapi` produces
 `cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter` produces
 `target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm`;
 `cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal` produces
-`target/wasm32-wasip2/release/atomic_router_provider_fal.wasm`.
+`target/wasm32-wasip2/release/atomic_router_provider_fal.wasm`;
+`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid` produces
+`target/wasm32-wasip2/release/atomic_router_provider_monid.wasm`.
 `cargo test -p atomic-router-provider-openrouter --lib` runs the OpenRouter provider's unit
-tests and `cargo test -p atomic-router-provider-fal --lib` the fal provider's unit tests on
-the host target. Do not use `cargo component build`: `cargo-component` 0.21.1 cannot
+tests, `cargo test -p atomic-router-provider-fal --lib` the fal provider's unit tests and
+`cargo test -p atomic-router-provider-monid --lib` the Monid provider's unit tests on the
+host target. Do not use `cargo component build`: `cargo-component` 0.21.1 cannot
 decode `wit-bindgen` 0.64.1's encoded world (D112). `cargo test -p atomic-router` runs the
 integration tests alone. Never invent a command that does not run.
 

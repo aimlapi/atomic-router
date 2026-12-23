@@ -44,8 +44,10 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 `instructions` field.
 
 Shipped provider modules: `provider-aimlapi` (D117, D121 — all surfaces plus opaque
-entries), `provider-openrouter` (D125 — chat, embedding) and `provider-fal` (D126 — eight
-`media` entries on the fal Queue API, `https://queue.fal.run`).
+entries), `provider-openrouter` (D125 — chat, embedding), `provider-fal` (D126 — eight
+`media` entries on the fal Queue API, `https://queue.fal.run`) and `provider-monid` (D127 —
+eight `tool` entries and a bundled `monid` skill on the Monid API, `https://api.monid.ai`;
+run cost as `measures.usd`).
 
 ## Shapes (index)
 

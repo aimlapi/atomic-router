@@ -20,6 +20,7 @@ members = [
   "crates/provider-aimlapi",
   "crates/provider-openrouter",
   "crates/provider-fal",
+  "crates/provider-monid",
 ]
 
 [workspace.package]

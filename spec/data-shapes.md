@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D126). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D127). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -572,9 +572,10 @@ registered `mcp_name` — the value `tools/call` takes.
   and older handshake flows (clients such as Freehand, Claude Code, hermes send their own
   headers and connect fine).
 - **`instructions`** (static): names the bundled skills (`atomic-router`, `add-a-plugin`),
-  says to read them via `skills/get` + `resources/read`, and points at `search_tool` for
-  tools. Nothing is injected into model requests (D47) except the catalog tool merge of
-  D88.
+  says installed plugins may declare their own skills listed by `skills/list` under
+  `skill://<owner>/<skill>/SKILL.md` (D127), says to read skills via `skills/get` +
+  `resources/read`, and points at `search_tool` for tools. Nothing is injected into model
+  requests (D47) except the catalog tool merge of D88.
 - **Tools**: `tools/list` is paginated (page size 100; cursor is an opaque string; total
   order is `name` ascending byte order) and lists every catalog entry by registered MCP
   name with its manifest's `description` and `inputSchema` (object, parsed from the stored

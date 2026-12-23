@@ -3497,3 +3497,141 @@ quantities (1,000 chars TTS, 60 s STT, 1 compute-second upscale/rembg) — opera
 via `admin_tools_set_price`. No sync API, webhooks, cancel or `audio_generate` entry; the
 `video_get` derived URL assumes the first two endpoint path segments are owner/app (explicit
 `status_url`/`response_url` avoid the assumption).
+
+---
+
+## D127 — Monid tool provider module (`crates/provider-monid`)
+
+*2026-12-24*
+
+**Decision.** Add a fourth real guest wasm provider module, package
+`atomic-router-provider-monid` (workspace member 20, `cdylib`, `wasm32-wasip2`, plain cargo
+like D112; built wasm `target/wasm32-wasip2/release/atomic_router_provider_monid.wasm`). It
+wraps the Monid tool gateway ("OpenRouter for agent tools") at `https://api.monid.ai`.
+
+- **Surfaces**: opaque `tool` entries only (kind `tool`, invoked as `surface = tool`
+  through the existing opaque envelope). Eight entries; no models, no chat / embedding /
+  decision / media surface (`invoke` on any other surface → `provider_error{400,
+  unsupported_surface}`). `describe()` is static (D119): no Monid call at describe, install
+  or request time.
+- **Entries, paths, inputs** (all paths relative to `base_url`, default
+  `https://api.monid.ai`; OpenAPI snapshot 2026-12-23/24):
+
+  | entry | upstream call | arguments → upstream |
+  | --- | --- | --- |
+  | `monid_discover` | `POST /v1/discover/endpoints` | `q` (required), `limit`, `category`, `min_score` → `minScore`, `readonly`, `tags`, `exclude_tags` → `excludeTags`, `include_unavailable` → `includeUnavailable`, `supports_x402` → `supportsX402`, `flatten` |
+  | `monid_inspect` | `POST /v1/inspect` | `provider`, `endpoint` (both required) |
+  | `monid_run` | `POST /v1/run` | `provider`, `endpoint` (required), `input` (`{body?, queryParams?, pathParams?}` validated as objects, unknown keys rejected), `max_cost_usd` → `maxCost` (default: the `max_cost_usd` setting), `tag` (default: the `tag` setting), `wait_ms` (0–55000, default 55000) |
+  | `monid_run_get` | `GET /v1/runs/{runId}` | `run_id` (required, percent-encoded), `output` (`inline\|omit\|slice\|link`), `output_offset` → `outputOffset`, `output_max_bytes` → `outputMaxBytes` (both require `output=slice`) |
+  | `monid_run_stop` | `POST /v1/runs/{runId}/stop` | `run_id` (required) |
+  | `monid_balance` | `GET /v1/wallet/balance` | none |
+  | `monid_catalog` | `GET /public/v1/endpoints` | `q`, `category`, `provider`, `limit`, `cursor`, `readonly`, `supports_x402` → `supportsX402`, `x402_network` → `x402Network`, `effects`, `tags`, `exclude_tags` → `excludeTags` |
+  | `monid_whoami` | `GET /v1/auth/whoami` | none |
+
+  All entries are kind `tool`, tags `["monid", …, "tools"]`, `output_schema: null`, and
+  priced `[{"measure":"calls","rate":0,"per":1},{"measure":"usd","rate":1,"per":1}]`
+  (aimlapi opaque pattern, D121): `sort_price` is `1 × 0 / 1 = 0`; actual cost is reported
+  as `measures.usd` and the router computes `cost_usd = usd × 1.0 / 1.0`.
+- **Run / poll semantics** (`monid_run`): a run body (JSON object with non-empty string
+  `runId` and string `status`) is accepted on any HTTP status — a synchronous `/v1/run`
+  mirrors the provider's own HTTP status, so a `COMPLETED` run with a non-2xx provider
+  response arrives as 4xx/5xx with the run body. `COMPLETED` returns the run JSON as one
+  text content block (`is_error = true` when `providerResponse.httpStatus` is outside
+  200–299); `FAILED`, `TIMED_OUT`, `STOPPED` return the run JSON with `is_error = true`;
+  `BLOCKED` (HTTP 200) is `provider_error{402, "blocked", reason}`. A `202` `RunAccepted`
+  or a pending body (`READY`, `RUNNING`, `STOPPING`) is polled with `GET /v1/runs/{runId}`
+  at 1 s backing off ×1.5 to 2 s, bounded by `wait_ms` (default 55000 ms, inside the host
+  `tool_run_ms` 60 s deadline); a poll body that reaches `BLOCKED` is the same 402 error
+  and a terminal poll returns its outcome. If the budget ends while pending the last run
+  body (`runId`, `status`, …) is returned as a non-error text block with no `measures.usd`,
+  so the agent can call `monid_run_get`; `wait_ms: 0` returns the accepted body
+  immediately. `monid_run_get` returns the run JSON with the same `is_error` rule as a free
+  read: `measures.calls = 1` only, no `measures.usd` (aimlapi `video_get` pattern, D122 —
+  the run's cost is in the returned JSON and is reported once by `monid_run`).
+  `monid_run_stop` returns the 202 `{runId,status:"STOPPING",message}` JSON (409 maps to a
+  provider error); `monid_discover`, `monid_inspect`, `monid_balance`, `monid_catalog` and
+  `monid_whoami` return the upstream JSON as text (`calls = 1`, no `usd`). No response
+  retries; no request `Idempotency-Key` is generated.
+- **Cost mapping**: `measures.usd` on `monid_run` reads the terminal run's `cost.value`
+  (USD, finite, ≥ 0), else `billing.reportedCost` (`MICRO_DOLLAR` → `/1e6`, `USD` →
+  value), else `0` when the declared `price.amount.value` is 0; absent when the run is
+  pending or carries no cost. A live sync run reported `cost.value = 0.00015` and
+  `billing.reportedCost = {value: 150, unit: "MICRO_DOLLAR"}` (same $0.00015).
+- **Errors**: Monid error envelope `{code, message, errorCode, hints?}` → `provider_error
+  {status: code (fallback HTTP status), code: errorCode (fallback "upstream_error"),
+  message}` (message truncated at 500 chars); non-JSON non-2xx → `{status, "upstream_error",
+  body or "Monid returned HTTP <status>"}`; 200 invalid JSON → 502 `upstream_error`; a
+  `host http-fetch` transport failure → 502 `upstream_error`. `BLOCKED` → 402 `blocked`
+  with `reason`; `400 MAX_COST_EXCEEDED`, `404 NOT_FOUND`, `410 ENDPOINT_RETIRED` (the 410
+  body carries `deprecation`), `429 RATE_LIMITED` pass through with status + `errorCode`.
+- **Settings / hosts**: `api_key` (secret, required, no default), `base_url` (url, default
+  `https://api.monid.ai`), `max_cost_usd` (number, default `0.5`, valid 0–1000, rounded to
+  at most 6 decimals as `maxCost`; a per-call `max_cost_usd` overrides it), `tag` (string,
+  optional, default none; valid 1–128 printable ASCII, no `#`, no leading/trailing space,
+  trimmed; a per-call `tag` overrides it). **Hosts**: `["api.monid.ai"]` (the public
+  registry `/public/v1/endpoints` is on the same host; a `base_url` on another host needs
+  the allowlist). `install()` validates present settings only: absent `api_key` tolerated
+  with a WARN (D87); present empty `api_key`, non-http(s) `base_url`, out-of-range
+  `max_cost_usd` or invalid `tag` → `provider_error{400, invalid_setting}`. `invoke` with
+  no `api_key` → 400 `missing_setting`. Bearer auth `Authorization: Bearer <api_key>`,
+  `Accept: application/json`, `Content-Type: application/json` on POST; the configured key
+  is never logged or returned.
+- **Bundled skill**: the descriptor carries one skill `monid` (owner = the plugin slug,
+  served as `skill://<owner>/monid/SKILL.md`; `crates/provider-monid/SKILL.md`, frontmatter
+  `name: monid` + description) covering the discover → inspect → run loop, `maxCost` budget
+  rules (`max_cost_usd`, show the inspected price before expensive runs), run status /
+  `monid_run_get` / `monid_run_stop`, `monid_balance` / `monid_catalog` / `monid_whoami`,
+  and error handling. This is the first provider module with a bundled skill. The MCP
+  `initialize` instructions now state that installed plugins may declare skills listed by
+  `skills/list` under `skill://<owner>/<skill>/SKILL.md` (the static instructions cannot
+  enumerate plugin skills).
+- **Tests/wiring**: 30 provider-crate unit tests (entry set/lookup, kind `tool` only,
+  `calls 0` + `usd 1.0/1.0` price rules and `sort_price` 0, input schemas and required
+  fields, contract-limit descriptor validation incl. skill frontmatter, settings validation
+  and tag/max-cost helpers, request shapes for all eight entries, discover/run/catalog
+  argument validation, cost parsing `cost` → `billing.reportedCost` → free price, run
+  outcome `is_error` rules, BLOCKED 402, status classification, HTTP 200/202/4xx run-body
+  vs error-envelope handling, poll-response run-body precedence, envelope fallbacks,
+  free-read no-`usd`, pending outcome `{runId,status}`, backoff constants, opaque
+  envelope/entry parsing). Workspace wiring:
+  root `Cargo.toml` member (20); `workspace_deps` allowlist gains the crate and 20
+  members; `AGENTS.md`, `README.md`, `spec/implementation-plan.md` verification commands
+  list the build, the `cargo test -p atomic-router-provider-monid --lib` line and the new
+  exclusions; `docs/architecture.md`, `docs/vision.md`, `spec/provider-contract.md`,
+  `spec/data-shapes.md`, `spec/L2-components.md`, `spec/L4-tech.md` updated. **Live
+  smoke** (temp config `/tmp/ar-monid-smoke`, port-0 listeners, local install, budget
+  $0.02): plugin `local:atomic_router_provider_monid` (`slug
+  local_atomic_router_provider_monid`) `active`, contract `atomic-router:provider@0.1.0`,
+  hosts `["api.monid.ai"]`; admin `tools` listed all 8 `tool` entries with `sort_price` 0;
+  MCP `tools/list` exposed all 8 `local_atomic_router_provider_monid__monid_*` tools;
+  `skills/list` and `resources/list` listed
+  `skill://local_atomic_router_provider_monid/monid/SKILL.md` and `resources/read` returned
+  SKILL.md (4,121 bytes / 4,067 characters); `monid_discover` (free) returned `litescrape
+  /greenhouse/jobs` at $0.00015; `monid_inspect` (free) returned `method: GET`, required
+  `["board"]`, price $0.00015; `monid_balance` returned the wallet balance / held;
+  `monid_run` with `{"provider":"litescrape","endpoint":"/greenhouse/jobs","input":{"queryParams":{"board":"cloudflare","limit":3}},"max_cost_usd":0.00015}`
+  returned `COMPLETED`, 3 jobs, `providerResponse.httpStatus` 200, `cost.value = 0.00015`,
+  `billing.reportedCost = {value: 150, unit: "MICRO_DOLLAR"}` (`isError: false`); record
+  (`mcp_tool`, `mcp`, `ok`) `cost_usd = 0.00015`, attempt `tool`/`monid_run` `usage =
+  {"measures":{"calls":1.0,"usd":0.00015}}`, `cost_usd = 0.00015`; `monid_run_get`
+  returned the same completed run and its record reported `calls: 1.0` only, `cost_usd =
+  0`. Re-run on the final build after EGM fixes (poll clock before POST, poll run-body
+  precedence): discover 1.32 s, inspect 0.40 s, balance $65.64211 / held $0.07433, run 6.05
+  s, runId `01MAJJHMVKKGY4AMWQQ8EXWKPX`, record
+  `01a2a528-d20e-7352-867a-fa5042b21171` `cost_usd = 0.00015`, same attempt usage; run_get
+  0.44 s, record `01a2a528-e9b3-74b3-85b2-cea05d463450` `cost_usd = 0`. Live spend $0.00015
+  per smoke pass ($0.00045 across three passes, budget $0.02). **EGM**: fresh-context
+  review found 1×P2 (poll budget started after the POST) and 3×P3 (poll run-body
+  precedence, ADR byte count, `spec/data-shapes.md` `instructions` bullet) — all fixed;
+  30 unit tests.
+
+**Why.** Fourth provider module and the first `tool`-only one: Monid is a discovery +
+pay-per-call gateway, so the plugin exposes the generic discover → inspect → run loop
+rather than fixed endpoints, with a bundled skill teaching the loop and the cost cap.
+
+**Cost.** `monid_run` can return a pending run when an async endpoint outlives the 55 s
+poll budget; its cost is then visible only in the `monid_run_get` JSON, not as a router
+`measures.usd` (D122 read pattern). `maxCost` is an estimate gate, not a hard ceiling for
+metered/per-result endpoints. Prices are per-endpoint upstream data, not in the catalog
+(`sort_price` 0, cost comes from `measures.usd`); operators can override with
+`admin_tools_set_price`.
