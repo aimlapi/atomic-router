@@ -109,12 +109,16 @@ Full contract: [`spec/provider-contract.md`](../spec/provider-contract.md) (D57,
 
 ### 5.1 The boundary
 
-A module is a WebAssembly component typed by the WIT world `atomic-router:provider@0.1.0`
-(`wit/provider.wit`). It exports **`describe()`**, **`install()`** and **`invoke(call)`** and
-imports `host-api` (`get-setting`, `http-fetch`, `ws-connect`, `log`, `now-ms`) plus WASI
-clocks, random and filesystem (D85). `invoke` takes `{surface, model?, entry?, payload}`
-with a UTF-8 JSON envelope and returns `complete(bytes)`, `stream<list<u8>>` or a
-`session-handle` (realtime), or `provider-error{status, code, message}`. **Addressing rule**
+A module is a WebAssembly component typed by the WIT world `provider-world` in package
+`atomic-router:provider@0.1.0` (`wit/provider.wit`, D111). It exports **`describe()`**,
+**`install()`** and **`invoke(call)`** (an `async func`) and imports `host-api`
+(`get-setting`, `http-fetch`, `ws-connect`, `log`, `now-ms`) plus WASI clocks, random and
+filesystem (D85). `invocation` is `{surface, model?, entry?, payload, inbound?}`: `payload`
+is a UTF-8 JSON envelope and `inbound` is the optional host-created client→module
+`stream<list<u8>>` (realtime only, `none` for other surfaces). `invoke` returns `call-result`
+— `complete(list<u8>)`, `%stream(stream<list<u8>>)` or `session(session-handle)` with
+`session-handle.outbound` only (realtime) — or `provider-error{status, code, message}`.
+**Addressing rule**
 (D90): for a model surface `surface` is the surface and `model` the declared name, `entry`
 is none; for an opaque entry `surface = entry.kind` (`tool` | `media`), `entry =
 manifest.name` (plugin-local, never the `mcp_name`), `model` is none, and the payload is the
@@ -405,7 +409,7 @@ deliberately.
 Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0–P6), test
 doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
-implemented (code through `5f4ad40`); `AGENTS.md` carries the commands that run.
+implemented (plus the drift-1 fix, D111–D116); `AGENTS.md` carries the commands that run.
 
 ## 16. Open questions
 

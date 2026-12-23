@@ -1,8 +1,8 @@
 # Implementation plan — workspace, phases, verification
 
-How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (code through
-`5f4ad40`); this is the boundary the implementation followed and the verification order that
-runs today.
+How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus the
+drift-1 fix, D111–D116); this is the boundary the implementation followed and the
+verification order that runs today.
 
 ## Workspace layout
 
@@ -370,16 +370,18 @@ resolved by `store`, not `provider_host`, D102): every `url`-kind setting (optio
 `http://127.0.0.1:<port>/kit`, every other required setting → a kind-valid placeholder
 (`secret`/`string` `"conformance"`, `bool` `"true"`, `number` `"1"`), every optional setting
 with a declared default → its declared default text (an optional setting with no default is
-left absent). The error-return snapshot is the same snapshot minus the required settings. The stub serves under `/kit`: `GET /kit/install` → 200 `{}`,
+left absent). The error-return snapshot is the same snapshot minus the required non-`url`
+settings (required `url`-kind settings stay pointed at the stub). The stub serves under
+`/kit`: `GET /kit/install` → 200 `{}`,
 `POST /kit/chat` → a canned chat event stream, `POST /kit/tool` → a canned
 `atomic-router.opaque.response/v1`, other surfaces their canned envelopes (the test
 plugin's `hosts: ["127.0.0.1"]` allows it). Checks: a chat stream for a fixed
 `atomic-router.chat.request/v1` (one user message, `stream: true`) whose events are valid
 `chat.event/v1` and end in `finish` (fixtures compared via `translation`); an opaque tool
 call (`surface = tool`, `entry` = the first tool entry's manifest name, arguments `{}`);
-an error return — a chat invoke with every required setting omitted from the snapshot →
-`provider-error` (the test plugin returns `missing_setting`; a plugin with no required
-settings passes on a valid result); budgets (`describe_ms`, `install_ms`,
+an error return — a chat invoke with every required non-`url` setting omitted from the
+snapshot → `provider-error` (the test plugin returns `missing_setting`; a plugin with no
+required non-`url` settings passes on a valid result); budgets (`describe_ms`, `install_ms`,
 `first_event_ms`, `cpu_budget_ms`, `memory_mib`). CLI:
 `cargo run -p atomic-router-conformance -- <plugin.wasm>` (or `--plugin <path>`) prints
 one line per check and exits 0 when all pass, 1 otherwise; library entry
