@@ -1,7 +1,8 @@
 # Implementation plan — workspace, phases, verification
 
 How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus the
-drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–D120); this is
+drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–D120; Phase
+D2 aimlapi all surfaces, D121); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -29,7 +30,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
 | `crates/conformance` | `atomic-router-conformance` | provider conformance kit: runs the contract matrix against any `.wasm` plugin | tests |
 | `crates/test-plugin` | `atomic-router-test-plugin` | a small Rust wasm provider module used by integration tests (behavior matrix and `incompatible` feature below) | test double |
-| `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`): OpenAI-compatible chat + embeddings, curated model table, settings (`api_key`, `base_url`) | provider module |
+| `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`): chat, embedding, decision, audio_tts, audio_stt, realtime, eight opaque tool/media entries, curated model table, settings (`api_key`, `base_url`, `tools_base_url`) | provider module |
 
 ### File manifest (repository-relative, exact)
 
@@ -122,6 +123,8 @@ crates/conformance/fixtures/anthropic_messages/{request_tool_call,response_tool_
 crates/conformance/fixtures/wasm/incompatible.wasm
 crates/test-plugin/Cargo.toml  crates/test-plugin/src/lib.rs
 crates/provider-aimlapi/Cargo.toml  crates/provider-aimlapi/src/lib.rs
+crates/provider-aimlapi/src/decision.rs crates/provider-aimlapi/src/audio.rs
+crates/provider-aimlapi/src/realtime.rs crates/provider-aimlapi/src/opaque.rs
 ```
 
 `AGENTS.md` gains the Commands block once P0 lands; `Cargo.lock` is committed;

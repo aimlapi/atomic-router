@@ -1,0 +1,1114 @@
+//! Opaque `tool` / `media` entries (D66, D90, D121).
+//!
+//! Eight entries: `image_generate`, `image_edit`, `video_generate`, `video_get`,
+//! `audio_generate`, `ocr` (surface `media`) and `tools_search`, `tools_run` (surface
+//! `tool`, `tools.aimlapi.com`). Each maps
+//! `atomic-router.opaque.request/v1` `arguments` to the aimlapi wire, polls async jobs
+//! within a bounded budget, and answers `atomic-router.opaque.response/v1` with JSON
+//! text content (+ `image` blocks where a base64 image is present), `measures.calls = 1`
+//! and `measures.usd` when upstream reports a cost.
+
+use atomic_router_provider_sdk::atomic_router::provider::host_api;
+use serde_json::{Map, Value, json};
+
+use crate::{
+    CallResult, Invocation, ProviderError, header_value, http_get_json, http_post_json_accept,
+    job_error_message, json_bytes, json_error, parse_envelope, parse_json_body, percent_encode,
+    provider_error, sleep_ms, upstream_http_error,
+};
+
+const OPAQUE_REQUEST_SCHEMA: &str = "atomic-router.opaque.request/v1";
+const OPAQUE_RESPONSE_SCHEMA: &str = "atomic-router.opaque.response/v1";
+
+/// Poll budgets stay inside the host deadlines (`media_ms` 300 s, `tool_run_ms` 60 s).
+const MEDIA_POLL_BUDGET_MS: u64 = 240_000;
+const TOOL_POLL_BUDGET_MS: u64 = 55_000;
+const POLL_START_MS: u64 = 1_000;
+const POLL_MAX_MS: u64 = 2_000;
+
+const ENTRY_NAMES: &[&str] = &[
+    "image_generate",
+    "image_edit",
+    "video_generate",
+    "video_get",
+    "audio_generate",
+    "ocr",
+    "tools_search",
+    "tools_run",
+];
+
+#[derive(Debug)]
+struct Outcome {
+    content: Vec<Value>,
+    is_error: bool,
+    usd: Option<f64>,
+}
+
+#[derive(Debug)]
+enum JobStep {
+    Done,
+    Pending(String),
+    Failed(ProviderError),
+}
+
+pub(super) async fn opaque(
+    call: &Invocation,
+    api_key: &str,
+    base_url: &str,
+    tools_base_url: &str,
+) -> Result<CallResult, ProviderError> {
+    let (args, entry) = opaque_call(call)?;
+    let outcome = match entry.as_str() {
+        "image_generate" => image_generate(&args, api_key, base_url)?,
+        "image_edit" => image_edit(&args, api_key, base_url)?,
+        "video_generate" => video_generate(&args, api_key, base_url).await?,
+        "video_get" => video_get(&args, api_key, base_url)?,
+        "audio_generate" => audio_generate(&args, api_key, base_url).await?,
+        "ocr" => ocr(&args, api_key, base_url)?,
+        "tools_search" => tools_search(&args, api_key, tools_base_url)?,
+        "tools_run" => tools_run(&args, api_key, tools_base_url).await?,
+        other => {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                format!("unknown opaque entry `{other}`"),
+            ));
+        }
+    };
+    Ok(CallResult::Complete(opaque_bytes(&outcome)?))
+}
+
+fn opaque_call(call: &Invocation) -> Result<(Map<String, Value>, String), ProviderError> {
+    let request = parse_envelope(&call.payload, OPAQUE_REQUEST_SCHEMA, "opaque")?;
+    let args = match request.get("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(object)) => object.clone(),
+        Some(_) => {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                "opaque payload arguments must be a JSON object",
+            ));
+        }
+    };
+    let entry = call
+        .entry
+        .as_deref()
+        .filter(|entry| !entry.is_empty())
+        .ok_or_else(|| provider_error(400, "invalid_request", "opaque invocation has no entry"))?;
+    if !ENTRY_NAMES.contains(&entry) {
+        return Err(provider_error(
+            400,
+            "invalid_request",
+            format!("unknown opaque entry `{entry}`"),
+        ));
+    }
+    Ok((args, entry.to_string()))
+}
+
+fn opaque_bytes(outcome: &Outcome) -> Result<Vec<u8>, ProviderError> {
+    let mut measures = Map::new();
+    measures.insert("calls".to_string(), json!(1));
+    if let Some(usd) = outcome.usd.filter(|usd| usd.is_finite() && *usd >= 0.0) {
+        measures.insert("usd".to_string(), json!(usd));
+    }
+    let out = json!({
+        "schema": OPAQUE_RESPONSE_SCHEMA,
+        "content": outcome.content,
+        "is_error": outcome.is_error,
+        "usage": {"measures": Value::Object(measures)},
+    });
+    json_bytes(&out)
+}
+
+fn text_block(value: &Value) -> Value {
+    let text = serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
+    json!({"type": "text", "text": text})
+}
+
+fn image_block_from_base64(raw: &str, default_mime: &str) -> Value {
+    let (data, mime) = match raw.strip_prefix("data:") {
+        Some(rest) => match rest.split_once(',') {
+            Some((meta, data)) => {
+                let mime = meta.split(';').next().unwrap_or("").trim();
+                (
+                    data.to_string(),
+                    if mime.is_empty() {
+                        default_mime.to_string()
+                    } else {
+                        mime.to_string()
+                    },
+                )
+            }
+            None => (raw.to_string(), default_mime.to_string()),
+        },
+        None => (raw.to_string(), default_mime.to_string()),
+    };
+    json!({"type": "image", "data": data, "mimeType": mime})
+}
+
+/// Upstream-reported cost: `meta.usage.usd_spent` (media/decision responses) or
+/// `cost.actual_usd` (Agent Tools run view).
+fn usd_of(value: &Value) -> Option<f64> {
+    value
+        .pointer("/meta/usage/usd_spent")
+        .or_else(|| value.pointer("/meta/usage/usd"))
+        .or_else(|| value.pointer("/cost/actual_usd"))
+        .or_else(|| value.pointer("/usage/usd_spent"))
+        .and_then(Value::as_f64)
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)
+}
+
+fn required_string<'a>(
+    args: &'a Map<String, Value>,
+    key: &str,
+    entry: &str,
+) -> Result<&'a str, ProviderError> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| provider_error(400, "invalid_request", format!("{entry} requires `{key}`")))
+}
+
+fn default_model(args: &Map<String, Value>, default: &str) -> Result<String, ProviderError> {
+    match args.get("model") {
+        None | Some(Value::Null) => Ok(default.to_string()),
+        Some(Value::String(model)) if !model.is_empty() => Ok(model.clone()),
+        Some(Value::String(_)) => Err(provider_error(
+            400,
+            "invalid_request",
+            "`model` must not be empty",
+        )),
+        Some(_) => Err(provider_error(
+            400,
+            "invalid_request",
+            "`model` must be a string",
+        )),
+    }
+}
+
+fn args_with_model(args: &Map<String, Value>, model: &str) -> Value {
+    let mut body = args.clone();
+    body.retain(|_, value| !value.is_null());
+    body.insert("model".to_string(), json!(model));
+    Value::Object(body)
+}
+
+/// API root without the `/v1` OpenAI-compatible base suffix: the `/v2/...` endpoints
+/// live at the root (`https://api.aimlapi.com/v2/video/generations`), not under `/v1`.
+fn api_root(base_url: &str) -> &str {
+    base_url.strip_suffix("/v1").unwrap_or(base_url)
+}
+
+fn check_status(response: &host_api::HttpResponse) -> Result<(), ProviderError> {
+    if (200..300).contains(&response.status) {
+        Ok(())
+    } else {
+        Err(upstream_http_error(response.status, &response.body))
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Images
+// ---------------------------------------------------------------------------------------
+
+fn image_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    required_string(args, "prompt", "image_generate")?;
+    let model = default_model(args, "flux/schnell")?;
+    Ok(args_with_model(args, &model))
+}
+
+fn image_generate(
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = image_generate_request(args)?;
+    let response = http_post_json_accept(
+        &format!("{base_url}/images/generations"),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    image_outcome(&response.body)
+}
+
+fn image_edit_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    required_string(args, "prompt", "image_edit")?;
+    let model = default_model(args, "x-ai/grok-imagine-image")?;
+    let image = match args.get("image") {
+        Some(Value::String(url)) if !url.is_empty() => json!([url]),
+        Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => {
+            Value::Array(items.clone())
+        }
+        _ => {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                "image_edit requires `image` as a URL string or non-empty array of URL strings",
+            ));
+        }
+    };
+    let mut body = args.clone();
+    body.retain(|_, value| !value.is_null());
+    body.insert("model".to_string(), json!(model));
+    body.insert("image".to_string(), image);
+    Ok(Value::Object(body))
+}
+
+fn image_edit(
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = image_edit_request(args)?;
+    let response = http_post_json_accept(
+        &format!("{base_url}/images/edits"),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    image_outcome(&response.body)
+}
+
+fn image_outcome(body: &[u8]) -> Result<Outcome, ProviderError> {
+    let value = parse_json_body(body)?;
+    if let Some(error) = json_error(&value) {
+        return Err(error);
+    }
+    let data = value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| provider_error(502, "upstream_error", "image response has no data"))?;
+    let mut content = vec![text_block(&value)];
+    for item in data {
+        if let Some(encoded) = item
+            .get("b64_json")
+            .and_then(Value::as_str)
+            .filter(|encoded| !encoded.is_empty())
+        {
+            content.push(image_block_from_base64(encoded, "image/png"));
+        }
+    }
+    Ok(Outcome {
+        content,
+        is_error: false,
+        usd: usd_of(&value),
+    })
+}
+
+// ---------------------------------------------------------------------------------------
+// Video and audio generation (submit + poll)
+// ---------------------------------------------------------------------------------------
+
+fn video_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    required_string(args, "prompt", "video_generate")?;
+    let model = default_model(args, "minimax/h3-lite")?;
+    Ok(args_with_model(args, &model))
+}
+
+fn audio_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    required_string(args, "prompt", "audio_generate")?;
+    let model = default_model(args, "stable-audio")?;
+    Ok(args_with_model(args, &model))
+}
+
+/// Classifies a video/audio job body: `completed`, `error`/`failed` (→ 502
+/// `generation_error`), else pending with its job id.
+fn job_step(value: &Value) -> Result<JobStep, ProviderError> {
+    let status = value.get("status").and_then(Value::as_str).unwrap_or("");
+    match status {
+        "completed" => Ok(JobStep::Done),
+        "error" | "failed" => Ok(JobStep::Failed(provider_error(
+            502,
+            "generation_error",
+            job_error_message(value, "generation failed"),
+        ))),
+        "" if value.get("error").is_some_and(|error| !error.is_null()) => {
+            let (code, message) = crate::extract_error(value);
+            Ok(JobStep::Failed(ProviderError {
+                status: 502,
+                code,
+                message,
+            }))
+        }
+        _ => {
+            let id = value
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| {
+                    provider_error(502, "upstream_error", "generation response has no id")
+                })?;
+            Ok(JobStep::Pending(id.to_string()))
+        }
+    }
+}
+
+fn done_outcome(value: &Value) -> Outcome {
+    Outcome {
+        content: vec![text_block(value)],
+        is_error: false,
+        usd: usd_of(value),
+    }
+}
+
+async fn poll_job(
+    api_key: &str,
+    started: u64,
+    budget_ms: u64,
+    id: &str,
+    label: &str,
+    url_for: impl Fn(&str) -> String,
+) -> Result<Value, ProviderError> {
+    let mut delay = POLL_START_MS;
+    loop {
+        if host_api::now_ms().saturating_sub(started) >= budget_ms {
+            return Err(provider_error(
+                504,
+                "timeout",
+                format!("{label} `{id}` did not finish within {budget_ms} ms"),
+            ));
+        }
+        sleep_ms(delay).await;
+        let response = http_get_json(&url_for(id), api_key)?;
+        check_status(&response)?;
+        let value = parse_json_body(&response.body)?;
+        match job_step(&value)? {
+            JobStep::Done => return Ok(value),
+            JobStep::Pending(_) => {
+                delay = (delay * 3 / 2).min(POLL_MAX_MS);
+            }
+            JobStep::Failed(error) => return Err(error),
+        }
+    }
+}
+
+async fn video_generate(
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = video_generate_request(args)?;
+    let root = api_root(base_url);
+    let started = host_api::now_ms();
+    let response = http_post_json_accept(
+        &format!("{root}/v2/video/generations"),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    let value = parse_json_body(&response.body)?;
+    match job_step(&value)? {
+        JobStep::Done => Ok(done_outcome(&value)),
+        JobStep::Failed(error) => Err(error),
+        JobStep::Pending(id) => {
+            let done = poll_job(
+                api_key,
+                started,
+                MEDIA_POLL_BUDGET_MS,
+                &id,
+                "video generation",
+                |id| format!("{root}/v2/video/generations?id={}", percent_encode(id)),
+            )
+            .await?;
+            Ok(done_outcome(&done))
+        }
+    }
+}
+
+fn video_get(
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let id = required_string(args, "id", "video_get")?;
+    let response = http_get_json(
+        &format!(
+            "{}/v2/video/generations?id={}",
+            api_root(base_url),
+            percent_encode(id)
+        ),
+        api_key,
+    )?;
+    check_status(&response)?;
+    let value = parse_json_body(&response.body)?;
+    match job_step(&value)? {
+        JobStep::Failed(error) => Err(error),
+        JobStep::Done | JobStep::Pending(_) => Ok(done_outcome(&value)),
+    }
+}
+
+async fn audio_generate(
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = audio_generate_request(args)?;
+    let root = api_root(base_url);
+    let started = host_api::now_ms();
+    let response = http_post_json_accept(
+        &format!("{root}/v2/generate/audio"),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    let value = parse_json_body(&response.body)?;
+    match job_step(&value)? {
+        JobStep::Done => Ok(done_outcome(&value)),
+        JobStep::Failed(error) => Err(error),
+        JobStep::Pending(id) => {
+            let done = poll_job(
+                api_key,
+                started,
+                MEDIA_POLL_BUDGET_MS,
+                &id,
+                "audio generation",
+                |id| format!("{root}/v2/generate/audio?id={}", percent_encode(id)),
+            )
+            .await?;
+            Ok(done_outcome(&done))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// OCR
+// ---------------------------------------------------------------------------------------
+
+fn ocr_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    let document = match args.get("document") {
+        Some(Value::String(url)) if !url.is_empty() => {
+            json!({"type": "document_url", "document_url": url})
+        }
+        Some(Value::Object(object)) => {
+            let kind = object.get("type").and_then(Value::as_str).unwrap_or("");
+            let url = match kind {
+                "document_url" => object.get("document_url").and_then(Value::as_str),
+                "image_url" => object.get("image_url").and_then(Value::as_str),
+                _ => None,
+            };
+            if url.filter(|url| !url.is_empty()).is_none() {
+                return Err(provider_error(
+                    400,
+                    "invalid_request",
+                    "ocr document must be a URL string or {type: document_url|image_url, document_url?|image_url?}",
+                ));
+            }
+            Value::Object(object.clone())
+        }
+        _ => {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                "ocr requires `document`",
+            ));
+        }
+    };
+    let model = default_model(args, "mistral/mistral-ocr-2512")?;
+    let mut body = args.clone();
+    body.retain(|_, value| !value.is_null());
+    body.insert("model".to_string(), json!(model));
+    body.insert("document".to_string(), document);
+    Ok(Value::Object(body))
+}
+
+fn ocr_outcome(body: &[u8]) -> Result<Outcome, ProviderError> {
+    let value = parse_json_body(body)?;
+    if let Some(error) = json_error(&value) {
+        return Err(error);
+    }
+    let pages = value
+        .get("pages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| provider_error(502, "upstream_error", "ocr response has no pages"))?;
+    let mut content = vec![text_block(&value)];
+    for page in pages {
+        for image in page
+            .get("images")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(encoded) = image
+                .get("image_base64")
+                .and_then(Value::as_str)
+                .filter(|encoded| !encoded.is_empty())
+            {
+                content.push(image_block_from_base64(encoded, "image/png"));
+            }
+        }
+    }
+    Ok(Outcome {
+        content,
+        is_error: false,
+        usd: usd_of(&value),
+    })
+}
+
+fn ocr(args: &Map<String, Value>, api_key: &str, base_url: &str) -> Result<Outcome, ProviderError> {
+    let body = ocr_request(args)?;
+    let response = http_post_json_accept(
+        &format!("{base_url}/ocr"),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    ocr_outcome(&response.body)
+}
+
+// ---------------------------------------------------------------------------------------
+// Agent Tools (tools.aimlapi.com)
+// ---------------------------------------------------------------------------------------
+
+struct HttpCall {
+    method: &'static str,
+    url: String,
+    body: Option<Value>,
+}
+
+fn tools_search_call(
+    args: &Map<String, Value>,
+    tools_base_url: &str,
+) -> Result<HttpCall, ProviderError> {
+    match args
+        .get("query")
+        .and_then(Value::as_str)
+        .filter(|query| !query.trim().is_empty())
+    {
+        Some(query) => {
+            let mut body = Map::new();
+            body.insert("query".to_string(), json!(query));
+            if let Some(limit) = args.get("limit").filter(|limit| !limit.is_null()) {
+                body.insert("limit".to_string(), limit.clone());
+            }
+            Ok(HttpCall {
+                method: "POST",
+                url: format!("{tools_base_url}/v1/tools/search"),
+                body: Some(Value::Object(body)),
+            })
+        }
+        None => {
+            let mut url = format!("{tools_base_url}/v1/tools");
+            if let Some(provider) = args
+                .get("provider")
+                .and_then(Value::as_str)
+                .filter(|provider| !provider.is_empty())
+            {
+                url.push_str(&format!("?provider={}", percent_encode(provider)));
+            }
+            Ok(HttpCall {
+                method: "GET",
+                url,
+                body: None,
+            })
+        }
+    }
+}
+
+fn tools_search(
+    args: &Map<String, Value>,
+    api_key: &str,
+    tools_base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let call = tools_search_call(args, tools_base_url)?;
+    let response = match call.method {
+        "POST" => {
+            let body = call.body.unwrap_or(Value::Null);
+            http_post_json_accept(&call.url, api_key, "application/json", &body)?
+        }
+        _ => http_get_json(&call.url, api_key)?,
+    };
+    check_status(&response)?;
+    let value = parse_json_body(&response.body)?;
+    if let Some(error) = json_error(&value) {
+        return Err(error);
+    }
+    Ok(Outcome {
+        content: vec![text_block(&value)],
+        is_error: false,
+        usd: None,
+    })
+}
+
+fn tools_run_body(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    required_string(args, "tool", "tools_run")?;
+    let mut body = args.clone();
+    body.retain(|_, value| !value.is_null());
+    match body.get("input") {
+        None => {
+            body.insert("input".to_string(), json!({}));
+        }
+        Some(Value::Object(_)) => {}
+        Some(_) => {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                "tools_run `input` must be a JSON object",
+            ));
+        }
+    }
+    Ok(Value::Object(body))
+}
+
+fn run_outcome(value: &Value) -> Outcome {
+    let status = value.get("status").and_then(Value::as_str).unwrap_or("");
+    let is_error = matches!(status, "failed" | "timed_out" | "stopped")
+        || value
+            .get("is_error")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    Outcome {
+        content: vec![text_block(value)],
+        is_error,
+        usd: usd_of(value),
+    }
+}
+
+fn is_run_terminal(value: &Value) -> bool {
+    matches!(
+        value.get("status").and_then(Value::as_str),
+        Some("completed" | "failed" | "stopped" | "timed_out")
+    )
+}
+
+fn retry_after_ms(header: Option<&str>) -> u64 {
+    header
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|seconds| seconds.clamp(1, 5) * 1000)
+        .unwrap_or(POLL_START_MS)
+}
+
+async fn tools_run(
+    args: &Map<String, Value>,
+    api_key: &str,
+    tools_base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = tools_run_body(args)?;
+    let started = host_api::now_ms();
+    let response = http_post_json_accept(
+        &format!("{tools_base_url}/v1/tools/run"),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    if response.status == 202 {
+        let value = parse_json_body(&response.body)?;
+        if let Some(error) = json_error(&value) {
+            return Err(error);
+        }
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                provider_error(502, "upstream_error", "tool run 202 response has no id")
+            })?
+            .to_string();
+        let mut delay = retry_after_ms(header_value(&response, "retry-after"));
+        loop {
+            if host_api::now_ms().saturating_sub(started) >= TOOL_POLL_BUDGET_MS {
+                return Err(provider_error(
+                    504,
+                    "timeout",
+                    format!("tool run `{id}` still pending after {TOOL_POLL_BUDGET_MS} ms"),
+                ));
+            }
+            sleep_ms(delay).await;
+            let poll = http_get_json(
+                &format!("{tools_base_url}/v1/tools/runs/{}", percent_encode(&id)),
+                api_key,
+            )?;
+            check_status(&poll)?;
+            let value = parse_json_body(&poll.body)?;
+            if let Some(error) = json_error(&value) {
+                return Err(error);
+            }
+            if is_run_terminal(&value) {
+                return Ok(run_outcome(&value));
+            }
+            delay = (delay * 3 / 2).min(POLL_MAX_MS);
+        }
+    }
+    check_status(&response)?;
+    let value = parse_json_body(&response.body)?;
+    if let Some(error) = json_error(&value) {
+        return Err(error);
+    }
+    Ok(run_outcome(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atomic_router_provider_sdk::atomic_router::provider::types::{Invocation, Surface};
+
+    fn args(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn builds_media_requests_with_defaults_and_validates() {
+        let body = image_generate_request(&args(json!({"prompt": "a red dot", "seed": null})))
+            .expect("builds");
+        assert_eq!(body["model"], "flux/schnell");
+        assert_eq!(body["prompt"], "a red dot");
+        assert!(body.get("seed").is_none());
+        assert_eq!(
+            image_generate_request(&args(json!({})))
+                .expect_err("rejected")
+                .code,
+            "invalid_request"
+        );
+
+        let body = image_edit_request(&args(json!({"prompt": "blue", "image": "https://x/a.png"})))
+            .expect("builds");
+        assert_eq!(body["model"], "x-ai/grok-imagine-image");
+        assert_eq!(body["image"], json!(["https://x/a.png"]));
+        let body = image_edit_request(&args(json!({
+            "prompt": "blue", "image": ["https://x/a.png", "https://x/b.png"], "mask": "m"
+        })))
+        .expect("builds");
+        assert_eq!(body["image"].as_array().expect("array").len(), 2);
+        assert_eq!(body["mask"], "m");
+        assert_eq!(
+            image_edit_request(&args(json!({"prompt": "x", "image": []})))
+                .expect_err("rejected")
+                .code,
+            "invalid_request"
+        );
+
+        let body = video_generate_request(&args(json!({
+            "prompt": "cube", "duration": 4, "resolution": "480P", "ratio": "16:9"
+        })))
+        .expect("builds");
+        assert_eq!(body["model"], "minimax/h3-lite");
+        assert_eq!(body["duration"], 4);
+        assert_eq!(body["resolution"], "480P");
+
+        let body = audio_generate_request(&args(json!({"prompt": "loop", "seconds_total": 1})))
+            .expect("builds");
+        assert_eq!(body["model"], "stable-audio");
+        assert_eq!(body["seconds_total"], 1);
+
+        let body = ocr_request(&args(json!({"document": "https://x/doc.pdf"}))).expect("builds");
+        assert_eq!(body["model"], "mistral/mistral-ocr-2512");
+        assert_eq!(
+            body["document"],
+            json!({"type": "document_url", "document_url": "https://x/doc.pdf"})
+        );
+        let body = ocr_request(&args(json!({
+            "document": {"type": "image_url", "image_url": "data:image/png;base64,AA=="},
+            "include_image_base64": true
+        })))
+        .expect("builds");
+        assert_eq!(body["document"]["type"], "image_url");
+        assert_eq!(body["include_image_base64"], true);
+        for bad in [
+            json!({}),
+            json!({"document": {"type": "image_url"}}),
+            json!({"document": {"type": "x"}}),
+        ] {
+            assert_eq!(
+                ocr_request(&args(bad)).expect_err("rejected").code,
+                "invalid_request"
+            );
+        }
+    }
+
+    #[test]
+    fn image_outcome_returns_text_json_and_image_blocks() {
+        let body = json!({
+            "data": [
+                {"url": "https://cdn/a.png", "b64_json": null},
+                {"url": null, "b64_json": "QUJD"}
+            ],
+            "meta": {"usage": {"credits_used": 1, "usd_spent": 0.0008}}
+        });
+        let outcome = image_outcome(body.to_string().as_bytes()).expect("outcome");
+        assert!(!outcome.is_error);
+        assert_eq!(outcome.usd, Some(0.0008));
+        assert_eq!(outcome.content.len(), 2);
+        let text: Value =
+            serde_json::from_str(outcome.content[0]["text"].as_str().expect("text")).expect("json");
+        assert_eq!(text["data"][0]["url"], "https://cdn/a.png");
+        assert_eq!(
+            outcome.content[1],
+            json!({"type": "image", "data": "QUJD", "mimeType": "image/png"})
+        );
+
+        let error =
+            image_outcome(br#"{"error":{"message":"bad prompt","code":"invalid_request"}}"#)
+                .expect_err("error");
+        assert_eq!(error.code, "invalid_request");
+        assert_eq!(error.message, "bad prompt");
+        assert_eq!(
+            image_outcome(br#"{"meta":{}}"#).expect_err("error").status,
+            502
+        );
+    }
+
+    #[test]
+    fn ocr_outcome_adds_page_image_blocks_and_errors() {
+        let body = json!({
+            "pages": [{
+                "index": 0,
+                "markdown": "# hi",
+                "images": [{"image_base64": "data:image/jpeg;base64,QUJD"}]
+            }],
+            "model": "mistral/mistral-ocr-2512",
+            "usage_info": {"pages_processed": 1},
+            "meta": {"usage": {"usd_spent": 0.002}}
+        });
+        let outcome = ocr_outcome(body.to_string().as_bytes()).expect("outcome");
+        assert_eq!(outcome.usd, Some(0.002));
+        assert_eq!(outcome.content.len(), 2);
+        assert_eq!(outcome.content[1]["mimeType"], "image/jpeg");
+        assert_eq!(outcome.content[1]["data"], "QUJD");
+        assert_eq!(
+            ocr_outcome(br#"{"model":"x"}"#).expect_err("error").code,
+            "upstream_error"
+        );
+    }
+
+    #[test]
+    fn job_step_classifies_completed_pending_and_error() {
+        assert!(matches!(
+            job_step(&json!({"id": "v1", "status": "completed", "video": {"url": "u"}}))
+                .expect("step"),
+            JobStep::Done
+        ));
+        match job_step(&json!({"id": "v1", "status": "queued"})).expect("step") {
+            JobStep::Pending(id) => assert_eq!(id, "v1"),
+            _ => panic!("pending expected"),
+        }
+        match job_step(&json!({
+            "id": "v1", "status": "error", "error": {"name": "n", "message": "boom"}
+        }))
+        .expect("step")
+        {
+            JobStep::Failed(error) => {
+                assert_eq!(error.status, 502);
+                assert_eq!(error.code, "generation_error");
+                assert_eq!(error.message, "boom");
+            }
+            _ => panic!("failed expected"),
+        }
+        assert_eq!(
+            job_step(&json!({"status": "queued"}))
+                .expect_err("no id")
+                .code,
+            "upstream_error"
+        );
+        match job_step(&json!({"error": {"message": "no model", "code": "model_not_found"}}))
+            .expect("step")
+        {
+            JobStep::Failed(error) => assert_eq!(error.code, "model_not_found"),
+            _ => panic!("failed expected"),
+        }
+        let outcome = done_outcome(&json!({
+            "id": "v1", "status": "completed", "video": {"url": "u"},
+            "meta": {"usage": {"usd_spent": 0.07}}
+        }));
+        assert_eq!(outcome.usd, Some(0.07));
+        assert_eq!(outcome.content.len(), 1);
+    }
+
+    #[test]
+    fn tools_search_selects_search_or_list_call() {
+        let call = tools_search_call(
+            &args(json!({"query": "company filters", "limit": 2})),
+            "https://tools.aimlapi.com",
+        )
+        .expect("call");
+        assert_eq!(call.method, "POST");
+        assert_eq!(call.url, "https://tools.aimlapi.com/v1/tools/search");
+        assert_eq!(
+            call.body.expect("body"),
+            json!({"query": "company filters", "limit": 2})
+        );
+
+        let call = tools_search_call(
+            &args(json!({"provider": "akta/x y"})),
+            "https://tools.aimlapi.com",
+        )
+        .expect("call");
+        assert_eq!(call.method, "GET");
+        assert_eq!(
+            call.url,
+            "https://tools.aimlapi.com/v1/tools?provider=akta%2Fx%20y"
+        );
+        assert!(call.body.is_none());
+
+        let call = tools_search_call(&args(json!({})), "https://tools.aimlapi.com").expect("call");
+        assert_eq!(call.method, "GET");
+        assert_eq!(call.url, "https://tools.aimlapi.com/v1/tools");
+    }
+
+    #[test]
+    fn tools_run_body_and_outcome() {
+        let body = tools_run_body(&args(json!({"tool": "akta/v1-filters-list"}))).expect("body");
+        assert_eq!(body["input"], json!({}));
+        let body = tools_run_body(&args(json!({
+            "tool": "akta/v1-filters-list", "input": {}, "wait_ms": 15000, "prefer": null
+        })))
+        .expect("body");
+        assert_eq!(body["wait_ms"], 15000);
+        assert!(body.get("prefer").is_none());
+        assert_eq!(
+            tools_run_body(&args(json!({"input": {}})))
+                .expect_err("rejected")
+                .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            tools_run_body(&args(json!({"tool": "t", "input": "x"})))
+                .expect_err("rejected")
+                .code,
+            "invalid_request"
+        );
+
+        let completed = run_outcome(&json!({
+            "id": "r1", "tool": "akta/v1-filters-list", "status": "completed",
+            "is_error": false, "cost": {"quoted_usd": 0, "actual_usd": 0}
+        }));
+        assert!(!completed.is_error);
+        assert_eq!(completed.usd, Some(0.0));
+        assert!(is_run_terminal(&json!({"status": "completed"})));
+        assert!(is_run_terminal(&json!({"status": "failed"})));
+        assert!(!is_run_terminal(&json!({"status": "running"})));
+        assert!(!is_run_terminal(&json!({"status": "pending_confirmation"})));
+        let failed = run_outcome(&json!({"status": "failed", "is_error": false}));
+        assert!(failed.is_error);
+        let provider_error_flag = run_outcome(&json!({"status": "completed", "is_error": true}));
+        assert!(provider_error_flag.is_error);
+        assert_eq!(retry_after_ms(Some("3")), 3000);
+        assert_eq!(retry_after_ms(Some("30")), 5000);
+        assert_eq!(retry_after_ms(Some("0")), 1000);
+        assert_eq!(retry_after_ms(Some("nope")), 1000);
+        assert_eq!(retry_after_ms(None), 1000);
+    }
+
+    #[test]
+    fn response_envelope_has_calls_and_optional_usd() {
+        let outcome = Outcome {
+            content: vec![json!({"type": "text", "text": "{}"})],
+            is_error: false,
+            usd: Some(0.0125),
+        };
+        let bytes = opaque_bytes(&outcome).expect("bytes");
+        let out: Value = serde_json::from_slice(&bytes).expect("JSON");
+        assert_eq!(out["schema"], OPAQUE_RESPONSE_SCHEMA);
+        assert_eq!(out["content"][0]["type"], "text");
+        assert_eq!(out["is_error"], false);
+        assert_eq!(out["usage"]["measures"]["calls"], 1);
+        assert_eq!(out["usage"]["measures"]["usd"], 0.0125);
+
+        let free = Outcome {
+            content: vec![],
+            is_error: true,
+            usd: None,
+        };
+        let out: Value =
+            serde_json::from_slice(&opaque_bytes(&free).expect("bytes")).expect("JSON");
+        assert_eq!(out["is_error"], true);
+        assert_eq!(out["usage"]["measures"]["calls"], 1);
+        assert!(out["usage"]["measures"].get("usd").is_none());
+    }
+
+    fn invocation(entry: Option<&str>, payload: &[u8]) -> Invocation {
+        Invocation {
+            surface: Surface::Media,
+            model: None,
+            entry: entry.map(str::to_string),
+            payload: payload.to_vec(),
+            inbound: None,
+        }
+    }
+
+    #[test]
+    fn opaque_call_parses_arguments_and_rejects_unknown_entries() {
+        let (parsed, entry) = opaque_call(&invocation(
+            Some("image_generate"),
+            br#"{"schema":"atomic-router.opaque.request/v1","arguments":{"prompt":"x"}}"#,
+        ))
+        .expect("parses");
+        assert_eq!(entry, "image_generate");
+        assert_eq!(parsed["prompt"], "x");
+
+        assert_eq!(
+            opaque_call(&invocation(
+                Some("nope"),
+                br#"{"schema":"atomic-router.opaque.request/v1","arguments":{}}"#
+            ))
+            .expect_err("unknown")
+            .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            opaque_call(&invocation(
+                Some("image_generate"),
+                br#"{"schema":"atomic-router.opaque.request/v1","arguments":[]}"#
+            ))
+            .expect_err("bad args")
+            .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            opaque_call(&invocation(
+                None,
+                br#"{"schema":"atomic-router.opaque.request/v1","arguments":{}}"#
+            ))
+            .expect_err("no entry")
+            .code,
+            "invalid_request"
+        );
+    }
+
+    #[test]
+    fn v2_endpoints_strip_the_v1_base_suffix() {
+        assert_eq!(
+            api_root("https://api.aimlapi.com/v1"),
+            "https://api.aimlapi.com"
+        );
+        assert_eq!(
+            api_root("http://127.0.0.1:8080/v1"),
+            "http://127.0.0.1:8080"
+        );
+        assert_eq!(
+            api_root("https://api.aimlapi.com"),
+            "https://api.aimlapi.com"
+        );
+    }
+
+    #[test]
+    fn image_block_handles_data_urls_and_default_mime() {
+        assert_eq!(
+            image_block_from_base64("data:image/jpeg;base64,QUJD", "image/png"),
+            json!({"type": "image", "data": "QUJD", "mimeType": "image/jpeg"})
+        );
+        assert_eq!(
+            image_block_from_base64("QUJD", "image/png"),
+            json!({"type": "image", "data": "QUJD", "mimeType": "image/png"})
+        );
+    }
+
+    #[test]
+    fn entry_names_match_descriptor_entries() {
+        let descriptor = crate::descriptor();
+        let names: Vec<String> = descriptor
+            .entries
+            .iter()
+            .map(|entry| entry.manifest.name.clone())
+            .collect();
+        assert_eq!(names.len(), ENTRY_NAMES.len());
+        for name in ENTRY_NAMES {
+            assert!(names.iter().any(|found| found == name), "missing {name}");
+        }
+    }
+}

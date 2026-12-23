@@ -3063,3 +3063,104 @@ record are verified; a 200 embedding through the router is covered with the test
 **Why.** Phase C2 ambiguities; docs must match code (AGENTS.md rule 3).
 
 **Cost.** Documentation only.
+
+---
+
+## D121 — aimlapi provider: every surface + eight opaque tool/media entries
+
+*2026-12-23*
+
+**Decision.** `crates/provider-aimlapi` grows from chat + embeddings to the full aimlapi
+API surface (Phase D2), staying static and contract-exact. New files:
+`src/decision.rs`, `src/audio.rs`, `src/realtime.rs`, `src/opaque.rs` (plus shared helpers
+in `src/lib.rs`).
+
+- **Models (12 declared; prices are aimlapi catalogue list prices from
+  `/v1/models?include=pricing`, D119 static).** Chat 5 with corrected prices:
+  `deepseek/deepseek-v4.1-flash` 0.0675 / 0.00135 / 0.27 per 1M input / cached / output;
+  `deepseek/deepseek-chat` 0.15 / 0.003 / 0.6; `deepseek/deepseek-v4.1-flash-1214`
+  0.0675 / 0.00135 / 0.27; `aimlapi/deepseek-v4.1-flash-1214-uncensored` 0.1 / 0.01 / 1.0;
+  `openai/gpt-4o-mini` 0.15 / 0.075 / 0.6. Embedding unchanged
+  (`openai/text-embedding-3-small`, 0.02 per 1M input tokens). Decision `liquid/d1.2`
+  (`requests` 0.000001 per call — approximates $0.02/M input tokens at ~50 tokens per
+  question; no token rule, so the required `measures.requests = 1` is single-counted)
+  and free alt `scaledown/classify` (`requests` 0). Audio TTS `alibaba/qwen3-tts-flash`
+  (`seconds` 0.00006 — ~6 text tokens/s at $0.01/1000) and `openai/tts-1` (`seconds`
+  0.00009 — same conversion at $0.015/1000). Audio STT `deepgram/whisper-tiny`
+  (`seconds` 0.000055). Realtime `openai/gpt-realtime-2.1-mini` (`seconds` 0.001 ≈
+  $0.06/min, blended approximation of the text/audio token prices). TTS and realtime
+  per-second prices are approximations of token-billed list prices; operator prices
+  override them.
+- **Settings / hosts.** Add optional `tools_base_url` (url, default
+  `https://tools.aimlapi.com`; validated at install like `base_url`). Host allowlist is
+  `api.aimlapi.com` + `tools.aimlapi.com` (WS uses the same allowlist); the realtime WS
+  URL derives `wss://` from `base_url` + `/realtime?model=<percent-encoded id>`.
+- **Decision** (`decision.rs`): normalized `decision.request/v1` `state` + `questions`
+  array → `POST {base_url}/decisions` body `{model, state?, questions: {<id>: {type:
+  "choice", instructions: prompt, criteria: {<option value>: <description ?? null>}}}}`;
+  choice-only (a `type` other than `choice`, no options, no id/prompt → 400
+  `invalid_request`). Response `answers` map → array `{question_id, type: "choice",
+  choice, confidence, probabilities}`; usage is the normalized upstream tokens plus
+  `measures.requests = 1`; non-choice answer → 502 `upstream_error`.
+- **Audio TTS** (`audio.rs`): `POST {base_url}/audio/speech` OpenAI speech body
+  `{model, input, voice, response_format: format, speed}` (defaults `alloy` / `mp3` /
+  1.0) + forwarded extensions; raw bytes → `audio_tts.response/v1` `{audio_base64, mime,
+  usage}`; `mime` from an `audio/*` Content-Type else from the requested format;
+  `measures.seconds` derived by the duration rule below.
+- **Audio STT** (`audio.rs`): `POST {base_url}/stt/create` JSON `{model, url:
+  "data:<mime>;base64,…", language?, prompt?}` (+ extensions) → `generation_id` → poll
+  `GET {base_url}/stt/{id}` (500 ms, ×1.5, 2 s cap, 240 s budget) until
+  `completed`/`error`; transcript = `result.text` else Deepgram
+  `results.channels[0].alternatives[0].transcript` else a string result; seconds =
+  Deepgram `metadata.duration` (top-level or under `results`) if present, else derived
+  from the input audio; async error → 502 `generation_error`, budget → 504 `timeout`.
+- **Duration rule (`audio_seconds`).** WAV: RIFF `fmt ` byte rate + `data` chunk size →
+  exact; else MPEG Layer III frame scan (ID3v2 skip, 1152/576 samples per frame,
+  144/72·bitrate/sample-rate length) → exact; else nominal-bitrate estimate from byte
+  length (mp3/aac 16 kB/s = 128 kbps, ogg/opus 6 kB/s, flac 125 kB/s, wav/pcm 48 kB/s,
+  default 16 kB/s), rounded to 1 µs. STT prefers `metadata.duration`; TTS always
+  derives from the returned audio (aimlapi returns credits/USD only).
+- **Realtime** (`realtime.rs`): `invoke` with `surface = realtime` and payload
+  `realtime.session/v1` opens a WS to the derived URL with `authorization: Bearer <key>`
+  and relays OpenAI Realtime JSON events verbatim both ways (inbound → `ws.send`,
+  `ws.recv` → outbound stream), same pattern as `test-plugin`; no usage block; connect
+  failure → 502 `upstream_error`. OpenAI Realtime family only (one declared model).
+- **Eight opaque entries** (`opaque.rs`; request `opaque.request/v1` `{arguments}`,
+  response `opaque.response/v1` with JSON text content — the whole upstream response —
+  plus `image` blocks for `b64_json` / OCR `image_base64`, `measures.calls = 1`,
+  `measures.usd` from `meta.usage.usd_spent` or `cost.actual_usd`):
+  - `media`: `image_generate` (POST `/v1/images/generations`, default model `flux/schnell`);
+    `image_edit` (POST `/v1/images/edits`, default `x-ai/grok-imagine-image`, `image`
+    string or non-empty array of URLs); `video_generate` (POST
+    `/v2/video/generations`, default `minimax/h3-lite`, poll `GET ?id=`); `video_get`
+    (GET `/v2/video/generations?id=`); `audio_generate` (POST `/v2/generate/audio`,
+    default `stable-audio`, poll `GET ?id=`); `ocr` (POST `/v1/ocr`, default
+    `mistral/mistral-ocr-2512`; a string `document` maps to `{type: "document_url",
+    document_url}`).
+  - `tool`: `tools_search` (query → POST `/v1/tools/search` `{query, limit?}`; no query →
+    GET `/v1/tools[?provider=]`), `tools_run` (POST `/v1/tools/run`; 200 is terminal, 202
+    polls `GET /v1/tools/runs/{id}` respecting `Retry-After` 1–5 s until
+    completed/failed/stopped/timed_out).
+  - `base_url` is the `/v1` base; `/v2/...` endpoints (video, audio generation) use the
+    API root (`base_url` with a trailing `/v1` stripped).
+  - Entry prices: `calls` 0 + `usd` 1 per 1 (cost = reported USD, finite `sort_price`).
+    All inputs are JSON objects with `additionalProperties: true` where model-specific
+    fields pass through. Responses take upstream errors verbatim (non-2xx preserved;
+    2xx `error` → 502); job `status:"error"` → 502 `generation_error` from
+    `error.message`; tool run `failed`/`timed_out`/`stopped`/`is_error` → `is_error:true`
+    content (not a transport error); poll budgets are 240 s for media and 55 s for tool
+    runs (inside the host `media_ms` 300 s / `tool_run_ms` 60 s defaults), timeout → 504
+    `timeout` with the job id in the message.
+- **Extensions.** Decision, `audio_tts`, `audio_stt` (like chat and embedding) forward
+  `extensions` keys top-level to the upstream body unless the mapped field exists.
+
+**Why.** Phase D1 recon (plan at `~/.freehand/atomic-router-work/phaseD-1/plan.md`)
+showed the full-access aimlapi key (`allowed_models: null`) can exercise every aimlapi
+model and tool API; the 8 entries are the lean set covering images, video, audio music,
+OCR and Agent Tools without webhook/preprocess flows, and `video_get` resumes a
+`video_generate` that hit the poll budget. Excluded: the `openai/gpt-6-luna` decision
+array wire, other realtime protocol families (GPT-Live, Gemini Live, Qwen TTS), token-
+billed video models, audio preprocess/cover flows, Anthropic batches.
+
+**Cost.** Four new provider source files; tests 9 → 38 in the crate; wasm 689 942 B in the
+Phase D2 report (`~/.freehand/atomic-router-work/phaseD-2/report.md`).

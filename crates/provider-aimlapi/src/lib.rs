@@ -1,12 +1,21 @@
-//! AI/ML API provider module (`aimlapi`) for atomic-router (D117).
+//! AI/ML API provider module (`aimlapi`) for atomic-router (D117, D121).
 //!
-//! OpenAI-compatible chat completions and embeddings against
-//! `https://api.aimlapi.com/v1`. Models are declared in `describe()` — no `/v1/models`
-//! call. `invoke()` maps the normalized chat/embedding envelopes to upstream requests
-//! and parses upstream streaming SSE (or non-streaming JSON) back into normalized
-//! events/responses. No retries; no panics on malformed upstream bodies.
+//! Covers every standardized surface — chat, embedding, decision, audio_tts, audio_stt,
+//! realtime — plus eight opaque `tool`/`media` entries (image generate/edit, video
+//! generate/get, audio generate, OCR, Agent Tools search/run) against
+//! `api.aimlapi.com` and `tools.aimlapi.com`. Models are declared in `describe()` — no
+//! `/v1/models` call. `invoke()` maps the normalized envelopes to upstream requests and
+//! parses upstream responses back into normalized envelopes; no retries, no panics on
+//! malformed upstream bodies.
+
+mod audio;
+mod decision;
+mod opaque;
+mod realtime;
 
 use std::collections::BTreeMap;
+
+use base64::Engine as _;
 
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
 use atomic_router_provider_sdk::atomic_router::provider::types::*;
@@ -16,21 +25,22 @@ struct Component;
 
 const CONTRACT: &str = "atomic-router:provider@0.1.0";
 const DEFAULT_BASE_URL: &str = "https://api.aimlapi.com/v1";
+const DEFAULT_TOOLS_BASE_URL: &str = "https://tools.aimlapi.com";
 const CHAT_REQUEST_SCHEMA: &str = "atomic-router.chat.request/v1";
 const CHAT_RESPONSE_SCHEMA: &str = "atomic-router.chat.response/v1";
 const CHAT_EVENT_SCHEMA: &str = "atomic-router.chat.event/v1";
 const EMBEDDING_REQUEST_SCHEMA: &str = "atomic-router.embedding.request/v1";
 const EMBEDDING_RESPONSE_SCHEMA: &str = "atomic-router.embedding.response/v1";
 
-fn price(rules: &[(&str, f64)]) -> Price {
+fn price_rules(rules: &[(&str, f64, f64)]) -> Price {
     Price {
         currency: "USD".to_string(),
         rules: rules
             .iter()
-            .map(|(measure, rate)| PriceRule {
+            .map(|(measure, rate, per)| PriceRule {
                 measure: (*measure).to_string(),
                 rate: *rate,
-                per: 1_000_000.0,
+                per: *per,
             })
             .collect(),
     }
@@ -41,12 +51,220 @@ fn chat_model(name: &str, capabilities: &[&str], input: f64, cached: f64, output
         declared_name: name.to_string(),
         surface: Surface::Chat,
         capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
-        price: price(&[
-            ("input_tokens", input),
-            ("output_tokens", output),
-            ("cached_input_tokens", cached),
+        price: price_rules(&[
+            ("input_tokens", input, 1_000_000.0),
+            ("output_tokens", output, 1_000_000.0),
+            ("cached_input_tokens", cached, 1_000_000.0),
         ]),
     }
+}
+
+fn surface_model(name: &str, surface: Surface, rules: &[(&str, f64, f64)]) -> Model {
+    Model {
+        declared_name: name.to_string(),
+        surface,
+        capabilities: vec![],
+        price: price_rules(rules),
+    }
+}
+
+fn entry(kind: EntryKind, name: &str, description: &str, schema: Value, tags: &[&str]) -> Entry {
+    Entry {
+        kind,
+        manifest: Manifest {
+            name: name.to_string(),
+            description: description.to_string(),
+            input_schema: schema.to_string(),
+            output_schema: None,
+            tags: tags.iter().map(|tag| (*tag).to_string()).collect(),
+            // Actual cost is reported as `measures.usd`; a zero `calls` rule gives a
+            // finite `sort_price` for tool/media surfaces (D121).
+            price: price_rules(&[("calls", 0.0, 1.0), ("usd", 1.0, 1.0)]),
+        },
+    }
+}
+
+fn entries() -> Vec<Entry> {
+    vec![
+        entry(
+            EntryKind::Media,
+            "image_generate",
+            "Generate images from a text prompt (aimlapi POST /v1/images/generations; default model flux/schnell).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Text prompt describing the image."},
+                    "model": {"type": "string", "default": "flux/schnell", "description": "aimlapi image model id."},
+                    "image_size": {"description": "flux: {width,height} (multiples of 32, max 1536) or square_hd|square|portrait_4_3|portrait_16_9|landscape_4_3|landscape_16_9."},
+                    "n": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "num_images": {"type": "integer", "minimum": 1, "maximum": 4},
+                    "response_format": {"type": "string", "enum": ["url", "b64_json"]},
+                    "aspect_ratio": {"type": "string", "description": "e.g. 1:1, 3:4, 4:3, 9:16, 16:9."},
+                    "resolution": {"type": "string", "description": "e.g. 1k or 2k."},
+                    "seed": {"type": "integer"},
+                    "quality": {"type": "string"}
+                },
+                "required": ["prompt"],
+                "additionalProperties": true
+            }),
+            &["image", "media"],
+        ),
+        entry(
+            EntryKind::Media,
+            "image_edit",
+            "Edit images from a prompt and one or more image URLs (aimlapi POST /v1/images/edits; default model x-ai/grok-imagine-image).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Text prompt describing the edit."},
+                    "image": {
+                        "description": "Input image URL strings (1..16); a single string is wrapped in an array.",
+                        "oneOf": [
+                            {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 16},
+                            {"type": "string"}
+                        ]
+                    },
+                    "model": {"type": "string", "default": "x-ai/grok-imagine-image", "description": "aimlapi image edit model id."},
+                    "mask": {"type": "string"},
+                    "n": {"type": "integer", "minimum": 1, "maximum": 10},
+                    "response_format": {"type": "string", "enum": ["url", "b64_json"]},
+                    "aspect_ratio": {"type": "string"},
+                    "resolution": {"type": "string"},
+                    "size": {"type": "string"},
+                    "quality": {"type": "string"}
+                },
+                "required": ["prompt", "image"],
+                "additionalProperties": true
+            }),
+            &["image", "media"],
+        ),
+        entry(
+            EntryKind::Media,
+            "video_generate",
+            "Submit a video generation and poll until it completes (aimlapi POST /v2/video/generations; default model minimax/h3-lite).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Text description of the video."},
+                    "model": {"type": "string", "default": "minimax/h3-lite", "description": "aimlapi video model id."},
+                    "duration": {"type": "integer", "minimum": 4, "maximum": 15, "description": "Duration in seconds (model-dependent)."},
+                    "resolution": {"type": "string", "description": "e.g. 480P|768P (minimax), 720p|1080p (wan)."},
+                    "ratio": {"type": "string", "description": "Aspect ratio, e.g. 16:9."},
+                    "image_url": {"type": "string", "description": "First-frame image URL or data URL."},
+                    "last_image_url": {"type": "string"},
+                    "reference_image_urls": {"type": "array", "items": {"type": "string"}},
+                    "negative_prompt": {"type": "string"},
+                    "generate_audio": {"type": "boolean"},
+                    "seed": {"type": "integer"}
+                },
+                "required": ["prompt"],
+                "additionalProperties": true
+            }),
+            &["video", "media"],
+        ),
+        entry(
+            EntryKind::Media,
+            "video_get",
+            "Read a video generation job by id (aimlapi GET /v2/video/generations?id=; resume after a video_generate timeout).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string", "description": "Video generation id returned by video_generate."}
+                },
+                "required": ["id"]
+            }),
+            &["video", "media"],
+        ),
+        entry(
+            EntryKind::Media,
+            "audio_generate",
+            "Generate music/audio and poll until it completes (aimlapi POST /v2/generate/audio; default model stable-audio).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {"type": "string", "description": "Music description."},
+                    "model": {"type": "string", "default": "stable-audio", "description": "aimlapi audio generation model id."},
+                    "lyrics": {"type": "string"},
+                    "seconds_total": {"type": "integer", "minimum": 1, "maximum": 47},
+                    "seconds_start": {"type": "integer", "minimum": 1, "maximum": 47},
+                    "steps": {"type": "integer", "minimum": 1, "maximum": 1000},
+                    "audio_setting": {"description": "Model-specific audio setting object."}
+                },
+                "required": ["prompt"],
+                "additionalProperties": true
+            }),
+            &["audio", "media"],
+        ),
+        entry(
+            EntryKind::Media,
+            "ocr",
+            "OCR a document or image URL (aimlapi POST /v1/ocr; default model mistral/mistral-ocr-2512).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "document": {
+                        "description": "A URL string (sent as document_url) or {type: document_url|image_url, document_url?|image_url?}.",
+                        "oneOf": [
+                            {"type": "string"},
+                            {
+                                "type": "object",
+                                "properties": {
+                                    "type": {"type": "string", "enum": ["document_url", "image_url"]},
+                                    "document_url": {"type": "string"},
+                                    "image_url": {"type": "string"}
+                                },
+                                "required": ["type"]
+                            }
+                        ]
+                    },
+                    "model": {"type": "string", "default": "mistral/mistral-ocr-2512", "description": "aimlapi OCR model id."},
+                    "pages": {"description": "Page selection, e.g. [0] or \"0-2\"."},
+                    "include_image_base64": {"type": "boolean"},
+                    "image_limit": {"type": "integer"},
+                    "image_min_size": {"type": "integer"},
+                    "document_annotation_prompt": {"type": "string"}
+                },
+                "required": ["document"],
+                "additionalProperties": true
+            }),
+            &["ocr", "media"],
+        ),
+        entry(
+            EntryKind::Tool,
+            "tools_search",
+            "Search Agent Tools (or list them when query is omitted) on tools.aimlapi.com.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Search text; omit to list tools."},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "provider": {"type": "string", "description": "Provider filter for the list call."}
+                },
+                "additionalProperties": true
+            }),
+            &["tools", "agent-tools"],
+        ),
+        entry(
+            EntryKind::Tool,
+            "tools_run",
+            "Run an Agent Tools catalogue tool (POST /v1/tools/run; polls a 202 run until terminal).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "tool": {"type": "string", "description": "Agent Tools catalogue id (e.g. akta/v1-filters-list)."},
+                    "input": {"type": "object", "description": "Tool input object."},
+                    "max_cost_usd": {"type": "number", "minimum": 0},
+                    "wait_ms": {"type": "integer", "minimum": 0, "maximum": 120000},
+                    "idempotency_key": {"type": "string"},
+                    "store_output": {"type": "boolean"},
+                    "prefer": {"type": "string"}
+                },
+                "required": ["tool", "input"],
+                "additionalProperties": true
+            }),
+            &["tools", "agent-tools"],
+        ),
+    ]
 }
 
 fn setting(
@@ -69,49 +287,85 @@ fn descriptor() -> Descriptor {
     Descriptor {
         contract: CONTRACT.to_string(),
         models: vec![
+            // Chat prices are aimlapi catalogue list prices (`?include=pricing`, D121).
             chat_model(
                 "deepseek/deepseek-v4.1-flash",
                 &["streaming", "tools", "reasoning"],
-                0.15,
-                0.015,
-                0.60,
+                0.0675,
+                0.00135,
+                0.27,
             ),
             chat_model(
                 "deepseek/deepseek-chat",
                 &["streaming", "tools"],
-                0.27,
-                0.07,
-                1.10,
+                0.15,
+                0.003,
+                0.6,
             ),
             chat_model(
                 "deepseek/deepseek-v4.1-flash-1214",
                 &["streaming", "tools", "reasoning"],
-                0.15,
-                0.015,
-                0.60,
+                0.0675,
+                0.00135,
+                0.27,
             ),
             chat_model(
                 "aimlapi/deepseek-v4.1-flash-1214-uncensored",
                 &["streaming", "tools", "reasoning"],
-                0.15,
-                0.015,
-                0.60,
+                0.1,
+                0.01,
+                1.0,
             ),
             chat_model(
                 "openai/gpt-4o-mini",
                 &["streaming", "tools", "vision"],
                 0.15,
                 0.075,
-                0.60,
+                0.6,
             ),
-            Model {
-                declared_name: "openai/text-embedding-3-small".to_string(),
-                surface: Surface::Embedding,
-                capabilities: vec![],
-                price: price(&[("input_tokens", 0.02)]),
-            },
+            surface_model(
+                "openai/text-embedding-3-small",
+                Surface::Embedding,
+                &[("input_tokens", 0.02, 1_000_000.0)],
+            ),
+            // Decision: $0.02/M input tokens ≈ $0.000001 per call; `requests` is the
+            // required measure and keeps the cost single-counted.
+            surface_model(
+                "liquid/d1.2",
+                Surface::Decision,
+                &[("requests", 0.000001, 1.0)],
+            ),
+            surface_model(
+                "scaledown/classify",
+                Surface::Decision,
+                &[("requests", 0.0, 1.0)],
+            ),
+            // TTS is billed per text token upstream; the module reports `seconds`
+            // (required), converted at ~6 text tokens per audio second (D121).
+            surface_model(
+                "alibaba/qwen3-tts-flash",
+                Surface::AudioTts,
+                &[("seconds", 0.00006, 1.0)],
+            ),
+            surface_model(
+                "openai/tts-1",
+                Surface::AudioTts,
+                &[("seconds", 0.00009, 1.0)],
+            ),
+            surface_model(
+                "deepgram/whisper-tiny",
+                Surface::AudioStt,
+                &[("seconds", 0.000055, 1.0)],
+            ),
+            // Realtime is token-priced upstream; the host measures whole session
+            // seconds, priced at a blended ~$0.06/min approximation (D121).
+            surface_model(
+                "openai/gpt-realtime-2.1-mini",
+                Surface::Realtime,
+                &[("seconds", 0.001, 1.0)],
+            ),
         ],
-        entries: vec![],
+        entries: entries(),
         skills: vec![],
         settings: vec![
             setting(
@@ -128,8 +382,18 @@ fn descriptor() -> Descriptor {
                 Some(DEFAULT_BASE_URL),
                 "AI/ML API OpenAI-compatible base URL",
             ),
+            setting(
+                "tools_base_url",
+                SettingKind::Url,
+                false,
+                Some(DEFAULT_TOOLS_BASE_URL),
+                "AI/ML API Agent Tools base URL",
+            ),
         ],
-        hosts: vec!["api.aimlapi.com".to_string()],
+        hosts: vec![
+            "api.aimlapi.com".to_string(),
+            "tools.aimlapi.com".to_string(),
+        ],
     }
 }
 
@@ -145,19 +409,6 @@ fn setting_nonempty(name: &str) -> Option<String> {
     host_api::get_setting(name)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-fn surface_token(surface: Surface) -> &'static str {
-    match surface {
-        Surface::Chat => "chat",
-        Surface::Realtime => "realtime",
-        Surface::Decision => "decision",
-        Surface::AudioTts => "audio_tts",
-        Surface::AudioStt => "audio_stt",
-        Surface::Embedding => "embedding",
-        Surface::Tool => "tool",
-        Surface::Media => "media",
-    }
 }
 
 fn valid_http_url(value: &str) -> bool {
@@ -205,6 +456,30 @@ fn truncate(text: &str, max_chars: usize) -> String {
 // Upstream request mapping
 // ---------------------------------------------------------------------------------------
 
+fn http_request(
+    method: &str,
+    url: &str,
+    api_key: &str,
+    accept: &str,
+    content_type: Option<&str>,
+    body: Option<&[u8]>,
+) -> Result<host_api::HttpResponse, ProviderError> {
+    let mut headers = vec![
+        ("authorization".to_string(), format!("Bearer {api_key}")),
+        ("accept".to_string(), accept.to_string()),
+    ];
+    if let Some(content_type) = content_type {
+        headers.push(("content-type".to_string(), content_type.to_string()));
+    }
+    let request = host_api::HttpRequest {
+        method: method.to_string(),
+        url: url.to_string(),
+        headers,
+        body: body.map(<[u8]>::to_vec),
+    };
+    host_api::http_fetch(&request).map_err(|error| provider_error(502, "upstream_error", error))
+}
+
 fn http_post_json(
     url: &str,
     api_key: &str,
@@ -213,24 +488,174 @@ fn http_post_json(
 ) -> Result<host_api::HttpResponse, ProviderError> {
     let bytes = serde_json::to_vec(body)
         .map_err(|error| provider_error(500, "internal", format!("serialize request: {error}")))?;
-    let request = host_api::HttpRequest {
-        method: "POST".to_string(),
-        url: url.to_string(),
-        headers: vec![
-            ("content-type".to_string(), "application/json".to_string()),
-            ("authorization".to_string(), format!("Bearer {api_key}")),
-            (
-                "accept".to_string(),
-                if stream {
-                    "text/event-stream".to_string()
-                } else {
-                    "application/json".to_string()
-                },
-            ),
-        ],
-        body: Some(bytes),
+    let accept = if stream {
+        "text/event-stream"
+    } else {
+        "application/json"
     };
-    host_api::http_fetch(&request).map_err(|error| provider_error(502, "upstream_error", error))
+    http_request(
+        "POST",
+        url,
+        api_key,
+        accept,
+        Some("application/json"),
+        Some(&bytes),
+    )
+}
+
+fn http_post_json_accept(
+    url: &str,
+    api_key: &str,
+    accept: &str,
+    body: &Value,
+) -> Result<host_api::HttpResponse, ProviderError> {
+    let bytes = serde_json::to_vec(body)
+        .map_err(|error| provider_error(500, "internal", format!("serialize request: {error}")))?;
+    http_request(
+        "POST",
+        url,
+        api_key,
+        accept,
+        Some("application/json"),
+        Some(&bytes),
+    )
+}
+
+fn http_get_json(url: &str, api_key: &str) -> Result<host_api::HttpResponse, ProviderError> {
+    http_request("GET", url, api_key, "application/json", None, None)
+}
+
+fn header_value<'a>(response: &'a host_api::HttpResponse, name: &str) -> Option<&'a str> {
+    response
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+fn parse_envelope(
+    payload: &[u8],
+    schema: &str,
+    surface: &str,
+) -> Result<Map<String, Value>, ProviderError> {
+    let value: Value = serde_json::from_slice(payload).map_err(|error| {
+        provider_error(
+            400,
+            "invalid_request",
+            format!("invalid {surface} payload: {error}"),
+        )
+    })?;
+    let request = value.as_object().ok_or_else(|| {
+        provider_error(
+            400,
+            "invalid_request",
+            format!("{surface} payload must be a JSON object"),
+        )
+    })?;
+    match request.get("schema").and_then(Value::as_str) {
+        Some(found) if found == schema => Ok(request.clone()),
+        Some(other) => Err(provider_error(
+            400,
+            "invalid_request",
+            format!("{surface} payload schema is `{other}`"),
+        )),
+        None => Err(provider_error(
+            400,
+            "invalid_request",
+            format!("{surface} payload has no schema"),
+        )),
+    }
+}
+
+/// Forwards unknown top-level client fields (`normalized.extensions`) to the upstream
+/// request body; mapped fields win on collision (D103, D108).
+fn apply_extensions(body: &mut Map<String, Value>, request: &Map<String, Value>) {
+    if let Some(extensions) = request.get("extensions").and_then(Value::as_object) {
+        for (key, value) in extensions {
+            if key != "extensions" && !body.contains_key(key) {
+                body.insert(key.clone(), value.clone());
+            }
+        }
+    }
+}
+
+fn parse_json_body(body: &[u8]) -> Result<Value, ProviderError> {
+    serde_json::from_slice(body).map_err(|error| {
+        provider_error(
+            502,
+            "upstream_error",
+            format!("upstream returned invalid JSON: {error}"),
+        )
+    })
+}
+
+/// A 2xx upstream body carrying a non-null `error` object (shape from `extract_error`).
+fn json_error(value: &Value) -> Option<ProviderError> {
+    value.get("error").filter(|error| !error.is_null())?;
+    let (code, message) = extract_error(value);
+    Some(ProviderError {
+        status: 502,
+        code,
+        message,
+    })
+}
+
+/// Human message of a failed async job (`error` string or `{name, message}` object).
+fn job_error_message(value: &Value, fallback: &str) -> String {
+    let message = match value.get("error") {
+        Some(Value::String(text)) if !text.is_empty() => Some(text.clone()),
+        Some(Value::Object(object)) => object
+            .get("message")
+            .and_then(Value::as_str)
+            .filter(|message| !message.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                object
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+            }),
+        _ => None,
+    };
+    message.unwrap_or_else(|| fallback.to_string())
+}
+
+fn json_bytes(value: &Value) -> Result<Vec<u8>, ProviderError> {
+    serde_json::to_vec(value)
+        .map_err(|error| provider_error(500, "internal", format!("serialize response: {error}")))
+}
+
+fn base64_encode(bytes: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+fn base64_decode(text: &str) -> Option<Vec<u8>> {
+    let cleaned: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD
+        .decode(cleaned)
+        .ok()
+}
+
+/// Percent-encodes a URL query/path segment (unreserved `[A-Za-z0-9-._~]` kept).
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let c = byte as char;
+        if c.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(c);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+async fn sleep_ms(ms: u64) {
+    atomic_router_provider_sdk::wasi::clocks::monotonic_clock::wait_for(
+        ms.saturating_mul(1_000_000),
+    )
+    .await;
 }
 
 fn text_of(value: Option<&Value>) -> Option<String> {
@@ -1285,14 +1710,16 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             }
             Some(_) => {}
         }
-        if let Some(base_url) = host_api::get_setting("base_url") {
-            let trimmed = base_url.trim();
-            if trimmed.is_empty() || !valid_http_url(trimmed) {
-                return Err(provider_error(
-                    400,
-                    "invalid_setting",
-                    "base_url must be an http(s) URL",
-                ));
+        for name in ["base_url", "tools_base_url"] {
+            if let Some(value) = host_api::get_setting(name) {
+                let trimmed = value.trim();
+                if trimmed.is_empty() || !valid_http_url(trimmed) {
+                    return Err(provider_error(
+                        400,
+                        "invalid_setting",
+                        format!("{name} must be an http(s) URL"),
+                    ));
+                }
             }
         }
         Ok(InstallReport { message: None })
@@ -1308,14 +1735,17 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
         match call.surface {
             Surface::Chat => chat(&call, &api_key, &base_url),
             Surface::Embedding => embedding(&call, &api_key, &base_url),
-            surface => Err(provider_error(
-                400,
-                "unsupported_surface",
-                format!(
-                    "surface `{}` is not supported by the aimlapi module",
-                    surface_token(surface)
-                ),
-            )),
+            Surface::Decision => decision::decision(&call, &api_key, &base_url),
+            Surface::AudioTts => audio::audio_tts(&call, &api_key, &base_url),
+            Surface::AudioStt => audio::audio_stt(&call, &api_key, &base_url).await,
+            Surface::Realtime => realtime::realtime(call, &api_key, &base_url),
+            Surface::Tool | Surface::Media => {
+                let tools_base_url = setting_nonempty("tools_base_url")
+                    .unwrap_or_else(|| DEFAULT_TOOLS_BASE_URL.to_string())
+                    .trim_end_matches('/')
+                    .to_string();
+                opaque::opaque(&call, &api_key, &base_url, &tools_base_url).await
+            }
         }
     }
 }
@@ -1326,16 +1756,53 @@ atomic_router_provider_sdk::export!(Component);
 mod tests {
     use super::*;
 
+    fn surface_token(surface: Surface) -> &'static str {
+        match surface {
+            Surface::Chat => "chat",
+            Surface::Realtime => "realtime",
+            Surface::Decision => "decision",
+            Surface::AudioTts => "audio_tts",
+            Surface::AudioStt => "audio_stt",
+            Surface::Embedding => "embedding",
+            Surface::Tool => "tool",
+            Surface::Media => "media",
+        }
+    }
+
     fn parse_event(bytes: &[u8]) -> Value {
         serde_json::from_slice(bytes).expect("event is JSON")
+    }
+
+    fn model<'a>(descriptor: &'a Descriptor, surface: Surface, name: &str) -> &'a Model {
+        descriptor
+            .models
+            .iter()
+            .find(|model| model.surface == surface && model.declared_name == name)
+            .unwrap_or_else(|| panic!("missing {surface:?} model {name}"))
+    }
+
+    fn rule_rate(model: &Model, measure: &str) -> (f64, f64) {
+        model
+            .price
+            .rules
+            .iter()
+            .find(|rule| rule.measure == measure)
+            .map(|rule| (rule.rate, rule.per))
+            .unwrap_or_else(|| panic!("model {} has no {measure} rule", model.declared_name))
     }
 
     #[test]
     fn descriptor_has_settings_models_and_hosts() {
         let descriptor = descriptor();
         assert_eq!(descriptor.contract, CONTRACT);
-        assert_eq!(descriptor.hosts, vec!["api.aimlapi.com".to_string()]);
-        assert_eq!(descriptor.settings.len(), 2);
+        assert_eq!(
+            descriptor.hosts,
+            vec![
+                "api.aimlapi.com".to_string(),
+                "tools.aimlapi.com".to_string()
+            ]
+        );
+        assert_eq!(descriptor.settings.len(), 3);
         assert_eq!(descriptor.settings[0].name, "api_key");
         assert_eq!(descriptor.settings[0].kind, SettingKind::Secret);
         assert!(descriptor.settings[0].required);
@@ -1345,9 +1812,21 @@ mod tests {
             descriptor.settings[1].default.as_deref(),
             Some(DEFAULT_BASE_URL)
         );
-        assert!(descriptor.models.iter().any(|model| {
-            model.declared_name == "deepseek/deepseek-v4.1-flash" && model.surface == Surface::Chat
-        }));
+        assert_eq!(descriptor.settings[2].name, "tools_base_url");
+        assert_eq!(descriptor.settings[2].kind, SettingKind::Url);
+        assert!(!descriptor.settings[2].required);
+        assert_eq!(
+            descriptor.settings[2].default.as_deref(),
+            Some(DEFAULT_TOOLS_BASE_URL)
+        );
+        assert_eq!(descriptor.models.len(), 12);
+        let flash = model(&descriptor, Surface::Chat, "deepseek/deepseek-v4.1-flash");
+        assert_eq!(rule_rate(flash, "input_tokens"), (0.0675, 1_000_000.0));
+        assert_eq!(
+            rule_rate(flash, "cached_input_tokens"),
+            (0.00135, 1_000_000.0)
+        );
+        assert_eq!(rule_rate(flash, "output_tokens"), (0.27, 1_000_000.0));
         let flash_1214 = descriptor
             .models
             .iter()
@@ -1358,11 +1837,229 @@ mod tests {
             flash_1214.capabilities,
             vec!["streaming", "tools", "reasoning"]
         );
-        assert_eq!(descriptor.models.len(), 6);
-        assert!(descriptor.models.iter().any(|model| {
-            model.declared_name == "openai/text-embedding-3-small"
-                && model.surface == Surface::Embedding
-        }));
+        let chat = model(&descriptor, Surface::Chat, "deepseek/deepseek-chat");
+        assert_eq!(rule_rate(chat, "input_tokens"), (0.15, 1_000_000.0));
+        assert_eq!(rule_rate(chat, "output_tokens"), (0.6, 1_000_000.0));
+        let uncensored = model(
+            &descriptor,
+            Surface::Chat,
+            "aimlapi/deepseek-v4.1-flash-1214-uncensored",
+        );
+        assert_eq!(rule_rate(uncensored, "input_tokens"), (0.1, 1_000_000.0));
+        assert_eq!(rule_rate(uncensored, "output_tokens"), (1.0, 1_000_000.0));
+        let gpt_mini = model(&descriptor, Surface::Chat, "openai/gpt-4o-mini");
+        assert_eq!(rule_rate(gpt_mini, "input_tokens"), (0.15, 1_000_000.0));
+        assert_eq!(rule_rate(gpt_mini, "output_tokens"), (0.6, 1_000_000.0));
+
+        let embedding = model(
+            &descriptor,
+            Surface::Embedding,
+            "openai/text-embedding-3-small",
+        );
+        assert_eq!(rule_rate(embedding, "input_tokens"), (0.02, 1_000_000.0));
+        let decision = model(&descriptor, Surface::Decision, "liquid/d1.2");
+        assert_eq!(rule_rate(decision, "requests"), (0.000001, 1.0));
+        let classify = model(&descriptor, Surface::Decision, "scaledown/classify");
+        assert_eq!(rule_rate(classify, "requests"), (0.0, 1.0));
+        let qwen = model(&descriptor, Surface::AudioTts, "alibaba/qwen3-tts-flash");
+        assert_eq!(rule_rate(qwen, "seconds"), (0.00006, 1.0));
+        let tts_1 = model(&descriptor, Surface::AudioTts, "openai/tts-1");
+        assert_eq!(rule_rate(tts_1, "seconds"), (0.00009, 1.0));
+        let stt = model(&descriptor, Surface::AudioStt, "deepgram/whisper-tiny");
+        assert_eq!(rule_rate(stt, "seconds"), (0.000055, 1.0));
+        let realtime = model(
+            &descriptor,
+            Surface::Realtime,
+            "openai/gpt-realtime-2.1-mini",
+        );
+        assert_eq!(rule_rate(realtime, "seconds"), (0.001, 1.0));
+    }
+
+    fn valid_host(host: &str) -> bool {
+        !host.is_empty()
+            && host
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
+    }
+
+    fn valid_price(price: &Price) {
+        assert_eq!(price.currency, "USD");
+        assert!(!price.rules.is_empty());
+        assert!(price.rules.len() <= 64);
+        for rule in &price.rules {
+            assert!(!rule.measure.is_empty());
+            assert!(rule.rate.is_finite() && rule.rate >= 0.0);
+            assert!(rule.per.is_finite() && rule.per > 0.0);
+        }
+    }
+
+    #[test]
+    fn descriptor_validates_against_contract_limits() {
+        let descriptor = descriptor();
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.1.0");
+        assert!(descriptor.models.len() <= 256);
+        assert!(descriptor.entries.len() <= 1024);
+        assert!(descriptor.settings.len() <= 64);
+        assert!(descriptor.hosts.len() <= 64);
+        assert!(descriptor.skills.len() <= 16);
+        assert!(descriptor.contract.chars().count() > 0);
+
+        let capabilities = [
+            "streaming",
+            "tools",
+            "vision",
+            "reasoning",
+            "audio_in",
+            "audio_out",
+        ];
+        let mut model_keys = std::collections::BTreeSet::new();
+        for model in &descriptor.models {
+            assert!(!model.declared_name.is_empty());
+            assert!(model.declared_name.chars().count() <= 128);
+            assert!(!matches!(model.surface, Surface::Tool | Surface::Media));
+            assert!(
+                model_keys.insert((surface_token(model.surface), model.declared_name.clone())),
+                "duplicate model {}",
+                model.declared_name
+            );
+            for capability in &model.capabilities {
+                assert!(capabilities.contains(&capability.as_str()));
+            }
+            valid_price(&model.price);
+        }
+
+        let mut entry_keys = std::collections::BTreeSet::new();
+        let mut mcp_names = std::collections::BTreeSet::new();
+        for entry in &descriptor.entries {
+            assert!(matches!(entry.kind, EntryKind::Tool | EntryKind::Media));
+            let manifest = &entry.manifest;
+            assert!(!manifest.name.is_empty());
+            assert!(manifest.name.chars().count() <= 128);
+            assert!(entry_keys.insert((format!("{:?}", entry.kind), manifest.name.clone())));
+            let raw_mcp = format!("local_atomic_router_provider_aimlapi__{}", manifest.name);
+            assert!(!raw_mcp.is_empty());
+            let mcp: String = raw_mcp
+                .chars()
+                .map(|c| {
+                    let c = c.to_ascii_lowercase();
+                    if c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            assert!(mcp.len() <= 64, "mcp_name {mcp} is longer than 64");
+            assert!(mcp_names.insert(mcp));
+            assert!(!manifest.description.is_empty());
+            let schema: Value = serde_json::from_str(&manifest.input_schema)
+                .unwrap_or_else(|error| panic!("{} input_schema: {error}", manifest.name));
+            assert!(schema.is_object());
+            assert_eq!(schema["type"], "object");
+            assert!(manifest.output_schema.is_none());
+            valid_price(&manifest.price);
+            assert_eq!(rule_rate_from_price(&manifest.price, "calls"), (0.0, 1.0));
+            assert_eq!(rule_rate_from_price(&manifest.price, "usd"), (1.0, 1.0));
+        }
+        let names: Vec<&str> = descriptor
+            .entries
+            .iter()
+            .map(|entry| entry.manifest.name.as_str())
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "image_generate",
+                "image_edit",
+                "video_generate",
+                "video_get",
+                "audio_generate",
+                "ocr",
+                "tools_search",
+                "tools_run"
+            ]
+        );
+        assert_eq!(
+            descriptor
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::Media)
+                .count(),
+            6
+        );
+        assert_eq!(
+            descriptor
+                .entries
+                .iter()
+                .filter(|entry| entry.kind == EntryKind::Tool)
+                .count(),
+            2
+        );
+
+        let mut setting_names = std::collections::BTreeSet::new();
+        for setting in &descriptor.settings {
+            assert!(!setting.name.is_empty());
+            assert!(setting_names.insert(setting.name.clone()));
+            if let Some(default) = &setting.default
+                && setting.kind == SettingKind::Url
+            {
+                assert!(valid_http_url(default));
+            }
+        }
+        for host in &descriptor.hosts {
+            assert!(valid_host(host), "bad host {host}");
+        }
+        assert!(descriptor.hosts.contains(&"api.aimlapi.com".to_string()));
+        assert!(descriptor.hosts.contains(&"tools.aimlapi.com".to_string()));
+    }
+
+    fn rule_rate_from_price(price: &Price, measure: &str) -> (f64, f64) {
+        price
+            .rules
+            .iter()
+            .find(|rule| rule.measure == measure)
+            .map(|rule| (rule.rate, rule.per))
+            .unwrap_or_else(|| panic!("no {measure} rule"))
+    }
+
+    #[test]
+    fn parse_envelope_checks_schema_and_shape() {
+        assert!(parse_envelope(br#"{"schema":"a/v1","x":1}"#, "a/v1", "test").is_ok());
+        let error = parse_envelope(br#"{"schema":"a/v2"}"#, "a/v1", "test").expect_err("schema");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("a/v2"));
+        assert_eq!(
+            parse_envelope(br#"{}"#, "a/v1", "test")
+                .expect_err("missing")
+                .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            parse_envelope(b"[]", "a/v1", "test")
+                .expect_err("shape")
+                .code,
+            "invalid_request"
+        );
+        assert_eq!(
+            parse_envelope(b"not json", "a/v1", "test")
+                .expect_err("json")
+                .code,
+            "invalid_request"
+        );
+    }
+
+    #[test]
+    fn base64_and_percent_encoding_helpers() {
+        let encoded = base64_encode(b"hello");
+        assert_eq!(encoded, "aGVsbG8=");
+        assert_eq!(base64_decode("aGVs bG8=").expect("decode"), b"hello");
+        assert!(base64_decode("!!!").is_none());
+        assert_eq!(
+            percent_encode("openai/gpt-realtime-2.1-mini"),
+            "openai%2Fgpt-realtime-2.1-mini"
+        );
+        assert_eq!(percent_encode("a b~_.-"), "a%20b~_.-");
     }
 
     #[test]
@@ -1386,6 +2083,7 @@ mod tests {
     #[test]
     fn validates_basic_urls() {
         assert!(valid_http_url("https://api.aimlapi.com/v1"));
+        assert!(valid_http_url("https://tools.aimlapi.com"));
         assert!(valid_http_url("http://127.0.0.1:8080/v1"));
         assert!(!valid_http_url("ftp://api.aimlapi.com/v1"));
         assert!(!valid_http_url("https://"));

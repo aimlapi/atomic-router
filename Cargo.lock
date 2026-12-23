@@ -250,6 +250,7 @@ name = "atomic-router-provider-aimlapi"
 version = "0.1.0"
 dependencies = [
  "atomic-router-provider-sdk",
+ "base64 0.23.1",
  "serde_json",
 ]
 
