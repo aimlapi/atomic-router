@@ -20,7 +20,7 @@ interface host-api {
   }
   resource ws-handle {
     send: func(message: ws-message) -> result<_, string>;
-    recv: func() -> result<option<ws-message>, string>;
+    recv: async func() -> result<option<ws-message>, string>;
     close: func();
   }
 

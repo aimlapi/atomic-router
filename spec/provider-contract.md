@@ -29,7 +29,7 @@ interface host-api {
   }
   resource ws-handle {
     send: func(message: ws-message) -> result<_, string>;
-    recv: func() -> result<option<ws-message>, string>;
+    recv: async func() -> result<option<ws-message>, string>;
     close: func();
   }
 
@@ -173,6 +173,10 @@ world provider-world {
   URLs must have a host listed in `hosts` — an entry without a port matches that host on
   any port, an entry with `host:port` matches only that port; schemes `http`/`https`/`ws`/
   `wss`; anything else fails the call with a string error.
+- **`ws-handle.recv` is `async func` (D124):** the host awaits the socket asynchronously
+  through the generated `HostWsHandleWithStore` trait; a sync WIT `recv` returning a host
+  `Future` blocks the whole store event loop (wasmtime `block_on`) until the socket yields,
+  stalling the other guest tasks and the realtime inbound stream. `send`/`close` remain sync.
 - **`ws-connect` HTTP upgrade refusals (D123):** when the upstream answers the upgrade with
   an HTTP error the host error string is `HTTP error: <status> <reason>: <body>` — the
   status line text (e.g. `403 Forbidden`) plus the response body, UTF-8-lossy, control

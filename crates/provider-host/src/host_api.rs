@@ -5,12 +5,12 @@ use std::future::Future;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use atomic_router_shared::settings::SettingsSnapshot;
-use wasmtime::component::{Resource, ResourceTable};
+use wasmtime::component::{Accessor, HasSelf, Resource, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::bindings::WsHandle;
 use crate::bindings::atomic_router::provider::host_api::{
-    Host, HostWsHandle, HttpRequest, HttpResponse, LogLevel, WsMessage,
+    Host, HostWsHandle, HostWsHandleWithStore, HttpRequest, HttpResponse, LogLevel, WsMessage,
 };
 
 /// Per-call store data: the settings snapshot taken at the call start, the WASI context,
@@ -263,45 +263,6 @@ impl HostWsHandle for HostState {
         }
     }
 
-    fn recv(
-        &mut self,
-        handle: Resource<WsHandle>,
-    ) -> impl Future<Output = Result<Option<WsMessage>, String>> + Send {
-        let state: &mut Self = self;
-        async move {
-            use futures_util::StreamExt;
-            let ws = state
-                .table
-                .get_mut(&handle)
-                .map_err(|error| error.to_string())?;
-            let stream = ws
-                .stream
-                .as_mut()
-                .ok_or_else(|| "ws-handle is closed".to_string())?;
-            loop {
-                match stream.next().await {
-                    Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
-                        return Ok(Some(WsMessage {
-                            text: Some(text.to_string()),
-                            binary: None,
-                        }));
-                    }
-                    Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
-                        return Ok(Some(WsMessage {
-                            text: None,
-                            binary: Some(bytes.to_vec()),
-                        }));
-                    }
-                    Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_))) | None => {
-                        return Ok(None);
-                    }
-                    Some(Ok(_)) => continue,
-                    Some(Err(error)) => return Err(error.to_string()),
-                }
-            }
-        }
-    }
-
     fn close(&mut self, handle: Resource<WsHandle>) -> impl Future<Output = ()> + Send {
         let state: &mut Self = self;
         async move {
@@ -323,6 +284,65 @@ impl HostWsHandle for HostState {
             .map(|_| ())
             .map_err(wasmtime::Error::from);
         async move { result }
+    }
+}
+
+impl HostWsHandleWithStore<HostState> for HasSelf<HostState> {
+    fn recv(
+        accessor: &Accessor<HostState, Self>,
+        handle: Resource<WsHandle>,
+    ) -> impl Future<Output = Result<Option<WsMessage>, String>> + Send {
+        let accessor = accessor.with_getter::<Self>(accessor.getter());
+        async move {
+            use futures_util::Stream;
+            std::future::poll_fn(|cx| {
+                let step: Result<Option<Option<WsMessage>>, String> = accessor.with(|mut view| {
+                    let state = view.get();
+                    let ws = state
+                        .table
+                        .get_mut(&handle)
+                        .map_err(|error| error.to_string())?;
+                    let Some(stream) = ws.stream.as_mut() else {
+                        return Ok(Some(None));
+                    };
+                    loop {
+                        match std::pin::Pin::new(&mut *stream).poll_next(cx) {
+                            std::task::Poll::Pending => return Ok(None),
+                            std::task::Poll::Ready(None) => return Ok(Some(None)),
+                            std::task::Poll::Ready(Some(Ok(
+                                tokio_tungstenite::tungstenite::Message::Text(text),
+                            ))) => {
+                                return Ok(Some(Some(WsMessage {
+                                    text: Some(text.to_string()),
+                                    binary: None,
+                                })));
+                            }
+                            std::task::Poll::Ready(Some(Ok(
+                                tokio_tungstenite::tungstenite::Message::Binary(bytes),
+                            ))) => {
+                                return Ok(Some(Some(WsMessage {
+                                    text: None,
+                                    binary: Some(bytes.to_vec()),
+                                })));
+                            }
+                            std::task::Poll::Ready(Some(Ok(
+                                tokio_tungstenite::tungstenite::Message::Close(_),
+                            ))) => return Ok(Some(None)),
+                            std::task::Poll::Ready(Some(Ok(_))) => continue,
+                            std::task::Poll::Ready(Some(Err(error))) => {
+                                return Err(error.to_string());
+                            }
+                        }
+                    }
+                });
+                match step {
+                    Ok(None) => std::task::Poll::Pending,
+                    Ok(Some(item)) => std::task::Poll::Ready(Ok(item)),
+                    Err(error) => std::task::Poll::Ready(Err(error)),
+                }
+            })
+            .await
+        }
     }
 }
 

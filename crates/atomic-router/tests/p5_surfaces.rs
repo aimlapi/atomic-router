@@ -1130,3 +1130,37 @@ async fn p5_audio_stt_missing_model() {
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["error"]["code"], "invalid_request");
 }
+
+#[tokio::test]
+async fn p5_realtime_client_event_relay() {
+    let h = Harness::start();
+    let (plugin_id, _) = install_plugin(&h, "rt", "rte").await;
+    configure_ok(&h, &plugin_id).await;
+    let created = r#"{"type":"session.created","session":{"id":"sess_echo"}}"#;
+    support::script_realtime("rte", &[created]);
+
+    let (mut ws, response) = connect_realtime(&h, "test-realtime").await;
+    assert_eq!(response.status().as_u16(), 101);
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("X-Request-Id")
+        .to_string();
+    assert_eq!(next_text(&mut ws).await, created);
+
+    // Client -> module -> upstream -> module -> client: the fake upstream echoes.
+    let client_event = r#"{"type":"conversation.item.create","item":{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]}}"#;
+    ws.send(WsMessage::Text(client_event.into()))
+        .await
+        .expect("send client event");
+    assert_eq!(next_text(&mut ws).await, client_event);
+
+    close_ws(&mut ws).await;
+    let (code, _reason) = close_code(next_ws(&mut ws).await);
+    assert_eq!(code, 1000);
+
+    let (request, attempts) = wait_for_request(&h, &request_id).await;
+    assert_eq!(request["status"], "ok");
+    assert_eq!(attempts[0]["status"], "ok");
+}

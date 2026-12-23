@@ -3248,3 +3248,46 @@ said only `HTTP error: 403 Forbidden`. The rule was unstated in the spec.
 unparseable refusal the message carries that string verbatim.
 
 ---
+
+---
+
+## D124 — Realtime relay: one long-lived session event loop; `ws-handle.recv` is `async func`
+
+*2026-12-23*
+
+**Decision.** Two realtime relay defects found by the Phase D7 through-router pass are fixed:
+
+- **Provider host (`crates/provider-host/src/realtime.rs`).** A realtime session's wasm store
+  is driven by one dedicated tokio task running a single `Store::run_concurrent` for the whole
+  session: its closure future waits on a shutdown oneshot, poked by `send_event` through a
+  channel. The ingress handler talks to the session through unbounded channels (`send_event`;
+  `next_event` is a `tokio::time::timeout` on the outbound channel, returning `Pending` on the
+  poll window); a driver `run_concurrent` error is kept and returned as `HostError::Trap` when
+  the outbound stream closes. The per-dispatch CPU budget is armed once with a shared epoch
+  counter, replenished on each emitted event and on each `send_event`. The session no longer
+  calls/re-enters `run_concurrent` per `next_event` poll or drops that future on the poll
+  window — wasmtime 52 traps (`wasm trap: cannot enter component instance`) when a
+  `run_concurrent` future is dropped/re-entered mid-session.
+- **Contract and host API (`wit/provider.wit`, `crates/provider-host/src/host_api.rs`).**
+  `ws-handle.recv` becomes `async func()`; the host implements the generated
+  `HostWsHandleWithStore` trait and polls the stream inside `Accessor::with` per poll. With
+  `imports: { default: async }`, a sync WIT `recv` whose host implementation returns a Future
+  is awaited synchronously inside the guest fiber (wasmtime `block_on`), blocking the whole
+  store event loop until the socket yields, so the guest's inbound task and the inbound stream
+  producer never ran. `send` and `close` stay sync. The contract string stays
+  `atomic-router:provider@0.1.0` (pre-release WIT amendment, as D111/D123);
+  `provider-aimlapi` and `test-plugin` await `handle.recv()` and their wasm is rebuilt.
+
+**Why.** Phase D7 (the upstream realtime gate opened): the first through-router turn trapped
+the store on the second server event (`cannot enter component instance`, record
+`01a2a464-4449-77bd-8fd0-ea3271c0a757`) and, once driven without the trap, the client→server
+relay delivered no event at all (`p5_realtime_client_event_relay` timed out on HEAD too; the
+P5 report already noted the inbound path was integration-untested).
+
+**Spec stated.** `spec/provider-contract.md` (WIT block + host-calls bullet),
+`spec/L3-flows/realtime-session.md` (notes), `spec/implementation-plan.md` (P5 test list adds
+`p5_realtime_client_event_relay`), header decision ranges in architecture/vision/data-shapes/
+implementation-plan to D124.
+
+**Cost.** One wasm store + driver task per session (unchanged), one extra `poke` channel and
+one `shutdown` oneshot; WIT ABI change for `ws-handle.recv` (all in-repo plugins rebuilt).

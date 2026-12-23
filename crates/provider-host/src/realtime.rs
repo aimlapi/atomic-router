@@ -1,15 +1,21 @@
-//! Realtime sessions (P5, D58, D83, D100): a host-created inbound `stream<list<u8>>`
-//! passed in `invocation.inbound`, the module's `session-handle.outbound` piped into a
-//! host channel, per-dispatch CPU budget re-arming and committed session seconds.
+//! Realtime sessions (P5, D58, D83, D100, D124): a host-created inbound
+//! `stream<list<u8>>` passed in `invocation.inbound`, the module's
+//! `session-handle.outbound` piped into a host channel, per-dispatch CPU budget re-arming
+//! and committed session seconds.
+//!
+//! One tokio task owns the wasm store and runs `Store::run_concurrent` for the whole
+//! session; the ingress handler talks to it through channels (`send_event` /
+//! `next_event`). A single long-lived event loop avoids dropping or re-entering
+//! `run_concurrent` mid-session, which made wasmtime 52 trap (`cannot enter component
+//! instance`, D124).
 
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use tokio::sync::OwnedSemaphorePermit;
 use wasmtime::component::{Destination, StreamProducer, StreamReader, StreamResult, VecBuffer};
 use wasmtime::{Store, StoreContextMut, UpdateDeadline};
 
@@ -62,14 +68,16 @@ pub enum RealtimePoll {
     Closed,
 }
 
-/// One open realtime session: its wasm store (pinning one pool instance), the outbound
-/// event channel (module → host), the inbound event channel (host → module) and the
+/// One open realtime session: the outbound event channel (module → host), the inbound
+/// event channel (host → module), the driver task's shutdown handle and the
 /// committed-session clock (D83, D100).
 pub struct RealtimeSession {
-    store: Store<HostState>,
     outbound: tokio::sync::mpsc::UnboundedReceiver<Option<Vec<u8>>>,
     inbound: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
-    _permit: OwnedSemaphorePermit,
+    poke: tokio::sync::mpsc::UnboundedSender<()>,
+    /// Dropping the sender stops the driver task (and releases the store + pool slot).
+    _shutdown: tokio::sync::oneshot::Sender<()>,
+    error: Arc<Mutex<Option<String>>>,
     cpu_budget_ms: u64,
     cpu_remaining: Arc<AtomicU64>,
     open_deadline: tokio::time::Instant,
@@ -87,7 +95,10 @@ impl RealtimeSession {
     /// Queues one OpenAI Realtime client event (verbatim JSON) for the module's inbound
     /// stream. A closed session drops the event.
     pub fn send_event(&self, bytes: Vec<u8>) {
-        let _ = self.inbound.send(bytes);
+        if self.inbound.send(bytes).is_ok() {
+            self.refill_cpu_budget();
+            let _ = self.poke.send(());
+        }
     }
 
     /// Polls the next OpenAI Realtime server event for at most `wait` (the caller
@@ -98,47 +109,29 @@ impl RealtimeSession {
         if self.eof {
             return Ok(RealtimePoll::Closed);
         }
-        self.arm_cpu_budget();
-        let rx = &mut self.outbound;
-        let mut drive = Box::pin(self.store.run_concurrent(async |_accessor| rx.recv().await));
-        let outcome = tokio::select! {
-            biased;
-            outcome = &mut drive => outcome,
-            _ = tokio::time::sleep(wait) => return Ok(RealtimePoll::Pending),
-        };
-        // A dispatch completed: start the next one with a fresh CPU budget (D59, D82).
-        self.cpu_remaining.store(
-            crate::engine::cpu_ticks(self.cpu_budget_ms),
-            Ordering::Relaxed,
-        );
-        match outcome {
-            Ok(Some(Some(item))) => Ok(RealtimePoll::Event(item)),
-            Ok(Some(None)) | Ok(None) => {
-                self.eof = true;
-                Ok(RealtimePoll::Closed)
+        match tokio::time::timeout(wait, self.outbound.recv()).await {
+            Err(_elapsed) => Ok(RealtimePoll::Pending),
+            Ok(Some(Some(item))) => {
+                // A dispatch completed: start the next one with a fresh CPU budget (D59, D82).
+                self.refill_cpu_budget();
+                Ok(RealtimePoll::Event(item))
             }
-            Err(error) => {
+            Ok(Some(None)) | Ok(None) => {
+                self.refill_cpu_budget();
                 self.eof = true;
-                Err(HostError::Trap(error.to_string()))
+                if let Some(error) = self.error.lock().ok().and_then(|slot| slot.clone()) {
+                    return Err(HostError::Trap(error));
+                }
+                Ok(RealtimePoll::Closed)
             }
         }
     }
 
-    /// Arms the store's epoch deadline against the session's remaining CPU tick budget;
-    /// ticks are only replenished when a dispatch completes, so a busy guest still traps
-    /// after `cpu_budget_ms` (D59, D82).
-    fn arm_cpu_budget(&mut self) {
-        let remaining = self.cpu_remaining.clone();
-        self.store.epoch_deadline_callback(move |_| {
-            let left = remaining.load(Ordering::Relaxed);
-            if left <= 1 {
-                Ok(UpdateDeadline::Interrupt)
-            } else {
-                remaining.store(left - 1, Ordering::Relaxed);
-                Ok(UpdateDeadline::Yield(1))
-            }
-        });
-        self.store.set_epoch_deadline(1);
+    fn refill_cpu_budget(&self) {
+        self.cpu_remaining.store(
+            crate::engine::cpu_ticks(self.cpu_budget_ms),
+            Ordering::Relaxed,
+        );
     }
 
     /// Marks the commit point (the first server event sent to the client); committed
@@ -156,6 +149,25 @@ impl RealtimeSession {
             .map(|at| at.elapsed().as_secs())
             .unwrap_or(0)
     }
+}
+
+/// Arms the per-dispatch CPU budget on `store`: each epoch tick yields to the async
+/// executor and counts against `cpu_budget_ms`; the last one traps (D59, D82). The
+/// counter is shared with the session so a completed dispatch replenishes it.
+fn arm_realtime_cpu_budget(store: &mut Store<HostState>, cpu_budget_ms: u64) -> Arc<AtomicU64> {
+    let remaining = Arc::new(AtomicU64::new(crate::engine::cpu_ticks(cpu_budget_ms)));
+    let shared = Arc::clone(&remaining);
+    store.epoch_deadline_callback(move |_| {
+        let left = shared.load(Ordering::Relaxed);
+        if left <= 1 {
+            Ok(UpdateDeadline::Interrupt)
+        } else {
+            shared.store(left - 1, Ordering::Relaxed);
+            Ok(UpdateDeadline::Yield(1))
+        }
+    });
+    store.set_epoch_deadline(1);
+    remaining
 }
 
 impl ProviderHost {
@@ -240,15 +252,39 @@ impl ProviderHost {
         outbound
             .pipe(&mut store, ChannelConsumer { tx: Some(tx) })
             .map_err(|error| HostError::Protocol(error.to_string()))?;
+        let cpu_remaining = arm_realtime_cpu_budget(&mut store, self.config.cpu_budget_ms);
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (poke_tx, mut poke_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let error = Arc::new(Mutex::new(None));
+        let driver_error = Arc::clone(&error);
+        tokio::spawn(async move {
+            let outcome = store
+                .run_concurrent(async |_accessor| {
+                    let mut stop = shutdown_rx;
+                    loop {
+                        tokio::select! {
+                            _ = &mut stop => break,
+                            Some(()) = poke_rx.recv() => {}
+                        }
+                    }
+                })
+                .await;
+            if let Err(error) = outcome
+                && let Ok(mut slot) = driver_error.lock()
+            {
+                *slot = Some(error.to_string());
+            }
+            drop(store);
+            drop(permit);
+        });
         Ok(RealtimeSession {
-            store,
             outbound: rx,
             inbound: inbound_tx,
-            _permit: permit,
+            poke: poke_tx,
+            _shutdown: shutdown_tx,
+            error,
             cpu_budget_ms: self.config.cpu_budget_ms,
-            cpu_remaining: Arc::new(AtomicU64::new(crate::engine::cpu_ticks(
-                self.config.cpu_budget_ms,
-            ))),
+            cpu_remaining,
             open_deadline,
             committed_at: None,
             eof: false,

@@ -307,7 +307,7 @@ fn realtime(
     // Upstream -> host: relay WebSocket messages into the returned outbound stream.
     atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
         loop {
-            match handle.recv() {
+            match handle.recv().await {
                 Ok(Some(message)) => {
                     let bytes = match (message.text, message.binary) {
                         (Some(text), _) => text.into_bytes(),

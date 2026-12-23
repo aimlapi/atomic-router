@@ -76,6 +76,10 @@ sequenceDiagram
   `realtime_idle_s`/`realtime_max_s` only (`total_ms`/`idle_ms` do not apply); each open
   attempt is bounded by `first_event_ms` from the invoke call, pool-queue wait included
   (D82, D100).
+- The host drives the session's wasm store on one long-lived `run_concurrent` task for the
+  whole session, talking to the ingress handler through channels (D124); the module awaits
+  `ws-handle.recv` as an `async func` (D124) so a socket wait never blocks the store event
+  loop.
 - Upstream WebSocket: the module opens it with the host `ws-connect` call; the target host
   must be in its descriptor's `hosts` allowlist (D57). An HTTP upgrade refusal returns the
   status text and a bounded, sanitized body in the error string (D123); the module maps a

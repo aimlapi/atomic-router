@@ -2,7 +2,7 @@
 
 How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus the
 drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–D120; Phase
-D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123); this is
+D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -356,7 +356,8 @@ attempted target with `seconds` measure and cost, close 1000); `p5_realtime_reje
 `max_realtime_sessions`, `RouterError.details.limit = "max_realtime_sessions"`); `p5_realtime_precommit_failure` (server error
 event + close 1011, one attempt row per attempted target);
 `p5_realtime_usage` (`response.done` usage summed; `tokens_in = input_tokens − cached`,
-`cached_tokens_in` recorded separately).
+`cached_tokens_in` recorded separately); `p5_realtime_client_event_relay` (client event
+crosses to the upstream and its echo returns verbatim, D124).
 
 **P6** `p6_bundled_skills` (list/get by URI, `resources/read`, plugin skill by slug;
 bundled skills not rows in `skills`); `p6_boot_default_plugin` (unit with fake fetcher:
