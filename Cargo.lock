@@ -175,6 +175,14 @@ dependencies = [
 [[package]]
 name = "atomic-router-conformance"
 version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-host",
+ "atomic-router-shared",
+ "atomic-router-translation",
+ "axum",
+ "serde_json",
+ "tokio",
+]
 
 [[package]]
 name = "atomic-router-control"
@@ -296,6 +304,7 @@ dependencies = [
  "atomic-router-shared",
  "atomic-router-store",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "uuid",

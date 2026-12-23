@@ -3,5 +3,13 @@ name = "atomic-router-conformance"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+atomic-router-provider-host = { path = "../provider-host" }
+atomic-router-shared = { path = "../shared" }
+atomic-router-translation = { path = "../translation" }
+axum = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
 [lints]
 workspace = true

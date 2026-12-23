@@ -10,14 +10,76 @@ pub mod router;
 pub mod settings;
 pub mod tools;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
-use atomic_router_provider_host::ProviderHost;
+use atomic_router_provider_host::{DescribeResult, HostError, ProviderHost};
+use atomic_router_shared::error::{ErrorKind, RouterError};
+use atomic_router_shared::naming;
+use atomic_router_shared::surface::{PluginSource, PluginStatus};
 use atomic_router_store::Db;
+use atomic_router_store::rows::PluginRow;
 use axum::Router;
+use serde_json::Value;
 
 pub use router::router;
+
+fn store_internal(error: impl std::fmt::Display) -> RouterError {
+    RouterError::new(ErrorKind::Internal, format!("store: {error}"))
+}
+
+/// Parses an install source id into `(id, plugin_key, source_ref, version, source)`.
+fn parse_install_source(
+    source: &str,
+) -> Result<(String, String, String, Option<String>, PluginSource), RouterError> {
+    if let Some((org, repo, tag, asset)) = naming::parse_github_id(source) {
+        let key = format!("github:{org}/{repo}:{asset}");
+        return Ok((
+            source.to_string(),
+            key,
+            source.to_string(),
+            Some(tag.to_string()),
+            PluginSource::Github,
+        ));
+    }
+    if source.starts_with('/') && source.ends_with(".wasm") {
+        let key = naming::local_plugin_key(source).ok_or_else(|| {
+            RouterError::new(
+                ErrorKind::InvalidRequest,
+                format!("source path has no file stem: {source:?}"),
+            )
+            .with_field("source")
+        })?;
+        return Ok((
+            key.clone(),
+            key,
+            source.to_string(),
+            None,
+            PluginSource::Local,
+        ));
+    }
+    Err(RouterError::new(
+        ErrorKind::InvalidRequest,
+        format!("source must be github:org/repo:tag:asset or /abs/file.wasm, got {source:?}"),
+    )
+    .with_field("source"))
+}
+
+fn hosts_from(descriptor: &Value) -> Vec<String> {
+    descriptor
+        .get("hosts")
+        .and_then(Value::as_array)
+        .map(|hosts| {
+            hosts
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
 
 /// Shared admin state: the store, the provider host and the boot-time limits.
 pub struct Control {
@@ -48,6 +110,181 @@ impl Control {
             max_plugin_bytes,
             refresh_min_interval_ms,
             lifecycle: tokio::sync::Mutex::new(()),
+        }
+    }
+
+    /// Installs a plugin from already-fetched wasm bytes — the fresh-install path used by
+    /// boot default plugins (`[plugins] default`, D43, D77, D99). `hook_budget` is the
+    /// remaining part of `install_ms` for the `install()` hook (the caller spent the rest
+    /// on the fetch). Admin installs go through `install_source` (`plugins.rs`).
+    pub async fn install_bytes(
+        &self,
+        source: &str,
+        bytes: Vec<u8>,
+        hook_budget: Duration,
+    ) -> Result<Value, RouterError> {
+        let _lifecycle = self.lifecycle.lock().await;
+        let now = plugins::now_ms();
+        let (id, key, source_ref, version, plugin_source) = parse_install_source(source)?;
+        let slug = naming::slug(&key);
+        let all = self.db.list_plugins().map_err(store_internal)?;
+        if let Some(other) = all
+            .iter()
+            .find(|plugin| plugin.slug == slug && plugin.plugin_key != key)
+        {
+            return Err(RouterError::conflict_slug(other.slug.clone()));
+        }
+        if bytes.len() as u64 > self.max_plugin_bytes {
+            return Err(RouterError::install_failed(
+                "fetch",
+                format!(
+                    "plugin is {} bytes, above max_plugin_bytes {}",
+                    bytes.len(),
+                    self.max_plugin_bytes
+                ),
+            ));
+        }
+        let sha256 = naming::sha256_hex(&bytes);
+        let plugin_dir = self.managed_dir.join("plugins").join(&slug);
+        let data_dir = plugin_dir.join("data");
+        let module_path = plugin_dir.join("module.wasm");
+        let data_existed = data_dir.exists();
+        if let Err(error) = std::fs::create_dir_all(&data_dir) {
+            return Err(RouterError::install_failed(
+                "fetch",
+                format!("create {}: {error}", data_dir.display()),
+            ));
+        }
+        let cleanup_new_data = || {
+            if !data_existed {
+                let _ = std::fs::remove_dir_all(&data_dir);
+            }
+        };
+        let describe = self.host.describe(&key, &bytes, &data_dir, &[]).await;
+        match describe {
+            Err(error) => {
+                cleanup_new_data();
+                let stage = if matches!(error, HostError::NotComponent(_)) {
+                    "fetch"
+                } else {
+                    "describe"
+                };
+                Err(RouterError::install_failed(stage, error.to_string()))
+            }
+            Ok(DescribeResult::Incompatible { contract, message }) => {
+                if let Some(parent) = module_path.parent()
+                    && let Err(error) = std::fs::create_dir_all(parent)
+                {
+                    cleanup_new_data();
+                    return Err(RouterError::install_failed(
+                        "fetch",
+                        format!("create plugin dir: {error}"),
+                    ));
+                }
+                if let Err(error) = std::fs::write(&module_path, &bytes) {
+                    cleanup_new_data();
+                    return Err(RouterError::install_failed(
+                        "fetch",
+                        format!("write module: {error}"),
+                    ));
+                }
+                cleanup_new_data();
+                let plugin = PluginRow {
+                    id,
+                    plugin_key: key.clone(),
+                    slug,
+                    source: plugin_source,
+                    source_ref,
+                    version,
+                    sha256,
+                    status: PluginStatus::Incompatible,
+                    status_error: Some(message),
+                    contract,
+                    hosts: vec![],
+                    installed_at: now,
+                    updated_at: now,
+                    described_at: 0,
+                };
+                self.db
+                    .apply_plugin_incompatible(&plugin)
+                    .map_err(store_internal)?;
+                Ok(plugins::plugin_json(&plugin))
+            }
+            Ok(DescribeResult::Descriptor(descriptor_json)) => {
+                let prepared =
+                    match atomic_router_catalog::prepare(&self.db, &key, &descriptor_json, now) {
+                        Ok(prepared) => prepared,
+                        Err(error) => {
+                            cleanup_new_data();
+                            return Err(error);
+                        }
+                    };
+                let hosts = hosts_from(&descriptor_json);
+                let contract = descriptor_json
+                    .get("contract")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let plugin = PluginRow {
+                    id,
+                    plugin_key: key.clone(),
+                    slug,
+                    source: plugin_source,
+                    source_ref,
+                    version,
+                    sha256,
+                    status: PluginStatus::Active,
+                    status_error: None,
+                    contract,
+                    hosts: hosts.clone(),
+                    installed_at: now,
+                    updated_at: now,
+                    described_at: now,
+                };
+                if let Some(parent) = module_path.parent()
+                    && let Err(error) = std::fs::create_dir_all(parent)
+                {
+                    cleanup_new_data();
+                    return Err(RouterError::install_failed(
+                        "fetch",
+                        format!("create plugin dir: {error}"),
+                    ));
+                }
+                if let Err(error) = std::fs::write(&module_path, &bytes) {
+                    cleanup_new_data();
+                    return Err(RouterError::install_failed(
+                        "fetch",
+                        format!("write module: {error}"),
+                    ));
+                }
+                let values = BTreeMap::new();
+                if let Err(error) = self.db.apply_plugin_install(
+                    &plugin,
+                    &prepared.descriptors,
+                    &values,
+                    &prepared.models,
+                    &prepared.entries,
+                    &prepared.skills,
+                    now,
+                ) {
+                    cleanup_new_data();
+                    let _ = std::fs::remove_file(&module_path);
+                    return Err(store_internal(error));
+                }
+                match self
+                    .host
+                    .install(&key, &bytes, &data_dir, &hosts, hook_budget)
+                    .await
+                {
+                    Ok(()) => Ok(plugins::plugin_json(&plugin)),
+                    Err(error) => {
+                        let _ = self.db.delete_plugin(&key);
+                        let _ = std::fs::remove_file(&module_path);
+                        cleanup_new_data();
+                        Err(RouterError::install_failed("install", error.to_string()))
+                    }
+                }
+            }
         }
     }
 
