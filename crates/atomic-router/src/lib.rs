@@ -85,10 +85,17 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             total_ms: timeouts.total_ms.max(1) as u64,
             tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
             media_ms: timeouts.media_ms.max(1) as u64,
+            decision_ms: timeouts.decision_ms.max(1) as u64,
+            audio_ms: timeouts.audio_ms.max(1) as u64,
+            embedding_ms: timeouts.embedding_ms.max(1) as u64,
+            realtime_idle_s: timeouts.realtime_idle_s.max(1) as u64,
+            realtime_max_s: timeouts.realtime_max_s.max(1) as u64,
+            max_realtime_sessions: limits.max_realtime_sessions.max(1) as usize,
             tool_rounds: limits.tool_rounds.max(0) as usize,
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
         },
         managed_dir: resolved.managed_dir.clone(),
+        realtime_sessions: std::sync::atomic::AtomicUsize::new(0),
     });
 
     // Boot: install `[plugins] default` ids whose plugin key is missing (D77); a failed

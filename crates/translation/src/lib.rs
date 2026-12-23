@@ -2,14 +2,28 @@
 //! extensions, tool helpers and error mapping (D2, D13, D60, D75, D88, D103, D108).
 //! Only this crate imports Switchyard.
 
+pub mod audio;
 pub mod chat;
+pub mod decisions;
+pub mod embedding;
 pub mod errors;
 pub mod extensions;
 pub mod tools;
 
+pub use audio::{
+    DecodedAudioTts, DecodedAudioTtsResponse, decode_audio_stt_response, decode_audio_tts_request,
+    decode_audio_tts_response, encode_audio_stt_request, encode_audio_stt_response,
+};
 pub use chat::{
     ChatStreamEncoder, DecodedChat, decode_chat_request, decode_chat_response,
     encode_chat_response, parse_chat_event, protocol_error, switchyard_format,
+};
+pub use decisions::{
+    DecodedDecision, decode_decision_request, decode_decision_response, encode_decision_response,
+};
+pub use embedding::{
+    DecodedEmbedding, decode_embedding_request, decode_embedding_response,
+    encode_embedding_response,
 };
 pub use errors::{error_body, mid_stream_error_body};
 pub use extensions::Extensions;

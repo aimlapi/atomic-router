@@ -6,6 +6,7 @@ pub mod engine;
 pub mod host_api;
 pub mod invoke;
 pub mod pool;
+pub mod realtime;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -14,6 +15,7 @@ use std::time::Duration;
 pub use bindings::descriptor_to_json;
 pub use host_api::url_allowed;
 pub use invoke::{CallOutcome, HostInvocation, InvokeSession, InvokeStream};
+pub use realtime::{RealtimePoll, RealtimeSession};
 
 use atomic_router_shared::settings::SettingsSource;
 use wasmtime::Engine;

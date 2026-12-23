@@ -87,7 +87,7 @@ pub enum CallOutcome {
 /// Arms the CPU budget on `store`: each epoch tick yields to the async executor (so
 /// `first_event_ms`/`total_ms` timers can fire on a spinning guest) and every consumed
 /// tick counts against `cpu_budget_ms`; the last one traps (D59, D82).
-fn arm_cpu_budget(store: &mut Store<HostState>, cpu_budget_ms: u64) {
+pub(crate) fn arm_cpu_budget(store: &mut Store<HostState>, cpu_budget_ms: u64) {
     let mut remaining = cpu_ticks(cpu_budget_ms);
     store.epoch_deadline_callback(move |_| {
         if remaining <= 1 {
@@ -101,8 +101,8 @@ fn arm_cpu_budget(store: &mut Store<HostState>, cpu_budget_ms: u64) {
 }
 
 /// Host-side stream consumer: forwards every item the guest writes into a channel.
-struct ChannelConsumer {
-    tx: Option<tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>>,
+pub(crate) struct ChannelConsumer {
+    pub(crate) tx: Option<tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>>,
 }
 
 impl<D: 'static> StreamConsumer<D> for ChannelConsumer {
@@ -146,7 +146,7 @@ impl Drop for ChannelConsumer {
     }
 }
 
-fn surface_to_wit(surface: Surface) -> wit::Surface {
+pub(crate) fn surface_to_wit(surface: Surface) -> wit::Surface {
     match surface {
         Surface::Chat => wit::Surface::Chat,
         Surface::Realtime => wit::Surface::Realtime,
@@ -159,7 +159,7 @@ fn surface_to_wit(surface: Surface) -> wit::Surface {
     }
 }
 
-fn provider_error(error: wit::ProviderError) -> HostError {
+pub(crate) fn provider_error(error: wit::ProviderError) -> HostError {
     HostError::Provider {
         status: error.status,
         code: error.code,

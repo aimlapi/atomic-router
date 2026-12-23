@@ -135,6 +135,14 @@ pub fn script_surface(id: &str, surface: &str, body: impl Into<String>) {
         .push_back(body.into());
 }
 
+/// Scripts server-pushed OpenAI Realtime events for base `id`: the fake upstream sends
+/// them as text frames right after the module's WS upgrade, then keeps echoing.
+pub fn script_realtime(id: &str, messages: &[&str]) {
+    for message in messages {
+        script_surface(id, "realtime", *message);
+    }
+}
+
 /// Delays the response of `surface` under base `id` by `delay` (recorded payloads are
 /// kept; used by the media/tool deadline tests).
 pub fn set_surface_delay(id: &str, surface: &str, delay: Duration) {
@@ -305,8 +313,8 @@ async fn surface_post(
 }
 
 async fn surface_get(
-    State(_state): State<Arc<ServerState>>,
-    AxumPath((_id, surface)): AxumPath<(String, String)>,
+    State(state): State<Arc<ServerState>>,
+    AxumPath((id, surface)): AxumPath<(String, String)>,
     ws: axum::extract::ws::WebSocketUpgrade,
 ) -> Response {
     if surface != "realtime" {
@@ -316,7 +324,30 @@ async fn surface_get(
         )
             .into_response();
     }
-    ws.on_upgrade(|mut socket| async move {
+    let (scripted, delay): (Vec<String>, Duration) = {
+        let mut bases = state.bases.lock().unwrap();
+        let entry = bases.entry(id).or_default();
+        let scripted = entry
+            .queues
+            .get_mut("realtime")
+            .map(|queue| queue.drain(..).collect())
+            .unwrap_or_default();
+        let delay = entry.delays.get("realtime").copied().unwrap_or_default();
+        (scripted, delay)
+    };
+    ws.on_upgrade(move |mut socket| async move {
+        if !delay.is_zero() {
+            tokio::time::sleep(delay).await;
+        }
+        for text in scripted {
+            if socket
+                .send(axum::extract::ws::Message::Text(text.into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
         while let Some(Ok(message)) = socket.recv().await {
             let _ = socket.send(message).await;
         }

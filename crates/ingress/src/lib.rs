@@ -4,11 +4,14 @@
 pub mod attempts;
 pub mod errors;
 pub mod models;
+pub mod realtime;
 pub mod routes;
+pub mod surfaces;
 pub mod tool_loop;
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 use atomic_router_catalog::Catalog;
 use atomic_router_provider_host::ProviderHost;
@@ -23,6 +26,12 @@ pub struct IngressConfig {
     pub total_ms: u64,
     pub tool_run_ms: u64,
     pub media_ms: u64,
+    pub decision_ms: u64,
+    pub audio_ms: u64,
+    pub embedding_ms: u64,
+    pub realtime_idle_s: u64,
+    pub realtime_max_s: u64,
+    pub max_realtime_sessions: usize,
     pub tool_rounds: usize,
     pub refresh_min_interval_ms: u64,
 }
@@ -34,6 +43,8 @@ pub struct IngressState {
     pub telemetry: Arc<Telemetry>,
     pub config: IngressConfig,
     pub managed_dir: PathBuf,
+    /// Reserved realtime sessions (`max_realtime_sessions`, D83/D100).
+    pub realtime_sessions: AtomicUsize,
 }
 
 /// The data-plane axum router (route table in `routes.rs`).

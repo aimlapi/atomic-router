@@ -138,12 +138,14 @@ dependencies = [
  "atomic-router-translation",
  "axum",
  "clap",
+ "futures-util",
  "getrandom 0.4.4",
  "reqwest",
  "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -311,6 +313,7 @@ name = "atomic-router-translation"
 version = "0.1.0"
 dependencies = [
  "atomic-router-shared",
+ "base64 0.23.1",
  "serde",
  "serde_json",
  "switchyard-protocol",

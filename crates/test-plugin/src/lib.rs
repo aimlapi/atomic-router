@@ -314,7 +314,9 @@ fn realtime(
                         (None, Some(binary)) => binary,
                         (None, None) => continue,
                     };
-                    if outbound_writer.write_all(vec![bytes]).await.len() < 1 {
+                    // `write_all` returns the values that were not written; a non-empty
+                    // remainder means the host reader hung up (Dropped).
+                    if !outbound_writer.write_all(vec![bytes]).await.is_empty() {
                         break;
                     }
                 }
@@ -327,7 +329,9 @@ fn realtime(
     if let Some(mut inbound) = inbound {
         atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
             loop {
-                let (_, mut items) = inbound.read(vec![Vec::new()]).await;
+                // `read` fills the spare capacity of the buffer; `vec![Vec::new()]`
+                // has none (a zero-length readiness read), so allocate one slot.
+                let (_, mut items) = inbound.read(Vec::with_capacity(1)).await;
                 let Some(bytes) = items.pop() else { break };
                 let text = String::from_utf8_lossy(&bytes).into_owned();
                 if inbound_handle

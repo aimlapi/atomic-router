@@ -23,7 +23,9 @@ tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
 atomic-router-translation = { path = "../translation" }
+futures-util = { workspace = true, features = ["std"] }
 reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
 serde_json = { workspace = true }
 rusqlite = { workspace = true }
 tempfile = { workspace = true }

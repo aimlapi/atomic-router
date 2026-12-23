@@ -5,13 +5,13 @@
 use std::sync::Arc;
 
 use atomic_router_shared::error::{ErrorKind, RouterError};
-use atomic_router_shared::surface::WireFormat;
+use atomic_router_shared::surface::{Surface, WireFormat};
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
-use crate::{IngressState, errors, models, tool_loop};
+use crate::{IngressState, errors, models, realtime, surfaces, tool_loop};
 
 /// The data-plane route table (data-shapes §5, D76): `(method, path)`.
 const ROUTES: &[(&str, &str)] = &[
@@ -27,7 +27,11 @@ const ROUTES: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn router(state: Arc<IngressState>) -> Router {
-    Router::new().fallback(handle).with_state(state)
+    let body_limit = state.config.body_limit_bytes;
+    Router::new()
+        .layer(axum::extract::DefaultBodyLimit::max(body_limit))
+        .fallback(handle)
+        .with_state(state)
 }
 
 async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Response {
@@ -61,7 +65,19 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
             tool_loop::handle(state, request_id, request, WireFormat::AnthropicMessages).await
         }
         ("GET", "/v1/models") => models::handle(state, request_id, request.headers()),
-        // Routes of later phases (P5): still 404 `not_found`.
+        ("POST", "/v1/embeddings") => {
+            surfaces::handle(state, request_id, request, Surface::Embedding).await
+        }
+        ("POST", "/v1/audio/speech") => {
+            surfaces::handle(state, request_id, request, Surface::AudioTts).await
+        }
+        ("POST", "/v1/audio/transcriptions") => {
+            surfaces::handle(state, request_id, request, Surface::AudioStt).await
+        }
+        ("POST", "/v1/decisions") => {
+            surfaces::handle(state, request_id, request, Surface::Decision).await
+        }
+        ("GET", "/v1/realtime") => realtime::handle(state, request_id, request).await,
         _ => errors::error_response(
             &RouterError::new(ErrorKind::NotFound, "not found"),
             &request_id,
