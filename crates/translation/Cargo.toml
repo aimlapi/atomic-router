@@ -3,5 +3,12 @@ name = "atomic-router-translation"
 version.workspace = true
 edition.workspace = true
 
+[dependencies]
+atomic-router-shared = { path = "../shared" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+switchyard-protocol = { workspace = true }
+switchyard-translation = { workspace = true }
+
 [lints]
 workspace = true

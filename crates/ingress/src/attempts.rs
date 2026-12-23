@@ -1,0 +1,171 @@
+//! Attempt failure classification and last-failure-wins mapping (D56, D81, D109).
+
+use atomic_router_provider_host::HostError;
+use atomic_router_shared::error::{ErrorKind, RouterError};
+use atomic_router_shared::surface::AttemptStatus;
+use serde_json::json;
+
+/// The failure of one attempt before commit (D81).
+#[derive(Debug, Clone)]
+pub enum AttemptFailure {
+    /// A provider-error returned by the module (status/code/message kept verbatim).
+    Provider(RouterError),
+    /// A deadline hit (`first_event_ms` or `total_ms`).
+    Timeout { deadline: &'static str },
+    /// Trap, CPU budget or memory limit.
+    Trap(String),
+    /// `provider-error{400, missing_setting}` → `configuration_error`.
+    MissingSetting { plugin_id: String, setting: String },
+    /// Module protocol failure (undecodable or schema-less envelope).
+    Protocol(String),
+}
+
+impl AttemptFailure {
+    /// Last-failure-wins: the router error the client sees when this was the last attempt.
+    pub fn to_router_error(&self) -> RouterError {
+        match self {
+            AttemptFailure::Provider(error) => error.clone(),
+            AttemptFailure::Timeout { deadline } => RouterError::new(
+                ErrorKind::Timeout,
+                format!("timed out (deadline: {deadline})"),
+            )
+            .with_details(json!({ "deadline": deadline })),
+            AttemptFailure::Trap(message) => {
+                RouterError::new(ErrorKind::WasmTrap, format!("wasm trap: {message}"))
+            }
+            AttemptFailure::MissingSetting { plugin_id, setting } => RouterError::new(
+                ErrorKind::ConfigurationError,
+                format!("missing required setting `{setting}` for plugin {plugin_id}"),
+            )
+            .with_details(json!({ "plugin_id": plugin_id, "setting": setting })),
+            AttemptFailure::Protocol(message) => {
+                RouterError::new(ErrorKind::ChainExhausted, message.clone())
+            }
+        }
+    }
+
+    /// `request_attempts.status` for this failure.
+    pub fn status(&self) -> AttemptStatus {
+        match self {
+            AttemptFailure::Timeout { .. } => AttemptStatus::Timeout,
+            _ => AttemptStatus::Error,
+        }
+    }
+
+    /// `request_attempts.http_status`: the provider-error status only, else NULL (D109).
+    pub fn http_status(&self) -> Option<i64> {
+        match self {
+            AttemptFailure::Provider(error) => Some(error.status as i64),
+            AttemptFailure::MissingSetting { .. } => Some(400),
+            _ => None,
+        }
+    }
+
+    /// `error_code`: the router error `code` (provider code for provider errors).
+    pub fn error_code(&self) -> String {
+        match self {
+            AttemptFailure::Provider(error) => error.code.clone(),
+            AttemptFailure::Timeout { .. } => "timeout".to_string(),
+            AttemptFailure::Trap(_) => "wasm_trap".to_string(),
+            AttemptFailure::MissingSetting { .. } => "configuration_error".to_string(),
+            AttemptFailure::Protocol(_) => "chain_exhausted".to_string(),
+        }
+    }
+
+    /// `error_message`: the router error message (never content or secrets).
+    pub fn error_message(&self) -> String {
+        self.to_router_error().message
+    }
+}
+
+/// Maps one host invocation error to the attempt failure kinds of D81.
+pub fn classify_host_error(plugin_id: &str, error: HostError) -> AttemptFailure {
+    match error {
+        HostError::Timeout => AttemptFailure::Timeout {
+            deadline: "first_event_ms",
+        },
+        HostError::Trap(message) => AttemptFailure::Trap(message),
+        HostError::Provider {
+            status,
+            code,
+            message,
+        } => {
+            if status == 400 && code == "missing_setting" {
+                AttemptFailure::MissingSetting {
+                    plugin_id: plugin_id.to_string(),
+                    setting: message,
+                }
+            } else {
+                AttemptFailure::Provider(RouterError::provider_error(status, code, message))
+            }
+        }
+        HostError::Protocol(message) | HostError::NotComponent(message) => {
+            AttemptFailure::Protocol(message)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_setting_is_configuration_error_with_details() {
+        let failure = classify_host_error(
+            "local:x",
+            HostError::Provider {
+                status: 400,
+                code: "missing_setting".to_string(),
+                message: "api_key".to_string(),
+            },
+        );
+        let error = failure.to_router_error();
+        assert_eq!(error.kind, ErrorKind::ConfigurationError);
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "configuration_error");
+        assert_eq!(
+            error.details,
+            Some(json!({"plugin_id": "local:x", "setting": "api_key"}))
+        );
+        assert_eq!(failure.status(), AttemptStatus::Error);
+        assert_eq!(failure.http_status(), Some(400));
+    }
+
+    #[test]
+    fn provider_error_is_kept_verbatim() {
+        let failure = classify_host_error(
+            "local:x",
+            HostError::Provider {
+                status: 429,
+                code: "rate_limited".to_string(),
+                message: "slow down".to_string(),
+            },
+        );
+        let error = failure.to_router_error();
+        assert_eq!(error.kind, ErrorKind::ProviderError);
+        assert_eq!(error.status, 429);
+        assert_eq!(error.code, "rate_limited");
+        assert_eq!(error.message, "slow down");
+        assert_eq!(failure.http_status(), Some(429));
+    }
+
+    #[test]
+    fn timeout_trap_and_protocol_map_to_their_kinds() {
+        let timeout = AttemptFailure::Timeout {
+            deadline: "first_event_ms",
+        };
+        let error = timeout.to_router_error();
+        assert_eq!(error.kind, ErrorKind::Timeout);
+        assert_eq!(error.status, 504);
+        assert_eq!(error.details, Some(json!({"deadline": "first_event_ms"})));
+        assert_eq!(timeout.status(), AttemptStatus::Timeout);
+        assert_eq!(timeout.http_status(), None);
+
+        let trap = classify_host_error("local:x", HostError::Trap("boom".to_string()));
+        assert_eq!(trap.to_router_error().kind, ErrorKind::WasmTrap);
+        assert_eq!(trap.to_router_error().status, 502);
+
+        let protocol = classify_host_error("local:x", HostError::Protocol("bad".to_string()));
+        assert_eq!(protocol.to_router_error().kind, ErrorKind::ChainExhausted);
+    }
+}

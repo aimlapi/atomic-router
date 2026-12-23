@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+atomic-router-catalog = { path = "../catalog" }
 atomic-router-config = { path = "../config" }
 atomic-router-control = { path = "../control" }
 atomic-router-ingress = { path = "../ingress" }
@@ -12,6 +13,7 @@ atomic-router-mcp = { path = "../mcp" }
 atomic-router-provider-host = { path = "../provider-host" }
 atomic-router-shared = { path = "../shared" }
 atomic-router-store = { path = "../store" }
+atomic-router-telemetry = { path = "../telemetry" }
 axum = { workspace = true }
 clap = { workspace = true }
 getrandom = { workspace = true }
@@ -25,6 +27,7 @@ serde_json = { workspace = true }
 rusqlite = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true }
+uuid = { workspace = true }
 
 [lints]
 workspace = true

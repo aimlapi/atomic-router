@@ -1,15 +1,16 @@
 //! describe / install / invoke over the WIT world: type check, store creation, budgets and
-//! result mapping (P1; P2/P5 extend invoke).
+//! result mapping (P1; P2 streams and attempt deadlines).
 
 use std::path::Path;
-use std::sync::Arc;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use atomic_router_shared::settings::SettingsSnapshot;
 use atomic_router_shared::surface::Surface;
 use tokio::sync::OwnedSemaphorePermit;
-use wasmtime::component::{Linker, ResourceTable, StreamReader};
-use wasmtime::{Store, StoreLimitsBuilder};
+use wasmtime::component::{Source, StreamConsumer, StreamReader, StreamResult};
+use wasmtime::{Store, StoreContextMut, StoreLimitsBuilder, UpdateDeadline};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
 
 use crate::bindings::atomic_router::provider::types as wit;
@@ -30,9 +31,43 @@ pub struct HostInvocation {
 
 /// A stream result kept alive by its store (P2 consumes it).
 pub struct InvokeStream {
-    pub store: Store<HostState>,
-    pub reader: StreamReader<Vec<u8>>,
-    pub permit: OwnedSemaphorePermit,
+    pub(crate) store: Store<HostState>,
+    pub(crate) rx: tokio::sync::mpsc::UnboundedReceiver<Option<Vec<u8>>>,
+    pub(crate) first: Option<Vec<u8>>,
+    pub(crate) eof: bool,
+    pub(crate) cpu_budget_ms: u64,
+    pub(crate) _permit: OwnedSemaphorePermit,
+}
+
+impl InvokeStream {
+    /// Reads the next stream item. The first item peeked inside the attempt deadline is
+    /// returned first; `Ok(None)` is end of stream. Every drive re-arms the invocation's
+    /// CPU budget (`cpu_budget_ms`) on the store's cooperative epoch deadline.
+    pub async fn next_item(&mut self) -> Result<Option<Vec<u8>>, HostError> {
+        if let Some(first) = self.first.take() {
+            return Ok(Some(first));
+        }
+        if self.eof {
+            return Ok(None);
+        }
+        arm_cpu_budget(&mut self.store, self.cpu_budget_ms);
+        let rx = &mut self.rx;
+        let outcome = self
+            .store
+            .run_concurrent(async |_accessor| rx.recv().await)
+            .await;
+        match outcome {
+            Ok(Some(Some(item))) => Ok(Some(item)),
+            Ok(Some(None)) | Ok(None) => {
+                self.eof = true;
+                Ok(None)
+            }
+            Err(error) => {
+                self.eof = true;
+                Err(HostError::Trap(error.to_string()))
+            }
+        }
+    }
 }
 
 /// A realtime session handle kept alive by its store (P5 consumes it).
@@ -47,6 +82,68 @@ pub enum CallOutcome {
     Complete(Vec<u8>),
     Stream(InvokeStream),
     Session(InvokeSession),
+}
+
+/// Arms the CPU budget on `store`: each epoch tick yields to the async executor (so
+/// `first_event_ms`/`total_ms` timers can fire on a spinning guest) and every consumed
+/// tick counts against `cpu_budget_ms`; the last one traps (D59, D82).
+fn arm_cpu_budget(store: &mut Store<HostState>, cpu_budget_ms: u64) {
+    let mut remaining = cpu_ticks(cpu_budget_ms);
+    store.epoch_deadline_callback(move |_| {
+        if remaining <= 1 {
+            Ok(UpdateDeadline::Interrupt)
+        } else {
+            remaining -= 1;
+            Ok(UpdateDeadline::Yield(1))
+        }
+    });
+    store.set_epoch_deadline(1);
+}
+
+/// Host-side stream consumer: forwards every item the guest writes into a channel.
+struct ChannelConsumer {
+    tx: Option<tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>>,
+}
+
+impl<D: 'static> StreamConsumer<D> for ChannelConsumer {
+    type Item = Vec<u8>;
+
+    fn poll_consume(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+        mut store: StoreContextMut<D>,
+        mut source: Source<'_, Vec<u8>>,
+        finish: bool,
+    ) -> Poll<wasmtime::Result<StreamResult>> {
+        let Some(tx) = self.tx.as_ref() else {
+            return Poll::Ready(Ok(StreamResult::Dropped));
+        };
+        let mut items: Vec<Vec<u8>> = Vec::new();
+        loop {
+            let mut one: Option<Vec<u8>> = None;
+            source.read(&mut store, &mut one)?;
+            match one {
+                Some(item) => items.push(item),
+                None => break,
+            }
+        }
+        for item in items {
+            let _ = tx.send(Some(item));
+        }
+        if finish {
+            // The reader is being cancelled / the stream ended.
+            let _ = tx.send(None);
+        }
+        Poll::Ready(Ok(StreamResult::Completed))
+    }
+}
+
+impl Drop for ChannelConsumer {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(None);
+        }
+    }
 }
 
 fn surface_to_wit(surface: Surface) -> wit::Surface {
@@ -70,8 +167,10 @@ fn provider_error(error: wit::ProviderError) -> HostError {
     }
 }
 
-fn build_linker(engine: &wasmtime::Engine) -> Result<Linker<HostState>, String> {
-    let mut linker = Linker::new(engine);
+fn build_linker(
+    engine: &wasmtime::Engine,
+) -> Result<wasmtime::component::Linker<HostState>, String> {
+    let mut linker = wasmtime::component::Linker::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker).map_err(|error| error.to_string())?;
     wasmtime_wasi::p3::add_to_linker(&mut linker).map_err(|error| error.to_string())?;
     crate::bindings::atomic_router::provider::host_api::add_to_linker::<
@@ -89,7 +188,7 @@ impl ProviderHost {
         &self,
         plugin_key: &str,
         wasm: &[u8],
-    ) -> Result<Arc<Compiled>, HostError> {
+    ) -> Result<std::sync::Arc<Compiled>, HostError> {
         let sha256 = atomic_router_shared::naming::sha256_hex(wasm);
         if let Some(compiled) = self.components.get(plugin_key, &sha256) {
             return Ok(compiled);
@@ -104,7 +203,7 @@ impl ProviderHost {
             Ok(pre) => (Some(pre), None),
             Err(error) => (None, Some(error.to_string())),
         };
-        let compiled = Arc::new(Compiled {
+        let compiled = std::sync::Arc::new(Compiled {
             sha256,
             component,
             pre,
@@ -116,7 +215,7 @@ impl ProviderHost {
     }
 
     /// Creates a fresh store for one call: settings snapshot, `/data` preopen, memory limit
-    /// and the CPU-budget epoch deadline.
+    /// and the cooperative CPU-budget epoch deadline.
     pub(crate) fn make_store(
         &self,
         plugin_key: &str,
@@ -135,7 +234,7 @@ impl ProviderHost {
             .build();
         let state = HostState {
             ctx: builder.build(),
-            table: ResourceTable::new(),
+            table: wasmtime::component::ResourceTable::new(),
             settings: snapshot,
             plugin_key: plugin_key.to_string(),
             hosts: hosts.to_vec(),
@@ -143,7 +242,7 @@ impl ProviderHost {
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
-        store.set_epoch_deadline(cpu_ticks(self.config.cpu_budget_ms));
+        arm_cpu_budget(&mut store, self.config.cpu_budget_ms);
         Ok(store)
     }
 
@@ -167,8 +266,9 @@ impl ProviderHost {
                     .unwrap_or_else(|| "component type check failed".to_string()),
             });
         };
-        let _permit = self.pool.acquire().await;
+        // D102: one settings snapshot per call, taken before queueing.
         let snapshot = self.settings.snapshot(plugin_key);
+        let _permit = self.pool.acquire().await;
         let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
         let deadline = self.config.describe_budget();
         let outcome = tokio::time::timeout(deadline, async {
@@ -219,8 +319,8 @@ impl ProviderHost {
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
-        let _permit = self.pool.acquire().await;
         let snapshot = self.settings.snapshot(plugin_key);
+        let _permit = self.pool.acquire().await;
         let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
         let outcome = tokio::time::timeout(budget, async {
             let bindings = pre
@@ -245,8 +345,11 @@ impl ProviderHost {
         }
     }
 
-    /// Generic invoke: one call bounded by `deadline` and the standard CPU/memory budget,
-    /// returning the module's `complete`, `stream` or `session` result.
+    /// Generic invoke: one call bounded by `deadline` (the attempt deadline, starting when
+    /// the invocation acquires an instance — D82) and the standard CPU/memory budget,
+    /// returning the module's `complete`, `stream` or `session` result. For a stream the
+    /// attempt deadline also covers the first stream item (the first response event,
+    /// D59/D82); that item is returned first by [`InvokeStream::next_item`].
     pub async fn invoke(
         &self,
         plugin_key: &str,
@@ -260,8 +363,10 @@ impl ProviderHost {
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
-        let permit = self.pool.acquire().await;
+        // D102: the settings snapshot is taken when the invocation starts, before queueing.
         let snapshot = self.settings.snapshot(plugin_key);
+        let permit = self.pool.acquire().await;
+        let attempt_deadline = tokio::time::Instant::now() + deadline;
         let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
         let call = wit::Invocation {
             surface: surface_to_wit(invocation.surface),
@@ -275,7 +380,7 @@ impl ProviderHost {
             Stream(StreamReader<Vec<u8>>),
             Session(StreamReader<Vec<u8>>),
         }
-        let outcome = tokio::time::timeout(deadline, async {
+        let outcome = tokio::time::timeout_at(attempt_deadline, async {
             let bindings = pre
                 .instantiate_async(&mut store)
                 .await
@@ -294,19 +399,42 @@ impl ProviderHost {
             }
         })
         .await;
-        match outcome {
-            Ok(Ok(Raw::Complete(bytes))) => Ok(CallOutcome::Complete(bytes)),
-            Ok(Ok(Raw::Stream(reader))) => {
-                // A returned store outlives the call: the per-call CPU epoch deadline
-                // must not trap later stream consumption (P2/P5 deadlines apply).
-                store.set_epoch_deadline(u64::MAX);
-                Ok(CallOutcome::Stream(InvokeStream {
+        let raw = match outcome {
+            Ok(Ok(raw)) => raw,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(HostError::Timeout),
+        };
+        match raw {
+            Raw::Complete(bytes) => Ok(CallOutcome::Complete(bytes)),
+            Raw::Stream(reader) => {
+                // Pipe the guest's returned stream into a host channel and peek the first
+                // item within the same attempt deadline (D59/D82).
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Option<Vec<u8>>>();
+                let consumer = ChannelConsumer { tx: Some(tx) };
+                reader
+                    .pipe(&mut store, consumer)
+                    .map_err(|error| HostError::Protocol(error.to_string()))?;
+                let mut stream = InvokeStream {
                     store,
-                    reader,
-                    permit,
-                }))
+                    rx,
+                    first: None,
+                    eof: false,
+                    cpu_budget_ms: self.config.cpu_budget_ms,
+                    _permit: permit,
+                };
+                match tokio::time::timeout_at(attempt_deadline, stream.next_item()).await {
+                    Ok(Ok(Some(item))) => {
+                        stream.first = Some(item);
+                        Ok(CallOutcome::Stream(stream))
+                    }
+                    Ok(Ok(None)) => Ok(CallOutcome::Stream(stream)),
+                    Ok(Err(error)) => Err(error),
+                    Err(_) => Err(HostError::Timeout),
+                }
             }
-            Ok(Ok(Raw::Session(outbound))) => {
+            Raw::Session(outbound) => {
+                // P5 re-arms a fresh CPU budget per event dispatch; the returned store
+                // must not trap on the invoke's leftover epoch budget (P1 behavior).
                 store.set_epoch_deadline(u64::MAX);
                 Ok(CallOutcome::Session(InvokeSession {
                     store,
@@ -314,8 +442,6 @@ impl ProviderHost {
                     permit,
                 }))
             }
-            Ok(Err(error)) => Err(error),
-            Err(_) => Err(HostError::Timeout),
         }
     }
 }

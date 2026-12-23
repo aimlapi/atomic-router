@@ -69,6 +69,24 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         limits.max_plugin_bytes.max(1) as u64,
         limits.refresh_min_interval_ms.max(0) as u64,
     ));
+    let telemetry = atomic_router_telemetry::Telemetry::start(
+        db.clone(),
+        limits.telemetry_queue.max(1) as usize,
+    );
+    let catalog = Arc::new(atomic_router_catalog::Catalog::new(db.clone()));
+    let ingress_state = Arc::new(atomic_router_ingress::IngressState {
+        catalog,
+        host: host.clone(),
+        telemetry,
+        config: atomic_router_ingress::IngressConfig {
+            body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
+            first_event_ms: timeouts.first_event_ms.max(1) as u64,
+            idle_ms: timeouts.idle_ms.max(1) as u64,
+            total_ms: timeouts.total_ms.max(1) as u64,
+            refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
+        },
+        managed_dir: resolved.managed_dir.clone(),
+    });
 
     // Boot: install `[plugins] default` ids whose plugin key is missing (D77); a failed
     // fetch/install warns and boot continues.
@@ -118,7 +136,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
 
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
 
-    let data_router = atomic_router_ingress::router();
+    let data_router = atomic_router_ingress::router(ingress_state);
     let mcp_router = atomic_router_mcp::router();
     let admin_router = atomic_router_control::router(control.clone());
 

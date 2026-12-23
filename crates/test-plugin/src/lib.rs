@@ -372,7 +372,7 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
         Ok(InstallReport { message: None })
     }
 
-    fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
+    async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
         // The required `api_key` is checked for every surface/behavior.
         if host_api::get_setting("api_key").is_none() {
             return Err(provider_error(400, "missing_setting", "api_key"));

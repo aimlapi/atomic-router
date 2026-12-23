@@ -1,0 +1,259 @@
+//! Bounded telemetry channel, writer task, drop counter and record assembly
+//! (data-shapes §1/§8, D55, D68, D89, D105, D109).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use atomic_router_shared::price::Price;
+use atomic_router_shared::surface::{
+    AttemptKind, AttemptStatus, RequestKind, RequestStatus, WireFormat,
+};
+use atomic_router_store::Db;
+use atomic_router_store::rows::{AttemptRow, RequestRow};
+use tokio::sync::mpsc;
+use uuid::Uuid;
+
+use crate::cost::{Usage, compute_cost};
+
+/// One attempt before cost/token aggregation and id assignment.
+#[derive(Debug, Clone)]
+pub struct AttemptDraft {
+    pub kind: AttemptKind,
+    pub plugin_id: Option<String>,
+    pub provider_model: Option<String>,
+    pub entry: Option<String>,
+    pub status: AttemptStatus,
+    pub http_status: Option<i64>,
+    pub latency_ms: i64,
+    pub usage: Option<Usage>,
+    /// The effective price row observed at attempt time (for cost computation).
+    pub price: Option<Price>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub started_at: i64,
+}
+
+/// One request record before aggregation.
+#[derive(Debug, Clone)]
+pub struct RequestDraft {
+    pub id: String,
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub kind: RequestKind,
+    pub wire_format: WireFormat,
+    pub model: Option<String>,
+    pub status: RequestStatus,
+    pub http_status: Option<i64>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub tool_rounds: i64,
+    pub attempts: Vec<AttemptDraft>,
+}
+
+/// `error_message` is capped at 512 chars and never contains content or secrets.
+pub fn truncate_message(message: &str) -> String {
+    message.chars().take(512).collect()
+}
+
+/// Builds the request row and its attempt rows: UUIDv7 attempt ids, token/cost sums
+/// over attempts and terminal outcome fields as passed (D105, D109).
+pub fn build_record(draft: &RequestDraft) -> (RequestRow, Vec<AttemptRow>) {
+    let mut attempts = Vec::with_capacity(draft.attempts.len());
+    let mut total_in: i64 = 0;
+    let mut total_out: i64 = 0;
+    let mut total_cached: i64 = 0;
+    let mut total_cost = 0.0;
+    for (index, attempt) in draft.attempts.iter().enumerate() {
+        let usage = attempt.usage.clone().unwrap_or_default();
+        let tokens_in = usage.input_tokens as i64;
+        let tokens_out = usage.output_tokens as i64;
+        let cached_tokens_in = usage.cached_tokens_in as i64;
+        let cost_usd = match &attempt.price {
+            Some(price) => compute_cost(price, &usage),
+            None => 0.0,
+        };
+        total_in += tokens_in;
+        total_out += tokens_out;
+        total_cached += cached_tokens_in;
+        total_cost += cost_usd;
+        attempts.push(AttemptRow {
+            id: Uuid::now_v7().to_string(),
+            request_id: draft.id.clone(),
+            attempt_index: index as i64,
+            kind: attempt.kind,
+            plugin_id: attempt.plugin_id.clone(),
+            provider_model: attempt.provider_model.clone(),
+            entry: attempt.entry.clone(),
+            status: attempt.status,
+            http_status: attempt.http_status,
+            latency_ms: attempt.latency_ms.max(0),
+            tokens_in,
+            tokens_out,
+            cached_tokens_in,
+            cost_usd,
+            usage: Some(usage.measures_json()),
+            error_code: attempt.error_code.clone(),
+            error_message: attempt.error_message.as_deref().map(truncate_message),
+            started_at: attempt.started_at,
+        });
+    }
+    let request = RequestRow {
+        id: draft.id.clone(),
+        started_at: draft.started_at,
+        finished_at: draft.finished_at,
+        kind: draft.kind,
+        wire_format: draft.wire_format,
+        model: draft.model.clone(),
+        status: draft.status,
+        http_status: draft.http_status,
+        latency_ms: (draft.finished_at - draft.started_at).max(0),
+        tokens_in: total_in,
+        tokens_out: total_out,
+        cached_tokens_in: total_cached,
+        cost_usd: total_cost,
+        error_code: draft.error_code.clone(),
+        error_message: draft.error_message.as_deref().map(truncate_message),
+        attempts: attempts.len() as i64,
+        tool_rounds: draft.tool_rounds,
+    };
+    (request, attempts)
+}
+
+/// The telemetry handle: a bounded channel to the writer task; a full queue drops the
+/// record, counts it and logs `telemetry drop: queue full dropped=<n>` (D89, D109).
+pub struct Telemetry {
+    tx: mpsc::Sender<(RequestRow, Vec<AttemptRow>)>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl Telemetry {
+    /// Starts the writer task for `db` with a bounded queue of `queue_capacity` records.
+    pub fn start(db: Arc<Db>, queue_capacity: usize) -> Self {
+        let (tx, mut rx) = mpsc::channel::<(RequestRow, Vec<AttemptRow>)>(queue_capacity.max(1));
+        tokio::spawn(async move {
+            while let Some((request, attempts)) = rx.recv().await {
+                if let Err(error) = db.insert_request(&request, &attempts) {
+                    tracing::warn!(
+                        request_id = %request.id,
+                        error = %error,
+                        "telemetry write failed"
+                    );
+                }
+            }
+        });
+        Self {
+            tx,
+            dropped: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Hands one record to the writer without blocking; returns false when dropped.
+    pub fn record(&self, draft: &RequestDraft) -> bool {
+        let record = build_record(draft);
+        match self.tx.try_send(record) {
+            Ok(()) => true,
+            Err(_) => {
+                let dropped = self.dropped.fetch_add(1, Ordering::SeqCst) + 1;
+                tracing::warn!("telemetry drop: queue full dropped={dropped}");
+                false
+            }
+        }
+    }
+
+    /// Total records dropped since start.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atomic_router_shared::price::PriceRule;
+
+    fn price() -> Price {
+        Price {
+            currency: "USD".to_string(),
+            rules: vec![
+                PriceRule {
+                    measure: "input_tokens".to_string(),
+                    rate: 1.0,
+                    per: 1000.0,
+                },
+                PriceRule {
+                    measure: "output_tokens".to_string(),
+                    rate: 2.0,
+                    per: 1000.0,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn build_record_aggregates_attempts() {
+        let mut usage = Usage::default();
+        usage.input_tokens = 10;
+        usage.output_tokens = 5;
+        let draft = RequestDraft {
+            id: "req-1".to_string(),
+            started_at: 1000,
+            finished_at: 1050,
+            kind: RequestKind::Chat,
+            wire_format: WireFormat::OpenaiChat,
+            model: Some("test-chat".to_string()),
+            status: RequestStatus::Ok,
+            http_status: Some(200),
+            error_code: None,
+            error_message: None,
+            tool_rounds: 0,
+            attempts: vec![
+                AttemptDraft {
+                    kind: AttemptKind::Model,
+                    plugin_id: Some("local:a".to_string()),
+                    provider_model: Some("test-chat".to_string()),
+                    entry: None,
+                    status: AttemptStatus::Error,
+                    http_status: Some(500),
+                    latency_ms: 3,
+                    usage: None,
+                    price: Some(price()),
+                    error_code: Some("upstream_error".to_string()),
+                    error_message: Some("boom".to_string()),
+                    started_at: 1000,
+                },
+                AttemptDraft {
+                    kind: AttemptKind::Model,
+                    plugin_id: Some("local:b".to_string()),
+                    provider_model: Some("test-chat".to_string()),
+                    entry: None,
+                    status: AttemptStatus::Ok,
+                    http_status: None,
+                    latency_ms: 40,
+                    usage: Some(usage),
+                    price: Some(price()),
+                    error_code: None,
+                    error_message: None,
+                    started_at: 1005,
+                },
+            ],
+        };
+        let (request, attempts) = build_record(&draft);
+        assert_eq!(request.attempts, 2);
+        assert_eq!(request.tokens_in, 10);
+        assert_eq!(request.tokens_out, 5);
+        assert!((request.cost_usd - 0.02).abs() < 1e-12);
+        assert_eq!(request.latency_ms, 50);
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[0].attempt_index, 0);
+        assert_eq!(attempts[0].http_status, Some(500));
+        assert_eq!(attempts[1].attempt_index, 1);
+        assert!(attempts[1].id != attempts[0].id);
+        assert_eq!(attempts[0].usage, Some(serde_json::json!({"measures": {}})));
+    }
+
+    #[test]
+    fn truncate_message_caps_at_512_chars() {
+        let long = "é".repeat(600);
+        assert_eq!(truncate_message(&long).chars().count(), 512);
+    }
+}

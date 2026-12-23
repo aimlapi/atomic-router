@@ -100,7 +100,7 @@ interface provider {
   use types.{descriptor, provider-error, install-report, invocation, call-result};
   describe: func() -> result<descriptor, provider-error>;
   install: func() -> result<install-report, provider-error>;
-  invoke: func(call: invocation) -> result<call-result, provider-error>;
+  invoke: async func(call: invocation) -> result<call-result, provider-error>;
 }
 
 world provider-world {

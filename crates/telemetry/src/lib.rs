@@ -1,1 +1,8 @@
-//! Request/attempt records, bounded writer channel, cost and retention (P2, P6).
+//! Telemetry: request/attempt records, cost computation and the bounded async writer
+//! (data-shapes §8, D55, D62, D68, D89, D105, D109).
+
+pub mod cost;
+pub mod writer;
+
+pub use cost::{Usage, compute_cost};
+pub use writer::{AttemptDraft, RequestDraft, Telemetry};
