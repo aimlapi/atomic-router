@@ -1,8 +1,10 @@
 # Provider contract — the WIT world and the payloads
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
-versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104, D105, D108, D109; final WIT text
-in D111. The normative file is `wit/provider.wit` (the block below is that file verbatim).
+versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
+D105, D108, D109, D118, D119, D123, D124; WIT text fixed verbatim in D111, amended in
+D124 (`ws-handle.recv` is `async func`). The normative file is `wit/provider.wit` (the
+block below is that file verbatim).
 
 ## The WIT world
 
