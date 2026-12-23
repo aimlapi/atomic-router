@@ -15,10 +15,10 @@ sequenceDiagram
     A->>M: skills/list
     M->>M: bundled skills (router, embedded in the binary, D104)
     M->>Cat: plugin skills (skills table)
-    Cat-->>M: names, descriptions, root URIs
-    M-->>A: skills list — root uri skill://<owner>/<skill>
-    A->>M: skills/get({"uri":"skill://<owner>/<skill>"})
-    M-->>A: manifest — name, description, files[{path, uri}]
+    Cat-->>M: names, descriptions, skill files
+    M-->>A: skills list — Skill {uri: skill://<owner>/<skill>/SKILL.md, frontmatter, resources}
+    A->>M: skills/get({"uri":"skill://<owner>/<skill>/SKILL.md"})
+    M-->>A: Skill {uri, frontmatter{name, description}, resources[{uri, digest, size}]}
     A->>M: resources/read(skill://<owner>/<skill>/SKILL.md)
     alt owner is router (bundled)
         M->>M: embedded SKILL.md
@@ -33,9 +33,14 @@ sequenceDiagram
 
 - A skill is an Agent Skills directory: `SKILL.md` (frontmatter `name`, `description` + body)
   and optional supporting files, served through the MCP Skills extension (SEP-2640):
-  `skills/list`, `skills/get` (request `{"uri":"skill://<owner>/<skill>"}`), `resources/read`
-  (D41). Root URI `skill://<owner>/<skill>`; files `skill://<owner>/<skill>/<path>`. Skill
-  names are unique per owner (`router` or plugin slug); two owners may share a name.
+  `skills/list`, `skills/get` (request `{"uri":"skill://<owner>/<skill>/SKILL.md"}`),
+  `resources/read` (D41). A skill's URI is its `SKILL.md` URI
+  `skill://<owner>/<skill>/SKILL.md`; other files are `skill://<owner>/<skill>/<path>`.
+  `skills/list` and `skills/get` return rmcp 3.17's `Skill {uri, frontmatter{name,
+  description}, resources}` shape (file entries `{uri, digest, size}`); rmcp validates the
+  URI/frontmatter/file list, and plugin skills failing validation are skipped with a WARN
+  (D113). Skill names are unique per owner (`router` or plugin slug); two owners may share a
+  name.
 - **Bundled skills** (D65, D104): `atomic-router` (endpoints, models, `search_tool`, admin
   tools) and `add-a-plugin` (build and install a provider module), owner `router`;
   embedded in the binary, not rows in `skills`.

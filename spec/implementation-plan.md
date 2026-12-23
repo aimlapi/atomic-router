@@ -1,7 +1,8 @@
 # Implementation plan — workspace, phases, verification
 
-How v1 gets built (D78, D94, D97, D98, D107, D109). No code exists yet; this is the exact boundary an
-implementer can start from. After P0 the commands below exist and run.
+How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (code through
+`5f4ad40`); this is the boundary the implementation followed and the verification order that
+runs today.
 
 ## Workspace layout
 
@@ -37,6 +38,7 @@ file is created in its crate.
 ```
 Cargo.toml  Cargo.lock  rust-toolchain.toml  .gitignore  AGENTS.md  README.md
 wit/provider.wit
+wit/deps/clocks.wit  wit/deps/random.wit  wit/deps/filesystem.wit
 config/default.toml
 skills/atomic-router/SKILL.md
 skills/add-a-plugin/SKILL.md
@@ -86,9 +88,9 @@ crates/provider-host/src/pool.rs crates/provider-host/src/invoke.rs
 crates/provider-host/src/realtime.rs crates/provider-host/src/host_api.rs
 
 crates/ingress/Cargo.toml     crates/ingress/src/lib.rs
-crates/ingress/src/routes.rs  crates/ingress/src/chat.rs
-crates/ingress/src/surfaces.rs crates/ingress/src/realtime.rs
-crates/ingress/src/attempts.rs crates/ingress/src/tool_loop.rs
+crates/ingress/src/routes.rs  crates/ingress/src/surfaces.rs
+crates/ingress/src/realtime.rs crates/ingress/src/attempts.rs
+crates/ingress/src/tool_loop.rs
 crates/ingress/src/models.rs  crates/ingress/src/errors.rs
 
 crates/mcp/Cargo.toml         crates/mcp/src/lib.rs
@@ -158,13 +160,37 @@ phase leaves the workspace building and `cargo test --workspace` green.
 
 | phase | files created or modified | checkpoint |
 | --- | --- | --- |
-| **P0 skeleton** | root `Cargo.toml` (16 members), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all eight files); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets` (host crates, see Verification); `p0_*` tests green |
-| **P1 provider host + install** | `wit/provider.wit`, `crates/provider-sdk/**`, `crates/provider-host/**` (engine, bindings, pool, invoke, host_api, lib), `crates/test-plugin/**`, `crates/control-macros/**`, `crates/control/{auth.rs,router.rs,plugins.rs,settings.rs}`, `crates/catalog/{snapshot.rs,ingest.rs,lib.rs}`, `crates/shared/{error.rs,naming.rs}`, `crates/store/{plugins.rs,settings.rs}`, `crates/atomic-router/tests/{p1_install.rs,support/mod.rs}`, `crates/conformance/fixtures/wasm/incompatible.wasm` | install the test plugin; models/entries/settings in DB and `admin_plugins_get`; settings writable via the admin REST API; the `incompatible.wasm` fixture committed |
-| **P2 chat vertical** | `crates/translation/{lib.rs,chat.rs,errors.rs,extensions.rs,tools.rs}`, `crates/routing/**`, `crates/catalog/{refresh.rs,lib.rs}`, `crates/ingress/{lib.rs,routes.rs,chat.rs,attempts.rs,errors.rs,models.rs}`, `crates/telemetry/{lib.rs,cost.rs,writer.rs}`, `crates/provider-host/src/invoke.rs`, `crates/atomic-router/tests/p2_chat.rs` | a chat stream through `test-plugin`, failover across two local plugins, request + attempt rows, lazy refresh |
-| **P3 three chat formats + tool resolution** | `crates/translation/{chat.rs,tools.rs,extensions.rs}`, `crates/ingress/{tool_loop.rs,routes.rs}`, `crates/conformance/fixtures/{openai_chat,openai_responses,anthropic_messages}/*.json`, `crates/atomic-router/tests/p3_tools.rs` | tool loop with the test plugin's tool; golden stream fixtures |
+| **P0 skeleton** | root `Cargo.toml` (16 members), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all seven files: `lib`, `error`, `surface`, `price`, `naming`, `validate`, `settings`); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets` (host crates, see Verification); `p0_*` tests green |
+| **P1 provider host + install** | `wit/provider.wit`, `wit/deps/{clocks,random,filesystem}.wit`, `crates/provider-sdk/**`, `crates/provider-host/**` (engine, bindings, pool, invoke, host_api, lib), `crates/test-plugin/**`, `crates/control-macros/**`, `crates/control/{auth.rs,router.rs,plugins.rs,settings.rs}`, `crates/catalog/{snapshot.rs,ingest.rs,lib.rs}`, `crates/shared/{error.rs,naming.rs}`, `crates/store/{plugins.rs,settings.rs}`, `crates/atomic-router/tests/{p1_install.rs,support/mod.rs}`, `crates/conformance/fixtures/wasm/incompatible.wasm` | install the test plugin; models/entries/settings in DB and `admin_plugins_get`; settings writable via the admin REST API; the `incompatible.wasm` fixture committed |
+| **P2 chat vertical** | `crates/translation/{lib.rs,chat.rs,errors.rs,extensions.rs,tools.rs}`, `crates/routing/**`, `crates/catalog/{refresh.rs,lib.rs}`, `crates/ingress/{lib.rs,routes.rs,chat.rs,attempts.rs,errors.rs,models.rs}`, `crates/telemetry/{lib.rs,cost.rs,writer.rs}`, `crates/provider-host/src/invoke.rs`, `crates/atomic-router/tests/p2_chat.rs`; deviation: `wit/provider.wit` (`invoke: async func`), `crates/test-plugin/src/lib.rs`, rebuilt `incompatible.wasm`, root `Cargo.toml` lint (`result_large_err`) | a chat stream through `test-plugin`, failover across two local plugins, request + attempt rows, lazy refresh |
+| **P3 three chat formats + tool resolution** | `crates/translation/{chat.rs,tools.rs,extensions.rs}`, `crates/ingress/{tool_loop.rs,routes.rs}`, `crates/catalog/src/lib.rs` (`ToolEntry`, `tool_entry_by_mcp_name`), `crates/conformance/fixtures/{openai_chat,openai_responses,anthropic_messages}/*.json`, `crates/atomic-router/tests/p3_tools.rs` | tool loop with the test plugin's tool; golden stream fixtures |
 | **P4 MCP + admin** | `crates/mcp/**`, `crates/control/**` (all ops, `router.rs`, `auth.rs`), `crates/control-macros/src/lib.rs`, `crates/catalog/{search.rs,refresh.rs,lib.rs}`, `crates/atomic-router/tests/{p4_mcp_admin.rs,workspace_deps.rs}` | an MCP client calls a tool, searches, installs a plugin, edits a price; REST/MCP parity; allowlist test |
-| **P5 remaining surfaces** | `crates/translation/{decisions.rs,audio.rs,embedding.rs}`, `crates/ingress/{routes.rs,surfaces.rs,realtime.rs}`, `crates/provider-host/{invoke.rs,realtime.rs}`, `crates/atomic-router/tests/p5_surfaces.rs` | one request per surface; realtime open/close/rejects with the test plugin |
-| **P6 skills + lifecycle polish** | `skills/atomic-router/SKILL.md`, `skills/add-a-plugin/SKILL.md`, `crates/mcp/{skills.rs,lib.rs}`, `crates/telemetry/src/prune.rs`, `crates/conformance/**` (kit + JSON fixtures; `wasm/incompatible.wasm` is P1's), `crates/atomic-router/src/lib.rs` (boot defaults), `crates/atomic-router/tests/p6_lifecycle.rs` | full suite + conformance against `test-plugin` |
+| **P5 remaining surfaces** | `crates/translation/{decisions.rs,audio.rs,embedding.rs}`, `crates/ingress/{routes.rs,surfaces.rs,realtime.rs}`, `crates/provider-host/{invoke.rs,realtime.rs}`, `crates/test-plugin/src/lib.rs` (realtime relay fix), `crates/atomic-router/tests/p5_surfaces.rs` | one request per surface; realtime open/close/rejects with the test plugin |
+| **P6 skills + lifecycle polish** | `skills/atomic-router/SKILL.md`, `skills/add-a-plugin/SKILL.md`, `crates/mcp/{skills.rs,lib.rs}`, `crates/telemetry/src/prune.rs`, `crates/control/src/lib.rs` (`install_bytes`), `crates/conformance/**` (kit + JSON fixtures; `wasm/incompatible.wasm` is P1's), `crates/atomic-router/src/lib.rs` (boot defaults), `crates/atomic-router/tests/{p6_lifecycle.rs,p4_mcp_admin.rs}` (skills count 1→3) | full suite + conformance against `test-plugin` |
+
+**Recorded deviations** (what actually shipped outside the rows above; the final tree is
+consistent):
+
+- **P1**: `wit/deps/{clocks,random,filesystem}.wit` are in the manifest above; the WIT keyword
+  escapes, world `provider-world`, `invocation.inbound` and `async invoke` are final
+  (`spec/provider-contract.md`, D111); the guest build is plain cargo (D112).
+- **P2**: `invoke` became `async func` (WIT + test-plugin + fixture rebuilt) because
+  `wit-bindgen` 0.64 only gives WIT-async exports a task context; root `Cargo.toml` allows
+  `clippy::result_large_err` (switchyard enables `serde_json/preserve_order`).
+- **P3**: the handler lives in `crates/ingress/src/tool_loop.rs`; the old P2
+  `crates/ingress/src/chat.rs` was left uncompiled (`pub mod chat` removed) and was deleted
+  from the tree as dead code (D116); `crates/translation/src/errors.rs` was reused without
+  edits; `crates/atomic-router/Cargo.toml` gained `atomic-router-translation` as a dev-dependency.
+- **P5**: `crates/test-plugin/src/lib.rs` fixed the realtime relay (two latent bugs, wasm
+  rebuilt); `crates/ingress/src/routes.rs` sets `DefaultBodyLimit::max(body_limit_bytes)`;
+  `crates/provider-host/src/invoke.rs` exposes helpers `pub(crate)`; dev-deps `futures-util`,
+  `tokio-tungstenite` and translation `base64` are in `Cargo.lock`.
+- **P6**: `p6_conformance_against_test_plugin` lives in
+  `crates/conformance/tests/run_test_plugin.rs` (the dependency allowlist forbids
+  `atomic-router → conformance`); `crates/control/src/lib.rs` gained `install_bytes`;
+  `crates/atomic-router/tests/p4_mcp_admin.rs` updated the skills counts 1→3;
+  `crates/atomic-router/Cargo.toml` moved `reqwest` to dependencies; `telemetry` gained a
+  `tempfile` dev-dependency.
 
 ## Test doubles and harness
 
@@ -244,10 +270,10 @@ document per case; `<wire_format>` ∈ `openai_chat`, `openai_responses`,
 `incompatible` against the 0.1.0 WIT package (descriptor `contract =
 "atomic-router:provider@0.2.0"`) — the describe-string mismatch branch of D84 (the stored
 `contract` is that string; the type-check branch stores `""`). P1 creates and commits it:
-`cargo component build --release -p atomic-router-test-plugin --features incompatible &&
+`cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin --features incompatible &&
 cp target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
 crates/conformance/fixtures/wasm/incompatible.wasm` (step 4 then rebuilds the good plugin
-wasm).
+wasm, D112).
 
 ## Test plan — named cases
 
@@ -283,9 +309,11 @@ admin REST API);
 `p2_failover_before_commit` (first `error`, second `ok`: two attempts, second answers);
 `p2_post_commit_error` (`stream_error`: error event, no failover); `p2_attempt_timeout`
 (`timeout` → `timeout` 504, failover if next target exists); `p2_missing_setting` (no
-`api_key` → 400 `configuration_error` details); `p2_unknown_model` (404 + header, one lazy
-refresh retried; harness `refresh_min_interval_ms = 0`); `p2_total_deadline` (config `total_ms` short → 504 `timeout` deadline
-`total_ms`); `p2_http_errors` (413 `payload_too_large`, 415 `unsupported_media_type`, 405
+`api_key` → 400 `configuration_error`; the plugin/setting are in `RouterError.details` and the
+request record, the OpenAI envelope carries the message only, D114); `p2_unknown_model` (404 +
+header, one lazy refresh retried; harness `refresh_min_interval_ms = 0`); `p2_total_deadline`
+(config `total_ms` short → 504 `timeout`; `RouterError.details.deadline = "total_ms"`, named in
+the envelope message); `p2_http_errors` (413 `payload_too_large`, 415 `unsupported_media_type`, 405
 `method_not_allowed`, 404 `not_found` envelopes); `p2_models_listing` (`/v1/models`
 OpenAI and Anthropic shapes, dedup, order by `id`, empty `first_id`/`last_id` null).
 
@@ -310,14 +338,16 @@ target 400, shadow legal); `p4_records_filters` (limit/before cursor including
 equal-`started_at` ties/model/kind/status, get with attempts); `p4_settings_hot_swap`
 (in-flight snapshot kept, next invocation sees new value; `{"value": null}` clears);
 `p4_admin_errors` (details shapes for 404/400/409 conflict — reserved name,
-same-descriptor `mcp_name` collision, slug collision); `p4_workspace_dependency_allowlist`.
+same-descriptor `mcp_name` collision, slug collision); `p4_admin_rest_validation` (admin
+POST/PUT wrong or missing `Content-Type` → 415 `unsupported_media_type`; body over
+`body_limit_bytes` → 413 `payload_too_large`); `p4_workspace_dependency_allowlist`.
 
 **P5** `p5_decisions_route` (answers; no model 400; wrong-surface name 404);
 `p5_embeddings_route`; `p5_audio_routes` (speech bytes content type; multipart
 transcription); `p5_realtime_session` (101, event relay, request row + attempt row per
 attempted target with `seconds` measure and cost, close 1000); `p5_realtime_rejects`
-(missing model 400, unknown 404, 17th session 503 `overloaded` with
-`details.limit = "max_realtime_sessions"`); `p5_realtime_precommit_failure` (server error
+(missing model 400, unknown 404, 17th session 503 `overloaded` — the message names
+`max_realtime_sessions`, `RouterError.details.limit = "max_realtime_sessions"`); `p5_realtime_precommit_failure` (server error
 event + close 1011, one attempt row per attempted target);
 `p5_realtime_usage` (`response.done` usage summed; `tokens_in = input_tokens − cached`,
 `cached_tokens_in` recorded separately).
@@ -329,16 +359,18 @@ with `fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>` — missing key installed
 skipped, failure warns and boot continues); `p6_retention_prune` (old requests removed,
 attempts cascade, 0 keeps); `p6_telemetry_drop` (full queue still answers; stderr carries
 the WARN line `telemetry drop: queue full dropped=1`); `p6_conformance_against_test_plugin`
-(the kit passes).
+(the kit passes; lives in `crates/conformance/tests/run_test_plugin.rs`).
 
 **Provider conformance kit** (`atomic-router-conformance`): given a `.wasm`, checks the
 contract predicate, descriptor validation (`shared::validate`), `describe`, `install`, a
 chat stream, an opaque tool call, an error return, and that it stays within budgets. Host
 environment: the kit starts an in-process stub HTTP server on `127.0.0.1:0` and supplies a
-static settings snapshot to `provider_host` — every `url`-kind setting →
+static settings snapshot to `provider_host` (which reads it verbatim — defaults are
+resolved by `store`, not `provider_host`, D102): every `url`-kind setting (optional included) →
 `http://127.0.0.1:<port>/kit`, every other required setting → a kind-valid placeholder
-(`secret`/`string` `"conformance"`, `bool` `"true"`, `number` `"1"`), optional settings
-absent (defaults apply). The stub serves under `/kit`: `GET /kit/install` → 200 `{}`,
+(`secret`/`string` `"conformance"`, `bool` `"true"`, `number` `"1"`), every optional setting
+with a declared default → its declared default text (an optional setting with no default is
+left absent). The error-return snapshot is the same snapshot minus the required settings. The stub serves under `/kit`: `GET /kit/install` → 200 `{}`,
 `POST /kit/chat` → a canned chat event stream, `POST /kit/tool` → a canned
 `atomic-router.opaque.response/v1`, other surfaces their canned envelopes (the test
 plugin's `hosts: ["127.0.0.1"]` allows it). Checks: a chat stream for a fixed
@@ -356,15 +388,15 @@ built test-plugin wasm.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 
-## Verification commands (planned; the full order holds from P6)
+## Verification commands
 
-Run in this order; steps 4–6 need crates that land in later phases (noted per phase):
+Run in this order (the full order holds from P6):
 
 ```sh
 cargo fmt --check
 cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin -- -D warnings
 cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
-cargo component build --release -p atomic-router-test-plugin   # P1+ → target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin   # P1+ → target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
 cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
 cargo test -p atomic-router-conformance
 ```

@@ -89,6 +89,8 @@ pub struct Control {
     pub admin_token: String,
     pub max_plugin_bytes: u64,
     pub refresh_min_interval_ms: u64,
+    /// Request body cap for admin REST POST/PUT (`limits.body_limit_bytes`, D115).
+    pub body_limit_bytes: usize,
     /// Serializes plugin lifecycle mutations (install / update / remove / refresh).
     pub lifecycle: tokio::sync::Mutex<()>,
 }
@@ -101,6 +103,7 @@ impl Control {
         admin_token: String,
         max_plugin_bytes: u64,
         refresh_min_interval_ms: u64,
+        body_limit_bytes: usize,
     ) -> Self {
         Self {
             db,
@@ -109,6 +112,7 @@ impl Control {
             admin_token,
             max_plugin_bytes,
             refresh_min_interval_ms,
+            body_limit_bytes,
             lifecycle: tokio::sync::Mutex::new(()),
         }
     }

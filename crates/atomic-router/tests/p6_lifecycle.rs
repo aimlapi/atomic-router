@@ -435,6 +435,7 @@ async fn p6_boot_default_plugin() {
         "token".to_string(),
         64 * 1024 * 1024,
         10_000,
+        10 * 1024 * 1024,
     );
 
     let fail_id = "github:org/fail:v1:test-plugin.wasm";

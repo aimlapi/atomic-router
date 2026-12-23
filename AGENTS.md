@@ -47,20 +47,25 @@ Full flow: `.agents/skills/change/SKILL.md`.
 
 ## Commands
 
-P0 lands the workspace. The two guest crates (`atomic-router-provider-sdk`,
-`atomic-router-test-plugin`) build only for `wasm32-wasip2`, so host commands exclude them.
+The two guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`) build only for
+`wasm32-wasip2`, so host commands exclude them. Run in this order (`spec/implementation-plan.md`
+"Verification commands"):
 
 ```sh
 cargo fmt --check
 cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin -- -D warnings
 cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
 cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
-cargo test -p atomic-router
+cargo test -p atomic-router-conformance
 ```
 
-P1+ adds `cargo component build --release -p atomic-router-test-plugin` before the test step
-(`spec/implementation-plan.md` "Verification commands"). Never invent a command that does not
-run.
+`cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin` produces
+`target/wasm32-wasip2/release/atomic_router_test_plugin.wasm` via rustc's bundled
+`wasm-component-ld` and must run before the workspace tests (integration tests and the
+conformance kit read it). Do not use `cargo component build`: `cargo-component` 0.21.1 cannot
+decode `wit-bindgen` 0.64.1's encoded world (D112). `cargo test -p atomic-router` runs the
+integration tests alone. Never invent a command that does not run.
 
 ## Do not
 

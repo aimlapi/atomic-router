@@ -26,18 +26,18 @@ sequenceDiagram
     I-->>C: 101 Switching Protocols
     loop until one opens, before the first server event (commit point; each attempt first_event_ms from the invoke call, incl. pool-queue wait, D100)
         I->>H: invoke(surface=realtime, model=target, realtime.session/v1 payload)
-        H->>P: invoke(call) → session-handle (inbound, outbound)
+        H->>P: invoke(call with invocation.inbound) → session-handle {outbound}
         P->>U: provider-native realtime protocol (module-side adaptation)
     end
     par client to model — inbound
         C->>I: OpenAI Realtime client event (JSON)
         I->>H: item
-        H->>P: inbound stream item (verbatim JSON, D58)
+        H->>P: invocation.inbound stream item (verbatim JSON, D58, D111)
         P->>U: provider-native event
     and model to client — outbound
         U-->>P: provider-native event
         P-->>H: OpenAI Realtime server event (JSON)
-        H-->>I: outbound stream item
+        H-->>I: session-handle.outbound stream item
         I-->>C: OpenAI Realtime server event
     end
     Note over C,U: session ends: client close, peer close, idle (realtime_idle_s 300) or max (realtime_max_s 3600)
@@ -49,7 +49,9 @@ sequenceDiagram
 - **Exception to invariant 4 (D58):** the payload at the wasm boundary is OpenAI Realtime JSON
   — the `realtime.session/v1` request (no `session` object in v1; the client configures the
   session with a `session.update` event after open, D100) and verbatim event objects on the
-  two streams. The module adapts Gemini Live / GPT-Live into OpenAI Realtime events inside.
+  two streams. The host creates the client→module stream and passes it as
+  `invocation.inbound`; `session-handle` carries `outbound` only (D111). The module adapts
+  Gemini Live / GPT-Live into OpenAI Realtime events inside.
 - **Rejects before upgrade (D83)**, OpenAI error envelope: missing/empty `model` → 400
   `invalid_request`; unknown model (after alias + lazy refresh) → 404 `unknown_model`;
   `max_realtime_sessions` reached → 503 `overloaded`.

@@ -47,14 +47,14 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 
 | Shape | Where | Status |
 | --- | --- | --- |
-| Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105) |
+| Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111) |
 | SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105) |
 | Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101) |
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
-| Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105) |
+| Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115) |
 | Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100) |
 | Admin operations (19), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105) |
-| MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104) |
+| MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68, D85, D89, D100, D105) |
 | Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101) |
 | Threat model | [security.md](./security.md) | decided (D69, D79) |
@@ -82,7 +82,7 @@ D45, D71, D82).
 | MCP server | `rmcp` 3.17.0 (MCP 2026-07-28) | decided (D32, D75) |
 | Database | `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
 | Wasm host | `wasmtime` 52.0.0 + `wasmtime-wasi` 52.0.0 (WASI 0.3 async) | decided (D3, D75) |
-| Wasm tooling | `wit-bindgen` 0.64.1, `cargo-component` 0.21.1 | decided (D3, D75) |
+| Wasm tooling | `wit-bindgen` 0.64.1; guest builds with `cargo build --release --target wasm32-wasip2` (rustc's `wasm-component-ld`); `cargo-component` 0.21.1 pinned but cannot decode `wit-bindgen` 0.64.1's world | decided (D3, D75, D112) |
 | Wasm boundary | WIT `atomic-router:provider@0.1.0`; JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58, D84, D85, D90, D95, D100, D105) |
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |

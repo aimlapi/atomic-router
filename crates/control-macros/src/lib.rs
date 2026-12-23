@@ -150,6 +150,7 @@ pub fn admin_op(attr: TokenStream, item: TokenStream) -> TokenStream {
                 #full_path,
                 #method,
                 <#args_type>::FIELDS,
+                ctl.body_limit_bytes,
             )
             .await
             {

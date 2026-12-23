@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D110). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D116). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -312,7 +312,11 @@ models/                           reserved (empty in v1)
 
 `RouterError { kind, status, code, message, details? }`. For every router-originated error
 `code = kind`; for `provider_error` `code` is the provider's `code` and `status` its
-status. The complete closed set of kinds:
+status. `details` is a field of `RouterError` only: it is serialized in the **admin REST**
+envelope and the **MCP** tool-error JSON text; the data-plane envelopes (OpenAI, Anthropic,
+Decisions) carry no `details` field — their clients see `code`/`type` and `message` (the
+message names the deadline, setting or limit where relevant), and the request record keeps
+`error_code` / `error_message` (D114). The complete closed set of kinds:
 
 | kind | HTTP | when |
 | --- | --- | --- |
@@ -345,7 +349,8 @@ provider error → `provider_error`; deadline (`first_event_ms` or the surface d
 before commit → `timeout` 504 (`deadline: "total_ms"`). After commit: in-protocol error
 event with code `timeout` for `idle_ms` / `total_ms`, no failover.
 
-**`details` shapes** (object; omitted when none): `configuration_error {plugin_id,
+**`details` shapes** (object on `RouterError`; omitted when none; emitted only in the admin
+REST envelope and MCP tool-error text, D114): `configuration_error {plugin_id,
 setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_found
 {resource, id}`; `conflict {mcp_name?|slug?}`; `invalid_descriptor` / `invalid_skill
 {errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"}`;
@@ -353,11 +358,11 @@ setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_fo
 
 Per-listener envelopes:
 
-- **OpenAI** (Chat, Responses, Embeddings, Audio, Realtime pre-upgrade rejects, `/v1/models`): `{"error":{"message":"…","type":"<code>","param":null,"code":"<code>"}}`
+- **OpenAI** (Chat, Responses, Embeddings, Audio, Realtime pre-upgrade rejects, `/v1/models`): `{"error":{"message":"…","type":"<code>","param":null,"code":"<code>"}}` (no `details` field, D114)
 - **Anthropic Messages**: `{"type":"error","error":{"type":"<mapped>","message":"…"}}` —
   `400→invalid_request_error`, `401→authentication_error`, `403→permission_error`,
-  `404→not_found_error`, `429→rate_limit_error`, everything else `api_error`.
-- **Decisions**: `{"error":{"code":"…","message":"…"}}`
+  `404→not_found_error`, `429→rate_limit_error`, everything else `api_error` (no `details` field, D114).
+- **Decisions**: `{"error":{"code":"…","message":"…"}}` (no `details` field, D114)
 - **Admin REST** (and admin operations' MCP representation): `{"error":{"code":"…","message":"…","details":…?}}`
 - **MCP**: JSON-RPC errors for protocol failures (`-32602` unknown tool / invalid params,
   `-32603` internal); a tool execution failure (including an admin tool's `RouterError`) is
@@ -417,7 +422,9 @@ request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token`
 D79). The 19 `admin_*` MCP tools ride the any-key MCP plane (D79). Path parameters are
 percent-encoded; every `{plugin_id}` path parameter — and the `plugin_id?` query filter of
 `admin_settings_list` — accepts `plugins.id` or `plugins.plugin_key` (resolved by id then key)
-(D105). Request and response bodies are JSON, snake_case; every list is
+(D105). Request and response bodies are JSON, snake_case; admin REST POST/PUT require
+`Content-Type: application/json` (wrong or missing → 415 `unsupported_media_type`) and a body
+larger than `body_limit_bytes` → 413 `payload_too_large` (D115); every list is
 `{"items":[...]}`; `limit?` values outside their range are clamped to the bounds, a
 non-integer is 400 `invalid_request` (D105). **MCP admin tool mapping** (D93): each MCP tool takes one flat JSON
 argument object whose properties are the union of the operation's path, query and body
@@ -549,14 +556,22 @@ registered `mcp_name` — the value `tools/call` takes.
 - **Router-owned tool names contain no `__`**: `search_tool`, `admin_<resource>_<verb>`;
   plugin tool names always contain `__` (D64), except that hash truncation may drop it
   (D86; collisions are caught by the `mcp_name` UNIQUE key + `conflict`).
-- **Skills**: `skills/list` → `{"skills":[{"name","description","uri"}]}` with root URI
-  `skill://<owner>/<skill>`; `skills/get` takes `{"uri":"skill://<owner>/<skill>"}` → 
-  `{"name","description","files":[{"path","uri"}]}`; `resources/read` on
-  `skill://<owner>/<skill>/<path>` where `<owner>` is `router` (bundled) or the plugin slug.
-  Skill names are unique per owner (`skills(plugin_key, name)`); two owners may share a
-  name. Bundled skills: `atomic-router`, `add-a-plugin` — embedded in the binary, not rows
-  in `skills` (D104); `skills.plugin_key` holds plugin skills only. Skill URIs: root
-  `skill://<owner>/<skill>`, files `skill://<owner>/<skill>/<path>` (D104).
+- **Skills**: a skill's URI is its `SKILL.md` URI
+  `skill://<owner>/<skill>/SKILL.md` (rmcp 3.17's required shape, D113).
+  `skills/list` → `{"skills":[Skill]}` and `skills/get` takes
+  `{"uri":"skill://<owner>/<skill>/SKILL.md"}` (percent-encoding tolerant) → `{"skill":Skill}`
+  (plus rmcp's `resultType`/`ttlMs`/`cacheScope` protocol fields); `Skill =
+  {"uri","frontmatter":{"name","description",…},"resources":[{"uri","digest","size"}]}`
+  with `digest` = `sha256:` + 64 hex chars. Other files are resources at
+  `skill://<owner>/<skill>/<path>` (percent-encoded path); `resources/read` reads any file;
+  `resources/list` lists one `SKILL.md` resource per skill. A non-`.../SKILL.md` or unknown
+  URI on `skills/get` → JSON-RPC `-32602` `unknown skill`. rmcp validates the manifest: the
+  URI is the `SKILL.md` URI, the frontmatter name matches the skill segment, and the file
+  list contains that exact `SKILL.md` URI (plugin skills failing validation are skipped with
+  a WARN). `<owner>` is `router` (bundled) or the plugin slug. Skill names are unique per
+  owner (`skills(plugin_key, name)`); two owners may share a name. Bundled skills:
+  `atomic-router`, `add-a-plugin` — embedded in the binary, not rows in `skills` (D104);
+  `skills.plugin_key` holds plugin skills only.
 
 ## 8. Request record shape (D68, D85, D105)
 

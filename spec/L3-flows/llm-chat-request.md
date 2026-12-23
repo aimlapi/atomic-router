@@ -68,7 +68,8 @@ is returned in the client's envelope.
   code and message unchanged), deadline → `timeout` 504, trap/`cpu_budget`/memory →
   `wasm_trap` 502, missing setting → `configuration_error` 400, module protocol failure →
   `chain_exhausted` 502 only when no more specific kind applies. `total_ms` expiry before
-  commit is `timeout` 504 (`deadline: "total_ms"`); after commit, `idle_ms` or `total_ms`
+  commit is `timeout` 504 (`RouterError.details.deadline = "total_ms"`; the data-plane
+  envelope carries code and message only, D114); after commit, `idle_ms` or `total_ms`
   expiry is the wire format's error event with code `timeout` (D67).
 - **Unknown model** (after alias lookup and one lazy refresh, D77): 404 `unknown_model`.
 - **After the commit point**: a mid-stream failure is encoded as the wire format's error

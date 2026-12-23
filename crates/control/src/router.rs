@@ -233,13 +233,16 @@ fn coerce(text: &str, kind: ArgKind, field: &str) -> Result<Value, RouterError> 
 }
 
 /// Extracts one annotated op's `Args` from the request: percent-decoded path params, query
-/// parameters coerced by field kind, and the JSON body object; any extraction failure is a
-/// 400 `invalid_request` (D93).
+/// parameters coerced by field kind, and the JSON body object. Admin POST/PUT require
+/// `Content-Type: application/json` (415 `unsupported_media_type` otherwise) and bodies are
+/// capped at `body_limit_bytes` (413 `payload_too_large`) (D93, D115); any other extraction
+/// failure is a 400 `invalid_request`.
 pub async fn extract_args<T: DeserializeOwned>(
     request: Request,
     template: &str,
     method: &str,
     fields: &[ArgField],
+    body_limit_bytes: usize,
 ) -> Result<T, RouterError> {
     let (parts, body) = request.into_parts();
     let path = parts.uri.path().to_string();
@@ -247,9 +250,28 @@ pub async fn extract_args<T: DeserializeOwned>(
     let params = path_matches(template, &path)
         .ok_or_else(|| RouterError::new(ErrorKind::InvalidRequest, "path does not match"))?;
     let query_map = parse_query(&query);
-    let body_bytes = axum::body::to_bytes(body, 1 << 20)
+    if method == "POST" || method == "PUT" {
+        let content_type = parts
+            .headers
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        let media_type = content_type.split(';').next().unwrap_or("").trim();
+        if !media_type.eq_ignore_ascii_case("application/json") {
+            return Err(RouterError::new(
+                ErrorKind::UnsupportedMediaType,
+                "admin requests must use Content-Type: application/json",
+            ));
+        }
+    }
+    let body_bytes = axum::body::to_bytes(body, body_limit_bytes)
         .await
-        .map_err(|_| RouterError::new(ErrorKind::InvalidRequest, "cannot read request body"))?;
+        .map_err(|_| {
+            RouterError::new(
+                ErrorKind::PayloadTooLarge,
+                format!("request body exceeds {body_limit_bytes} bytes"),
+            )
+        })?;
     let body_json: Option<Value> = if body_bytes.is_empty() {
         None
     } else {

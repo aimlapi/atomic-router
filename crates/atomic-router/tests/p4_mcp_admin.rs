@@ -505,7 +505,7 @@ async fn p4_admin_all_ops_parity() {
         &h,
         reqwest::Method::POST,
         &format!("/plugins/{}/refresh", pid(&plugin_id)),
-        None,
+        Some(json!({})),
         "admin_plugins_refresh",
         json!({"plugin_id": plugin_id}),
     )
@@ -1988,4 +1988,75 @@ async fn p4_mcp_lazy_refresh() {
         db.list_entries().unwrap().is_empty(),
         "no lazy refresh within the interval"
     );
+}
+
+#[tokio::test]
+async fn p4_admin_rest_validation() {
+    // Small configured body limit (D115): admin REST enforces Content-Type and the limit
+    // like the data plane.
+    let h = Harness::start_with("[limits]\nbody_limit_bytes = 4096\n");
+    let (plugin_id, _) = install_plugin(&h, "validation", "validation1").await;
+    assert!(!plugin_id.is_empty());
+    let client = reqwest::Client::new();
+
+    // POST/PUT with a wrong Content-Type → 415 unsupported_media_type, envelope has no details.
+    let response = client
+        .post(h.admin_url("/api/v1/admin/plugins"))
+        .bearer_auth(&h.admin_token)
+        .header(reqwest::header::CONTENT_TYPE, "text/plain")
+        .body(r#"{"source":"/nope.wasm"}"#)
+        .send()
+        .await
+        .expect("admin request");
+    assert_eq!(response.status().as_u16(), 415);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "unsupported_media_type", "{body}");
+    assert!(body["error"].get("details").is_none(), "{body}");
+
+    // Missing Content-Type on a PUT → 415 as well.
+    let response = client
+        .put(h.admin_url("/api/v1/admin/aliases/ct"))
+        .bearer_auth(&h.admin_token)
+        .body(r#"{"target":"test-chat"}"#)
+        .send()
+        .await
+        .expect("admin request");
+    assert_eq!(response.status().as_u16(), 415);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "unsupported_media_type", "{body}");
+
+    // A body over the configured body_limit_bytes → 413 payload_too_large (not 400).
+    let big = json!({"target": "test-chat", "padding": "x".repeat(5000)});
+    let response = client
+        .put(h.admin_url("/api/v1/admin/aliases/big"))
+        .bearer_auth(&h.admin_token)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )
+        .body(big.to_string())
+        .send()
+        .await
+        .expect("admin request");
+    assert_eq!(response.status().as_u16(), 413);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "payload_too_large", "{body}");
+    assert!(body["error"].get("details").is_none(), "{body}");
+
+    // Under the limit with a charset parameter works normally.
+    let response = client
+        .put(h.admin_url("/api/v1/admin/aliases/ct"))
+        .bearer_auth(&h.admin_token)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/json; charset=utf-8",
+        )
+        .body(r#"{"target":"test-chat"}"#)
+        .send()
+        .await
+        .expect("admin request");
+    assert_eq!(response.status().as_u16(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["alias"], "ct", "{body}");
+    assert_eq!(body["target"], "test-chat", "{body}");
 }

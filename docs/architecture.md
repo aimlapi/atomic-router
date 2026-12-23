@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D110. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D116. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -220,10 +220,12 @@ media`). The manifest becomes the MCP tool definition under the registered compo
   from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79).
 - **Skills** — Agent Skills (`SKILL.md`) over the MCP Skills extension
   (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
-  `resources/read` (D41); root URI `skill://<owner>/<skill>`, files at
-  `skill://<owner>/<skill>/<path>`; `skills/get` takes that root URI (D104). The router
-  bundles `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65).
-  The `instructions` field points agents at the router's skills (D47).
+  `resources/read` (D41). A skill's URI is its `SKILL.md` URI
+  `skill://<owner>/<skill>/SKILL.md`; `skills/get` takes that URI, and `skills/list` /
+  `skills/get` return rmcp 3.17's `Skill {uri, frontmatter{name,description}, resources}`
+  shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
+  `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65). The
+  `instructions` field points agents at the router's skills (D47).
 
 ## 7. Routing, models, tools
 
@@ -303,7 +305,9 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 - **Admin API**: REST under `/api/v1/admin` — resources **plugins, settings, aliases,
   models, tools, records** (D34, D63); `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (D69) is required on REST only — the `admin_*` MCP tools ride
-  the any-key MCP plane (D79). No CLI (D19); the prefix leaves room for a web UI.
+  the any-key MCP plane (D79). No CLI (D19); the prefix leaves room for a web UI. Admin REST
+  POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
+  are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
 - **Parity by construction** (D37, D63, D93): the 19 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
@@ -317,10 +321,13 @@ media`). The manifest becomes the MCP tool definition under the registered compo
   `provider_error` (provider status), deadline → `timeout` 504, trap/`cpu_budget`/memory →
   `wasm_trap` 502, missing setting → `configuration_error` 400, session limit →
   `overloaded` 503, module protocol failure → `chain_exhausted` 502 (only when no more
-  specific kind applies); `total_ms` expiry before commit is `timeout` 504 (`deadline:
-  "total_ms"`). After commit → in-protocol error event (code `timeout` for `idle_ms` /
-  `total_ms`). Deadlines, timeouts and cancellation in D59/D82; error envelopes per listener
-  in [`spec/data-shapes.md`](../spec/data-shapes.md) §4.
+  specific kind applies); `total_ms` expiry before commit is `timeout` 504 (`details.deadline:
+  "total_ms"` on `RouterError`). After commit → in-protocol error event (code `timeout` for
+  `idle_ms` / `total_ms`). Deadlines, timeouts and cancellation in D59/D82; error envelopes
+  per listener in [`spec/data-shapes.md`](../spec/data-shapes.md) §4. The data-plane
+  envelopes (OpenAI, Anthropic, Decisions) carry `code`/`type` and `message` only;
+  `RouterError.details` is serialized in the admin REST envelope and MCP tool-error text
+  (D114).
 - **Observability** (D68): one request record per client operation that reaches a provider
   or runs a catalog tool, with attempt rows; read via `admin_records_list` /
   `admin_records_get`.
@@ -333,7 +340,6 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 
 | Risk / limit | What it means | Mitigation or acceptance |
 | --- | --- | --- |
-| **No code yet** | Everything here is a spec; estimates and library behavior are unverified until P0 | Phases P0–P6 each leave the workspace building and tested (`spec/implementation-plan.md`); Switchyard and Wasmtime versions are pinned and assumed to behave as their docs say (research notes 2026-12-21) |
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
 | **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.1.0` (D57, D84) |
 | **Unsigned third-party plugins** | A plugin can be malicious | Sandbox, allowlist, budgets, settings scoped to the plugin; sha256 recorded, no signature — trust the pinned tag (D69, spec/security.md) |
@@ -382,7 +388,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 | MCP server | `rmcp` 3.17.0 — MCP revision 2026-07-28, stateless Streamable HTTP | decided (D32, D75) |
 | Database | SQLite via `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
 | Wasm host | `wasmtime` 52.0.0 + `wasmtime-wasi` 52.0.0 (WASI 0.3 async; clocks/random/filesystem imports, D85) | decided (D3, D75) |
-| Wasm tooling | `wit-bindgen` 0.64.1, `cargo-component` 0.21.1 | decided (D3, D75) |
+| Wasm tooling | `wit-bindgen` 0.64.1; guest builds with `cargo build --release --target wasm32-wasip2` (rustc's `wasm-component-ld`); `cargo-component` 0.21.1 pinned but cannot decode `wit-bindgen` 0.64.1's world | decided (D3, D75, D112) |
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 (no `-libsy`) | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 (admin token) | decided (D75, D106) |
@@ -398,8 +404,8 @@ deliberately.
 
 Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0–P6), test
 doubles, named test cases, fixture format and verification order:
-[`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). No code exists
-yet; `AGENTS.md` carries the commands once P0 lands.
+[`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
+implemented (code through `5f4ad40`); `AGENTS.md` carries the commands that run.
 
 ## 16. Open questions
 

@@ -1,8 +1,8 @@
 # Provider contract — the WIT world and the payloads
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
-versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104, D105, D108, D109. File in the implementation:
-`wit/provider.wit`.
+versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104, D105, D108, D109; final WIT text
+in D111. The normative file is `wit/provider.wit` (the block below is that file verbatim).
 
 ## The WIT world
 
@@ -33,14 +33,9 @@ interface host-api {
     close: func();
   }
 
-  /// The calling plugin's own setting value: operator value, else default, else none.
   get-setting: func(name: string) -> option<string>;
-  /// Outbound HTTP; the host enforces the descriptor's `hosts` allowlist.
   http-fetch: func(request: http-request) -> result<http-response, string>;
-  /// Outbound WebSocket (realtime upstream); same allowlist.
   ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
-  /// Writes one line to the router's tracing log at this level (stderr), tagged
-  /// with the calling plugin (D105).
   log: func(level: log-level, message: string);
   now-ms: func() -> u64;
 }
@@ -48,7 +43,7 @@ interface host-api {
 interface types {
   enum surface { chat, realtime, decision, audio-tts, audio-stt, embedding, tool, media }
   enum entry-kind { tool, media }
-  enum setting-kind { string, secret, bool, number, url }
+  enum setting-kind { %string, secret, %bool, number, url }
 
   record setting {
     name: string,
@@ -58,37 +53,36 @@ interface types {
     description: option<string>,
   }
 
-  /// cost = sum over usage measures of quantity * rate / per
   record price-rule { measure: string, rate: f64, per: f64 }
   record price { currency: string, rules: list<price-rule> }
 
   record model {
     declared-name: string,
-    surface: surface,              // chat | realtime | decision | audio-tts | audio-stt | embedding
-    capabilities: list<string>,    // closed set below
+    surface: surface,
+    capabilities: list<string>,
     price: price,
   }
 
   record manifest {
-    name: string,                  // plugin-local tool name; `entry` in invoke
+    name: string,
     description: string,
-    input-schema: string,          // JSON Schema object, serialized JSON
-    output-schema: option<string>, // JSON Schema, optional
-    tags: list<string>,            // search words
+    input-schema: string,
+    output-schema: option<string>,
+    tags: list<string>,
     price: price,
   }
   record entry { kind: entry-kind, manifest: manifest }
 
-  record skill-file { path: string, contents: string }   // UTF-8 text (D85)
+  record skill-file { path: string, contents: string }
   record skill { name: string, description: string, files: list<skill-file> }
 
   record descriptor {
-    contract: string,              // must equal "atomic-router:provider@0.1.0"
+    contract: string,
     models: list<model>,
     entries: list<entry>,
     skills: list<skill>,
     settings: list<setting>,
-    hosts: list<string>,           // exact hostnames (or host:port) for outbound HTTP/WS
+    hosts: list<string>,
   }
 
   record install-report { message: option<string> }
@@ -96,18 +90,18 @@ interface types {
 
   record invocation {
     surface: surface,
-    model: option<string>,         // declared name for model surfaces
-    entry: option<string>,         // manifest.name (plugin-local) for tool/media
-    payload: list<u8>,             // UTF-8 JSON envelope (below)
+    model: option<string>,
+    entry: option<string>,
+    payload: list<u8>,
+    inbound: option<stream<list<u8>>>,
   }
   record session-handle {
-    inbound: stream<list<u8>>,     // host writes OpenAI Realtime client events
-    outbound: stream<list<u8>>,    // module writes OpenAI Realtime server events
+    outbound: stream<list<u8>>,
   }
   variant call-result {
-    complete(list<u8>),            // one UTF-8 JSON envelope
-    stream(stream<list<u8>>),      // chat only: items are chat.event/v1 envelopes, in order
-    session(session-handle),       // realtime only
+    complete(list<u8>),
+    %stream(stream<list<u8>>),
+    session(session-handle),
   }
 }
 
@@ -115,10 +109,10 @@ interface provider {
   use types.{descriptor, provider-error, install-report, invocation, call-result};
   describe: func() -> result<descriptor, provider-error>;
   install: func() -> result<install-report, provider-error>;
-  invoke: func(call: invocation) -> result<call-result, provider-error>;
+  invoke: async func(call: invocation) -> result<call-result, provider-error>;
 }
 
-world provider {
+world provider-world {
   import host-api;
   include wasi:clocks/imports@0.3.0;
   include wasi:random/imports@0.3.0;
@@ -127,6 +121,19 @@ world provider {
 }
 ```
 
+- **File layout and WIT spelling** (D111): `wit/provider.wit` is the world; the three WASI
+  0.3.0 packages it includes are copied on disk as `wit/deps/clocks.wit`,
+  `wit/deps/random.wit`, `wit/deps/filesystem.wit` (required for `include
+  wasi:*@0.3.0`). The interface is `provider` and the world is `provider-world` (a world and
+  an interface of the same name collide in one package; the exported interface stays
+  `atomic-router:provider/provider@0.1.0`). WIT keywords are escaped: setting-kind cases
+  `%string`/`%bool` and call-result case `%stream`. `invoke` is an `async func` (with
+  `wit-bindgen` 0.64 only a WIT-async export gets a task context for `spawn_local`).
+  `describe` and `install` stay synchronous.
+- **Realtime streams** (D111): the host creates the client→module stream and passes it as
+  `invocation.inbound: option<stream<list<u8>>>`; `session-handle` carries `outbound` only
+  (`wasmtime` 52 lifts guest-returned streams as host-readable only, so a host-written
+  `session-handle.inbound` could never work).
 - **JSON naming** (D95, D105): WIT kebab-case identifiers map mechanically to snake_case in
   JSON (`declared-name` → `declared_name`; surface variant `audio-tts` → `audio_tts`). Every
   JSON surface in this spec is snake_case — except MCP content blocks passed verbatim
@@ -298,10 +305,11 @@ Both are **complete-only** in v1 (D85): no stream result.
 - Request payload: `{"schema":"atomic-router.realtime.session/v1","model":"<declared>"}` —
   `session` is omitted in v1: the client configures the session with a `session.update`
   client event after open (D100).
-- The returned `session-handle`'s `inbound` and `outbound` stream items are **OpenAI
-  Realtime JSON events verbatim** (one JSON object per item, no envelope). The module
-  adapts Gemini Live / GPT-Live into OpenAI Realtime events inside. The module reports no
-  usage block; usage is host-measured (D83).
+- The host passes the client→module stream as `invocation.inbound` and returns the
+  module's `session-handle.outbound` (`invocation.inbound` is `none` for other surfaces);
+  both stream items are **OpenAI Realtime JSON events verbatim** (one JSON object per
+  item, no envelope). The module adapts Gemini Live / GPT-Live into OpenAI Realtime events
+  inside. The module reports no usage block; usage is host-measured (D83, D111).
 
 ### tool and media (`surface = tool | media`, D66, D90)
 

@@ -46,4 +46,6 @@ sequenceDiagram
   record (D84).
 - Resource nouns are canonical: **plugins, settings, aliases, models, tools, records**
   (D54). Settings of kind `secret` are masked unless `reveal=true`.
+- Admin REST POST/PUT require `Content-Type: application/json` (wrong or missing → 415
+  `unsupported_media_type`) and bodies over `body_limit_bytes` → 413 `payload_too_large` (D115).
 - Admin operations are not written to `requests` (D68).

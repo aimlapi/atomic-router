@@ -2748,3 +2748,150 @@ D95→D105, D105 `not_found` wording→D109) and D105's preamble names D95.
 one diagram attributing bundled skills to `catalog`.
 
 **Cost.** None.
+
+---
+
+## D111 — Final provider WIT: `provider-world`, escapes, async `invoke`, `invocation.inbound`
+
+*2026-12-23*
+
+**Decision.** `spec/provider-contract.md` carries `wit/provider.wit` verbatim. The final
+WIT differs from the D57/D85/D100 sketch in five places (amends those clauses; the text of
+old entries is unchanged):
+
+- the package stays `atomic-router:provider@0.1.0`, the interface stays `provider`, and
+  the **world is `provider-world`** (a world and an interface of one name collide in one
+  package);
+- WIT keywords are escaped: setting-kind `%string`, `%bool`, call-result `%stream`;
+- **`invoke` is `async func`** (with `wit-bindgen` 0.64 only a WIT-async export gets a task
+  context for `spawn_local`); `describe` and `install` remain synchronous;
+- `invocation` carries **`inbound: option<stream<list<u8>>>`** (the host-created
+  client→module stream, realtime only) and `session-handle` carries **`outbound` only**
+  (`wasmtime` 52 lifts guest-returned streams as host-readable only, so a host-written
+  `session-handle.inbound` could never work);
+- the world's WASI 0.3.0 includes need the three WIT packages on disk as
+  `wit/deps/{clocks,random,filesystem}.wit` (copied from `wasmtime-wasi` 52's p3 WIT;
+  `crates/test-plugin/Cargo.toml` points at them).
+
+**Why.** P1/P2 implementation deviations: keyword escapes and world rename are WIT
+compiler requirements, async `invoke` is a `wit-bindgen` 0.64 requirement, and the inbound
+stream direction follows wasmtime 52's stream lifting.
+
+**Cost.** Contract text only; no version bump (0.1.0 is still the only version).
+
+---
+
+## D112 — Guest build command: plain cargo `wasm32-wasip2`, not `cargo component build`
+
+*2026-12-23*
+
+**Decision.** Provider modules build with
+`cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin` (fixture: add
+`--features incompatible`), producing
+`target/wasm32-wasip2/release/atomic_router_test_plugin.wasm` via rustc's bundled
+`wasm-component-ld`. `cargo-component` 0.21.1 stays pinned in the stack table but is not
+used: it cannot decode `wit-bindgen` 0.64.1's encoded world (`invalid leading byte 0x43`).
+This replaces the `cargo component build` step in D75/D106/D109 and is the command in
+`AGENTS.md`, `spec/implementation-plan.md`, `docs/architecture.md` and `spec/L4-tech.md`
+(research note `docs/research/2026-12-23-guest-toolchain.md`; the 2026-12-21 note stays
+untouched).
+
+**Why.** Every agent following `AGENTS.md` ran a command that failed; plain cargo emits
+the same component path with the already-pinned toolchain.
+
+**Cost.** One fewer wrapper; the tooling row names both the pin and the command.
+
+---
+
+## D113 — Skill URIs and result shapes follow rmcp 3.17 (`…/SKILL.md`, `Skill`)
+
+*2026-12-23*
+
+**Decision.** A skill's URI is its `SKILL.md` URI
+`skill://<owner>/<skill>/SKILL.md`; other files are resources at
+`skill://<owner>/<skill>/<path>` (percent-encoded). `skills/list` → `{"skills":[Skill]}` and
+`skills/get` takes `{"uri":"skill://<owner>/<skill>/SKILL.md"}` (percent-encoding tolerant)
+→ `{"skill":Skill}` where `Skill = {uri, frontmatter{name, description, …}, resources:
+[{uri, digest, size}]}` (rmcp 3.17's model; `digest` = `sha256:` + 64 hex chars). A
+non-`SKILL.md` or unknown URI on `skills/get` is JSON-RPC `-32602` `unknown skill`;
+`resources/read` reads any file; `resources/list` lists one `SKILL.md` resource per skill.
+rmcp validates the manifest (SKILL.md URI, frontmatter name = skill segment, SKILL.md in
+the file list); invalid plugin skills are skipped with a WARN. Supersedes D104's skill-URI
+rule (root URI `skill://<owner>/<skill>` and `skills/get` on it) and the D41/D65 list/get
+sketches; amends D104 where it meets these shapes.
+
+**Why.** rmcp 3.17 validates `skills/list`/`skills/get`; the documented root URI returned
+`-32602 unknown skill` from `skills/get`.
+
+**Cost.** None — same fields on the wire, corrected URIs and shapes.
+
+---
+
+## D114 — Error `details` live on `RouterError`; data-plane envelopes carry no `details`
+
+*2026-12-23*
+
+**Decision.** `RouterError.details` keeps every documented shape (D81, D105, D109), but it
+is serialized only in the **admin REST** envelope and the **MCP** tool-error JSON text. The
+data-plane envelopes (OpenAI, Anthropic, Decisions) have no `details` field: a data-plane
+client sees `code`/`type` and `message` (the message names the deadline, setting or limit
+where relevant), and the request record carries `error_code` / `error_message`. No
+data-plane shape is added. Amends D81/D105 wording where it implied details on the data
+plane.
+
+**Why.** P2/P5 implementation deviation: the mandated OpenAI/Anthropic/Decisions envelopes
+cannot carry `details` (e.g. `overloaded` sets `details.limit` on `RouterError` but the
+OpenAI envelope drops it).
+
+**Cost.** Data-plane clients get message text only; records and admin/MCP keep details.
+
+---
+
+## D115 — Admin REST request validation: `application/json` (415) and `body_limit_bytes` (413)
+
+*2026-12-23*
+
+**Decision.** Admin REST POST/PUT require `Content-Type: application/json` (media type
+before `;`, case-insensitive; missing or wrong → 415 `unsupported_media_type`) and read the
+body capped at the configured `limits.body_limit_bytes` (over → 413 `payload_too_large`,
+not a hard-coded 1 MiB 400). `Control` carries `body_limit_bytes`, passed from the
+composition root; `control::router::extract_args` performs both checks. Everything else in
+admin REST (bearer auth, 404/405, argument extraction, 19 ops) is unchanged. Completes the
+D69 posture ("POST/PUT require `application/json`") on the admin listener; test
+`p4_admin_rest_validation`.
+
+**Why.** The admin listener was the only POST/PUT surface skipping the documented
+content-type check and using the wrong body cap.
+
+**Cost.** Two `Control` arguments/checks; no new admin op or shape.
+
+---
+
+## D116 — Implementation plan and status docs match the shipped tree
+
+*2026-12-23*
+
+**Decision.** Housekeeping after P0–P6 (no behaviour change beyond D115):
+
+- **Manifest** (`spec/implementation-plan.md`): add `wit/deps/{clocks,random,
+  filesystem}.wit`; `crates/shared` is seven files (not "eight"); the uncompiled P2
+  `crates/ingress/src/chat.rs` is deleted from the tree (dead code, never declared with
+  `pub mod chat`) instead of listed.
+- **Phase allowlists**: the phase table names the real deviations (P2 `wit/provider.wit`,
+  `test-plugin`, fixture rebuild, root lint; P3 `catalog/src/lib.rs`; P5 `test-plugin`
+  relay fix; P6 `p4_mcp_admin.rs` counts and `Control::install_bytes`), with a short
+  "recorded deviations" list for the rest; the standing wiring allowance is unchanged.
+- **Conformance kit**: the settings snapshot is read verbatim by `provider_host`, so the
+  kit inserts every optional setting's non-null declared default text explicitly and
+  overrides every `url` setting (optional included); the error snapshot is the same minus
+  the required settings.
+- **Status**: `README.md`, `docs/architecture.md` (§12 risk row, §15) and
+  `spec/implementation-plan.md` state the implemented P0–P6 state and the commands that
+  run; §14/L4 name the D112 toolchain; `p6_conformance_against_test_plugin` is recorded as
+  living in `crates/conformance/tests/run_test_plugin.rs`.
+
+**Why.** EGM drift report 1 (Low findings 8–10, Medium 6–7): the plan's "exact" manifest,
+allowlists and kit wording disagreed with the shipped tree; status docs still said no code
+existed.
+
+**Cost.** Documentation only; one dead source file removed.

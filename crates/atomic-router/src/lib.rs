@@ -69,6 +69,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         admin_token,
         limits.max_plugin_bytes.max(1) as u64,
         limits.refresh_min_interval_ms.max(0) as u64,
+        limits.body_limit_bytes.max(1) as usize,
     ));
     let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
         db.clone(),
