@@ -173,6 +173,15 @@ world provider-world {
   URLs must have a host listed in `hosts` — an entry without a port matches that host on
   any port, an entry with `host:port` matches only that port; schemes `http`/`https`/`ws`/
   `wss`; anything else fails the call with a string error.
+- **`ws-connect` HTTP upgrade refusals (D123):** when the upstream answers the upgrade with
+  an HTTP error the host error string is `HTTP error: <status> <reason>: <body>` — the
+  status line text (e.g. `403 Forbidden`) plus the response body, UTF-8-lossy, control
+  characters replaced by spaces, trimmed and capped at 2048 bytes (a trailing `…` marks
+  truncation); an empty body omits `: <body>`. Other `ws-connect` failures are the
+  transport error's display text. A module that maps a refusal like an HTTP error (a JSON
+  error envelope → upstream status, code and message; otherwise `upstream_error` with the
+  status text and bounded body) surfaces the upstream refusal in its `provider-error`, the
+  client error event and the attempt record (D123).
 - A `provider-error` returned by `invoke` is mapped by the listener to the client's error
   envelope (D67); `status` is the upstream HTTP status idea (e.g. 429, 500), `code` a short
   machine string, `message` human text. `invoke` failures map per D81 (last-failure-wins).

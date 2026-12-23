@@ -696,6 +696,15 @@ async fn p5_realtime_precommit_failure() {
         assert_eq!(attempt["status"], "error");
         assert_eq!(attempt["http_status"], 502);
         assert_eq!(attempt["error_code"], "upstream_error");
+        // The host surfaces the upgrade refusal's status text (404 Not Found).
+        assert!(
+            attempt["error_message"]
+                .as_str()
+                .unwrap()
+                .contains("404 Not Found"),
+            "{}",
+            attempt["error_message"]
+        );
         assert!(
             attempt_usage(attempt)["measures"]
                 .as_object()
@@ -703,6 +712,51 @@ async fn p5_realtime_precommit_failure() {
                 .is_empty()
         );
     }
+}
+
+#[tokio::test]
+async fn p5_realtime_upgrade_refusal_body_surfaces() {
+    let h = Harness::start();
+    let (alpha, _) = install_plugin(&h, "alpha", "rtref").await;
+    configure_ok(&h, &alpha).await;
+    support::set_realtime_refusal(
+        "rtref",
+        403,
+        r#"{"error":{"message":"Realtime sessions are available to accounts with at least $10 of completed payments, the first one at least 24 hours old or verified.","type":"invalid_request_error","param":null,"code":"realtime_not_eligible"}}"#,
+    );
+
+    let (mut ws, response) = connect_realtime(&h, "test-realtime").await;
+    assert_eq!(response.status().as_u16(), 101);
+    let request_id = response
+        .headers()
+        .get("x-request-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("X-Request-Id")
+        .to_string();
+
+    let event = error_event(next_ws(&mut ws).await);
+    assert_eq!(event["type"], "error");
+    assert_eq!(event["error"]["code"], "upstream_error");
+    let message = event["error"]["message"].as_str().expect("message");
+    assert!(message.contains("403 Forbidden"), "{message}");
+    assert!(message.contains("realtime_not_eligible"), "{message}");
+    assert!(
+        message.contains("at least $10 of completed payments"),
+        "{message}"
+    );
+    let (code, _) = close_code(next_ws(&mut ws).await);
+    assert_eq!(code, 1011);
+
+    let (request, attempts) = wait_for_request(&h, &request_id).await;
+    assert_eq!(request["status"], "error");
+    assert_eq!(attempts.len(), 1);
+    let recorded = attempts[0]["error_message"].as_str().expect("message");
+    assert!(recorded.contains("403 Forbidden"), "{recorded}");
+    assert!(recorded.contains("realtime_not_eligible"), "{recorded}");
+    assert!(
+        recorded.contains("at least $10 of completed payments"),
+        "{recorded}"
+    );
 }
 
 #[tokio::test]

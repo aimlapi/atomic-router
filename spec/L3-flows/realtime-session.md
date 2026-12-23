@@ -77,4 +77,8 @@ sequenceDiagram
   attempt is bounded by `first_event_ms` from the invoke call, pool-queue wait included
   (D82, D100).
 - Upstream WebSocket: the module opens it with the host `ws-connect` call; the target host
-  must be in its descriptor's `hosts` allowlist (D57).
+  must be in its descriptor's `hosts` allowlist (D57). An HTTP upgrade refusal returns the
+  status text and a bounded, sanitized body in the error string (D123); the module maps a
+  JSON error envelope to a `provider-error` with the upstream status/code/message (else
+  `upstream_error` with that string), which the client sees on the server `error` event and
+  the attempt row records.

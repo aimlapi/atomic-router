@@ -349,6 +349,15 @@ provider error → `provider_error`; deadline (`first_event_ms` or the surface d
 before commit → `timeout` 504 (`deadline: "total_ms"`). After commit: in-protocol error
 event with code `timeout` for `idle_ms` / `total_ms`, no failover.
 
+**Realtime WS upgrade refusal (D123):** a pre-commit upstream WebSocket upgrade refusal is
+a `provider_error` returned by the module. The host's `ws-connect` error string is
+`HTTP error: <status> <reason>: <body>` (body ≤ 2048 bytes, sanitized, omitted when
+empty); when that body is a JSON error envelope the module's `provider_error` keeps the
+upstream status, code and message (e.g. 403 `realtime_not_eligible`), otherwise code
+`upstream_error` with the status text and bounded body. The attempt row records that
+status/code/message and the OpenAI Realtime server `error` event carries the code and
+message.
+
 **`details` shapes** (object on `RouterError`; omitted when none; emitted only in the admin
 REST envelope and MCP tool-error text, D114): `configuration_error {plugin_id,
 setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_found

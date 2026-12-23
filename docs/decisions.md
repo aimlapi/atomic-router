@@ -3164,3 +3164,87 @@ billed video models, audio preprocess/cover flows, Anthropic batches.
 
 **Cost.** Four new provider source files; tests 9 → 38 in the crate; wasm 689 942 B in the
 Phase D2 report (`~/.freehand/atomic-router-work/phaseD-2/report.md`).
+
+---
+
+## D122 — aimlapi provider: free `video_get` read, `tools_search` limit 40, observed media default prices
+
+*2026-12-23*
+
+**Decision.** Phase D3 full-access matrix findings F3–F5 fixed in `crates/provider-aimlapi`:
+
+- **`video_get` is a free read (amends D121).** `GET /v2/video/generations?id=…` echoes
+  the generation's `meta.usage.usd_spent`; the entry now reports `measures.calls = 1` only
+  (`outcome.usd = None`) so the router does not charge the generation again on a read.
+  `video_generate` (and `audio_generate`, `image_generate`, `image_edit`, `ocr`) still
+  charge once from `measures.usd` = upstream-reported `usd_spent`; `tools_search` reports
+  no `usd`; `tools_run` reports `cost.actual_usd` once at the terminal run view. Every
+  other read-style entry was checked: none echoes another operation's cost.
+- **`tools_search` `limit` maximum 40 (was 50)** in the descriptor `input_schema`, matching
+  upstream `tools.aimlapi.com` (limit 41 or 50 → 400 `invalid_input` "limit: Number must
+  be less than or equal to 40"; limit 40 → 200). The router still passes tool arguments
+  through unvalidated (D66, mcp-tool-call flow); the upstream 400 maps through
+  `upstream_http_error` to provider status 400, code `invalid_input`, message unchanged.
+  Other entry schemas checked against the upstream docs-json/plan limits and already
+  match: `video_generate.duration` 4..15, `audio_generate` `seconds_start`/`seconds_total`
+  1..47 and `steps` 1..1000, `image_generate.num_images` 1..4, `image_edit.n` 1..10,
+  `tools_search.query` maxLength 500, `tools_run.wait_ms` 0..120000, `max_cost_usd` ≥ 0.
+  `image_edit.image` stays the generic 1..16 array (the grok docs-json says up to 5; a
+  model-specific upstream cap, not clamped).
+- **Observed media default prices** (descriptor entry/`model` descriptions now state
+  both; no numeric change to entry pricing — entries stay priced `calls` 0 + `usd` 1, i.e.
+  cost = upstream-reported `usd_spent`, and opaque entries declare no model prices):
+  `flux/schnell` catalogue list `$0.003` per megapixel, observed billing **flat $0.003 per
+  image** (256×256, credits 6000); `stable-audio` catalogue list `$0.00125/s`, observed
+  billing **$0.0175 for a 1 s clip** (credits 35000, ≈14 s minimum). All 12 declared
+  standardized model prices were re-checked against `/v1/models?include=pricing`
+  (`phaseD-1/models-priced.json`): they agree (the list entry for `openai/gpt-4o-mini`
+  carries only the 0.6/M output unit while the descriptor declares the OpenAI list input
+  0.15 / cached 0.075 / output 0.6; TTS, realtime and decision keep their D121 documented
+  per-second/per-request approximations).
+
+**Why.** Phase D3 F3 (router-recorded $0.1868 vs actual key spend $0.1168 — the whole gap
+was `video_get` re-reporting $0.07), F4 (live tool-loop attempt failed with 400 because
+the model followed the descriptor's 50), F5 (plan estimates used per-MP / list rates the
+upstream does not bill at 1 s).
+
+**Cost.** One `read_outcome` path in `opaque.rs`; descriptor strings and one schema
+maximum; tests 38 → 41 in the crate.
+
+---
+
+## D123 — WS upgrade refusals surface the upstream status text and bounded body
+
+*2026-12-23*
+
+**Decision.** Phase D3 finding F2 fixed across host, module and spec:
+
+- **Host `ws-connect` error string** (`crates/provider-host/src/host_api.rs`): on an HTTP
+  upgrade refusal the error is `HTTP error: <status> <reason>: <body>` — the status line
+  text (e.g. `403 Forbidden`) plus the response body, UTF-8-lossy, control characters
+  replaced by spaces, trimmed, capped at **2048 bytes** (a trailing `…` marks truncation);
+  an empty body omits `: <body>`. Non-HTTP connect failures keep the transport error's
+  display text. This is the `ws-connect: result<_, string>` channel; `http-fetch` already
+  returns status, headers and body separately.
+- **provider-aimlapi realtime mapping** (`crates/provider-aimlapi/src/realtime.rs`): parse
+  the refusal; when the body is a JSON object with a non-null `error`, the `provider-error`
+  keeps the **upstream status, code and message** (same mapping as a non-2xx HTTP response
+  — e.g. 403 `realtime_not_eligible` + its text); otherwise status is the upstream status,
+  code `upstream_error`, message is the full host string (status text + bounded body);
+  non-HTTP connect failures stay 502 `upstream_error` with the host string. The ingress
+  OpenAI Realtime `error` event carries that code/message and the attempt row records the
+  same `http_status` / `error_code` / `error_message` (the session's request row stays
+  http 101).
+- **Spec stated**: `spec/provider-contract.md` (host-calls bullet: `ws-connect` refusal
+  string format/bounds), `spec/data-shapes.md` §4 (realtime pre-commit WS refusal mapping),
+  `spec/L3-flows/realtime-session.md` (note).
+
+**Why.** Phase D3 F1/F2: the upstream 403 refusal body
+`{"error":{"code":"realtime_not_eligible","message":"Realtime sessions are available to
+accounts with at least $10 of completed payments…"}}` was dropped; the event and record
+said only `HTTP error: 403 Forbidden`. The rule was unstated in the spec.
+
+**Cost.** An upgrade refusal body up to 2 KB rides the error string; wrapped in an
+unparseable refusal the message carries that string verbatim.
+
+---

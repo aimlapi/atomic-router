@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D121. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-23 to D1–D123. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -336,7 +336,9 @@ media`). The manifest becomes the MCP tool definition under the registered compo
   per listener in [`spec/data-shapes.md`](../spec/data-shapes.md) §4. The data-plane
   envelopes (OpenAI, Anthropic, Decisions) carry `code`/`type` and `message` only;
   `RouterError.details` is serialized in the admin REST envelope and MCP tool-error text
-  (D114).
+  (D114). A realtime WS upgrade refusal surfaces the upstream status text and bounded
+  response body (`ws-connect` error string), and the module's `provider_error` keeps an
+  upstream JSON error envelope's status/code/message (D123).
 - **Observability** (D68): one request record per client operation that reaches a provider
   or runs a catalog tool, with attempt rows; read via `admin_records_list` /
   `admin_records_get`.
@@ -415,8 +417,8 @@ Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0�
 doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
-fixes, D118–D120; Phase D2 aimlapi all surfaces, D121); `AGENTS.md` carries the commands
-that run.
+fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123);
+`AGENTS.md` carries the commands that run.
 
 ## 16. Open questions
 

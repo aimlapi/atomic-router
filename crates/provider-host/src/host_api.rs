@@ -36,6 +36,47 @@ impl WasiView for HostState {
 /// Maximum response body accepted from an allowlisted upstream (64 MiB).
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
 
+/// Maximum bytes of an upstream WebSocket upgrade refusal body kept in the `ws-connect`
+/// error string (D123).
+pub const MAX_WS_ERROR_BODY_BYTES: usize = 2048;
+
+/// Formats a `ws-connect` failure for the WIT `string` error channel: an HTTP upgrade
+/// refusal carries the status text and a bounded, sanitized copy of the response body as
+/// `HTTP error: <status> <reason>: <body>` (D123).
+fn ws_connect_error(error: tokio_tungstenite::tungstenite::Error) -> String {
+    match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            let mut message = format!("HTTP error: {}", response.status());
+            if let Some(body) = response.body() {
+                let body = sanitize_ws_error_body(body);
+                if !body.is_empty() {
+                    message.push_str(": ");
+                    message.push_str(&body);
+                }
+            }
+            message
+        }
+        other => other.to_string(),
+    }
+}
+
+/// UTF-8-lossy, size-bounded and sanitized (control characters → spaces) refusal body.
+fn sanitize_ws_error_body(body: &[u8]) -> String {
+    let truncated = body.len() > MAX_WS_ERROR_BODY_BYTES;
+    let slice = &body[..body.len().min(MAX_WS_ERROR_BODY_BYTES)];
+    let text = String::from_utf8_lossy(slice);
+    let mut out: String = text
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect::<String>()
+        .trim()
+        .to_string();
+    if truncated {
+        out.push('…');
+    }
+    out
+}
+
 /// Checks `url` against the descriptor's `hosts` allowlist (provider-contract.md):
 /// schemes `http`/`https`/`ws`/`wss`; a bare host entry matches any port, a `host:port`
 /// entry matches only that port. Parsed with the same URL parser reqwest uses so no
@@ -162,7 +203,7 @@ impl Host for HostState {
             }
             let (stream, _) = tokio_tungstenite::connect_async(request)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(ws_connect_error)?;
             table
                 .push(WsHandle {
                     stream: Some(stream),
@@ -287,7 +328,84 @@ impl HostWsHandle for HostState {
 
 #[cfg(test)]
 mod tests {
-    use super::url_allowed;
+    use super::{MAX_WS_ERROR_BODY_BYTES, sanitize_ws_error_body, url_allowed, ws_connect_error};
+
+    fn http_error(status: u16, body: Option<Vec<u8>>) -> tokio_tungstenite::tungstenite::Error {
+        let response = tokio_tungstenite::tungstenite::http::Response::builder()
+            .status(status)
+            .body(body)
+            .expect("response");
+        tokio_tungstenite::tungstenite::Error::Http(Box::new(response))
+    }
+
+    #[test]
+    fn ws_connect_error_carries_status_text_and_sanitized_bounded_body() {
+        let body = br#"{"error":{"message":"Realtime sessions are available to accounts","type":"invalid_request_error","param":null,"code":"realtime_not_eligible"}}"#;
+        let message = ws_connect_error(http_error(403, Some(body.to_vec())));
+        assert!(
+            message.starts_with("HTTP error: 403 Forbidden: "),
+            "{message}"
+        );
+        assert!(message.contains("realtime_not_eligible"), "{message}");
+        assert!(
+            message.contains("Realtime sessions are available"),
+            "{message}"
+        );
+
+        let empty = ws_connect_error(http_error(403, Some(Vec::new())));
+        assert_eq!(empty, "HTTP error: 403 Forbidden");
+        let none = ws_connect_error(http_error(404, None));
+        assert_eq!(none, "HTTP error: 404 Not Found");
+
+        let big = format!("{}\n\t{}", "a".repeat(5000), "b".repeat(100));
+        let message = ws_connect_error(http_error(502, Some(big.into_bytes())));
+        assert!(
+            message.starts_with("HTTP error: 502 Bad Gateway: "),
+            "{message}"
+        );
+        assert!(
+            message.len() <= "HTTP error: 502 Bad Gateway: ".len() + MAX_WS_ERROR_BODY_BYTES + 4
+        );
+        assert!(!message.chars().any(char::is_control), "{message:?}");
+        assert!(message.ends_with('…'), "{message}");
+
+        let sanitized = sanitize_ws_error_body(b"  a\n\tb  ");
+        assert_eq!(sanitized, "a  b");
+    }
+
+    #[tokio::test]
+    async fn ws_connect_surfaces_403_upgrade_refusal_body_from_a_real_socket() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let body = r#"{"error":{"message":"not eligible","type":"invalid_request_error","param":null,"code":"realtime_not_eligible"}}"#;
+        let response = format!(
+            "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            body.len(),
+            body
+        );
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            socket
+                .write_all(response.as_bytes())
+                .await
+                .expect("write refusal");
+            let _ = socket.shutdown().await;
+        });
+        let error = tokio_tungstenite::connect_async(format!("ws://{addr}/realtime?model=x"))
+            .await
+            .expect_err("upgrade refused");
+        server.await.expect("server task");
+        let message = ws_connect_error(error);
+        assert!(
+            message.starts_with("HTTP error: 403 Forbidden: "),
+            "{message}"
+        );
+        assert!(message.contains("realtime_not_eligible"), "{message}");
+        assert!(message.contains("not eligible"), "{message}");
+    }
 
     #[test]
     fn allowlist_matching() {

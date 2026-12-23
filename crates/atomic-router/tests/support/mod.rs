@@ -50,6 +50,7 @@ struct BaseState {
     queues: HashMap<String, VecDeque<String>>,
     recorded: HashMap<String, Vec<Value>>,
     delays: HashMap<String, Duration>,
+    realtime_refusal: Option<(u16, String)>,
 }
 
 struct ServerState {
@@ -133,6 +134,14 @@ pub fn script_surface(id: &str, surface: &str, body: impl Into<String>) {
         .entry(surface.to_string())
         .or_default()
         .push_back(body.into());
+}
+
+/// Makes the fake upstream refuse the next realtime WS upgrade for base `id` with
+/// `status` and `body` (e.g. 403 + an upstream error envelope) instead of upgrading.
+pub fn set_realtime_refusal(id: &str, status: u16, body: &str) {
+    let (_, state) = server();
+    let mut bases = state.bases.lock().unwrap();
+    bases.entry(id.to_string()).or_default().realtime_refusal = Some((status, body.to_string()));
 }
 
 /// Scripts server-pushed OpenAI Realtime events for base `id`: the fake upstream sends
@@ -327,6 +336,14 @@ async fn surface_get(
     let (scripted, delay): (Vec<String>, Duration) = {
         let mut bases = state.bases.lock().unwrap();
         let entry = bases.entry(id).or_default();
+        if let Some((status, body)) = entry.realtime_refusal.take() {
+            return (
+                StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                [(axum::http::header::CONTENT_TYPE, "application/json")],
+                body,
+            )
+                .into_response();
+        }
         let scripted = entry
             .queues
             .get_mut("realtime")

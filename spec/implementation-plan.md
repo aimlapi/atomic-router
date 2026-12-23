@@ -2,7 +2,7 @@
 
 How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus the
 drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–D120; Phase
-D2 aimlapi all surfaces, D121); this is
+D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout

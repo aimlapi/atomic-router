@@ -6,7 +6,8 @@
 //! `atomic-router.opaque.request/v1` `arguments` to the aimlapi wire, polls async jobs
 //! within a bounded budget, and answers `atomic-router.opaque.response/v1` with JSON
 //! text content (+ `image` blocks where a base64 image is present), `measures.calls = 1`
-//! and `measures.usd` when upstream reports a cost.
+//! and `measures.usd` when upstream reports a cost. `video_get` is a free read: it reports
+//! `measures.calls = 1` only (its body echoes the generation's `usd_spent`; D122).
 
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
 use serde_json::{Map, Value, json};
@@ -355,6 +356,16 @@ fn done_outcome(value: &Value) -> Outcome {
     }
 }
 
+/// A read-only outcome: `video_get` echoes the generation's `meta.usage.usd_spent` in its
+/// body, but a read is free — the generation was charged once by `video_generate` (D122).
+fn read_outcome(value: &Value) -> Outcome {
+    Outcome {
+        content: vec![text_block(value)],
+        is_error: false,
+        usd: None,
+    }
+}
+
 async fn poll_job(
     api_key: &str,
     started: u64,
@@ -438,7 +449,7 @@ fn video_get(
     let value = parse_json_body(&response.body)?;
     match job_step(&value)? {
         JobStep::Failed(error) => Err(error),
-        JobStep::Done | JobStep::Pending(_) => Ok(done_outcome(&value)),
+        JobStep::Done | JobStep::Pending(_) => Ok(read_outcome(&value)),
     }
 }
 
@@ -992,6 +1003,27 @@ mod tests {
         assert_eq!(retry_after_ms(Some("0")), 1000);
         assert_eq!(retry_after_ms(Some("nope")), 1000);
         assert_eq!(retry_after_ms(None), 1000);
+    }
+
+    #[test]
+    fn video_get_read_does_not_report_the_echoed_generation_usd() {
+        let body = json!({
+            "id": "DhgxSYs5A2P8wA7BZRpJZ",
+            "status": "completed",
+            "video": {"url": "https://files.aimlapi.com/x.mp4"},
+            "meta": {"usage": {"credits_used": 140000, "usd_spent": 0.07}}
+        });
+        let outcome = read_outcome(&body);
+        assert!(!outcome.is_error);
+        assert_eq!(outcome.usd, None);
+        let out: Value =
+            serde_json::from_slice(&opaque_bytes(&outcome).expect("bytes")).expect("JSON");
+        assert_eq!(out["usage"]["measures"]["calls"], 1);
+        assert!(out["usage"]["measures"].get("usd").is_none());
+        assert_eq!(out["content"][0]["type"], "text");
+        let text: Value = serde_json::from_str(out["content"][0]["text"].as_str().expect("text"))
+            .expect("text JSON");
+        assert_eq!(text["meta"]["usage"]["usd_spent"], 0.07);
     }
 
     #[test]

@@ -1,7 +1,9 @@
-//! Realtime surface (D58, D100, D121): OpenAI Realtime relay over WebSocket to
+//! Realtime surface (D58, D100, D121, D123): OpenAI Realtime relay over WebSocket to
 //! `wss://api.aimlapi.com/v1/realtime?model=<urlencoded id>` with Bearer auth. Client
 //! and server events pass verbatim both ways (one JSON object per stream item); the
-//! module reports no usage block (the host measures session seconds).
+//! module reports no usage block (the host measures session seconds). A WS upgrade
+//! refusal carries the host's status text and bounded body; an upstream JSON error
+//! envelope becomes the provider-error's upstream status/code/message.
 
 use std::rc::Rc;
 
@@ -10,7 +12,8 @@ use atomic_router_provider_sdk::atomic_router::provider::types::*;
 use serde_json::{Map, Value};
 
 use crate::{
-    CallResult, Invocation, ProviderError, parse_envelope, percent_encode, provider_error,
+    CallResult, Invocation, ProviderError, extract_error, parse_envelope, percent_encode,
+    provider_error,
 };
 
 const REALTIME_SESSION_SCHEMA: &str = "atomic-router.realtime.session/v1";
@@ -28,7 +31,7 @@ pub(super) fn realtime(
             &url,
             &[("authorization".to_string(), format!("Bearer {api_key}"))],
         )
-        .map_err(|error| provider_error(502, "upstream_error", error))?,
+        .map_err(ws_connect_error)?,
     );
     let (mut outbound_writer, outbound_reader) =
         atomic_router_provider_sdk::wit_stream::new::<Vec<u8>>();
@@ -72,6 +75,43 @@ pub(super) fn realtime(
     Ok(CallResult::Session(SessionHandle {
         outbound: outbound_reader,
     }))
+}
+
+/// Maps a `ws-connect` host error string (D123): the host formats an HTTP upgrade refusal
+/// as `HTTP error: <status> <reason>: <sanitized body>` (body optional). When the body is
+/// an upstream JSON error envelope, preserve its status, code and message; otherwise keep
+/// the status and the full status-text + bounded-body string as `upstream_error`.
+/// Non-HTTP connect failures stay 502 `upstream_error` with the host string.
+fn ws_connect_error(error: String) -> ProviderError {
+    let Some(rest) = error.strip_prefix("HTTP error: ") else {
+        return provider_error(502, "upstream_error", error);
+    };
+    let (status_text, body) = match rest.split_once(": ") {
+        Some((head, body)) => (head, body),
+        None => (rest, ""),
+    };
+    let Some(status) = status_text
+        .split_whitespace()
+        .next()
+        .and_then(|code| code.parse::<u16>().ok())
+    else {
+        return provider_error(502, "upstream_error", error);
+    };
+    if let Ok(value) = serde_json::from_str::<Value>(body)
+        && value.get("error").is_some_and(|error| !error.is_null())
+    {
+        let (code, message) = extract_error(&value);
+        return ProviderError {
+            status,
+            code,
+            message,
+        };
+    }
+    ProviderError {
+        status,
+        code: "upstream_error".to_string(),
+        message: error,
+    }
 }
 
 fn realtime_model(
@@ -144,6 +184,38 @@ mod tests {
         let error = realtime_model(Some(""), &Map::new()).expect_err("missing model");
         assert_eq!(error.status, 400);
         assert_eq!(error.code, "invalid_request");
+    }
+
+    #[test]
+    fn ws_refusal_maps_upstream_json_error_to_status_code_and_message() {
+        let error = ws_connect_error(
+            r#"HTTP error: 403 Forbidden: {"error":{"message":"Realtime sessions are available to accounts with at least $10 of completed payments, the first one at least 24 hours old or verified.","type":"invalid_request_error","param":null,"code":"realtime_not_eligible"}}"#
+                .to_string(),
+        );
+        assert_eq!(error.status, 403);
+        assert_eq!(error.code, "realtime_not_eligible");
+        assert!(
+            error
+                .message
+                .starts_with("Realtime sessions are available to accounts")
+        );
+
+        let plain =
+            ws_connect_error("HTTP error: 502 Bad Gateway: <html>upstream down</html>".to_string());
+        assert_eq!(plain.status, 502);
+        assert_eq!(plain.code, "upstream_error");
+        assert!(plain.message.contains("502 Bad Gateway"));
+        assert!(plain.message.contains("upstream down"));
+
+        let no_body = ws_connect_error("HTTP error: 404 Not Found".to_string());
+        assert_eq!(no_body.status, 404);
+        assert_eq!(no_body.code, "upstream_error");
+        assert_eq!(no_body.message, "HTTP error: 404 Not Found");
+
+        let transport = ws_connect_error("IO error: Connection refused".to_string());
+        assert_eq!(transport.status, 502);
+        assert_eq!(transport.code, "upstream_error");
+        assert_eq!(transport.message, "IO error: Connection refused");
     }
 
     #[test]

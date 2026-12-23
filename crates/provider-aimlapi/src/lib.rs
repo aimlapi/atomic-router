@@ -89,12 +89,12 @@ fn entries() -> Vec<Entry> {
         entry(
             EntryKind::Media,
             "image_generate",
-            "Generate images from a text prompt (aimlapi POST /v1/images/generations; default model flux/schnell).",
+            "Generate images from a text prompt (aimlapi POST /v1/images/generations; default model flux/schnell, billed at cost: observed flat $0.003 per image; catalogue lists $0.003 per megapixel).",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": {"type": "string", "description": "Text prompt describing the image."},
-                    "model": {"type": "string", "default": "flux/schnell", "description": "aimlapi image model id."},
+                    "model": {"type": "string", "default": "flux/schnell", "description": "aimlapi image model id (default flux/schnell: observed flat $0.003 per image; catalogue $0.003/MP)."},
                     "image_size": {"description": "flux: {width,height} (multiples of 32, max 1536) or square_hd|square|portrait_4_3|portrait_16_9|landscape_4_3|landscape_16_9."},
                     "n": {"type": "integer", "minimum": 1, "maximum": 10},
                     "num_images": {"type": "integer", "minimum": 1, "maximum": 4},
@@ -178,12 +178,12 @@ fn entries() -> Vec<Entry> {
         entry(
             EntryKind::Media,
             "audio_generate",
-            "Generate music/audio and poll until it completes (aimlapi POST /v2/generate/audio; default model stable-audio).",
+            "Generate music/audio and poll until it completes (aimlapi POST /v2/generate/audio; default model stable-audio, billed at cost: catalogue $0.00125/s, observed minimum $0.0175 for a 1 s clip).",
             json!({
                 "type": "object",
                 "properties": {
                     "prompt": {"type": "string", "description": "Music description."},
-                    "model": {"type": "string", "default": "stable-audio", "description": "aimlapi audio generation model id."},
+                    "model": {"type": "string", "default": "stable-audio", "description": "aimlapi audio generation model id (default stable-audio: catalogue $0.00125/s, observed minimum $0.0175 per job)."},
                     "lyrics": {"type": "string"},
                     "seconds_total": {"type": "integer", "minimum": 1, "maximum": 47},
                     "seconds_start": {"type": "integer", "minimum": 1, "maximum": 47},
@@ -237,7 +237,7 @@ fn entries() -> Vec<Entry> {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1, "maxLength": 500, "description": "Search text; omit to list tools."},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 40},
                     "provider": {"type": "string", "description": "Provider filter for the list call."}
                 },
                 "additionalProperties": true
@@ -1873,6 +1873,50 @@ mod tests {
             "openai/gpt-realtime-2.1-mini",
         );
         assert_eq!(rule_rate(realtime, "seconds"), (0.001, 1.0));
+    }
+
+    #[test]
+    fn entry_schemas_match_upstream_limits() {
+        let descriptor = descriptor();
+        let schema = |name: &str| -> Value {
+            let entry = descriptor
+                .entries
+                .iter()
+                .find(|entry| entry.manifest.name == name)
+                .unwrap_or_else(|| panic!("missing entry {name}"));
+            serde_json::from_str(&entry.manifest.input_schema).expect("schema JSON")
+        };
+
+        // Upstream tools/search caps `limit` at 40 (D122); the descriptor used to say 50.
+        let search = schema("tools_search");
+        assert_eq!(search["properties"]["limit"]["minimum"], 1);
+        assert_eq!(search["properties"]["limit"]["maximum"], 40);
+        assert_eq!(search["properties"]["query"]["maxLength"], 500);
+
+        let image = schema("image_generate");
+        assert_eq!(image["properties"]["num_images"]["minimum"], 1);
+        assert_eq!(image["properties"]["num_images"]["maximum"], 4);
+        assert_eq!(image["properties"]["n"]["maximum"], 10);
+
+        let edit = schema("image_edit");
+        assert_eq!(edit["properties"]["n"]["maximum"], 10);
+
+        let video = schema("video_generate");
+        assert_eq!(video["properties"]["duration"]["minimum"], 4);
+        assert_eq!(video["properties"]["duration"]["maximum"], 15);
+
+        let audio = schema("audio_generate");
+        assert_eq!(audio["properties"]["seconds_total"]["minimum"], 1);
+        assert_eq!(audio["properties"]["seconds_total"]["maximum"], 47);
+        assert_eq!(audio["properties"]["seconds_start"]["minimum"], 1);
+        assert_eq!(audio["properties"]["seconds_start"]["maximum"], 47);
+        assert_eq!(audio["properties"]["steps"]["minimum"], 1);
+        assert_eq!(audio["properties"]["steps"]["maximum"], 1000);
+
+        let run = schema("tools_run");
+        assert_eq!(run["properties"]["wait_ms"]["minimum"], 0);
+        assert_eq!(run["properties"]["wait_ms"]["maximum"], 120000);
+        assert_eq!(run["properties"]["max_cost_usd"]["minimum"], 0);
     }
 
     fn valid_host(host: &str) -> bool {
