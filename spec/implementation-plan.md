@@ -3,15 +3,15 @@
 How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus the
 drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–D120; Phase
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
-module, D125); this is
+module, D125; fal.ai provider module, D126); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
 
 Cargo workspace at the repo root. Packages are named `atomic-router-<name>`; directories are
 `crates/<name>` (so `crates/test-plugin` is package `atomic-router-test-plugin`).
-Workspace members: the 18 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1)
-and `provider-openrouter` (D125);
+Workspace members: the 19 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
+`provider-openrouter` (D125) and `provider-fal` (D126);
 resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed.
 
 | crate dir | package | owns | component |
@@ -34,6 +34,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/test-plugin` | `atomic-router-test-plugin` | a small Rust wasm provider module used by integration tests (behavior matrix and `incompatible` feature below) | test double |
 | `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`): chat, embedding, decision, audio_tts, audio_stt, realtime, eight opaque tool/media entries, curated model table, settings (`api_key`, `base_url`, `tools_base_url`) | provider module |
 | `crates/provider-openrouter` | `atomic-router-provider-openrouter` | OpenRouter wasm provider module (`openrouter`): chat (streaming, tools, extensions, usage/cost), embedding, curated static model table with live-snapshot prices, settings (`api_key`, `base_url`, `http_referer`, `title`), host `openrouter.ai` | provider module |
+| `crates/provider-fal` | `atomic-router-provider-fal` | fal.ai wasm provider module (`fal`): eight `media` entries on the fal Queue API (`image_generate`, `image_edit`, `video_generate`, `video_get`, `audio_tts`, `audio_stt`, `upscale`, `background_remove`), static per-call price estimates, settings (`api_key`, `base_url`, `start_timeout_s`, `poll_ms`), host `queue.fal.run` | provider module |
 
 ### File manifest (repository-relative, exact)
 
@@ -129,6 +130,8 @@ crates/provider-aimlapi/Cargo.toml  crates/provider-aimlapi/src/lib.rs
 crates/provider-aimlapi/src/decision.rs crates/provider-aimlapi/src/audio.rs
 crates/provider-aimlapi/src/realtime.rs crates/provider-aimlapi/src/opaque.rs
 crates/provider-openrouter/Cargo.toml  crates/provider-openrouter/src/lib.rs
+crates/provider-fal/Cargo.toml  crates/provider-fal/src/lib.rs
+crates/provider-fal/src/opaque.rs  crates/provider-fal/src/schemas.rs
 ```
 
 `AGENTS.md` gains the Commands block once P0 lands; `Cargo.lock` is committed;
@@ -158,6 +161,7 @@ No edge outside this table (enforced by `crates/atomic-router/tests/workspace_de
 | `test-plugin` | `provider-sdk` |
 | `provider-aimlapi` | `provider-sdk` |
 | `provider-openrouter` | `provider-sdk` |
+| `provider-fal` | `provider-sdk` |
 | `atomic-router` | every workspace crate except `conformance`, `test-plugin` |
 
 ## Phases — write allowlist
@@ -171,7 +175,7 @@ phase leaves the workspace building and `cargo test --workspace` green.
 
 | phase | files created or modified | checkpoint |
 | --- | --- | --- |
-| **P0 skeleton** | root `Cargo.toml` (16 members; 17 after C1, 18 after D125), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all seven files: `lib`, `error`, `surface`, `price`, `naming`, `validate`, `settings`); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets` (host crates, see Verification); `p0_*` tests green |
+| **P0 skeleton** | root `Cargo.toml` (16 members; 17 after C1, 18 after D125, 19 after D126), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all seven files: `lib`, `error`, `surface`, `price`, `naming`, `validate`, `settings`); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets` (host crates, see Verification); `p0_*` tests green |
 | **P1 provider host + install** | `wit/provider.wit`, `wit/deps/{clocks,random,filesystem}.wit`, `crates/provider-sdk/**`, `crates/provider-host/**` (engine, bindings, pool, invoke, host_api, lib), `crates/test-plugin/**`, `crates/control-macros/**`, `crates/control/{auth.rs,router.rs,plugins.rs,settings.rs}`, `crates/catalog/{snapshot.rs,ingest.rs,lib.rs}`, `crates/shared/{error.rs,naming.rs}`, `crates/store/{plugins.rs,settings.rs}`, `crates/atomic-router/tests/{p1_install.rs,support/mod.rs}`, `crates/conformance/fixtures/wasm/incompatible.wasm` | install the test plugin; models/entries/settings in DB and `admin_plugins_get`; settings writable via the admin REST API; the `incompatible.wasm` fixture committed |
 | **P2 chat vertical** | `crates/translation/{lib.rs,chat.rs,errors.rs,extensions.rs,tools.rs}`, `crates/routing/**`, `crates/catalog/{refresh.rs,lib.rs}`, `crates/ingress/{lib.rs,routes.rs,chat.rs,attempts.rs,errors.rs,models.rs}`, `crates/telemetry/{lib.rs,cost.rs,writer.rs}`, `crates/provider-host/src/invoke.rs`, `crates/atomic-router/tests/p2_chat.rs`; deviation: `wit/provider.wit` (`invoke: async func`), `crates/test-plugin/src/lib.rs`, rebuilt `incompatible.wasm`, root `Cargo.toml` lint (`result_large_err`) | a chat stream through `test-plugin`, failover across two local plugins, request + attempt rows, lazy refresh |
 | **P3 three chat formats + tool resolution** | `crates/translation/{chat.rs,tools.rs,extensions.rs}`, `crates/ingress/{tool_loop.rs,routes.rs}`, `crates/catalog/src/lib.rs` (`ToolEntry`, `tool_entry_by_mcp_name`), `crates/conformance/fixtures/{openai_chat,openai_responses,anthropic_messages}/*.json`, `crates/atomic-router/tests/p3_tools.rs` | tool loop with the test plugin's tool; golden stream fixtures |
@@ -408,28 +412,32 @@ Run in this order (the full order holds from C1):
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter -- -D warnings
-cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin   # P1+ → target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi   # C1 → target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter   # D125 → target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal   # D126 → target/wasm32-wasip2/release/atomic_router_provider_fal.wasm
 cargo test -p atomic-router-provider-openrouter --lib   # D125 provider unit tests (host target)
-cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter
+cargo test -p atomic-router-provider-fal --lib   # D126 provider unit tests (host target)
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal
 cargo test -p atomic-router-conformance
 ```
 
 `rust-toolchain.toml` pins channel `1.100.1` with `components = ["rustfmt", "clippy"]`.
-The four guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
-`atomic-router-provider-aimlapi`, `atomic-router-provider-openrouter`) ship wasm32-wasip2
-components built by the three wasm build steps; steps 2, 3 and the workspace test exclude
-them (step 1 formats all sources), though they compile and run unit tests on the host
-target: `cargo test -p atomic-router-provider-openrouter --lib` runs the OpenRouter
-provider unit tests. Per phase: **P0** runs
+The five guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
+`atomic-router-provider-aimlapi`, `atomic-router-provider-openrouter`,
+`atomic-router-provider-fal`) ship wasm32-wasip2 components built by the four wasm build
+steps; steps 2, 3 and the workspace test exclude them (step 1 formats all sources), though
+they compile and run unit tests on the host target: `cargo test -p
+atomic-router-provider-openrouter --lib` runs the OpenRouter provider unit tests and
+`cargo test -p atomic-router-provider-fal --lib` the fal provider unit tests. Per phase: **P0** runs
 steps 1–3 and the workspace test (p0 tests only); **P1–P6** run the test-plugin build
 before the workspace test (integration tests and the kit read the built wasm); **P6** runs
 the six P0–P6 steps (the workspace test already includes the conformance test; the last
 step runs the kit on its own); **C1** adds the aimlapi build as step 5 and builds
 `atomic-router-provider-aimlapi` with its own line; D125 adds the OpenRouter build and the
-`cargo test -p atomic-router-provider-openrouter --lib` line. P1 also builds and commits
+`cargo test -p atomic-router-provider-openrouter --lib` line; D126 adds the fal build and
+the `cargo test -p atomic-router-provider-fal --lib` line. P1 also builds and commits
 `crates/conformance/fixtures/wasm/incompatible.wasm` with the `incompatible` recipe above.
 `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the integration tests.

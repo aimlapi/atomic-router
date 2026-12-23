@@ -19,6 +19,7 @@ members = [
   "crates/test-plugin",
   "crates/provider-aimlapi",
   "crates/provider-openrouter",
+  "crates/provider-fal",
 ]
 
 [workspace.package]

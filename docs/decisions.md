@@ -3382,3 +3382,118 @@ multi-vendor catalogue; needed for real chat/embeddings traffic through the rout
 (e.g. a local stub) is rejected by the host allowlist unless the descriptor is extended
 (as D117). Catalogue prices are a dated static snapshot and can drift; operators override
 via `admin_models_set_price`. No entries/skills, no decision/audio/realtime.
+
+---
+
+## D126 — fal.ai provider module (`crates/provider-fal`)
+
+*2026-12-24*
+
+**Decision.** Add a third real guest wasm provider module, package
+`atomic-router-provider-fal` (workspace member 19, `cdylib`, `wasm32-wasip2`, plain cargo
+like D112; built wasm
+`target/wasm32-wasip2/release/atomic_router_provider_fal.wasm`). It targets the fal.ai
+Queue API at `https://queue.fal.run`.
+
+- **Surfaces**: media entries only (kind `media`, invoked as `surface = media` through the
+  existing opaque envelope). Eight entries: seven queue entries and one free read.
+  Other surfaces return `provider_error{400, unsupported_surface}`. `describe()` is
+  static (D119): no fal API call at describe, install or request time.
+- **Entries, endpoints, schemas, prices** (all prices USD, static per-call estimates from
+  `GET https://api.fal.ai/v1/models/pricing` and `POST
+  https://api.fal.ai/v1/models/pricing/estimate`, snapshot 2026-12-24; input/output JSON
+  Schemas extracted verbatim from the per-model OpenAPI
+  `https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=<id>` the same day, `$ref`s
+  inlined, top-level `type: object` + `additionalProperties: true` added, `required`
+  exact; embedded in `src/schemas.rs`):
+
+| entry | fal endpoint | required | price rule `calls` (USD/call) | observed price / source |
+| --- | --- | --- | --- | --- |
+| `image_generate` | `fal-ai/flux/schnell` | `prompt` | 0.003 | estimate exact: `megapixels` qty 1 × $0.003 for `image_size: square` (1 MP billing minimum); list $0.003/megapixels |
+| `image_edit` | `ideogram/v4.6/edit` | `prompt`, `image_url` | 0.06 | list $0.001/units; model page: per output image ≤2K very_low $0.008, low $0.03, medium $0.06 (default), high $0.22 |
+| `video_generate` | `fal-ai/pixverse/v6/text-to-video` | `prompt` | 0.225 | estimate complete/exact: 5 s (default) × $0.045/s at 720p (default) without audio; list base $0.005/seconds (page: 360p $0.02/s, 540p $0.035/s, 720p $0.045/s, 1080p $0.09/s; with audio $0.025/$0.035/$0.045/$0.06/$0.09/$0.115) |
+| `video_get` | (read by id) | `id` | 0.0 | free read (D122 pattern: `measures.calls = 1`, no `measures.usd`) |
+| `audio_tts` | `heygen/heygen-voice/turbo` | `text` | 0.004 | list $0.004 per 1000 characters; nominal 1,000-character call |
+| `audio_stt` | `fal-ai/cohere-transcribe` | `audio_url` | 0.004166667 | list $0.00006944444 per second; nominal 60-second clip (× 60) |
+| `upscale` | `fal-ai/esrgan` | `image_url` | 0.000575 | list $0.000575 per compute second; nominal 1-second call |
+| `background_remove` | `fal-ai/imageutils/rembg` | `image_url` | 0.000575 | list $0.000575 per compute second; nominal 1-second call |
+
+  Each entry carries exactly one `calls` price rule at the static estimate, so `sort_price`
+  equals the estimated call cost (`calls: 1 × rate / 1`). The module also reports
+  `measures.usd` equal to the estimate; it has no `usd` rule and therefore costs 0 in the
+  router's cost formula (no double count). Operators override with `admin_tools_set_price`.
+  Output schemas are declared for the seven model endpoints (`null` for `video_get`, whose
+  output is either the queue status or model output). Required string fields are also
+  validated locally before submit → `provider_error{400, invalid_request}`. Other cheap
+  candidates checked and not declared: `pixverse/v7/text-to-video` ($0.00444/units; page
+  $0.03552/s at 480p, $0.07104/s at 720p — costlier than v6 at 720p), `bytedance/seedance-2.0/mini/text-to-video`
+  ($0.007/1000 tokens), `fal-ai/index-tts-2/text-to-speech` ($0.002/s, requires `audio_url`
+  + `prompt`), `fal-ai/wizper` ($0.001111/compute-second), `fal-ai/birefnet/v2` ($0.000575/compute-second).
+- **Queue call pattern**: `POST {base_url}/{endpoint_id}` with `Authorization: Key <api_key>`,
+  `Content-Type: application/json`, and `X-Fal-Request-Start-Timeout: <start_timeout_s>`
+  (default 30 s; not the deprecated `X-Fal-Request-Timeout`). Submit accepts 200/202
+  `QueueStatus`, requires `status`, `request_id`, `status_url` and `response_url`, and keeps
+  `status_url`/`response_url` verbatim (fal returns owner/app-only URLs, not the full
+  endpoint path; a poll's `COMPLETED` status may omit `response_url`, so the submitted URL
+  is kept as the fallback). The status poll is `GET <status_url>`: HTTP 202 → pending; HTTP 200 with
+  `status == "COMPLETED"` → done unless `error`/`error_type` is present (→ 502,
+  `code = error_type` else `generation_error`, message from `error`); HTTP 200
+  `IN_QUEUE`/`IN_PROGRESS` → pending; any other 200 status → 502 `upstream_error`; 404 →
+  404 `not_found` (unknown or expired); other non-2xx → `upstream_http_error` (status and
+  upstream `error_type`/`detail` preserved, 422 `detail[]` messages joined). Poll starts at
+  `poll_ms` (default 1000 ms), backs off ×1.5 to a cap of `max(poll_ms, 2000)` ms, bounded
+  by a 240 s budget inside the host `media_ms` default 300 s; expiry → 504 `timeout` with
+  the request id and `status_url`. A done request fetches `GET <response_url>` → HTTP 200
+  JSON output returned as one `text` content block (raw JSON text) with `measures.calls = 1`
+  and `measures.usd = <static estimate>`. No `image` content block is emitted: fal outputs
+  URLs, and an MCP image block needs base64 `data` plus the media host (e.g.
+  `v3b.fal.media`) in the allowlist. 404 on the result → 404 `not_found`.
+- **`video_get`** follows the aimlapi read pattern (D122): `id` (`request_id`), optional
+  `status_url`, `response_url`, `endpoint_id` (default `fal-ai/pixverse/v6/text-to-video`).
+  With `status_url` absent it derives `{base_url}/{owner}/{app}/requests/{id}[/status]`
+  where owner/app are the first two path segments of `endpoint_id`; explicit URLs win. A
+  pending status returns the queue status JSON; `COMPLETED` fetches `response_url` and
+  returns the model output JSON. Read-only: `measures.calls = 1`, no `measures.usd`.
+- **Settings / hosts**: `api_key` (secret, required, no default), `base_url` (url, default
+  `https://queue.fal.run`), `start_timeout_s` (number, default `30`; valid > 0 and ≤ 3600),
+  `poll_ms` (number, default `1000`; valid 50–10000). **Hosts**: `["queue.fal.run"]` (no
+  sync `fal.run`, no Platform API; a `base_url` on another host needs the allowlist).
+  `install()` validates present settings only: absent `api_key` is tolerated with a warning
+  (D87); present empty `api_key`, non-http(s) `base_url`, or out-of-range numbers →
+  `provider_error{400, invalid_setting}`. `invoke` with no `api_key` → 400 `missing_setting`
+  `api_key`.
+- **Tests/wiring**: 17 provider-crate unit tests (descriptor/settings/entries/static price
+  rules and `sort_price` math, upstream schema required fields and limits, contract-limit
+  descriptor validation, settings validation, header building and seconds formatting,
+  submit request building and required-field rejection, submit `QueueStatus` parsing and
+  missing `request_id`/URL errors, 202/IN_QUEUE/COMPLETED/error/404 status classification,
+  result output and error mapping, outcome envelope `calls`/`usd`, `video_get` URL
+  derivation/explicit URLs/query-stripped fallback, submitted `response_url` fallback,
+  backoff/timeout error, opaque envelope/entry parsing, HTTP error shapes). Workspace
+  wiring: root `Cargo.toml` member (19); `workspace_deps` allowlist gains the crate;
+  `AGENTS.md`, `README.md`, `spec/implementation-plan.md` verification commands list the
+  build, the `cargo test -p atomic-router-provider-fal --lib` line and the new exclusions;
+  `docs/architecture.md`, `docs/vision.md`, `spec/provider-contract.md`,
+  `spec/data-shapes.md`, `spec/L2-components.md`, `spec/L4-tech.md` updated. **Live smoke**
+  (temp config `/tmp/ar-fal-smoke`, unique ports, local install): plugin `active`, contract
+  `atomic-router:provider@0.1.0`, hosts `["queue.fal.run"]`; admin `tools` listed all 8
+  media entries with `sort_price` 0 / 0.000575 / 0.000575 / 0.003 / 0.004 / 0.004166667 /
+  0.06 / 0.225; MCP `tools/list` exposed all 8; MCP `tools/call`
+  `local_atomic_router_provider_fal__image_generate` with
+  `{"prompt":"a red fox in snow, minimal flat illustration","image_size":"square","num_images":1}`
+  returned a 512×512 image URL in 2.55 s (`isError: false`); record
+  `01a2a501-3e5a-7208-81d6-ea438af751d9` (`mcp_tool`, `mcp`, `ok`) `cost_usd = 0.003`,
+  attempt `media`/`image_generate` `usage = {"measures":{"calls":1.0,"usd":0.003}}`,
+  `cost_usd = 0.003`. Re-run on the final build after EGM fixes: 2.41 s, record
+  `01a2a514-22ce-756f-bca9-9bd3c7e3f4fe`, `cost_usd = 0.003`, same attempt `usage`.
+  Live spend $0.009 total across three smoke runs (budget $0.05).
+
+**Why.** Third provider module, media-only on an async queue API; covers the cheap
+well-known fal jobs (image generate/edit, video generate/get, TTS, STT, upscale, background
+removal) through the existing opaque machinery without changing the contract.
+
+**Cost.** Prices are a dated static snapshot and several per-call estimates use nominal
+quantities (1,000 chars TTS, 60 s STT, 1 compute-second upscale/rembg) — operators override
+via `admin_tools_set_price`. No sync API, webhooks, cancel or `audio_generate` entry; the
+`video_get` derived URL assumes the first two endpoint path segments are owner/app (explicit
+`status_url`/`response_url` avoid the assumption).

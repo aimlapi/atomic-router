@@ -85,3 +85,7 @@ flowchart LR
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
 | `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits, retention, refresh interval | owning runtime state |
 | `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55) | business logic |
+
+Shipped provider modules (`crates/provider-aimlapi`, `crates/provider-openrouter`,
+`crates/provider-fal`) are wasm components outside the binary; every call reaches them
+through `provider_host`'s generic `invoke`, and they hold no other edge.

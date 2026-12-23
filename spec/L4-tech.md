@@ -43,6 +43,10 @@ Standardized models are not exposed as MCP tools in v1 (D74). Server: `atomic-ro
 capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, and the
 `instructions` field.
 
+Shipped provider modules: `provider-aimlapi` (D117, D121 — all surfaces plus opaque
+entries), `provider-openrouter` (D125 — chat, embedding) and `provider-fal` (D126 — eight
+`media` entries on the fal Queue API, `https://queue.fal.run`).
+
 ## Shapes (index)
 
 | Shape | Where | Status |

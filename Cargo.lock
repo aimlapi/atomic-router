@@ -255,6 +255,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-router-provider-fal"
+version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "atomic-router-provider-host"
 version = "0.1.0"
 dependencies = [
