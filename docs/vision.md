@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-24 to D1–D127. The record is [`architecture.md`](./architecture.md),
+> 2026-12-24 to D1–D128. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q80).
@@ -139,6 +139,11 @@ The same picture, as the best-effort system-context layer:
   D63).
 - **An agent reads a skill.** The MCP `instructions` told it the router's own skills exist;
   it loads one with `skills/get` and `resources/read` (D41, D47).
+- **A plugin is a whole workflow, not just a provider.** `provider-jobs` bundles the `jobs`
+  skill with seven `jobs_*` tools: the agent reads `skill://<owner>/jobs/SKILL.md`,
+  interviews the user into a profile, writes a truthful resume, pulls listings through
+  Monid, ranks them with one cheap OpenRouter call per step, and assembles the application
+  package (D128).
 
 ## 5. Pillars
 

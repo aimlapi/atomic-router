@@ -45,9 +45,11 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 
 Shipped provider modules: `provider-aimlapi` (D117, D121 — all surfaces plus opaque
 entries), `provider-openrouter` (D125 — chat, embedding), `provider-fal` (D126 — eight
-`media` entries on the fal Queue API, `https://queue.fal.run`) and `provider-monid` (D127 —
+`media` entries on the fal Queue API, `https://queue.fal.run`), `provider-monid` (D127 —
 eight `tool` entries and a bundled `monid` skill on the Monid API, `https://api.monid.ai`;
-run cost as `measures.usd`).
+run cost as `measures.usd`) and `provider-jobs` (D128 — seven `tool` entries and a bundled
+`jobs` skill: Monid job listings/salary data, OpenRouter chat LLM steps, cost as
+`measures.usd`; `jobs_submit` assembles the application package with `submitted: false`).
 
 ## Shapes (index)
 

@@ -4,7 +4,7 @@ A local router for everything an agent needs — LLMs, tools, media models, real
 decision models — in one Rust binary, with WebAssembly providers and Switchyard for every API
 format.
 
-**Status: implemented (P0–P6).** The 20-crate workspace ships the boot binary
+**Status: implemented (P0–P6).** The 21-crate workspace ships the boot binary
 (`atomic-router`), provider host with the wasm guest SDK and test plugin, translation
 (Switchyard), routing, catalog, ingress (chat, decisions, embeddings, audio, realtime), MCP
 server (`rmcp`), admin REST/MCP (19 operations), telemetry, retention prune and the
@@ -16,6 +16,7 @@ cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
 cargo run -p atomic-router -- --config ~/.atomic-router/config.toml
 ```
 
@@ -24,6 +25,21 @@ default config and creates `admin.token` in the managed directory. The full veri
 order is in [`AGENTS.md`](./AGENTS.md). The gap ledger
 [`spec/open-questions.md`](./spec/open-questions.md) is closed (Q1–Q80 answered); new gaps
 there get the next number.
+
+## Jobs API
+
+`crates/provider-jobs` (`atomic-router-provider-jobs`, descriptor name `jobs`; installed slug `local_atomic_router_provider_jobs`) is our own
+job-hunt workflow plugin and the flagship example of a plugin being a whole workflow, not
+just a provider: seven `tool` entries (`jobs_interview`, `jobs_resume`, `jobs_search`,
+`jobs_match`, `jobs_salary`, `jobs_cover`, `jobs_submit`) plus a bundled `jobs` skill
+(`skill://<owner>/jobs/SKILL.md`, D128). Job data comes from Monid (`litescrape
+/indeed/search` or `/linkedin/jobs` at $0.00015/call; `indeed /get_salary_info` at
+$0.02/call); each LLM step is one cheap OpenRouter chat call (default
+`deepseek/deepseek-v4.1-flash-1214`). Settings: `monid_api_key`, `openrouter_api_key`
+(secrets, required), `model`, `monid_max_cost_usd` (default 0.05 → Monid `maxCost`),
+`monid_base_url`, `llm_base_url`, `llm_max_tokens`; hosts `api.monid.ai` and
+`openrouter.ai`. Monid exposes no job-application submission endpoint, so `jobs_submit`
+assembles the package and returns `submitted: false` with a precise `next_step`.
 
 ## Read in this order
 

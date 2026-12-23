@@ -35,5 +35,6 @@ early ADRs (which are append-only).
 | **SEP-2640** | The MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read` on `skill://…` URIs (D41). |
 | **Hook (`install`)** | The module export called once after install, before the plugin is active (D48, D57, D77). |
 | **GPT-Live** | The realtime family (formerly *Grok Live* in D26/D38) adapted by a module into OpenAI Realtime (D42, D44, D54). |
+| **Jobs API** | The `jobs` provider module (`crates/provider-jobs`, D128): seven `jobs_*` opaque tools plus the bundled `jobs` skill, a whole workflow over Monid job data and OpenRouter chat. Not a standard surface, not a provider name. |
 | **Catalog** | Not a resource noun: the models and tools lists derived from descriptors (D54). |
 | **Keys** | Not a resource noun: settings of kind `secret` (D54). |

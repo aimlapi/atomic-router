@@ -3635,3 +3635,186 @@ poll budget; its cost is then visible only in the `monid_run_get` JSON, not as a
 metered/per-result endpoints. Prices are per-endpoint upstream data, not in the catalog
 (`sort_price` 0, cost comes from `measures.usd`); operators can override with
 `admin_tools_set_price`.
+
+## D128 — Jobs API plugin (`crates/provider-jobs`)
+
+*2026-12-24*
+
+**Decision.** Add a fifth guest wasm provider module, package
+`atomic-router-provider-jobs` (workspace member 21, `cdylib`, `wasm32-wasip2`, plain cargo
+like D112; built wasm `target/wasm32-wasip2/release/atomic_router_provider_jobs.wasm`):
+**our own Jobs API** — a whole job-hunt workflow as one plugin, not a provider connector.
+It is not Treg (no Treg token exists): job data comes from Monid, the LLM steps from
+OpenRouter, and the flow is taught by a bundled `jobs` skill. Plugin descriptor/skill
+naming is `jobs` throughout (entries `jobs_*`; skill owner = plugin slug, served at
+`skill://<owner>/jobs/SKILL.md`, D65/D127).
+
+- **Surfaces**: seven opaque `tool` entries only (kind `tool`, `surface = tool` through the
+  existing opaque envelope); no models. `describe()` is static (D119); no upstream call at
+  describe/install/request-setup time. Every tool has a real `input_schema` **and**
+  `output_schema` (JSON objects), `additionalProperties: true`, tags `["jobs", …, "tools"]`,
+  and the aimlapi/monid price rules `[{"measure":"calls","rate":0,"per":1},
+  {"measure":"usd","rate":1,"per":1}]` (`sort_price` 0; real spend is `measures.usd`).
+
+| entry | upstream | arguments → result |
+| --- | --- | --- |
+| `jobs_interview` | 1 OpenRouter chat call | `{answers?: string\|object, profile?: object, focus?}` → `{done, next_questions[], profile_update, profile, model, cost_usd}`. One incremental interview step: 2–4 next questions, a partial `profile_update`, and the merged `profile` (deep merge: objects recurse, non-empty arrays replace, empty arrays/null do not wipe). `next_questions` may be an array or string; when it is absent or empty, a singular `next_question` is accepted; `done` is true only when no questions remain (or the model says so). Never invents facts. |
+| `jobs_resume` | 1 OpenRouter chat call | `{profile (required), job?, instructions?}` → `{markdown, missing[], tailored, job\|null, model, cost_usd}`. Truthful markdown resume; tailors to `job`; `[MISSING: …]` + `missing[]` flag absent profile data. JSON `{markdown, missing}` with raw/fenced-markdown fallback and truncated-JSON string salvage. |
+| `jobs_search` | Monid `POST /v1/run` `litescrape /indeed/search` (default) or `litescrape /linkedin/jobs` | `{title?, keywords?, location?, remote?, limit? (1–50, default 10), source?: "indeed"\|"linkedin", country?}` → `{source, query, location, remote, jobs[{id,title,company,location,remote,url,apply_url?,source,posted_at?,salary?,description?(truncated at 400 chars + …)}], count, has_more, run_id, cost_usd}`. `title`/`keywords` joined into `q`; Indeed maps `limit`, `workplace: "remote"` when `remote`, two-letter `country`; LinkedIn maps `page: 1`, `remote: "remote"`, no limit (10/page). Pending after the poll budget → `{pending:true, status, run_id, jobs:[]}`. |
+| `jobs_match` | 1 OpenRouter chat call | `{resume?\|profile?, jobs[] (1–30), limit? (1–30, default 10)}` → `{matches[{id,title,company,score(0–100 int),reason,job}], count, total_jobs, model, cost_usd}`. Each job gets a unique key (its `id`/`job_id`, else `job-<i>`), the LLM returns `{matches:[{key,score,reason}]}`, scores are clamped/rounded and sorted descending (ties keep input order), top `limit` returned with the original job. |
+| `jobs_salary` | Monid `indeed /get_salary_info` ($0.02) or 1 OpenRouter chat call | `{title (required), location?, source?: "auto"\|"monid"\|"estimate"}` → `{estimate, source: "monid"\|"llm", title, location, currency, range?, national?, related_titles[], display_location?, notes?, run_id?, model?, cost_usd}`. `auto`: Monid when `monid_max_cost_usd >= 0.02`, else LLM estimate; a `MAX_COST_EXCEEDED` in `auto` falls back to the estimate. Monid output is compacted to the local/national YEARLY min/median/max/mean/data_points + up to 6 related titles (the raw Indeed body is ~300 KB). The LLM path is always `estimate: true` with `range{low,median,high,period}` (low>high swapped, median clamped). |
+| `jobs_cover` | 1 OpenRouter chat call | `{resume (string\|object) (required), job (required), profile?, instructions?}` → `{cover_letter, missing[], job, model, cost_usd}`. 150–250 word truthful letter; JSON `{cover_letter, missing}` with markdown fallback/salvage. |
+| `jobs_submit` | none (free, no key needed) | `{job (required), resume (required), cover_letter?, profile?}` → `{submitted:false, attempted:false, channel:null, status:"prepared", reason, to{company,role,url,email}, subject, fields{name,email,phone,location,links,resume,cover_letter?}, resume, cover_letter, answers{…, job_questions?}, next_step, job}`. Assembles the application package and gives a precise next step naming only the fields actually present (open the apply URL and paste them, else email, else the careers page). `job.questions[]` are answered from the profile where possible (`name`, `email`, `phone`, `location`, LinkedIn/website links, `salary_min`, `work_authorization`, `remote`) and `null` otherwise. |
+
+- **Upstream choices, live-verified 2026-12-24** (Monid catalog `GET
+  /public/v1/endpoints?category=jobs&limit=100` → `total: 81`; `/v1/inspect` free):
+  - `litescrape /indeed/search` — **$0.00015/call**, sync, ~4–6 s; queryParams
+    `q`(optional), `location`, `limit` 1–100, `workplace` `remote|hybrid`, `country` (2
+    letters, default US), plus salary/filter fields. Returns `jobs_results[]`
+    (`job_id,title,link,company_name,location,description,salary,posted_at,apply_link,…`)
+    and pagination tokens. Chosen as the default source (fast, supports `limit`).
+  - `litescrape /linkedin/jobs` — **$0.00015/call**, sync, observed 27 s; queryParams
+    `q` (required), `location`, `remote` `all|hybrid|onsite|remote`, `page` 1–40 (10 per
+    page, no `limit`). Returns `jobs[]` (`job_id,title,link,company,location,posted_at`).
+    Chosen as `source:"linkedin"` (different inventory + remote filter).
+  - `indeed /get_salary_info` — **$0.02/call**, async `202` (polled via
+    `GET /v1/runs/{runId}`, terminal ~2–3 s); queryParams `job_title` (required),
+    `location?`. Output `{status:"success", data:{localSalaryAggregate, nationalSalaryAggregate,
+    relatedTitlesResponse, …}}` with per-period ranges; normalized to `range`/`national`/
+    `related_titles` as above. Indeed resolves ambiguous locations in its own markets
+    (live probe "Berlin" → Berlin, NH, US) — surfaced as `display_location`.
+  - Rejected: `litescrape /google/jobs` ($0.00015, live probe returned provider HTTP 404,
+    cost 0); `/greenhouse/jobs`, `/ashby/search`, `/lever/jobs` need a board/company;
+    `/remoteok/jobs` has no location. No Monid endpoint submits a job application:
+    `wellfound /get_job_application_form` ($0.10) returns a form, not a submission, and
+    exceeds the default cap. **`jobs_submit` therefore does not submit** — `submitted:
+    false`, `attempted: false`, `channel: null`, `status: "prepared"`, `reason` says why,
+    and `next_step` tells the agent/user exactly what to do. A real submission channel is
+    a genuine gap, not faked.
+  - OpenRouter `POST {llm_base_url}/chat/completions`, model default
+    **`deepseek/deepseek-v4.1-flash-1214`** — live `GET /api/v1/models` 2026-12-24:
+    prompt $0.02 / completion $0.10 per 1M tokens, 1,048,576 ctx, `response_format`
+    supported. Request body `{model, messages[system,user], max_tokens (setting
+    `llm_max_tokens`, default 2048), temperature: 0.2, response_format:{type:"json_object"}}`;
+    non-streaming only, no tools, no retries. Observed live costs per call: $0.000042–$0.000366
+    (provider routing and reasoning tokens vary the actual charge; reported from
+    `usage.cost`). The default was raised from 1200 to 2048 after a live cover-letter call
+    was cut off mid-JSON at 1200 (reasoning tokens count against `max_tokens`); truncated
+    JSON strings are also salvaged.
+- **Errors / timeouts**: Monid envelopes `{code, message, errorCode}` →
+  `provider_error{status: code (100–599, else HTTP), code: errorCode || "upstream_error",
+  message}`; a run body wins on any HTTP status; `BLOCKED` → 402 `blocked`; `FAILED` →
+  502 `run_failed`, `TIMED_OUT` → 504 `timeout`, `STOPPED` → 502 `run_stopped`; a
+  terminal run with a non-2xx `providerResponse.httpStatus` → that status
+  `upstream_error`. OpenRouter `{error:{code,message}}` (any HTTP status, including a 2xx
+  error body → 502 unless the code is a real 4xx/5xx) → `provider_error{status, code:
+  error.code || error.type || "upstream_error", message}`; non-JSON bodies carry the HTTP
+  status and text. Host transport errors match timeout-shaped text → `{504, "timeout"}`,
+  else `{502, "upstream_error"}`. Billed post-call failures — a terminal failed Monid run
+  or an invalid/empty LLM answer (`{502, "llm_bad_output"}`) — come back as an
+  `is_error: true` opaque result whose text is the same `{status, code, message}` JSON and
+  whose `measures.usd` is the call's cost, so the spend is still recorded (monid
+  `run_outcome` pattern). A Monid `202`/pending run is polled with `GET /v1/runs/{runId}`
+  at 1 s → ×1.5 → 2 s within a 45 s budget counted from before the POST (inside the host
+  60 s `tool_run_ms` deadline), with each sleep clamped to the remaining budget; still
+  pending after the budget returns `{pending:true, run_id, status}` with no `measures.usd`.
+  Keys are never logged or returned; `Authorization: Bearer` on both upstreams.
+- **Settings / hosts**: `monid_api_key` (secret, required), `openrouter_api_key` (secret,
+  required), `model` (string, default `deepseek/deepseek-v4.1-flash-1214`),
+  `monid_max_cost_usd` (number, default `0.05`, valid 0–1000, sent as Monid `maxCost`,
+  rounded to 6 decimals), `monid_base_url` (url, default `https://api.monid.ai`),
+  `llm_base_url` (url, default `https://openrouter.ai/api/v1`), `llm_max_tokens` (number,
+  default `2048`, integer 1–32768). **Hosts**: `["api.monid.ai", "openrouter.ai"]`.
+  Every Monid run carries `tag: "atomic-router-jobs"`. `install()` validates present
+  settings only (absent → tolerated + WARN for missing keys, D87); `invoke` checks the
+  key a tool actually needs (`jobs_search`/salary-Monid → `monid_api_key`; LLM tools →
+  `openrouter_api_key`; `jobs_submit` → neither), missing → 400 `missing_setting`.
+- **Bundled skill**: one skill `jobs` (`crates/provider-jobs/SKILL.md`, frontmatter
+  `name: jobs` + description) with the 8-step flow — interview loop → `profile.md` →
+  `jobs_resume` → `jobs_search` → `jobs_match` → optional `jobs_salary` → tailor
+  (`jobs_resume` + `jobs_cover`) → `jobs_submit` (show the package, get consent; if
+  `submitted:false`, execute `next_step`) — plus cost rules ("say the price before any
+  call over $0.01", `monid_max_cost_usd` cap, prefer estimate over the $0.02 salary call)
+  and truthfulness rules (never invent experience; flag missing data; strict matching).
+- **Tests / wiring**: 36 provider-crate unit tests — descriptor validity/limits, entry
+  lookup, tool/manifest schemas (input+output), tags, `calls 0` + `usd` rules, settings
+  validation and numeric parsing, runtime key requirements, opaque envelope/entry
+  validation, Monid/OpenRouter request builders, Monid error mapping/run-body precedence/
+  poll parsing/cost parsing/run failure classification, OpenRouter response parsing incl.
+  content parts and `usage.cost`, error envelopes on any status, JSON output parsing
+  (plain, fenced, prose, invalid), markdown fallback + truncated-JSON salvage, profile
+  deep merge, interview result, search query mapping for indeed/linkedin, job
+  normalization for both result shapes, match scoring/sorting/clamping, salary
+  normalization on the Indeed aggregate shape, estimate validation, submission package
+  assembly (URL/email/careers-page next steps, question answering). Workspace wiring:
+  root `Cargo.toml` member 21; `workspace_deps.rs` allowlist + count 21; `AGENTS.md`,
+  `README.md`, `spec/implementation-plan.md` verification commands (build + `cargo test
+  -p atomic-router-provider-jobs --lib` + excludes); `docs/vision.md`,
+  `docs/architecture.md`, `spec/provider-contract.md`, `spec/data-shapes.md`,
+  `spec/L2-components.md`, `spec/L4-tech.md`, `spec/glossary.md` updated.
+- **Live smoke** (temp config `/tmp/ar-jobs-smoke`, ports 49368/49369/49370, debug
+  router, local install, budget $0.05): plugin `local:atomic_router_provider_jobs`
+  (`slug local_atomic_router_provider_jobs`) `active`, contract
+  `atomic-router:provider@0.1.0`, hosts `["api.monid.ai","openrouter.ai"]`; admin
+  `/tools` listed 7 `tool` entries with `sort_price` 0, output schema object and `calls
+  0.0` + `usd` rules; MCP `tools/list` exposed all 7
+  `local_atomic_router_provider_jobs__jobs_*`; `skills/list` + `resources/list` listed
+  `skill://local_atomic_router_provider_jobs/jobs/SKILL.md`, `skills/get` returned it and
+  `resources/read` returned the `SKILL.md` (5,443 characters / 5,471 bytes) containing
+  the tool names and the location note; MCP `initialize` instructions mention skills. Through MCP `tools/call`, all seven tools returned
+  `isError:false` (record ids):
+  `jobs_interview` 4.7 s, 3 next questions, merged profile, cost $0.00010036
+  (`01a2a53c-d5f4-7052-9d02-a055e4179628`);
+  `jobs_resume` 3.1 s, markdown + 5 `missing`, $0.0000633
+  (`01a2a53c-e837-7309-9fd3-5ea4a884f5ad`);
+  `jobs_search` 5.9 s, 3 Indeed remote jobs, runId `01MAJKSXECC3J3T9WBME03TXB7`, $0.00015
+  (`01a2a53c-f43d-75ee-9363-4ea5b5e3e9db`);
+  `jobs_match` 2.2 s, 3 scores sorted 58/56/34, $0.00020385
+  (`01a2a53d-0b59-7274-9177-69d4d83ebff1`);
+  `jobs_cover` first call (with the 1200-token default) $0.00036606
+  (`01a2a53d-13d1-7219-a878-14abed366c3f`) and after the 2048-token fix $0.00004222
+  (`01a2a53e-a465-756c-bd44-1d646ac4ac2e`, 1,019-char letter);
+  `jobs_submit` 0.02 s, `submitted:false`, to url
+  `https://jobs.ashbyhq.com/thyme-care/…`, subject
+  `Application for Senior Software Engineer at thyme care — Ada Lovelace`, fields
+  name/email/location/resume/cover_letter, answers incl. salary/remote, next_step opens
+  the URL, cost 0 (`01a2a53d-2837-7611-9141-de9cc3faff31`);
+  `jobs_salary` 10.1 s, Monid `indeed /get_salary_info`, runId
+  `01MAJKTCNWGWE09CJMJ0ZXEV71`, `estimate:false`, yearly range
+  $71,796–$91,438 (median $81,024, 5 points), national median $136,936, 6 related titles,
+  `display_location: "Berlin, NH"`, cost $0.02 (`01a2a53d-2847-73e7-a80c-763df99cb9ab`).
+  Records sum $0.02088357 (incl. the truncated-cover retry); plus exploratory Monid
+  probes (LinkedIn $0.00015 + Indeed remote $0.00015 + salary shape probe $0.02) and one
+  direct OpenRouter diagnosis call ($0.000255044). **Final-build re-check after the EGM
+  fixes** (same router, wasm reinstalled, cheap tools only): `jobs_interview` 4.1 s,
+  $0.00014768 (`01a2a549-e8a9-75be-992a-882f09bd38ec`); `jobs_search` 6.5 s, 2 jobs,
+  $0.00015 (`01a2a549-f8ac-7762-bba2-81843aa4759e`); `jobs_match` 2.9 s, 2 scores 64/63,
+  $0.00018647 (`01a2a54a-1202-7722-beca-f5f28c60c97e`); `jobs_submit` 0.02 s, next_step
+  lists only present fields (no `fields.phone`/`fields.links`), $0
+  (`01a2a54a-1d51-7141-9ede-ac2e587f75f7`); `jobs_salary source:estimate` 2.5 s,
+  `estimate:true` range 60000–110000 (median 80000), $0.00012352
+  (`01a2a54a-1d61-755f-ac6e-29bde2ce5137`) — re-check sum $0.00064989. **Total live
+  spend $0.042130724** (budget $0.05).
+- **EGM**: one fresh-context reviewer found 2×P2 + 5×P3, all fixed: (P2) the 45 s Monid
+  poll budget started after the POST and sleeps were unclamped → clock now starts before
+  the POST, sleep clamped to remaining; (P2) terminal-run failures dropped the run's cost
+  → `MonidRun { run, cost, failure }` + `Outcome::error` (`is_error` with `measures.usd`);
+  (P3) billed LLM parse/validation errors lost cost → same billed-error `Outcome`; (P3)
+  singular `next_question` ignored when `next_questions` was `[]`/string → both handled;
+  (P3) `next_step` named absent fields → lists only present `fields.*`; (P3) doc header
+  D-range/count drift (`architecture.md`, `vision.md`, `implementation-plan.md`); (P3)
+  README "slug" wording, ADR skill byte count and description length — all corrected.
+  36 unit tests.
+
+**Why.** Atomic-router's first plugin that is a whole workflow rather than a provider
+connector: seven tools + a bundled skill + two upstreams (Monid job data, OpenRouter LLM)
+behind one descriptor, with real prices and a truthful, consent-gated submit step. It is
+the flagship example of "a plugin is a whole workflow, not just a provider".
+
+**Cost.** `jobs_salary` Monid path is $0.02/call (the only title+location salary endpoint
+found; the LLM estimate is the cheap fallback, clearly `estimate:true`). `jobs_search` is
+$0.00015/call. The LLM steps are one cheap chat call each; provider routing and reasoning
+tokens make the actual charge vary (~$0.00004–$0.0004 observed). `jobs_submit` cannot
+submit (no Monid apply endpoint): `submitted:false` is the honest result, with the exact
+next step returned for the agent or user to execute. No retries; a pending Monid search
+returns `pending:true` + `run_id` instead of hanging past the tool deadline.

@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D127. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D128. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -210,7 +210,9 @@ each is an opaque entry routed **synchronously, single request in → single res
 (D66); the provider module encapsulates every multi-step exchange (uploads, ids, polls)
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
-(D30, D64).
+(D30, D64). A whole workflow can be one plugin: `provider-jobs` bundles seven `jobs_*`
+tools and a `jobs` skill that chains them (interview → resume → search → match → salary →
+cover → submit) over Monid job data and OpenRouter chat (D128).
 
 ### 6.3 The MCP server (Streamable HTTP, D32, D75)
 
@@ -417,7 +419,7 @@ Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0�
 doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
-fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127);
+fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128);
 `AGENTS.md` carries the commands that run.
 
 ## 16. Open questions
