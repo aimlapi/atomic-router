@@ -4,7 +4,7 @@ A local router for everything an agent needs — LLMs, tools, media models, real
 decision models — in one Rust binary, with WebAssembly providers and Switchyard for every API
 format.
 
-**Status: implemented (P0–P6).** The 16-crate workspace ships the boot binary
+**Status: implemented (P0–P6).** The 17-crate workspace ships the boot binary
 (`atomic-router`), provider host with the wasm guest SDK and test plugin, translation
 (Switchyard), routing, catalog, ingress (chat, decisions, embeddings, audio, realtime), MCP
 server (`rmcp`), admin REST/MCP (19 operations), telemetry, retention prune and the
@@ -12,6 +12,7 @@ conformance kit ([`spec/implementation-plan.md`](./spec/implementation-plan.md))
 
 ```sh
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 cargo run -p atomic-router -- --config ~/.atomic-router/config.toml
 ```
 

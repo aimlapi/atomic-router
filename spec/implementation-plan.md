@@ -1,15 +1,15 @@
 # Implementation plan — workspace, phases, verification
 
 How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus the
-drift-1 fix, D111–D116); this is the boundary the implementation followed and the
+drift-1 fix, D111–D116; Phase C1 aimlapi module, D117); this is the boundary the implementation followed and the
 verification order that runs today.
 
 ## Workspace layout
 
 Cargo workspace at the repo root. Packages are named `atomic-router-<name>`; directories are
 `crates/<name>` (so `crates/test-plugin` is package `atomic-router-test-plugin`).
-Workspace members: the 16 crates below — all exist as buildable stubs from P0; resolver =
-3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed.
+Workspace members: the 17 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1);
+resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed.
 
 | crate dir | package | owns | component |
 | --- | --- | --- | --- |
@@ -29,6 +29,7 @@ Workspace members: the 16 crates below — all exist as buildable stubs from P0;
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
 | `crates/conformance` | `atomic-router-conformance` | provider conformance kit: runs the contract matrix against any `.wasm` plugin | tests |
 | `crates/test-plugin` | `atomic-router-test-plugin` | a small Rust wasm provider module used by integration tests (behavior matrix and `incompatible` feature below) | test double |
+| `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`): OpenAI-compatible chat + embeddings, curated model table, settings (`api_key`, `base_url`) | provider module |
 
 ### File manifest (repository-relative, exact)
 
@@ -120,6 +121,7 @@ crates/conformance/fixtures/openai_responses/{request_tool_call,response_tool_ca
 crates/conformance/fixtures/anthropic_messages/{request_tool_call,response_tool_call,stream_text_and_tool_delta,stream_error}.json
 crates/conformance/fixtures/wasm/incompatible.wasm
 crates/test-plugin/Cargo.toml  crates/test-plugin/src/lib.rs
+crates/provider-aimlapi/Cargo.toml  crates/provider-aimlapi/src/lib.rs
 ```
 
 `AGENTS.md` gains the Commands block once P0 lands; `Cargo.lock` is committed;
@@ -147,6 +149,7 @@ No edge outside this table (enforced by `crates/atomic-router/tests/workspace_de
 | `provider-sdk` | — |
 | `conformance` | `shared`, `provider-host`, `translation` |
 | `test-plugin` | `provider-sdk` |
+| `provider-aimlapi` | `provider-sdk` |
 | `atomic-router` | every workspace crate except `conformance`, `test-plugin` |
 
 ## Phases — write allowlist
@@ -160,7 +163,7 @@ phase leaves the workspace building and `cargo test --workspace` green.
 
 | phase | files created or modified | checkpoint |
 | --- | --- | --- |
-| **P0 skeleton** | root `Cargo.toml` (16 members), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all seven files: `lib`, `error`, `surface`, `price`, `naming`, `validate`, `settings`); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets` (host crates, see Verification); `p0_*` tests green |
+| **P0 skeleton** | root `Cargo.toml` (17 members), `Cargo.lock`, `rust-toolchain.toml`, `.gitignore`, `AGENTS.md`, `README.md`; `config/default.toml`; `crates/shared/**` (all seven files: `lib`, `error`, `surface`, `price`, `naming`, `validate`, `settings`); `crates/config/**`; `crates/store/**` (incl. `migrations/0001_init.sql`); `crates/atomic-router/{Cargo.toml,src/main.rs,src/lib.rs,tests/harness.rs,tests/p0_boot.rs}`; `Cargo.toml` + `src/lib.rs` stub for the other 12 crates (`telemetry`, `catalog`, `routing`, `translation`, `provider-host`, `control-macros`, `provider-sdk`, `conformance`, `test-plugin`, and the `ingress`, `mcp`, `control` stubs as 404/405 routers) | `cargo check --workspace --all-targets` (host crates, see Verification); `p0_*` tests green |
 | **P1 provider host + install** | `wit/provider.wit`, `wit/deps/{clocks,random,filesystem}.wit`, `crates/provider-sdk/**`, `crates/provider-host/**` (engine, bindings, pool, invoke, host_api, lib), `crates/test-plugin/**`, `crates/control-macros/**`, `crates/control/{auth.rs,router.rs,plugins.rs,settings.rs}`, `crates/catalog/{snapshot.rs,ingest.rs,lib.rs}`, `crates/shared/{error.rs,naming.rs}`, `crates/store/{plugins.rs,settings.rs}`, `crates/atomic-router/tests/{p1_install.rs,support/mod.rs}`, `crates/conformance/fixtures/wasm/incompatible.wasm` | install the test plugin; models/entries/settings in DB and `admin_plugins_get`; settings writable via the admin REST API; the `incompatible.wasm` fixture committed |
 | **P2 chat vertical** | `crates/translation/{lib.rs,chat.rs,errors.rs,extensions.rs,tools.rs}`, `crates/routing/**`, `crates/catalog/{refresh.rs,lib.rs}`, `crates/ingress/{lib.rs,routes.rs,chat.rs,attempts.rs,errors.rs,models.rs}`, `crates/telemetry/{lib.rs,cost.rs,writer.rs}`, `crates/provider-host/src/invoke.rs`, `crates/atomic-router/tests/p2_chat.rs`; deviation: `wit/provider.wit` (`invoke: async func`), `crates/test-plugin/src/lib.rs`, rebuilt `incompatible.wasm`, root `Cargo.toml` lint (`result_large_err`) | a chat stream through `test-plugin`, failover across two local plugins, request + attempt rows, lazy refresh |
 | **P3 three chat formats + tool resolution** | `crates/translation/{chat.rs,tools.rs,extensions.rs}`, `crates/ingress/{tool_loop.rs,routes.rs}`, `crates/catalog/src/lib.rs` (`ToolEntry`, `tool_entry_by_mcp_name`), `crates/conformance/fixtures/{openai_chat,openai_responses,anthropic_messages}/*.json`, `crates/atomic-router/tests/p3_tools.rs` | tool loop with the test plugin's tool; golden stream fixtures |
@@ -396,19 +399,22 @@ Run in this order (the full order holds from P6):
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin -- -D warnings
-cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin   # P1+ → target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
-cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi   # C1 → target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi
 cargo test -p atomic-router-conformance
 ```
 
 `rust-toolchain.toml` pins channel `1.100.1` with `components = ["rustfmt", "clippy"]`.
-The two guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`) build only
-for `wasm32-wasip2` via step 4; steps 2, 3 and 5 exclude them (step 1 formats all sources).
-Per phase: **P0** runs steps 1–3 and the workspace test (p0 tests only); **P1–P5** run
-step 4 before step 5 (integration tests and the kit read the built wasm); **P6** runs all
-six (step 5 already includes the conformance test; step 6 runs the kit on its own). P1
-also builds and commits `crates/conformance/fixtures/wasm/incompatible.wasm` with the
-`incompatible` recipe above. `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the
-integration tests.
+The three guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
+`atomic-router-provider-aimlapi`) build only for `wasm32-wasip2` via the two wasm build
+steps; steps 2, 3 and 6 exclude them (step 1 formats all sources). Per phase: **P0** runs
+steps 1–3 and the workspace test (p0 tests only); **P1–P6** run the test-plugin build
+before the workspace test (integration tests and the kit read the built wasm); **P6** runs
+all seven (step 6 already includes the conformance test; step 7 runs the kit on its own);
+**C1** builds `atomic-router-provider-aimlapi` with its own line. P1 also builds and
+commits `crates/conformance/fixtures/wasm/incompatible.wasm` with the `incompatible`
+recipe above. `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the integration
+tests.

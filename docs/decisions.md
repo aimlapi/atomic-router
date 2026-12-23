@@ -2895,3 +2895,64 @@ allowlists and kit wording disagreed with the shipped tree; status docs still sa
 existed.
 
 **Cost.** Documentation only; one dead source file removed.
+
+---
+
+## D117 — AI/ML API provider module (`crates/provider-aimlapi`, Phase C1)
+
+*2026-12-23*
+
+**Decision.** Add a real guest wasm provider module, package
+`atomic-router-provider-aimlapi` (workspace member 17, `cdylib`, `wasm32-wasip2`, plain
+cargo like D112; built wasm `target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm`).
+It targets AI/ML API's OpenAI-compatible API at `https://api.aimlapi.com/v1`:
+
+- **Settings**: `api_key` (secret, required, no default); `base_url` (url, default
+  `https://api.aimlapi.com/v1`). **Hosts**: `["api.aimlapi.com"]`. Descriptor models:
+  chat `deepseek/deepseek-v4.1-flash` (`streaming`, `tools`, `reasoning`),
+  `deepseek/deepseek-chat` (`streaming`, `tools`),
+  `aimlapi/deepseek-v4.1-flash-1214-uncensored` (`streaming`, `tools`, `reasoning`),
+  `openai/gpt-4o-mini` (`streaming`, `tools`, `vision`), and embedding
+  `openai/text-embedding-3-small`. Prices are plugin-owned lean defaults per 1M tokens
+  (`input`/`cached`/`output`: 0.15/0.015/0.60 for flash, 0.27/0.07/1.10 for
+  `deepseek-chat`, 0.15/0.075/0.60 for `gpt-4o-mini`, 0.02 input for the embedding);
+  they are plausible list-price placeholders, not verified against aimlapi billing — the
+  operator overrides them with `admin_models_set_price`. The WIT `model` record has no
+  context-window/max-output fields, so those are not declared (1M ctx for the flash
+  variants, 128k/8k for `deepseek-chat`, 128k/16k for `gpt-4o-mini` as operational
+  knowledge).
+- **`describe()`** needs no settings/network and returns the descriptor (no `/v1/models`
+  call). **`install()`** validates present settings only: absent `api_key` is tolerated
+  (D87 — logs a warning and succeeds), a present empty/whitespace `api_key` or a
+  non-http(s) `base_url` is `provider_error{400, invalid_setting}`.
+- **`invoke()`** on `chat`: requires `api_key` (else `provider_error{400, missing_setting,
+  "api_key"}`), maps `chat.request/v1` to `POST {base_url}/chat/completions`
+  (`Authorization: Bearer`, normalized messages → OpenAI messages incl. tool_calls /
+  tool results / image data-URI parts, `tools` → function tools, named `tool_choice` →
+  `{type:function, function:{name}}`, sampling fields verbatim, `stream_options.
+  include_usage` when streaming; `extensions` keys are forwarded top-level and omitted on
+  collision). Streaming parses upstream SSE (and a plain JSON body fallback) into
+  `chat.event/v1`: `text_delta`, `reasoning_delta` (from `reasoning_content`/`reasoning`),
+  assembled `tool_call_start`/`tool_call_delta`, one `usage` event before `finish`
+  (`input_tokens = prompt_tokens − cached`, `cached_input_tokens` from
+  `prompt_tokens_details.cached_tokens` / `cached_tokens` / `prompt_cache_hit_tokens`),
+  and a final `finish` with the mapped reason or `reason=error` + error object for
+  in-stream errors. Non-streaming maps the OpenAI completion JSON to
+  `chat.response/v1` (text/tool_call blocks, finish_reason, usage). Non-2xx upstreams map
+  to `provider_error{status, code, message}` preserving the upstream error code/message
+  where present. No retries; malformed bodies never panic.
+- **`invoke()`** on `embedding`: maps `embedding.request/v1` to
+  `POST {base_url}/embeddings` and returns `embedding.response/v1` with usage normalized
+  (`input_tokens` = prompt tokens, `output_tokens` 0, `cached_input_tokens` 0); other
+  surfaces return `provider_error{400, unsupported_surface}`.
+- Workspace wiring: root `Cargo.toml` member; `workspace_deps` allowlist gains the crate
+  (17 members); `AGENTS.md`, `README.md` and `spec/implementation-plan.md` verification
+  commands/manifest list the new guest crate.
+
+**Why.** Phase C1 needs a real provider module to exercise atomic-router end to end (chat
+streaming, tool calls, settings, models) without a test double.
+
+**Cost.** The descriptor carries no plugin-name field (`aimlapi` is the package/wasm
+stem, not a descriptor value) and no context-window/max-output metadata; `hosts` is fixed
+to `api.aimlapi.com`, so a `base_url` override on another host (e.g. a local stub) is
+rejected by the host allowlist unless the descriptor is extended.

@@ -17,6 +17,7 @@ members = [
   "crates/provider-sdk",
   "crates/conformance",
   "crates/test-plugin",
+  "crates/provider-aimlapi",
 ]
 
 [workspace.package]
