@@ -773,4 +773,53 @@ mod tests {
         assert!(decode_chat_response(br#"{"schema":"atomic-router.chat.response/v1"}"#).is_ok());
         assert!(decode_chat_response(br#"{"schema":"wrong"}"#).is_err());
     }
+
+    #[test]
+    fn model_reasoning_controls_land_in_extensions() {
+        let cases = [
+            (
+                WireFormat::OpenaiChat,
+                json!({
+                    "model": "m",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "reasoning_effort": "none"
+                }),
+                "reasoning_effort",
+                json!("none"),
+            ),
+            (
+                WireFormat::OpenaiResponses,
+                json!({
+                    "model": "m",
+                    "input": "hi",
+                    "reasoning": {"effort": "low"}
+                }),
+                "reasoning",
+                json!({"effort": "low"}),
+            ),
+            (
+                WireFormat::AnthropicMessages,
+                json!({
+                    "model": "m",
+                    "max_tokens": 16,
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "thinking": {"type": "enabled", "budget_tokens": 1024}
+                }),
+                "thinking",
+                json!({"type": "enabled", "budget_tokens": 1024}),
+            ),
+        ];
+        for (wire_format, body, key, value) in cases {
+            let decoded = decode_chat_request(wire_format, &body).unwrap();
+            assert_eq!(
+                decoded.normalized["extensions"][key], value,
+                "{wire_format:?} should keep `{key}` as an extension"
+            );
+            assert!(
+                decoded.normalized.get(key).is_none(),
+                "{wire_format:?} must not emit a normalized `{key}` field"
+            );
+            assert!(!decoded.stream);
+        }
+    }
 }

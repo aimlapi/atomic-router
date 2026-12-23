@@ -11,7 +11,7 @@ sequenceDiagram
     participant Cat as catalog
 
     A->>I: GET /v1/models (any key — D15)
-    I->>I: detect shape — Anthropic iff anthropic-version or x-api-key header, else OpenAI
+    I->>I: detect shape — Anthropic iff the request carries the anthropic-version or x-api-key header (presence, any value), else OpenAI
     I->>Cat: canonical model names (all standardized surfaces, deduplicated, sorted by id)
     Cat-->>I: canonical names + owned_by
     I-->>A: OpenAI list shape, or Anthropic list shape

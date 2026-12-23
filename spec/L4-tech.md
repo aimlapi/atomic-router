@@ -33,7 +33,7 @@ D95).
 | Embeddings (`embedding`) | OpenAI embeddings API (a plugin's embedding model) | `POST /v1/embeddings` | standardized API (D36) |
 | Media (image, video, music/audio, OCR) (`media`) | none — **opaque** | MCP tools | `tools/call`: single in → single out (D66) |
 | Tools (`tool`) | none — **opaque** | MCP tools | manifest + synchronous run (D30, D66) |
-| Models listing | OpenAI `/v1/models`; Anthropic shape when `anthropic-version`/`x-api-key` present | `GET /v1/models` | standardized API (D36, D76) |
+| Models listing | OpenAI `/v1/models`; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value) | `GET /v1/models` | standardized API (D36, D76, D120) |
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 `bm25` in v1 (D70) | MCP tool | MCP |
 | Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
 | Router administration | 19 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63) | — | admin API + MCP |

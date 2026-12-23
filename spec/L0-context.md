@@ -44,8 +44,9 @@ flowchart LR
   (D74). The router is an MCP server with a small set of standardized APIs implemented first-class.
 - **Every model is listable (D36).** All canonical model names — LLMs, realtime, decisions,
   audio, embeddings — are served through a `/v1/models`-compatible listing (OpenAI shape, or
-  Anthropic shape when the client sends `anthropic-version`/`x-api-key`), so an agent pointed
-  at the router fetches the model list itself (D76).
+  Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header —
+  presence, any value), so an agent pointed at the router fetches the model list itself
+  (D76, D120).
 - **Opaque where there is no spec.** Media (image, video, music/audio, OCR) and tools have no
   spec and none is invented: routed opaquely, unvalidated, synchronous single request in →
   single response out. The provider module encapsulates any multi-step conversation (upload,

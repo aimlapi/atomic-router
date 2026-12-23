@@ -8,7 +8,10 @@ use serde_json::{Map, Value};
 pub type Extensions = Map<String, Value>;
 
 /// Top-level fields of an OpenAI Chat Completions request (the wire format's own keys;
-/// every other top-level field becomes an extension).
+/// every other top-level field becomes an extension). Model-specific reasoning controls
+/// (`reasoning_effort`, Responses `reasoning`, Anthropic `thinking`) are deliberately NOT
+/// listed: the normalized chat schema has no reasoning field, so they travel as
+/// pass-through `extensions` (D118).
 pub const OPENAI_CHAT_TOP_LEVEL: &[&str] = &[
     "model",
     "messages",
@@ -27,7 +30,6 @@ pub const OPENAI_CHAT_TOP_LEVEL: &[&str] = &[
     "seed",
     "response_format",
     "user",
-    "reasoning_effort",
     "parallel_tool_calls",
     "function_call",
     "functions",
@@ -63,7 +65,6 @@ pub const OPENAI_RESPONSES_TOP_LEVEL: &[&str] = &[
     "store",
     "metadata",
     "previous_response_id",
-    "reasoning",
     "text",
     "truncation",
     "user",
@@ -91,7 +92,6 @@ pub const ANTHROPIC_MESSAGES_TOP_LEVEL: &[&str] = &[
     "temperature",
     "top_p",
     "top_k",
-    "thinking",
     "output_config",
     "output_format",
     "stream",

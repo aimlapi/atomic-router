@@ -155,6 +155,14 @@ world provider-world {
 - **Capabilities** (closed set, per model): `streaming`, `tools` (function calling),
   `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`. Exposed
   in `admin_models_list` and the descriptor view (D86).
+- **Descriptor models are static (D119).** Models come from `describe()` only: v1 never
+  calls a provider's `/v1/models` at `describe()`, install or request time, and an
+  account's model allowlist is not consulted when the descriptor is ingested. A key's
+  allowlist may be narrower than the descriptor — a declared model the key cannot use is
+  still listed in `/v1/models` and surfaces as the upstream error (e.g. 403
+  `model_not_allowed`) on the request and its record. Operator `aliases`
+  (`data-shapes.md` §6) rename canonical names to declared names; they do not hide a
+  declared model.
 - `describe()` must work with no settings set (no network required); `install()` may read
   settings and call the network and must tolerate `none` for every setting (D87); `invoke()`
   is the only call that serves traffic. All three run with `cpu_budget_ms = 5000`,
@@ -201,6 +209,15 @@ response re-emits them on the response JSON object; a streamed response repeats 
 every emitted SSE event/chunk object. Realtime passes OpenAI Realtime events verbatim and
 the opaque envelope carries only `arguments`; neither has `extensions`.
 
+**Model-specific knobs travel in `extensions` (D118).** The normalized chat schema carries
+cross-format fields only (the JSON below); a model's own reasoning control is not a
+normalized field. OpenAI Chat `reasoning_effort`, OpenAI Responses `reasoning` and
+Anthropic Messages `thinking` are therefore unknown top-level fields to `translation`:
+they land verbatim in `extensions`, and a module that understands them forwards the
+extension key top-level to its upstream unchanged (a mapped field wins on collision).
+`translation`'s known-top-level tables (`crates/translation/src/extensions.rs`) must not
+list such a field without a normalized field to carry it.
+
 ### chat (`surface = chat`)
 
 **Request** — `atomic-router.chat.request/v1`:
@@ -231,8 +248,10 @@ the opaque envelope carries only `arguments`; neither has `extensions`.
 ```
 
 Optional fields are omitted when the client did not send them (or the wire format has no
-equivalent). `ingress` merges catalog entries into `tools` after decoding: every catalog
-entry (kind `tool` or `media`) whose `mcp_name` is not already among the client's declared
+equivalent). Model-specific reasoning controls are not normalized fields (D118): OpenAI
+Chat `reasoning_effort`, OpenAI Responses `reasoning` and Anthropic Messages `thinking`
+travel in `extensions`. `ingress` merges catalog entries into `tools` after decoding:
+every catalog entry (kind `tool` or `media`) whose `mcp_name` is not already among the client's declared
 tools, as `{name: mcp_name, description, parameters: <parsed input_schema>}`, in `mcp_name`
 ascending order, no cap in v1 (D88); the client's own tools are never altered. `usage` and
 `finish_reason` live only on the way back.

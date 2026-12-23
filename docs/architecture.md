@@ -134,7 +134,10 @@ the closed set `streaming|tools|vision|reasoning|audio_in|audio_out`, price), **
 (kind `tool` | `media`; manifest `name`, `description`, `input_schema`, `output_schema?`,
 `tags`, `price`), **skills** (`name`, `description`, files), **settings** (`name`, `kind`,
 `required`, `default?`, `description?`) and **hosts** (outbound allowlist). `catalog` is
-built from these declarations.
+built from these declarations. **Models are static** (D119): they come from `describe()`
+only — v1 never calls a provider's `/v1/models`, and an account allowlist is not consulted
+at ingestion; a declared model the key cannot use surfaces as the upstream error on the
+request and its record, and operator aliases rename names.
 
 ### 5.3 Installing, updating, refreshing
 
@@ -195,7 +198,7 @@ upgrade (D31, D59, D82). Aggregate memory ceiling 16 GiB.
 | Decision models | Typesafe Decisions API (`model` + `state` + typed `questions` → `choice`, `confidence`, `probabilities`) — a surface only, never a judge (D11, D17, D92) | `POST /v1/decisions` |
 | Audio (TTS / STT) | OpenAI audio spec | `POST /v1/audio/speech`, `/v1/audio/transcriptions` |
 | Embeddings | OpenAI embeddings API, served by provider modules that declare an `embedding` model (D36, D70) | `POST /v1/embeddings` |
-| Models | `/v1/models` listing of canonical model names (OpenAI shape; Anthropic shape when `anthropic-version`/`x-api-key` present) (D36, D76) | `GET /v1/models` |
+| Models | `/v1/models` listing of canonical model names (OpenAI shape; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header — presence, any value) (D36, D76, D120) | `GET /v1/models` |
 
 Amazon Bedrock Converse is a Switchyard format but not a client route in v1 (D76). Detail:
 [`spec/data-shapes.md`](../spec/data-shapes.md) §5.
@@ -268,8 +271,10 @@ media`). The manifest becomes the MCP tool definition under the registered compo
 - **Transparency** (D16, D60, D88, D103): the router reads only `model` and what translation
   needs; unknown top-level client fields are kept in `extensions` and re-emitted on the
   response to that request (nested unknowns are dropped); the provider's answer is
-  returned translated to the client's wire format. Merging catalog entries into chat
-  `tools` is the only addition the router makes.
+  returned translated to the client's wire format. Model-specific reasoning controls
+  (`reasoning_effort` on OpenAI Chat, `reasoning` on Responses, `thinking` on Anthropic
+  Messages) are not normalized fields — they travel in `extensions` (D118). Merging
+  catalog entries into chat `tools` is the only addition the router makes.
 
 ## 8. Flows (L3)
 

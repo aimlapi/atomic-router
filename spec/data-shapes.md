@@ -390,11 +390,14 @@ Listener `[listen] data`, default `127.0.0.1:8787`.
 | POST | `/v1/audio/speech` | audio_tts | OpenAI audio |
 | POST | `/v1/audio/transcriptions` | audio_stt | OpenAI audio, `multipart/form-data` |
 | POST | `/v1/decisions` | decision | Decisions API (below) |
-| GET | `/v1/models` | listing | OpenAI shape; Anthropic shape iff `anthropic-version` or `x-api-key` header present |
+| GET | `/v1/models` | listing | OpenAI shape; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value; header names case-insensitive) |
 | GET | `/v1/realtime?model=<name>` | realtime | OpenAI Realtime (WebSocket upgrade; 101 then JSON events) |
 
 Detection is path-first. Anything else → 404 `not_found` in the OpenAI envelope; wrong
-method → 405. Chat bodies are `application/json` only. `/v1/models` lists canonical names of
+method → 405. Chat bodies are `application/json` only. The `/v1/models` shape trigger is
+header presence only — either `anthropic-version` or `x-api-key` is on the request (any
+value, empty included; header names case-insensitive; neither is validated or treated as a
+key), otherwise the OpenAI shape (D120). `/v1/models` lists canonical names of
 all standardized-surface models (chat, realtime, decision, audio, embedding) — never opaque
 entries — deduplicated, sorted by `id` ascending. Shapes: OpenAI
 `{"object":"list","data":[{"id","object":"model","created":0,"owned_by":"atomic-router"}]}`;
@@ -541,6 +544,24 @@ registered `mcp_name` — the value `tools/call` takes.
 - **Capabilities**: `tools` (`listChanged: false` — no change notifications in v1; clients
   re-list after install/remove), `resources` (skills), extension
   `io.modelcontextprotocol/skills`.
+- **Streamable-HTTP request headers and `params._meta` (2026-07-28, D120).** A request
+  that declares `MCP-Protocol-Version: 2026-07-28` carries the SEP-2243 headers, validated
+  by `rmcp` 3.17 against the body (the router adds no validation): `Mcp-Method` equals the
+  JSON-RPC `method` for every request (`initialize` may omit it, but a supplied one must
+  match), and `Mcp-Name` equals `params.name` for `tools/call` (and `prompts/get`) or
+  `params.uri` for `resources/read` (and `resources/subscribe`/`unsubscribe`). A
+  `Mcp-Param-*` header is required only for a `tools/call` argument whose tool
+  `inputSchema` property carries `x-mcp-header`; no router-owned tool does. Non-initialize
+  requests that declare 2026-07-28 also carry `params._meta` with
+  `io.modelcontextprotocol/protocolVersion` (equal to the `MCP-Protocol-Version` header)
+  and `io.modelcontextprotocol/clientCapabilities`; a `_meta` protocolVersion without the
+  header is rejected. Missing or mismatched `Mcp-Method`/`Mcp-Name` → HTTP 400, JSON-RPC
+  `-32020` (header mismatch); missing or malformed required `_meta` keys → HTTP 400,
+  JSON-RPC `-32602` (`invalid params`). `initialize` is the legacy handshake and needs
+  neither headers nor `_meta`. `stateless_protocol_metadata_required` stays false, so a
+  request omitting the header is treated as the legacy lifecycle, as are the `2025-11-25`
+  and older handshake flows (clients such as Freehand, Claude Code, hermes send their own
+  headers and connect fine).
 - **`instructions`** (static): names the bundled skills (`atomic-router`, `add-a-plugin`),
   says to read them via `skills/get` + `resources/read`, and points at `search_tool` for
   tools. Nothing is injected into model requests (D47) except the catalog tool merge of

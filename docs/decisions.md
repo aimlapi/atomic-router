@@ -2956,3 +2956,110 @@ streaming, tool calls, settings, models) without a test double.
 stem, not a descriptor value) and no context-window/max-output metadata; `hosts` is fixed
 to `api.aimlapi.com`, so a `base_url` override on another host (e.g. a local stub) is
 rejected by the host allowlist unless the descriptor is extended.
+
+
+---
+
+## D118 — Model reasoning controls travel in `extensions` (`reasoning_effort` passthrough)
+
+*2026-12-23*
+
+**Decision.** The normalized chat payload (`atomic-router.chat.request/v1`) covers
+cross-format fields only; model-specific reasoning controls are pass-through `extensions`
+(D60, D88, D103). `translation` no longer lists `reasoning_effort` (OpenAI Chat),
+`reasoning` (OpenAI Responses) or `thinking` (Anthropic Messages) in its known-top-level
+tables (`crates/translation/src/extensions.rs`): each is captured verbatim in the
+normalized request's `extensions` object, re-emitted on the response of the same route
+(D103), and a provider module that understands it forwards the key top-level to its
+upstream unchanged — `provider-aimlapi` forwards every extension key top-level, mapped
+fields win on collision. No normalized reasoning field is added. Tests:
+`translation::chat::tests::model_reasoning_controls_land_in_extensions` (all three
+formats), `provider-aimlapi` `tests::forwards_reasoning_effort_extension_top_level`;
+`spec/provider-contract.md` states the rule.
+
+**Why.** Phase C2 F1: `reasoning_effort` was listed as a known OpenAI Chat top-level field,
+so translation dropped it while no normalized field carried it and provider-aimlapi never
+forwarded it (direct upstream `reasoning_effort:"none"` stopped reasoning; through the
+router it did not). The same silent drop applied to Responses `reasoning` and Anthropic
+`thinking` — also known top-level, also not in the normalized schema.
+
+**Alternatives.** Add a normalized `reasoning_effort` field to `chat.request/v1` and map it
+per wire format/provider — rejected: the three formats' reasoning controls have different
+shapes (a string enum vs `{effort}` vs `{type, budget_tokens}`), so one normalized field
+would be Chat-shaped and every module would have to translate it; the contract calls the
+normalized schema cross-format. Special-case only `reasoning_effort` in provider-aimlapi —
+rejected: `translation` already drops it before the module, and every module would repeat
+the special case.
+
+**Cost.** A client's reasoning knob is forwarded verbatim in its own wire-format shape (a
+module whose upstream has no equivalent ignores it), and is re-emitted on the response
+top-level like any extension.
+
+---
+
+## D119 — aimlapi descriptor: add `deepseek/deepseek-v4.1-flash-1214`; descriptor models are static
+
+*2026-12-23*
+
+**Decision.**
+
+- `crates/provider-aimlapi` declares `deepseek/deepseek-v4.1-flash-1214` (surface chat,
+  capabilities `streaming`, `tools`, `reasoning`; prices the same as the flash-1214 family:
+  0.15 / 0.015 / 0.60 per 1M input / cached / output; 1 048 576-token context and 393 216
+  max output as operational metadata — the WIT `model` record has no context fields). The
+  descriptor now has 6 models (5 chat + 1 embedding); the embedding stays
+  `openai/text-embedding-3-small` (aimlapi `/v1/models` type `openai/embeddings`, 8 000
+  context).
+- **Descriptor models are static** (recorded in `spec/provider-contract.md`): a module
+  declares them in `describe()`; v1 never calls the provider's `/v1/models` and does not
+  consult an account allowlist at ingestion. A key's allowlist may be narrower — a declared
+  model the key cannot use stays listed in `/v1/models` and surfaces as the upstream error
+  on the request and its record; operator aliases rename canonical names, never hide a
+  declared model.
+
+**Why.** Phase C2 F2/F3: the supplied key rejected `deepseek/deepseek-v4.1-flash` (403
+`model_not_allowed`) but allows `deepseek/deepseek-v4.1-flash-1214` (direct 200), which the
+descriptor omitted. The key's `GET /v1/key` `allowed_models` is exactly
+`deepseek/deepseek-v4.1-flash-1214` and `aimlapi/deepseek-v4.1-flash-1214-uncensored`; it
+has `model:embeddings` scope but **no embedding model is allowed** — every one of the 15
+aimlapi `openai/embeddings` models returns 403 `model_not_allowed` (14 probed directly in
+C3, `openai/text-embedding-3-small` already 403 in C2 and again through the router), so no
+embedding model "the key allows" exists to declare. The other declared chat models
+(`deepseek/deepseek-v4.1-flash`, `deepseek/deepseek-chat`, `openai/gpt-4o-mini`) are not
+allowed by this key either; the module is key-agnostic and keeps them declared.
+
+**Cost.** One more catalog row; with this key 2 of the 6 declared models are usable and a
+successful (200) embedding through aimlapi stays unverifiable (route, error envelope and
+record are verified; a 200 embedding through the router is covered with the test plugin).
+
+---
+
+## D120 — Spec clarifications: MCP 2026-07-28 headers/`_meta`; `/v1/models` shape trigger
+
+*2026-12-23*
+
+**Decision.** Docs only; code already did this and the spec now says it exactly:
+
+- `spec/data-shapes.md` §7 records the 2026-07-28 Streamable-HTTP request signals that
+  `rmcp` 3.17 enforces: `MCP-Protocol-Version: 2026-07-28` requests carry `Mcp-Method`
+  (= the JSON-RPC `method`; `initialize` may omit it but a supplied one must match),
+  `Mcp-Name` (= `params.name` for `tools/call`, `params.uri` for `resources/read`; rmcp
+  also for `prompts/get`, `resources/subscribe`/`unsubscribe`), `Mcp-Param-*` only for
+  `x-mcp-header`-annotated tool arguments (none of ours), and `params._meta` with
+  `io.modelcontextprotocol/protocolVersion` (equal to the header) and
+  `io.modelcontextprotocol/clientCapabilities`; missing/mismatched headers → HTTP 400
+  JSON-RPC `-32020`, missing/malformed `_meta` → HTTP 400 `-32602`; `initialize` is the
+  legacy handshake and needs neither; `stateless_protocol_metadata_required` stays false
+  and the router adds no validation of its own.
+- The `/v1/models` Anthropic-shape trigger is stated exactly as
+  `crates/ingress/src/models.rs` implements it, everywhere it is described (data-shapes
+  §5, L0, L3 catalog-discovery, L4, `docs/architecture.md`): Anthropic shape iff the
+  request carries the `anthropic-version` or `x-api-key` header — presence only, any value
+  (empty included), header names case-insensitive; otherwise OpenAI shape.
+- C2's other ambiguity notes were already true and are unchanged: a secret setting's
+  `Setting.value` is `"••••"` when set; `search_tool` is empty with a descriptor that
+  declares no entries; Claude Code's empty `result` field is a client quirk.
+
+**Why.** Phase C2 ambiguities; docs must match code (AGENTS.md rule 3).
+
+**Cost.** Documentation only.

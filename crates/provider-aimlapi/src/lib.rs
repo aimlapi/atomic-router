@@ -84,6 +84,13 @@ fn descriptor() -> Descriptor {
                 1.10,
             ),
             chat_model(
+                "deepseek/deepseek-v4.1-flash-1214",
+                &["streaming", "tools", "reasoning"],
+                0.15,
+                0.015,
+                0.60,
+            ),
+            chat_model(
                 "aimlapi/deepseek-v4.1-flash-1214-uncensored",
                 &["streaming", "tools", "reasoning"],
                 0.15,
@@ -1341,10 +1348,39 @@ mod tests {
         assert!(descriptor.models.iter().any(|model| {
             model.declared_name == "deepseek/deepseek-v4.1-flash" && model.surface == Surface::Chat
         }));
+        let flash_1214 = descriptor
+            .models
+            .iter()
+            .find(|model| model.declared_name == "deepseek/deepseek-v4.1-flash-1214")
+            .expect("deepseek/deepseek-v4.1-flash-1214 is declared");
+        assert_eq!(flash_1214.surface, Surface::Chat);
+        assert_eq!(
+            flash_1214.capabilities,
+            vec!["streaming", "tools", "reasoning"]
+        );
+        assert_eq!(descriptor.models.len(), 6);
         assert!(descriptor.models.iter().any(|model| {
             model.declared_name == "openai/text-embedding-3-small"
                 && model.surface == Surface::Embedding
         }));
+    }
+
+    #[test]
+    fn forwards_reasoning_effort_extension_top_level() {
+        let request = json!({
+            "schema": "atomic-router.chat.request/v1",
+            "model": "deepseek/deepseek-v4.1-flash-1214",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}],
+            "extensions": {"reasoning_effort": "none"}
+        });
+        let body = build_chat_request(
+            request.as_object().expect("object"),
+            "deepseek/deepseek-v4.1-flash-1214",
+            false,
+        )
+        .expect("request builds");
+        assert_eq!(body["reasoning_effort"], "none");
+        assert!(body.get("extensions").is_none());
     }
 
     #[test]
