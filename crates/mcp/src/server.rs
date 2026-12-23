@@ -1,0 +1,488 @@
+//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 19
+//! admin tools), skills/resources, instructions (data-shapes §6/§7, D41, D47, D63, D64,
+//! D66, D70, D90, D99, D104, D105).
+
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use atomic_router_catalog::ToolEntry;
+use atomic_router_catalog::refresh::lazy_refresh;
+use atomic_router_provider_host::{CallOutcome, HostInvocation};
+use atomic_router_shared::error::RouterError;
+use atomic_router_shared::naming;
+use atomic_router_shared::surface::{
+    AttemptKind, AttemptStatus, EntryKind, RequestKind, RequestStatus, Surface, WireFormat,
+};
+use atomic_router_telemetry::{AttemptDraft, RequestDraft, Usage};
+use rmcp::ErrorData as McpError;
+use rmcp::ServerHandler;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetSkillRequestParams,
+    GetSkillResult, Implementation, ListResourcesResult, ListSkillsResult, ListToolsResult,
+    PaginatedRequestParams, ReadResourceRequestParams, ReadResourceResponse, ServerCapabilities,
+    ServerConfig, Tool,
+};
+use rmcp::service::{RequestContext, RoleServer};
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::tools::{
+    all_tools, content_blocks, host_error, opaque_request, paginate_tools, protocol_failure,
+    search_results_json, search_tool_args, total_timeout,
+};
+use crate::{McpRequestId, McpState, skills};
+
+/// Static server instructions (D47): the router's skills come first, then `search_tool`.
+pub const INSTRUCTIONS: &str = "\
+atomic-router is a local router for LLM, tool, media and realtime providers. \
+The router bundles two skills: `atomic-router` (endpoints, models, search_tool and the admin \
+tools) and `add-a-plugin` (build and install a provider module). Read them with `skills/get` \
+and `resources/read` before using the router. Use `search_tool` to find catalog tools and \
+media entries, then `tools/call` with the registered name.";
+
+/// The MCP server handler: one cheap cloneable handle over the shared state.
+#[derive(Clone)]
+pub struct McpServer {
+    state: Arc<McpState>,
+}
+
+impl McpServer {
+    pub fn new(state: Arc<McpState>) -> Self {
+        Self { state }
+    }
+}
+
+fn internal(error: impl std::fmt::Display) -> McpError {
+    McpError::internal_error(format!("router error: {error}"), None)
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+/// The request id allocated for this `tools/call` response (`X-Request-Id`, D68, D105).
+fn request_id(context: &RequestContext<RoleServer>) -> String {
+    context
+        .extensions
+        .get::<axum::http::request::Parts>()
+        .and_then(|parts| parts.extensions.get::<McpRequestId>())
+        .map(|id| id.0.clone())
+        .unwrap_or_else(|| Uuid::now_v7().to_string())
+}
+
+enum EntryOutcome {
+    Done {
+        content: Vec<ContentBlock>,
+        is_error: bool,
+        usage: Option<Usage>,
+    },
+    Failed {
+        error: RouterError,
+        status: AttemptStatus,
+        http_status: Option<i64>,
+        usage: Option<Usage>,
+    },
+}
+
+impl McpServer {
+    async fn call_search_tool(&self, args: &Value) -> Result<CallToolResult, McpError> {
+        let (query, limit) =
+            search_tool_args(args).map_err(|message| McpError::invalid_params(message, None))?;
+        let rows = self
+            .state
+            .catalog
+            .search_tool(&query, limit)
+            .map_err(internal)?;
+        let text = search_results_json(&rows).to_string();
+        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+    }
+
+    async fn call_entry(
+        &self,
+        entry: ToolEntry,
+        args: Value,
+        request_id: String,
+        total_deadline: tokio::time::Instant,
+    ) -> Result<CallToolResult, McpError> {
+        let started_at = now_ms();
+        let started = Instant::now();
+        let (deadline_key, deadline_ms) = match entry.kind {
+            EntryKind::Tool => ("tool_run_ms", self.state.config.tool_run_ms),
+            EntryKind::Media => ("media_ms", self.state.config.media_ms),
+        };
+        let attempt_kind = match entry.kind {
+            EntryKind::Tool => AttemptKind::Tool,
+            EntryKind::Media => AttemptKind::Media,
+        };
+        let outcome = self
+            .invoke_entry(&entry, args, deadline_key, deadline_ms, total_deadline)
+            .await;
+        let (content, is_error, status, http_status, error, usage) = match outcome {
+            EntryOutcome::Done {
+                content,
+                is_error,
+                usage,
+            } => (content, is_error, AttemptStatus::Ok, None, None, usage),
+            EntryOutcome::Failed {
+                error,
+                status,
+                http_status,
+                usage,
+            } => (
+                vec![ContentBlock::text(error.mcp_tool_error_text())],
+                true,
+                status,
+                http_status,
+                Some(error),
+                usage,
+            ),
+        };
+        let attempt = AttemptDraft {
+            kind: attempt_kind,
+            plugin_id: Some(entry.plugin_id.clone()),
+            provider_model: None,
+            entry: Some(entry.local_name.clone()),
+            status,
+            http_status,
+            latency_ms: started.elapsed().as_millis() as i64,
+            usage: usage.clone(),
+            price: Some(entry.price.clone()),
+            error_code: error.as_ref().map(|error| error.code.clone()),
+            error_message: error.as_ref().map(|error| error.message.clone()),
+            started_at,
+        };
+        let draft = RequestDraft {
+            id: request_id,
+            started_at,
+            finished_at: now_ms(),
+            kind: RequestKind::McpTool,
+            wire_format: WireFormat::Mcp,
+            model: None,
+            status: if error.is_some() {
+                RequestStatus::Error
+            } else {
+                RequestStatus::Ok
+            },
+            http_status: None,
+            error_code: error.as_ref().map(|error| error.code.clone()),
+            error_message: error.as_ref().map(|error| error.message.clone()),
+            tool_rounds: 0,
+            attempts: vec![attempt],
+        };
+        self.state.telemetry.record(&draft);
+        if is_error {
+            Ok(CallToolResult::error(content))
+        } else {
+            Ok(CallToolResult::success(content))
+        }
+    }
+
+    async fn invoke_entry(
+        &self,
+        entry: &ToolEntry,
+        args: Value,
+        deadline_key: &'static str,
+        deadline_ms: u64,
+        total_deadline: tokio::time::Instant,
+    ) -> EntryOutcome {
+        let slug = naming::slug(&entry.plugin_key);
+        let module_path = self
+            .state
+            .managed_dir
+            .join("plugins")
+            .join(&slug)
+            .join("module.wasm");
+        let wasm = match std::fs::read(&module_path) {
+            Ok(wasm) => wasm,
+            Err(error) => {
+                let (error, status, http_status) =
+                    protocol_failure(format!("read {}: {error}", module_path.display()));
+                return EntryOutcome::Failed {
+                    error,
+                    status,
+                    http_status,
+                    usage: None,
+                };
+            }
+        };
+        let hosts = match self.state.catalog.plugin_hosts(&entry.plugin_key) {
+            Ok(hosts) => hosts.unwrap_or_default(),
+            Err(error) => {
+                let (error, status, http_status) = protocol_failure(error.message);
+                return EntryOutcome::Failed {
+                    error,
+                    status,
+                    http_status,
+                    usage: None,
+                };
+            }
+        };
+        let payload = match serde_json::to_vec(&opaque_request(args)) {
+            Ok(payload) => payload,
+            Err(error) => {
+                let (error, status, http_status) =
+                    protocol_failure(format!("serialize opaque request: {error}"));
+                return EntryOutcome::Failed {
+                    error,
+                    status,
+                    http_status,
+                    usage: None,
+                };
+            }
+        };
+        let data_dir = atomic_router_provider_host::data_dir(&self.state.managed_dir, &slug);
+        let invocation = HostInvocation {
+            surface: Surface::from(entry.kind),
+            model: None,
+            entry: Some(entry.local_name.clone()),
+            payload,
+        };
+        let outcome = tokio::time::timeout_at(
+            total_deadline,
+            self.state.host.invoke(
+                &entry.plugin_key,
+                &wasm,
+                &data_dir,
+                &hosts,
+                &invocation,
+                Duration::from_millis(deadline_ms),
+            ),
+        )
+        .await;
+        match outcome {
+            Err(_elapsed) => {
+                let (error, status, http_status) = total_timeout();
+                EntryOutcome::Failed {
+                    error,
+                    status,
+                    http_status,
+                    usage: None,
+                }
+            }
+            Ok(Err(error)) => {
+                let (error, status, http_status) =
+                    host_error(&entry.plugin_id, error, deadline_key);
+                EntryOutcome::Failed {
+                    error,
+                    status,
+                    http_status,
+                    usage: None,
+                }
+            }
+            Ok(Ok(CallOutcome::Complete(bytes))) => {
+                let response = serde_json::from_slice::<Value>(&bytes)
+                    .ok()
+                    .filter(|value| {
+                        value.get("schema").and_then(Value::as_str)
+                            == Some("atomic-router.opaque.response/v1")
+                    });
+                let Some(response) = response else {
+                    let (error, status, http_status) =
+                        protocol_failure("invalid opaque response envelope");
+                    return EntryOutcome::Failed {
+                        error,
+                        status,
+                        http_status,
+                        usage: None,
+                    };
+                };
+                let blocks = response
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let content = content_blocks(&blocks);
+                let is_error = response
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let usage = Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
+                EntryOutcome::Done {
+                    content,
+                    is_error,
+                    usage: Some(usage),
+                }
+            }
+            Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {
+                let (error, status, http_status) =
+                    protocol_failure("tool invoke returned a non-complete result");
+                EntryOutcome::Failed {
+                    error,
+                    status,
+                    http_status,
+                    usage: None,
+                }
+            }
+        }
+    }
+}
+
+impl ServerHandler for McpServer {
+    fn get_info(&self) -> ServerConfig {
+        let mut capabilities = ServerCapabilities::builder()
+            .enable_tools()
+            .enable_resources()
+            .enable_skills()
+            .build();
+        if let Some(tools) = capabilities.tools.as_mut() {
+            tools.list_changed = Some(false);
+        }
+        ServerConfig::new(capabilities)
+            .with_server_info(Implementation::new(
+                "atomic-router",
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(INSTRUCTIONS)
+    }
+
+    async fn list_tools(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, McpError> {
+        let cursor = request.and_then(|request| request.cursor);
+        let tools = all_tools(&self.state.catalog).map_err(internal)?;
+        let (page, next) = paginate_tools(tools, cursor.as_deref())
+            .map_err(|_| McpError::invalid_params("invalid cursor", None))?;
+        let mut result = ListToolsResult::with_all_items(page);
+        result.next_cursor = next;
+        Ok(result)
+    }
+
+    fn get_tool(&self, name: &str) -> Option<Tool> {
+        all_tools(&self.state.catalog)
+            .ok()?
+            .into_iter()
+            .find(|tool| tool.name.as_ref() == name)
+    }
+
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, McpError> {
+        let name = request.name.to_string();
+        let args = request
+            .arguments
+            .map(Value::Object)
+            .unwrap_or_else(|| json!({}));
+        let request_id = request_id(&context);
+
+        if let Some(result) = self.state.control.call_admin_op(&name, args.clone()).await {
+            let result = match result {
+                Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+                Err(error) => {
+                    CallToolResult::error(vec![ContentBlock::text(error.mcp_tool_error_text())])
+                }
+            };
+            return Ok(result.into());
+        }
+        if name.starts_with("admin_") {
+            return Err(McpError::invalid_params(
+                format!("unknown tool: {name}"),
+                None,
+            ));
+        }
+        if name == crate::tools::SEARCH_TOOL_NAME {
+            return Ok(self.call_search_tool(&args).await?.into());
+        }
+
+        let total_deadline =
+            tokio::time::Instant::now() + Duration::from_millis(self.state.config.total_ms.max(1));
+        let entry = match self
+            .state
+            .catalog
+            .tool_entry_by_mcp_name(&name)
+            .map_err(internal)?
+        {
+            Some(entry) => entry,
+            None => {
+                let refreshed = tokio::time::timeout_at(
+                    total_deadline,
+                    lazy_refresh(
+                        self.state.catalog.db(),
+                        &self.state.host,
+                        &self.state.managed_dir,
+                        self.state.config.refresh_min_interval_ms,
+                        now_ms(),
+                    ),
+                )
+                .await;
+                match refreshed {
+                    Err(_) => {
+                        let (error, _, _) = total_timeout();
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(
+                            error.mcp_tool_error_text(),
+                        )])
+                        .into());
+                    }
+                    Ok(Err(error)) => {
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(
+                            error.mcp_tool_error_text(),
+                        )])
+                        .into());
+                    }
+                    Ok(Ok(_)) => {}
+                }
+                match self
+                    .state
+                    .catalog
+                    .tool_entry_by_mcp_name(&name)
+                    .map_err(internal)?
+                {
+                    Some(entry) => entry,
+                    None => {
+                        return Err(McpError::invalid_params(
+                            format!("unknown tool: {name}"),
+                            None,
+                        ));
+                    }
+                }
+            }
+        };
+        Ok(self
+            .call_entry(entry, args, request_id, total_deadline)
+            .await?
+            .into())
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, McpError> {
+        skills::list_skills(&self.state).map_err(internal)
+    }
+
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, McpError> {
+        skills::get_skill(&self.state, &request.uri)
+            .map_err(internal)?
+            .ok_or_else(|| McpError::invalid_params(format!("unknown skill {}", request.uri), None))
+    }
+
+    async fn list_resources(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        skills::list_resources(&self.state).map_err(internal)
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        skills::read_resource(&self.state, &request.uri)
+            .map_err(internal)?
+            .map(Into::into)
+            .ok_or_else(|| McpError::resource_not_found(request.uri, None))
+    }
+}

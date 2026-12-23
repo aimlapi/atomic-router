@@ -1,0 +1,39 @@
+//! `search_tool`: FTS5 `bm25` over `entries_fts` (data-shapes §6/§7, D70, D104).
+//!
+//! Query handling lives in `store` (`Db::search_entries_fts`): whitespace terms are
+//! wrapped as FTS5 quoted phrases (inner `"` doubled) and ANDed; empty query → no results;
+//! `limit` is clamped to 1..=50; results are ordered by `bm25` ascending, ties `mcp_name`
+//! ascending, and `name` is the registered `mcp_name`.
+
+use atomic_router_shared::error::RouterError;
+
+use crate::{Catalog, internal};
+
+/// One ranked `search_tool` result (data-shapes §6 `SearchItem`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchItem {
+    pub name: String,
+    pub description: String,
+    pub plugin_id: String,
+    pub score: f64,
+}
+
+impl Catalog {
+    /// Searches catalog entries for `query`, returning at most `limit` clamped 1..=50
+    /// results (D70, D104).
+    pub fn search_tool(&self, query: &str, limit: i64) -> Result<Vec<SearchItem>, RouterError> {
+        let rows = self
+            .db()
+            .search_entries_fts(query, limit)
+            .map_err(internal)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| SearchItem {
+                name: row.name,
+                description: row.description,
+                plugin_id: row.plugin_id,
+                score: row.score,
+            })
+            .collect())
+    }
+}

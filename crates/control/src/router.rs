@@ -54,8 +54,8 @@ pub struct AdminOpMeta {
     pub schema: fn() -> Value,
 }
 
-/// The 19 admin routes (data-shapes §6): `(method, path pattern)`. P1 mounts the seven
-/// plugins/settings ops; the rest keep the P0 404/405 behavior until P4.
+/// The 19 admin routes (data-shapes §6): `(method, path pattern)`. Used by the fallback
+/// to tell a wrong method (405) from an unknown path (404).
 const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/admin/plugins"),
     ("POST", "/api/v1/admin/plugins"),
@@ -90,8 +90,8 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/admin/records/{id}"),
 ];
 
-/// Builds the admin listener router: the seven P1 ops, the admin 404/405 envelopes and
-/// the bearer check on every `/api/v1/admin/*` request.
+/// Builds the admin listener router: the 19 ops, the admin 404/405 envelopes and the
+/// bearer check on every `/api/v1/admin/*` request.
 pub fn router(control: Arc<Control>) -> Router {
     let routes = Control::routes(Router::new())
         .fallback(fallback)

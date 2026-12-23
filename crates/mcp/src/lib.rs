@@ -1,30 +1,134 @@
-//! MCP plane: Streamable HTTP at `/mcp` (P4). P0 stub: 404/405 with a JSON-RPC `-32601`
-//! body (D107).
+//! MCP plane: `rmcp` 3.17 Streamable HTTP server at `/mcp` (MCP revision 2026-07-28,
+//! stateless, any key; data-shapes §7, D32, D41, D47, D63, D64, D70, D75, D79, D104,
+//! D105).
 
+pub mod server;
+pub mod skills;
+pub mod tools;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use atomic_router_catalog::Catalog;
+use atomic_router_control::Control;
+use atomic_router_provider_host::ProviderHost;
 use atomic_router_shared::error::jsonrpc_error;
+use atomic_router_telemetry::Telemetry;
 use axum::Router;
-use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, Method, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
+use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
+use rmcp::transport::streamable_http_server::StreamableHttpService;
+use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use serde_json::Value;
 
-/// The MCP endpoint: `POST /mcp`.
-const ROUTES: &[(&str, &str)] = &[("POST", "/mcp")];
+use crate::server::McpServer;
 
-/// The P0 MCP stub router.
-pub fn router() -> Router {
-    Router::new().fallback(handle)
+/// Timeouts and limits the MCP plane needs (data-shapes §2/§6/§7).
+#[derive(Debug, Clone)]
+pub struct McpConfig {
+    pub tool_run_ms: u64,
+    pub media_ms: u64,
+    pub total_ms: u64,
+    pub refresh_min_interval_ms: u64,
+    pub body_limit_bytes: usize,
 }
 
-async fn handle(request: Request) -> Response {
-    let method = request.method().as_str();
-    let path = request.uri().path();
-    let known = ROUTES.iter().any(|(_, route)| *route == path);
-    let allowed = ROUTES
-        .iter()
-        .any(|(route_method, route)| *route == path && *route_method == method);
-    let status = if known && !allowed { 405 } else { 404 };
-    let body = jsonrpc_error(Value::Null, -32601, "method not found");
-    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND);
-    (status, axum::Json(body)).into_response()
+/// Shared MCP-plane state built by the composition root.
+pub struct McpState {
+    pub catalog: Arc<Catalog>,
+    pub control: Arc<Control>,
+    pub host: Arc<ProviderHost>,
+    pub telemetry: Arc<Telemetry>,
+    pub config: McpConfig,
+    pub managed_dir: PathBuf,
+}
+
+/// The request id allocated for one `tools/call` response (`X-Request-Id`, D68, D105).
+#[derive(Clone)]
+pub(crate) struct McpRequestId(pub String);
+
+/// The MCP listener router: Streamable HTTP at `/mcp`, JSON-RPC 404/405 envelopes, and the
+/// per-`tools/call` request id allocation.
+pub fn router(state: Arc<McpState>) -> Router {
+    let config = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_sse_keep_alive(None)
+        .with_max_request_body_bytes(state.config.body_limit_bytes.max(1));
+    let factory_state = state.clone();
+    let service: StreamableHttpService<McpServer, LocalSessionManager> = StreamableHttpService::new(
+        move || Ok(McpServer::new(factory_state.clone())),
+        Arc::new(LocalSessionManager::default()),
+        config,
+    );
+    Router::new()
+        .route_service("/mcp", service)
+        .layer(middleware::from_fn_with_state(state, request_id_middleware))
+        .fallback(fallback)
+}
+
+fn jsonrpc_response(status: StatusCode, code: i64, message: &str) -> Response {
+    (
+        status,
+        axum::Json(jsonrpc_error(Value::Null, code, message)),
+    )
+        .into_response()
+}
+
+fn method_not_allowed() -> Response {
+    jsonrpc_response(StatusCode::METHOD_NOT_ALLOWED, -32601, "method not found")
+}
+
+async fn fallback() -> Response {
+    jsonrpc_response(StatusCode::NOT_FOUND, -32601, "method not found")
+}
+
+/// True when the JSON-RPC body is a `tools/call` request (rmcp's Streamable HTTP
+/// transport accepts one JSON-RPC message per POST, not batches).
+fn is_tools_call(value: &Value) -> bool {
+    value.get("method").and_then(Value::as_str) == Some("tools/call")
+}
+
+/// Buffers the `/mcp` POST body to detect `tools/call`, allocates a UUIDv7 for it (visible
+/// to the handler through the HTTP request extensions) and sets `X-Request-Id` on the
+/// response. Non-POST methods on `/mcp` answer 405 JSON-RPC `-32601` (stateless server: no
+/// server-initiated GET stream, D107); other paths pass through to the 404 fallback.
+async fn request_id_middleware(
+    State(state): State<Arc<McpState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if request.uri().path() != "/mcp" {
+        return next.run(request).await;
+    }
+    if request.method() != Method::POST {
+        return method_not_allowed();
+    }
+    let limit = state.config.body_limit_bytes.max(1);
+    let (parts, body) = request.into_parts();
+    let bytes = match axum::body::to_bytes(body, limit).await {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            return jsonrpc_response(StatusCode::PAYLOAD_TOO_LARGE, -32600, "payload too large");
+        }
+    };
+    let request_id = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .filter(is_tools_call)
+        .map(|_| uuid::Uuid::now_v7().to_string());
+    let mut request = Request::from_parts(parts, Body::from(bytes));
+    if let Some(id) = &request_id {
+        request.extensions_mut().insert(McpRequestId(id.clone()));
+    }
+    let mut response = next.run(request).await;
+    if let Some(id) = request_id
+        && let Ok(value) = HeaderValue::from_str(&id)
+    {
+        response.headers_mut().insert("x-request-id", value);
+    }
+    response
 }

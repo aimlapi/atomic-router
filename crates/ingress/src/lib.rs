@@ -31,7 +31,7 @@ pub struct IngressConfig {
 pub struct IngressState {
     pub catalog: Arc<Catalog>,
     pub host: Arc<ProviderHost>,
-    pub telemetry: Telemetry,
+    pub telemetry: Arc<Telemetry>,
     pub config: IngressConfig,
     pub managed_dir: PathBuf,
 }

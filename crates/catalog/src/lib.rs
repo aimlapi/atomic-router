@@ -5,6 +5,7 @@
 
 pub mod ingest;
 pub mod refresh;
+pub mod search;
 pub mod snapshot;
 
 use std::sync::Arc;

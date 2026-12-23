@@ -1,0 +1,412 @@
+//! MCP tool definitions, `tools/list` pagination, opaque content/error mapping and the
+//! `search_tool` argument handling (data-shapes §6/§7, D30, D63, D64, D66, D70, D90, D104,
+//! D105).
+
+use std::sync::Arc;
+
+use atomic_router_catalog::Catalog;
+use atomic_router_control::Control;
+use atomic_router_provider_host::HostError;
+use atomic_router_shared::error::{ErrorKind, RouterError};
+use atomic_router_shared::surface::AttemptStatus;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rmcp::model::{ContentBlock, EmbeddedResource, ResourceContents, Tool};
+use serde_json::{Value, json};
+
+/// The FTS5 search tool's MCP name (router-owned, D70, D86).
+pub const SEARCH_TOOL_NAME: &str = "search_tool";
+/// `tools/list` page size (data-shapes §7).
+pub const PAGE_SIZE: usize = 100;
+
+/// `search_tool`'s manifest: `{query: string, limit?: 1..50}`.
+pub fn search_tool_definition() -> Tool {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "query": { "type": "string", "description": "Full-text query over catalog tool names, descriptions, tags and schemas" },
+            "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 },
+        },
+        "required": ["query"],
+    });
+    let mut tool = Tool::default();
+    tool.name = SEARCH_TOOL_NAME.to_string().into();
+    tool.description = Some(
+        "Searches the router's catalog tools and media entries (SQLite FTS5 bm25); returns \
+         {\"results\":[{\"name\",\"description\",\"plugin_id\",\"score\"}]}"
+            .to_string()
+            .into(),
+    );
+    tool.input_schema = Arc::new(schema.as_object().cloned().unwrap_or_default());
+    tool
+}
+
+/// The 19 `admin_*` tools generated from the annotated admin functions (D63, D93).
+pub fn admin_tool_definitions() -> Vec<Tool> {
+    Control::admin_ops()
+        .into_iter()
+        .map(|meta| {
+            let schema = (meta.schema)();
+            let object = schema.as_object().cloned().unwrap_or_default();
+            let mut tool = Tool::default();
+            tool.name = meta.mcp.into();
+            tool.description = Some(meta.description.into());
+            tool.input_schema = Arc::new(object);
+            tool
+        })
+        .collect()
+}
+
+/// One catalog entry's MCP tool definition: its manifest description and `inputSchema`.
+pub fn catalog_tool_definition(mcp_name: &str, description: &str, input_schema: &Value) -> Tool {
+    let mut tool = Tool::default();
+    tool.name = mcp_name.to_string().into();
+    tool.description = Some(description.to_string().into());
+    tool.input_schema = Arc::new(input_schema.as_object().cloned().unwrap_or_default());
+    tool
+}
+
+/// Every MCP tool: catalog entries, `search_tool` and the 19 admin tools, sorted by
+/// name ascending (byte order, data-shapes §7).
+pub fn all_tools(catalog: &Catalog) -> Result<Vec<Tool>, RouterError> {
+    let mut tools: Vec<Tool> = catalog
+        .tools_for_merge()?
+        .into_iter()
+        .map(|entry| {
+            catalog_tool_definition(&entry.mcp_name, &entry.description, &entry.input_schema)
+        })
+        .collect();
+    tools.push(search_tool_definition());
+    tools.extend(admin_tool_definitions());
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(tools)
+}
+
+fn encode_cursor(name: &str) -> String {
+    URL_SAFE_NO_PAD.encode(name.as_bytes())
+}
+
+fn decode_cursor(cursor: &str) -> Option<String> {
+    let bytes = URL_SAFE_NO_PAD.decode(cursor).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// A malformed `tools/list` cursor (mapped to JSON-RPC `-32602`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InvalidCursor;
+
+impl std::fmt::Display for InvalidCursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid cursor")
+    }
+}
+
+impl std::error::Error for InvalidCursor {}
+
+/// One page of tools: the sorted list filtered to names strictly after `cursor`, at most
+/// [`PAGE_SIZE`] items, plus the opaque cursor of the next page (D105).
+pub fn paginate_tools(
+    mut tools: Vec<Tool>,
+    cursor: Option<&str>,
+) -> Result<(Vec<Tool>, Option<String>), InvalidCursor> {
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    let after = match cursor {
+        Some(cursor) => Some(decode_cursor(cursor).ok_or(InvalidCursor)?),
+        None => None,
+    };
+    let mut page: Vec<Tool> = tools
+        .into_iter()
+        .filter(|tool| match &after {
+            Some(after) => tool.name.as_ref() > after.as_str(),
+            None => true,
+        })
+        .collect();
+    let has_more = page.len() > PAGE_SIZE;
+    page.truncate(PAGE_SIZE);
+    let next = if has_more {
+        page.last().map(|tool| encode_cursor(tool.name.as_ref()))
+    } else {
+        None
+    };
+    Ok((page, next))
+}
+
+/// The full `atomic-router.opaque.request/v1` envelope (D90).
+pub fn opaque_request(arguments: Value) -> Value {
+    json!({
+        "schema": "atomic-router.opaque.request/v1",
+        "arguments": arguments,
+    })
+}
+
+/// Maps the opaque response's content blocks to MCP content blocks: standard MCP shapes
+/// pass through; the provider-contract flat `{"type":"resource","uri","mimeType","text"}`
+/// is lifted into the nested MCP `resource` block; anything else falls back to text.
+pub fn content_blocks(blocks: &[Value]) -> Vec<ContentBlock> {
+    blocks.iter().map(content_block).collect()
+}
+
+fn content_block(block: &Value) -> ContentBlock {
+    if block.get("type").and_then(Value::as_str) == Some("resource")
+        && block.get("resource").is_none()
+        && let Some(uri) = block.get("uri").and_then(Value::as_str)
+    {
+        let mime_type = block
+            .get("mimeType")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        let contents = if let Some(text) = block.get("text").and_then(Value::as_str) {
+            Some(ResourceContents::TextResourceContents {
+                uri: uri.to_string(),
+                mime_type,
+                text: text.to_string(),
+                meta: None,
+            })
+        } else {
+            block.get("blob").and_then(Value::as_str).map(|blob| {
+                ResourceContents::BlobResourceContents {
+                    uri: uri.to_string(),
+                    mime_type,
+                    blob: blob.to_string(),
+                    meta: None,
+                }
+            })
+        };
+        if let Some(contents) = contents {
+            return ContentBlock::Resource(EmbeddedResource::new(contents));
+        }
+    }
+    serde_json::from_value::<ContentBlock>(block.clone())
+        .unwrap_or_else(|_| ContentBlock::text(block.to_string()))
+}
+
+/// Maps one host invocation failure to the router error and attempt status for an opaque
+/// `tools/call` (same classification as the ingress tool loop, D81, D109).
+pub fn host_error(
+    plugin_id: &str,
+    error: HostError,
+    deadline_key: &'static str,
+) -> (RouterError, AttemptStatus, Option<i64>) {
+    match error {
+        HostError::Timeout => (
+            RouterError::new(
+                ErrorKind::Timeout,
+                format!("timed out (deadline: {deadline_key})"),
+            )
+            .with_details(json!({ "deadline": deadline_key })),
+            AttemptStatus::Timeout,
+            None,
+        ),
+        HostError::Trap(message) => (
+            RouterError::new(ErrorKind::WasmTrap, format!("wasm trap: {message}")),
+            AttemptStatus::Error,
+            None,
+        ),
+        HostError::Provider {
+            status,
+            code,
+            message,
+        } => {
+            if status == 400 && code == "missing_setting" {
+                (
+                    RouterError::new(
+                        ErrorKind::ConfigurationError,
+                        format!("missing required setting `{message}` for plugin {plugin_id}"),
+                    )
+                    .with_details(json!({ "plugin_id": plugin_id, "setting": message })),
+                    AttemptStatus::Error,
+                    Some(400),
+                )
+            } else {
+                (
+                    RouterError::provider_error(status, code, message),
+                    AttemptStatus::Error,
+                    Some(status as i64),
+                )
+            }
+        }
+        HostError::Protocol(message) | HostError::NotComponent(message) => (
+            RouterError::new(ErrorKind::ChainExhausted, message),
+            AttemptStatus::Error,
+            None,
+        ),
+    }
+}
+
+/// The `total_ms` expiry outcome for a `tools/call`.
+pub fn total_timeout() -> (RouterError, AttemptStatus, Option<i64>) {
+    (
+        RouterError::new(ErrorKind::Timeout, "timed out (deadline: total_ms)")
+            .with_details(json!({ "deadline": "total_ms" })),
+        AttemptStatus::Timeout,
+        None,
+    )
+}
+
+/// The protocol-failure outcome (undecodable or schema-less opaque response).
+pub fn protocol_failure(message: impl Into<String>) -> (RouterError, AttemptStatus, Option<i64>) {
+    (
+        RouterError::new(ErrorKind::ChainExhausted, message),
+        AttemptStatus::Error,
+        None,
+    )
+}
+
+/// Parses `search_tool`'s arguments: `query` (required string) and `limit?` (1..50,
+/// default 10, clamped); malformed arguments are `-32602` invalid params.
+pub fn search_tool_args(args: &Value) -> Result<(String, i64), String> {
+    let query = args
+        .get("query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "search_tool requires a string `query`".to_string())?;
+    let limit = match args.get("limit") {
+        None | Some(Value::Null) => 10,
+        Some(value) => value
+            .as_i64()
+            .ok_or_else(|| "search_tool `limit` must be an integer".to_string())?,
+    };
+    Ok((query.to_string(), limit.clamp(1, 50)))
+}
+
+/// The `search_tool` text result: `{"results":[{"name","description","plugin_id","score"}]}`
+/// where `name` is the registered `mcp_name` (data-shapes §6/§7).
+pub fn search_results_json(rows: &[atomic_router_catalog::search::SearchItem]) -> Value {
+    json!({
+        "results": rows
+            .iter()
+            .map(|row| json!({
+                "name": row.name,
+                "description": row.description,
+                "plugin_id": row.plugin_id,
+                "score": row.score,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Map;
+
+    fn synthetic_tool(index: usize) -> Tool {
+        let mut tool = Tool::default();
+        tool.name = format!("tool_{index:03}").into();
+        tool.description = Some(format!("synthetic {index}").into());
+        tool.input_schema = Arc::new(Map::new());
+        tool
+    }
+
+    #[test]
+    fn p4_mcp_pagination_order() {
+        // 205 synthetic entries, deliberately shuffled.
+        let mut tools: Vec<Tool> = (0..205).map(synthetic_tool).collect();
+        tools.reverse();
+
+        let (page1, cursor1) = paginate_tools(tools.clone(), None).unwrap();
+        assert_eq!(page1.len(), 100);
+        assert_eq!(page1.first().unwrap().name, "tool_000");
+        assert_eq!(page1.last().unwrap().name, "tool_099");
+        let names: Vec<&str> = page1.iter().map(|tool| tool.name.as_ref()).collect();
+        let mut sorted = names.clone();
+        sorted.sort();
+        assert_eq!(names, sorted, "page sorted by name ascending");
+        let cursor1 = cursor1.expect("next cursor");
+
+        let (page2, cursor2) = paginate_tools(tools.clone(), Some(&cursor1)).unwrap();
+        assert_eq!(page2.len(), 100);
+        assert_eq!(page2.first().unwrap().name, "tool_100");
+        assert_eq!(page2.last().unwrap().name, "tool_199");
+        let cursor2 = cursor2.expect("next cursor");
+
+        let (page3, cursor3) = paginate_tools(tools.clone(), Some(&cursor2)).unwrap();
+        assert_eq!(page3.len(), 5);
+        assert_eq!(page3.first().unwrap().name, "tool_200");
+        assert_eq!(page3.last().unwrap().name, "tool_204");
+        assert!(cursor3.is_none());
+
+        // The same cursor returns the same page (cursor stable).
+        let (again, again_cursor) = paginate_tools(tools.clone(), Some(&cursor1)).unwrap();
+        let again_names: Vec<&str> = again.iter().map(|tool| tool.name.as_ref()).collect();
+        assert_eq!(
+            again_names,
+            page2.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>()
+        );
+        assert_eq!(again_cursor, Some(cursor2));
+        assert!(paginate_tools(tools, Some("!!not-base64!!")).is_err());
+    }
+
+    #[test]
+    fn content_blocks_map_flat_and_nested_resources() {
+        let mapped = content_blocks(&[
+            json!({"type": "text", "text": "hi"}),
+            json!({"type": "image", "data": "AA==", "mimeType": "image/png"}),
+            json!({"type": "resource", "uri": "file://x", "mimeType": "text/markdown", "text": "body"}),
+            json!({"type": "resource", "resource": {"uri": "file://y", "mimeType": "text/plain", "text": "nested"}}),
+            json!({"type": "mystery", "x": 1}),
+        ]);
+        assert_eq!(mapped[0], ContentBlock::text("hi"));
+        assert!(matches!(mapped[1], ContentBlock::Image(_)));
+        match &mapped[2] {
+            ContentBlock::Resource(embedded) => match &embedded.resource {
+                ResourceContents::TextResourceContents {
+                    uri,
+                    mime_type,
+                    text,
+                    ..
+                } => {
+                    assert_eq!(uri, "file://x");
+                    assert_eq!(mime_type.as_deref(), Some("text/markdown"));
+                    assert_eq!(text, "body");
+                }
+                other => panic!("unexpected contents: {other:?}"),
+            },
+            other => panic!("expected resource block, got {other:?}"),
+        }
+        assert!(matches!(mapped[3], ContentBlock::Resource(_)));
+        assert!(matches!(&mapped[4], ContentBlock::Text(text) if text.text.contains("mystery")));
+    }
+
+    #[test]
+    fn search_tool_args_parse_and_clamp() {
+        assert_eq!(
+            search_tool_args(&json!({"query": "echo"})).unwrap(),
+            ("echo".to_string(), 10)
+        );
+        assert_eq!(
+            search_tool_args(&json!({"query": "echo", "limit": 0})).unwrap(),
+            ("echo".to_string(), 1)
+        );
+        assert_eq!(
+            search_tool_args(&json!({"query": "echo", "limit": 999})).unwrap(),
+            ("echo".to_string(), 50)
+        );
+        assert!(search_tool_args(&json!({})).is_err());
+        assert!(search_tool_args(&json!({"query": "x", "limit": "5"})).is_err());
+    }
+
+    #[test]
+    fn host_errors_map_to_router_error_kinds() {
+        let (error, status, http) = host_error(
+            "local:x",
+            HostError::Provider {
+                status: 400,
+                code: "missing_setting".to_string(),
+                message: "api_key".to_string(),
+            },
+            "tool_run_ms",
+        );
+        assert_eq!(error.code, "configuration_error");
+        assert_eq!(
+            error.details,
+            Some(json!({"plugin_id": "local:x", "setting": "api_key"}))
+        );
+        assert_eq!(http, Some(400));
+        let (error, status2, http2) = host_error("local:x", HostError::Timeout, "media_ms");
+        assert_eq!(error.code, "timeout");
+        assert_eq!(error.details, Some(json!({"deadline": "media_ms"})));
+        assert_eq!(status2, AttemptStatus::Timeout);
+        assert_eq!(http2, None);
+        assert_eq!(status, AttemptStatus::Error);
+    }
+}

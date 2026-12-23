@@ -58,7 +58,6 @@ pub struct SettingSetArgs {
 }
 
 impl Control {
-    /// Lists setting descriptors with their operator values; secrets are masked unless
     #[admin_op(mcp = "admin_settings_list", method = "GET", path = "/settings")]
     /// Lists setting descriptors with their operator values; secrets masked unless reveal=true.
     async fn settings_list(&self, args: SettingsListArgs) -> Result<Value, RouterError> {
