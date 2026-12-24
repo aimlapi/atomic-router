@@ -1,16 +1,21 @@
 //! Plugin admin operations: list, install, get, remove, refresh (data-shapes §6 ops 1–5;
 //! D77, D84, D99, D105, D107, D109).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use atomic_router_catalog as catalog;
 use atomic_router_control_macros::{admin_args, admin_op};
-use atomic_router_provider_host::{DescribeResult, HostError};
+use atomic_router_provider_host::{
+    DependencyProvider, DescribeResult, HostError, InstalledDependency,
+};
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
-use atomic_router_shared::surface::{PluginSource, PluginStatus};
-use atomic_router_shared::validate::validate_setting_value;
+use atomic_router_shared::price::Price;
+use atomic_router_shared::surface::{EntryKind, PluginSource, PluginStatus, Surface};
+use atomic_router_shared::validate::{dependency_plugin_key, validate_setting_value};
 use atomic_router_store::Db;
 use atomic_router_store::rows::{PluginRow, SettingDesc};
 use serde::Deserialize;
@@ -117,6 +122,16 @@ pub struct PluginIdArgs {
 
 #[admin_args]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PluginRemoveArgs {
+    #[arg(path)]
+    pub plugin_id: String,
+    /// Remove even when installed plugins declare it as a dependency (D148).
+    #[arg(query)]
+    pub force: Option<bool>,
+}
+
+#[admin_args]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PluginsInstallArgs {
     #[arg(body)]
     pub source: String,
@@ -124,7 +139,8 @@ pub struct PluginsInstallArgs {
     pub settings: Option<BTreeMap<String, String>>,
 }
 
-enum ParsedSource {
+#[derive(Clone)]
+pub(crate) enum ParsedSource {
     Github {
         id: String,
         key: String,
@@ -154,7 +170,7 @@ impl ParsedSource {
     }
 }
 
-fn parse_source(source: &str) -> Result<ParsedSource, RouterError> {
+pub(crate) fn parse_source(source: &str) -> Result<ParsedSource, RouterError> {
     if source.starts_with("github:") {
         let (org, repo, tag, asset) = naming::parse_github_id(source).ok_or_else(|| {
             invalid_field(
@@ -316,7 +332,557 @@ pub async fn github_latest_tag(org: &str, repo: &str, budget: Duration) -> Resul
     Ok(tag)
 }
 
+/// Store-backed [`DependencyProvider`] for `call-plugin` (D148): reads the calling
+/// plugin's declared dependencies, installed rows, catalog entries/models and modules.
+pub struct StoreDependencyProvider {
+    db: Arc<Db>,
+    managed_dir: PathBuf,
+}
+
+impl StoreDependencyProvider {
+    pub fn new(db: Arc<Db>, managed_dir: PathBuf) -> Self {
+        Self { db, managed_dir }
+    }
+
+    fn slug(&self, plugin_key: &str) -> Result<String, String> {
+        self.db
+            .get_plugin(plugin_key)
+            .map_err(|error| error.to_string())?
+            .map(|plugin| plugin.slug)
+            .ok_or_else(|| format!("plugin {plugin_key} is not installed"))
+    }
+}
+
+impl DependencyProvider for StoreDependencyProvider {
+    fn declared(&self, plugin_key: &str) -> Result<Vec<String>, String> {
+        Ok(self
+            .db
+            .get_plugin(plugin_key)
+            .map_err(|error| error.to_string())?
+            .map(|plugin| plugin.dependencies)
+            .unwrap_or_default())
+    }
+
+    fn installed(&self, id_or_key: &str) -> Result<Option<InstalledDependency>, String> {
+        Ok(self
+            .db
+            .get_plugin(id_or_key)
+            .map_err(|error| error.to_string())?
+            .map(|plugin| InstalledDependency {
+                id: plugin.id,
+                plugin_key: plugin.plugin_key,
+                slug: plugin.slug,
+                status: plugin.status,
+                hosts: plugin.hosts,
+            }))
+    }
+
+    fn entry(
+        &self,
+        plugin_key: &str,
+        local_name: &str,
+        kind: EntryKind,
+    ) -> Result<Option<Price>, String> {
+        Ok(self
+            .db
+            .get_entry(plugin_key, kind, local_name)
+            .map_err(|error| error.to_string())?
+            .map(|entry| entry.price))
+    }
+
+    fn model(
+        &self,
+        plugin_key: &str,
+        surface: Surface,
+        declared_name: &str,
+    ) -> Result<Option<Price>, String> {
+        Ok(self
+            .db
+            .get_model(plugin_key, surface, declared_name)
+            .map_err(|error| error.to_string())?
+            .map(|model| model.price))
+    }
+
+    fn wasm(&self, plugin_key: &str) -> Result<Vec<u8>, String> {
+        let slug = self.slug(plugin_key)?;
+        let path = self
+            .managed_dir
+            .join("plugins")
+            .join(slug)
+            .join("module.wasm");
+        std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))
+    }
+
+    fn data_dir(&self, plugin_key: &str) -> Result<PathBuf, String> {
+        let slug = self.slug(plugin_key)?;
+        Ok(atomic_router_provider_host::data_dir(
+            &self.managed_dir,
+            &slug,
+        ))
+    }
+}
+
+/// One resolved-but-not-yet-installed dependency (D148 install closure).
+struct PendingDependency {
+    /// The declared id of the top-level dependent that pulled this node (for
+    /// `details.dependency` on failure).
+    root: String,
+    parsed: ParsedSource,
+    bytes: Vec<u8>,
+    descriptor: Value,
+    key: String,
+    slug: String,
+    declared_deps: Vec<String>,
+}
+
+fn dependency_stage_error(declared_id: &str, message: impl Into<String>) -> RouterError {
+    RouterError::new(
+        ErrorKind::InstallFailed,
+        format!("dependency {declared_id}: {}", message.into()),
+    )
+    .with_details(json!({ "stage": "dependency", "dependency": declared_id }))
+}
+
 impl Control {
+    async fn resolve_dependency_source(
+        &self,
+        declared: &str,
+        dependent: &ParsedSource,
+        deadline: Instant,
+    ) -> Result<String, String> {
+        if naming::parse_github_id(declared).is_some() {
+            return Ok(declared.to_string());
+        }
+        let (org, repo, asset) = naming::parse_github_key(declared)
+            .ok_or_else(|| format!("invalid dependency id {declared:?}"))?;
+        if let ParsedSource::Github {
+            org: dep_org,
+            repo: dep_repo,
+            tag,
+            ..
+        } = dependent
+            && dep_org == org
+            && dep_repo == repo
+        {
+            return Ok(format!("github:{org}/{repo}:{tag}:{asset}"));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let tag = github_latest_tag(org, repo, remaining.max(Duration::from_millis(1))).await?;
+        Ok(format!("github:{org}/{repo}:{tag}:{asset}"))
+    }
+
+    /// Computes the dependency closure of a descriptor before anything is written (D148):
+    /// fetches and describes every missing dependency recursively, checks the graph for
+    /// cycles and returns the missing nodes in topological order (dependencies first).
+    async fn collect_dependency_closure(
+        &self,
+        parsed: &ParsedSource,
+        descriptor: &Value,
+        deadline: Instant,
+    ) -> Result<Vec<PendingDependency>, RouterError> {
+        let installed: HashSet<String> = self
+            .db
+            .list_plugins()
+            .map_err(store_internal)?
+            .into_iter()
+            .map(|plugin| plugin.plugin_key)
+            .collect();
+        let mut pending: Vec<PendingDependency> = Vec::new();
+        let mut by_key: HashMap<String, usize> = HashMap::new();
+        let mut queue: VecDeque<(String, String, ParsedSource)> = VecDeque::new();
+        for declared in catalog::dependencies_from(descriptor) {
+            queue.push_back((declared.clone(), declared, parsed.clone()));
+        }
+        while let Some((declared, root, dependent)) = queue.pop_front() {
+            let Some(key) = dependency_plugin_key(&declared) else {
+                continue;
+            };
+            if installed.contains(&key) || by_key.contains_key(&key) {
+                continue;
+            }
+            if key.starts_with("local:") {
+                return Err(invalid_field(
+                    "dependencies",
+                    format!("missing local dependency {declared:?}; install it first"),
+                ));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(dependency_stage_error(
+                    &root,
+                    format!("install deadline passed before resolving {declared}"),
+                ));
+            }
+            let source_id = self
+                .resolve_dependency_source(&declared, &dependent, deadline)
+                .await
+                .map_err(|error| dependency_stage_error(&root, error))?;
+            let dep_parsed = parse_source(&source_id)
+                .map_err(|error| dependency_stage_error(&root, error.message))?;
+            if !matches!(dep_parsed, ParsedSource::Github { .. }) {
+                return Err(dependency_stage_error(
+                    &root,
+                    format!("dependency {declared} is not a GitHub plugin"),
+                ));
+            }
+            let dep_key = dep_parsed.key().to_string();
+            if installed.contains(&dep_key) || by_key.contains_key(&dep_key) {
+                continue;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let (bytes, _source_ref, _version, _source) = self
+                .fetch_plugin(&dep_parsed, remaining.max(Duration::from_millis(1)))
+                .await
+                .map_err(|error| dependency_stage_error(&root, error.message))?;
+            let scratch = std::env::temp_dir().join(format!(
+                "atomic-router-dep-{}-{}-{}",
+                std::process::id(),
+                now_ms(),
+                by_key.len()
+            ));
+            std::fs::create_dir_all(&scratch)
+                .map_err(|error| dependency_stage_error(&root, format!("scratch dir: {error}")))?;
+            let described = self.host.describe(&dep_key, &bytes, &scratch, &[]).await;
+            let _ = std::fs::remove_dir_all(&scratch);
+            let descriptor_json = match described {
+                Ok(DescribeResult::Descriptor(descriptor_json)) => descriptor_json,
+                Ok(DescribeResult::Incompatible { contract, message }) => {
+                    return Err(dependency_stage_error(
+                        &root,
+                        format!("incompatible dependency {dep_key}: {message} ({contract:?})"),
+                    ));
+                }
+                Err(error) => {
+                    return Err(dependency_stage_error(
+                        &root,
+                        format!("describe {dep_key}: {error}"),
+                    ));
+                }
+            };
+            if let Err(errors) =
+                atomic_router_shared::validate::validate(&dep_key, &descriptor_json)
+            {
+                return Err(dependency_stage_error(
+                    &root,
+                    format!(
+                        "invalid dependency descriptor {dep_key}: {}",
+                        errors.messages().join("; ")
+                    ),
+                ));
+            }
+            let declared_deps = catalog::dependencies_from(&descriptor_json);
+            let index = pending.len();
+            by_key.insert(dep_key.clone(), index);
+            for child in &declared_deps {
+                queue.push_back((child.clone(), root.clone(), dep_parsed.clone()));
+            }
+            let slug = naming::slug(&dep_key);
+            pending.push(PendingDependency {
+                root,
+                parsed: dep_parsed,
+                bytes,
+                descriptor: descriptor_json,
+                key: dep_key,
+                slug,
+                declared_deps,
+            });
+        }
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut edges: Vec<(String, Vec<String>)> = self
+            .db
+            .list_plugins()
+            .map_err(store_internal)?
+            .into_iter()
+            .map(|plugin| {
+                (
+                    plugin.plugin_key,
+                    plugin
+                        .dependencies
+                        .iter()
+                        .filter_map(|dependency| dependency_plugin_key(dependency))
+                        .collect(),
+                )
+            })
+            .collect();
+        for node in &pending {
+            let deps: Vec<String> = node
+                .declared_deps
+                .iter()
+                .filter_map(|dependency| dependency_plugin_key(dependency))
+                .collect();
+            if let Some(entry) = edges.iter_mut().find(|(key, _)| key == &node.key) {
+                entry.1 = deps;
+            } else {
+                edges.push((node.key.clone(), deps));
+            }
+        }
+        if let Some(cycle) = atomic_router_shared::validate::dependency_cycle(&edges) {
+            return Err(RouterError::invalid_descriptor(vec![format!(
+                "dependency cycle: {}",
+                cycle.join(" -> ")
+            )]));
+        }
+        fn visit(
+            key: &str,
+            pending: &[PendingDependency],
+            by_key: &HashMap<String, usize>,
+            visited: &mut HashSet<String>,
+            order: &mut Vec<usize>,
+        ) {
+            if !visited.insert(key.to_string()) {
+                return;
+            }
+            let Some(&index) = by_key.get(key) else {
+                return;
+            };
+            for dependency in &pending[index].declared_deps {
+                if let Some(dep_key) = dependency_plugin_key(dependency) {
+                    visit(&dep_key, pending, by_key, visited, order);
+                }
+            }
+            order.push(index);
+        }
+        let mut order = Vec::new();
+        let mut visited = HashSet::new();
+        for node in &pending {
+            visit(&node.key, &pending, &by_key, &mut visited, &mut order);
+        }
+        let mut slots: Vec<Option<PendingDependency>> = pending.into_iter().map(Some).collect();
+        Ok(order
+            .into_iter()
+            .map(|index| slots[index].take().expect("each pending node once"))
+            .collect())
+    }
+
+    /// Installs one resolved dependency as its own atomic install (fresh key, D148).
+    async fn install_pending_locked(
+        &self,
+        node: PendingDependency,
+        deadline: Instant,
+    ) -> Result<(), RouterError> {
+        let all = self.db.list_plugins().map_err(store_internal)?;
+        if let Some(other) = all
+            .iter()
+            .find(|plugin| plugin.slug == node.slug && plugin.plugin_key != node.key)
+        {
+            return Err(RouterError::conflict_slug(other.slug.clone()));
+        }
+        let now = now_ms();
+        let (id, source_ref, version, source) = match &node.parsed {
+            ParsedSource::Github { id, tag, .. } => (
+                id.clone(),
+                id.clone(),
+                Some(tag.clone()),
+                PluginSource::Github,
+            ),
+            ParsedSource::Local { .. } => {
+                return Err(dependency_stage_error(
+                    &node.root,
+                    "dependency source is not a GitHub plugin",
+                ));
+            }
+        };
+        let prepared = catalog::prepare(&self.db, &node.key, &node.descriptor, now)?;
+        let hosts = hosts_from(&node.descriptor);
+        let contract = node
+            .descriptor
+            .get("contract")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let plugin = PluginRow {
+            id,
+            plugin_key: node.key.clone(),
+            slug: node.slug.clone(),
+            source,
+            source_ref,
+            version,
+            sha256: naming::sha256_hex(&node.bytes),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract,
+            hosts: hosts.clone(),
+            installed_at: now,
+            updated_at: now,
+            described_at: now,
+            dependencies: catalog::dependencies_from(&node.descriptor),
+            catalog_ttl_s: catalog::catalog_ttl_s_from(&node.descriptor),
+            synced_at: 0,
+            sync_error: None,
+        };
+        let plugin_dir = self.managed_dir.join("plugins").join(&node.slug);
+        let data_dir = plugin_dir.join("data");
+        let module_path = plugin_dir.join("module.wasm");
+        let plugin_dir_existed = plugin_dir.exists();
+        let cleanup = || {
+            if !plugin_dir_existed {
+                let _ = std::fs::remove_dir_all(&plugin_dir);
+            }
+        };
+        if let Err(error) = std::fs::create_dir_all(&data_dir) {
+            return Err(RouterError::install_failed(
+                "dependency",
+                format!("create {}: {error}", data_dir.display()),
+            ));
+        }
+        if let Some(parent) = module_path.parent()
+            && let Err(error) = std::fs::create_dir_all(parent)
+        {
+            cleanup();
+            return Err(RouterError::install_failed(
+                "dependency",
+                format!("create plugin dir: {error}"),
+            ));
+        }
+        if let Err(error) = std::fs::write(&module_path, &node.bytes) {
+            cleanup();
+            return Err(RouterError::install_failed(
+                "dependency",
+                format!("write module: {error}"),
+            ));
+        }
+        let values = BTreeMap::new();
+        if let Err(error) = self.db.apply_plugin_install(
+            &plugin,
+            &prepared.descriptors,
+            &values,
+            &prepared.models,
+            &prepared.entries,
+            &prepared.skills,
+            now,
+        ) {
+            cleanup();
+            let _ = std::fs::remove_file(&module_path);
+            return Err(store_internal(error));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        match self
+            .host
+            .install(&node.key, &node.bytes, &data_dir, &hosts, remaining)
+            .await
+        {
+            Ok(()) => {
+                if plugin.catalog_ttl_s > 0
+                    && let Err(error) = catalog::refresh::sync_and_ingest(
+                        &self.db,
+                        &self.host,
+                        &self.managed_dir,
+                        &plugin,
+                        now,
+                    )
+                    .await
+                {
+                    tracing::warn!(
+                        plugin = %plugin.id,
+                        error = %error,
+                        "dependency install sync failed; keeping the pre-sync catalog"
+                    );
+                }
+                Ok(())
+            }
+            Err(error) => {
+                let _ = self.db.delete_plugin(&node.key);
+                let _ = std::fs::remove_file(&module_path);
+                cleanup();
+                Err(RouterError::install_failed("install", error.to_string()))
+            }
+        }
+    }
+
+    /// Resolves and installs every missing declared dependency of a descriptor before the
+    /// dependent is written (caller holds the lifecycle lock; D148).
+    pub(crate) async fn ensure_dependencies_locked(
+        &self,
+        parsed: &ParsedSource,
+        descriptor: &Value,
+        deadline: Instant,
+    ) -> Result<(), RouterError> {
+        let closure = self
+            .collect_dependency_closure(parsed, descriptor, deadline)
+            .await?;
+        for node in closure {
+            let root = node.root.clone();
+            if let Err(error) = self.install_pending_locked(node, deadline).await {
+                if matches!(
+                    error.kind,
+                    ErrorKind::InvalidRequest | ErrorKind::InvalidDescriptor | ErrorKind::Conflict
+                ) {
+                    return Err(error);
+                }
+                return Err(dependency_stage_error(&root, error.message));
+            }
+        }
+        Ok(())
+    }
+
+    /// Boot dependency repair (D148, data-shapes §2): ensures every active plugin's
+    /// declared dependencies are installed; failures warn and leave the plugin active
+    /// with the dependency listed as missing.
+    pub async fn repair_dependencies(&self) {
+        let plugins = match self.db.list_plugins() {
+            Ok(plugins) => plugins,
+            Err(error) => {
+                tracing::warn!(error = %error, "boot dependency repair: list plugins failed");
+                return;
+            }
+        };
+        for plugin in plugins
+            .iter()
+            .filter(|plugin| plugin.status == PluginStatus::Active)
+        {
+            for declared in &plugin.dependencies {
+                let Some(key) = dependency_plugin_key(declared) else {
+                    continue;
+                };
+                if let Ok(Some(_)) = self.db.get_plugin(&key) {
+                    continue;
+                }
+                if key.starts_with("local:") {
+                    tracing::warn!(
+                        plugin = %plugin.id,
+                        dependency = %declared,
+                        "boot dependency repair: missing local dependency"
+                    );
+                    continue;
+                }
+                let dependent = match parse_source(&plugin.source_ref) {
+                    Ok(parsed) => parsed,
+                    Err(_) => ParsedSource::Local {
+                        key: plugin.plugin_key.clone(),
+                        path: plugin.source_ref.clone(),
+                    },
+                };
+                let deadline =
+                    Instant::now() + Duration::from_millis(self.host.config().install_ms.max(1));
+                let source_id = match self
+                    .resolve_dependency_source(declared, &dependent, deadline)
+                    .await
+                {
+                    Ok(source_id) => source_id,
+                    Err(error) => {
+                        tracing::warn!(
+                            plugin = %plugin.id,
+                            dependency = %declared,
+                            error = %error,
+                            "boot dependency repair: resolve failed"
+                        );
+                        continue;
+                    }
+                };
+                if let Err(error) = self.install_source(&source_id, None).await {
+                    tracing::warn!(
+                        plugin = %plugin.id,
+                        dependency = %declared,
+                        error = %error,
+                        "boot dependency repair: install failed"
+                    );
+                }
+            }
+        }
+    }
+
     async fn fetch_plugin(
         &self,
         parsed: &ParsedSource,
@@ -442,6 +1008,15 @@ impl Control {
         settings: Option<BTreeMap<String, String>>,
     ) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
+        self.install_source_locked(source, settings).await
+    }
+
+    /// [`Self::install_source`] body for callers that already hold the lifecycle lock.
+    async fn install_source_locked(
+        &self,
+        source: &str,
+        settings: Option<BTreeMap<String, String>>,
+    ) -> Result<Value, RouterError> {
         let now = now_ms();
         let parsed = parse_source(source)?;
         let key = parsed.key().to_string();
@@ -549,6 +1124,13 @@ impl Control {
                 Ok(plugin_json_single(&self.db, &plugin))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
+                if let Err(error) = self
+                    .ensure_dependencies_locked(&parsed, &descriptor_json, deadline)
+                    .await
+                {
+                    cleanup_new_data(data_existed);
+                    return Err(error);
+                }
                 let prepared = match catalog::prepare(&self.db, &key, &descriptor_json, now) {
                     Ok(prepared) => prepared,
                     Err(error) => {
@@ -697,19 +1279,49 @@ impl Control {
         method = "DELETE",
         path = "/plugins/{plugin_id}"
     )]
-    /// Removes a plugin: record, catalog rows, module and data directory.
-    async fn plugins_remove(&self, args: PluginIdArgs) -> Result<Value, RouterError> {
-        self.remove_plugin(&args.plugin_id).await
+    /// Removes a plugin: record, catalog rows, module and data directory; installed
+    /// dependents require force=true (D148).
+    async fn plugins_remove(&self, args: PluginRemoveArgs) -> Result<Value, RouterError> {
+        self.remove_plugin(&args.plugin_id, args.force.unwrap_or(false))
+            .await
     }
 
-    /// Removes one plugin by `plugins.id` or `plugins.plugin_key`.
-    pub async fn remove_plugin(&self, plugin_id: &str) -> Result<Value, RouterError> {
+    /// Removes one plugin by `plugins.id` or `plugins.plugin_key`; 409 `conflict` with
+    /// `details.dependents` unless `force` is true (D148).
+    pub async fn remove_plugin(&self, plugin_id: &str, force: bool) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
         let plugin = self
             .db
             .get_plugin(plugin_id)
             .map_err(store_internal)?
             .ok_or_else(|| RouterError::not_found("plugin", plugin_id))?;
+        if !force {
+            let dependents: Vec<String> = self
+                .db
+                .list_plugins()
+                .map_err(store_internal)?
+                .into_iter()
+                .filter(|other| {
+                    other.plugin_key != plugin.plugin_key
+                        && other.dependencies.iter().any(|dependency| {
+                            dependency_plugin_key(dependency).as_deref()
+                                == Some(plugin.plugin_key.as_str())
+                        })
+                })
+                .map(|other| other.id)
+                .collect();
+            if !dependents.is_empty() {
+                return Err(RouterError::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "plugin {} is required by installed dependents: {}",
+                        plugin.id,
+                        dependents.join(", ")
+                    ),
+                )
+                .with_details(json!({ "dependents": dependents })));
+            }
+        }
         self.db
             .delete_plugin(&plugin.plugin_key)
             .map_err(store_internal)?;

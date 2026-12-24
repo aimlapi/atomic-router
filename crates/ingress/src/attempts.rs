@@ -3,6 +3,7 @@
 use atomic_router_provider_host::HostError;
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::surface::AttemptStatus;
+pub use atomic_router_telemetry::CallTracker;
 use serde_json::json;
 
 /// The failure of one attempt before commit (D81).

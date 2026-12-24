@@ -501,6 +501,60 @@ fn parse_host(text: &str) -> Result<(&str, Option<u16>), String> {
     Ok((hostname, port))
 }
 
+/// Finds a dependency cycle in a graph given as `(plugin_key, dependency_plugin_keys)`
+/// edges (D148). Returns the cycle path including the repeated start key, e.g.
+/// `["local:a", "local:b", "local:a"]`; `None` when the graph is acyclic.
+pub fn dependency_cycle(edges: &[(String, Vec<String>)]) -> Option<Vec<String>> {
+    use std::collections::BTreeMap;
+    let graph: BTreeMap<&str, &[String]> = edges
+        .iter()
+        .map(|(key, deps)| (key.as_str(), deps.as_slice()))
+        .collect();
+    // 0 = unvisited, 1 = on the current path, 2 = done.
+    let mut state: BTreeMap<&str, u8> = BTreeMap::new();
+    fn visit<'a>(
+        node: &'a str,
+        graph: &BTreeMap<&'a str, &'a [String]>,
+        state: &mut BTreeMap<&'a str, u8>,
+        path: &mut Vec<&'a str>,
+    ) -> Option<Vec<String>> {
+        match state.get(node).copied().unwrap_or(0) {
+            1 => {
+                let start = path.iter().position(|entry| *entry == node).unwrap_or(0);
+                let mut cycle: Vec<String> =
+                    path[start..].iter().map(|key| key.to_string()).collect();
+                cycle.push(node.to_string());
+                return Some(cycle);
+            }
+            2 => return None,
+            _ => {}
+        }
+        state.insert(node, 1);
+        path.push(node);
+        if let Some(neighbors) = graph.get(node) {
+            for next in neighbors.iter() {
+                let next: &'a str = next.as_str();
+                // Edges to keys that are not nodes in the graph are leaves.
+                if let Some(cycle) = visit(next, graph, state, path) {
+                    return Some(cycle);
+                }
+            }
+        }
+        path.pop();
+        state.insert(node, 2);
+        None
+    }
+    let mut path = Vec::new();
+    for node in graph.keys() {
+        if state.get(node).copied().unwrap_or(0) == 0
+            && let Some(cycle) = visit(node, &graph, &mut state, &mut path)
+        {
+            return Some(cycle);
+        }
+    }
+    None
+}
+
 /// The plugin key of a dependency id: `github:<org>/<repo>:<asset>` for both GitHub
 /// forms, the `local:<stem>` string itself for a local dependency (D148).
 pub fn dependency_plugin_key(id: &str) -> Option<String> {
@@ -949,6 +1003,26 @@ mod tests {
                 .unwrap_err()
                 .descriptor[0]
                 .contains("own key")
+        );
+
+        // Cycles across the installed graph are reported with the path.
+        assert_eq!(
+            dependency_cycle(&[
+                ("local:a".to_string(), vec!["local:b".to_string()]),
+                ("local:b".to_string(), vec!["local:a".to_string()]),
+            ]),
+            Some(vec![
+                "local:a".to_string(),
+                "local:b".to_string(),
+                "local:a".to_string()
+            ])
+        );
+        assert_eq!(
+            dependency_cycle(&[
+                ("local:a".to_string(), vec!["local:b".to_string()]),
+                ("local:b".to_string(), vec![]),
+            ]),
+            None
         );
 
         // > 16 dependencies fails.

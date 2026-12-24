@@ -108,10 +108,24 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         describe_ms: timeouts.describe_ms.max(1) as u64,
         install_ms: timeouts.install_ms.max(1) as u64,
         sync_ms: timeouts.sync_ms.max(1) as u64,
+        tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
+        media_ms: timeouts.media_ms.max(1) as u64,
+        decision_ms: timeouts.decision_ms.max(1) as u64,
+        audio_ms: timeouts.audio_ms.max(1) as u64,
+        embedding_ms: timeouts.embedding_ms.max(1) as u64,
+        total_ms: timeouts.total_ms.max(1) as u64,
     };
     let settings_source: Arc<dyn SettingsSource> = db.clone();
+    let dependencies = Arc::new(
+        atomic_router_control::plugins::StoreDependencyProvider::new(
+            db.clone(),
+            resolved.managed_dir.clone(),
+        ),
+    );
     let host = Arc::new(
-        ProviderHost::new(host_config, settings_source).map_err(|error| anyhow::anyhow!(error))?,
+        ProviderHost::new(host_config, settings_source)
+            .map_err(|error| anyhow::anyhow!(error))?
+            .with_dependencies(dependencies),
     );
     let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
         db.clone(),
@@ -177,9 +191,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         )
     };
     boot_default_plugins(&resolved.config.plugins.default, &fetch, &control).await;
-    // Boot: ensure every active plugin's declared dependencies are installed (Stream 3
-    // fills the resolver; D148, data-shapes §2 boot order).
-    repair_dependencies_stub(&control).await;
+    // Boot: ensure every active plugin's declared dependencies are installed (D148,
+    // data-shapes §2 boot order); failures warn and the plugin stays active.
+    control.repair_dependencies().await;
 
     // Boot: describe every active plugin from its snapshot before the readiness line (no
     // sync); failures set `status = 'error'` (kept by `describe_plugin`) and boot
@@ -301,9 +315,6 @@ pub async fn boot_default_plugins(
         }
     }
 }
-
-/// Stream 3 replaces this with the real boot dependency repair (D148).
-async fn repair_dependencies_stub(_control: &atomic_router_control::Control) {}
 
 /// Fetches one boot-default plugin asset. A `github:<org>/<repo>:<tag>:<asset>` id is an
 /// HTTP GET of `{ATOMIC_ROUTER_GITHUB_BASE_URL|https://github.com}/<org>/<repo>/releases/

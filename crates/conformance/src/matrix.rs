@@ -9,8 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use atomic_router_provider_host::{
-    CallOutcome, DescribeResult, HostConfig, HostError, HostInvocation, ProviderHost,
+    CallContext, CallOutcome, DependencyProvider, DescribeResult, HostConfig, HostError,
+    HostInvocation, InstalledDependency, ProviderHost,
 };
+use atomic_router_shared::price::Price;
 use atomic_router_shared::settings::{SettingsSnapshot, SettingsSource};
 use atomic_router_shared::surface::{Surface, WireFormat};
 use atomic_router_shared::validate;
@@ -119,12 +121,248 @@ impl Report {
     }
 }
 
-struct StaticSettings(SettingsSnapshot);
+struct KitSettings {
+    snapshots: std::collections::HashMap<String, SettingsSnapshot>,
+}
 
-impl SettingsSource for StaticSettings {
-    fn snapshot(&self, _plugin_key: &str) -> SettingsSnapshot {
-        self.0.clone()
+impl SettingsSource for KitSettings {
+    fn snapshot(&self, plugin_key: &str) -> SettingsSnapshot {
+        self.snapshots.get(plugin_key).cloned().unwrap_or_default()
     }
+}
+
+#[derive(Clone)]
+struct DepNode {
+    key: String,
+    slug: String,
+    hosts: Vec<String>,
+    entries: std::collections::HashMap<(atomic_router_shared::surface::EntryKind, String), Price>,
+    models: std::collections::HashMap<(Surface, String), Price>,
+    declared: Vec<String>,
+    wasm_path: std::path::PathBuf,
+    data_dir: std::path::PathBuf,
+    settings: SettingsSnapshot,
+}
+
+/// In-memory dependency resolver built from the kit's `--dep` map and each dependency's
+/// described descriptor (D148).
+struct KitDependencies {
+    main_key: String,
+    main_declared: Vec<String>,
+    nodes: std::collections::HashMap<String, DepNode>,
+}
+
+impl DependencyProvider for KitDependencies {
+    fn declared(&self, plugin_key: &str) -> Result<Vec<String>, String> {
+        if plugin_key == self.main_key {
+            Ok(self.main_declared.clone())
+        } else {
+            Ok(self
+                .nodes
+                .get(plugin_key)
+                .map(|node| node.declared.clone())
+                .unwrap_or_default())
+        }
+    }
+
+    fn installed(&self, id_or_key: &str) -> Result<Option<InstalledDependency>, String> {
+        let key =
+            validate::dependency_plugin_key(id_or_key).unwrap_or_else(|| id_or_key.to_string());
+        Ok(self.nodes.get(&key).map(|node| InstalledDependency {
+            id: key.clone(),
+            plugin_key: node.key.clone(),
+            slug: node.slug.clone(),
+            status: atomic_router_shared::surface::PluginStatus::Active,
+            hosts: node.hosts.clone(),
+        }))
+    }
+
+    fn entry(
+        &self,
+        plugin_key: &str,
+        local_name: &str,
+        kind: atomic_router_shared::surface::EntryKind,
+    ) -> Result<Option<Price>, String> {
+        Ok(self
+            .nodes
+            .get(plugin_key)
+            .and_then(|node| node.entries.get(&(kind, local_name.to_string())).cloned()))
+    }
+
+    fn model(
+        &self,
+        plugin_key: &str,
+        surface: Surface,
+        declared_name: &str,
+    ) -> Result<Option<Price>, String> {
+        Ok(self.nodes.get(plugin_key).and_then(|node| {
+            node.models
+                .get(&(surface, declared_name.to_string()))
+                .cloned()
+        }))
+    }
+
+    fn wasm(&self, plugin_key: &str) -> Result<Vec<u8>, String> {
+        let node = self
+            .nodes
+            .get(plugin_key)
+            .ok_or_else(|| format!("dependency {plugin_key} not mapped"))?;
+        std::fs::read(&node.wasm_path)
+            .map_err(|error| format!("read {}: {error}", node.wasm_path.display()))
+    }
+
+    fn data_dir(&self, plugin_key: &str) -> Result<std::path::PathBuf, String> {
+        self.nodes
+            .get(plugin_key)
+            .map(|node| node.data_dir.clone())
+            .ok_or_else(|| format!("dependency {plugin_key} not mapped"))
+    }
+}
+
+async fn build_kit_dependencies(
+    describe_host: &ProviderHost,
+    descriptor: &Value,
+    dependencies: &DependencyMap,
+    data_dir: &Path,
+    kit_url: &str,
+) -> Result<(KitDependencies, Vec<String>), String> {
+    let main_declared: Vec<String> = descriptor
+        .get("dependencies")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut canonical_map: std::collections::HashMap<String, std::path::PathBuf> =
+        std::collections::HashMap::new();
+    for (declared, path) in dependencies {
+        let canonical =
+            validate::dependency_plugin_key(declared).unwrap_or_else(|| declared.clone());
+        canonical_map.insert(declared.clone(), path.clone());
+        canonical_map.insert(canonical, path.clone());
+    }
+    let mut nodes: std::collections::HashMap<String, DepNode> = std::collections::HashMap::new();
+    let mut missing: Vec<String> = Vec::new();
+    let mut stack: Vec<String> = main_declared.clone();
+    while let Some(declared) = stack.pop() {
+        let Some(key) = validate::dependency_plugin_key(&declared) else {
+            continue;
+        };
+        if nodes.contains_key(&key) {
+            continue;
+        }
+        let Some(path) = canonical_map
+            .get(&declared)
+            .or_else(|| canonical_map.get(&key))
+            .cloned()
+        else {
+            missing.push(declared);
+            continue;
+        };
+        let wasm =
+            std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
+        let slug = atomic_router_shared::naming::slug(&key);
+        let dep_data = data_dir.join("deps").join(&slug);
+        std::fs::create_dir_all(&dep_data).map_err(|error| error.to_string())?;
+        let dep_descriptor = match describe_host.describe(&key, &wasm, &dep_data, &[]).await {
+            Ok(DescribeResult::Descriptor(descriptor)) => descriptor,
+            Ok(DescribeResult::Incompatible { message, .. }) => {
+                return Err(format!("dependency {key} incompatible: {message}"));
+            }
+            Err(error) => return Err(format!("dependency {key} describe: {error}")),
+        };
+        let declared_deps: Vec<String> = dep_descriptor
+            .get("dependencies")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        for child in &declared_deps {
+            stack.push(child.clone());
+        }
+        let hosts = runtime_hosts(&dep_descriptor);
+        let settings = snapshot_from_descriptor(&dep_descriptor, kit_url, true);
+        let mut entries = std::collections::HashMap::new();
+        for entry in dep_descriptor
+            .get("entries")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let kind = match entry.get("kind").and_then(Value::as_str) {
+                Some("media") => atomic_router_shared::surface::EntryKind::Media,
+                _ => atomic_router_shared::surface::EntryKind::Tool,
+            };
+            let manifest = entry.get("manifest").cloned().unwrap_or(Value::Null);
+            let name = manifest
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            if let Ok(price) = serde_json::from_value::<Price>(
+                manifest.get("price").cloned().unwrap_or(Value::Null),
+            ) {
+                entries.insert((kind, name), price);
+            }
+        }
+        let mut models = std::collections::HashMap::new();
+        for model in dep_descriptor
+            .get("models")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let name = model
+                .get("declared_name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let Ok(surface) = model
+                .get("surface")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .parse::<Surface>()
+            else {
+                continue;
+            };
+            if let Ok(price) =
+                serde_json::from_value::<Price>(model.get("price").cloned().unwrap_or(Value::Null))
+            {
+                models.insert((surface, name), price);
+            }
+        }
+        nodes.insert(
+            key.clone(),
+            DepNode {
+                key,
+                slug,
+                hosts,
+                entries,
+                models,
+                declared: declared_deps,
+                wasm_path: path,
+                data_dir: dep_data,
+                settings,
+            },
+        );
+    }
+    Ok((
+        KitDependencies {
+            main_key: PLUGIN_KEY.to_string(),
+            main_declared,
+            nodes,
+        },
+        missing,
+    ))
 }
 
 fn host_config(budgets: Budgets) -> HostConfig {
@@ -135,6 +373,12 @@ fn host_config(budgets: Budgets) -> HostConfig {
         describe_ms: budgets.describe_ms,
         install_ms: budgets.install_ms,
         sync_ms: SYNC_MS,
+        tool_run_ms: TOOL_RUN_MS,
+        media_ms: 300_000,
+        decision_ms: 30_000,
+        audio_ms: 300_000,
+        embedding_ms: 30_000,
+        total_ms: 600_000,
     }
 }
 
@@ -195,7 +439,7 @@ fn temp_data_dir() -> std::path::PathBuf {
     ))
 }
 
-async fn run_plugin(wasm: &[u8], budgets: Budgets, _dependencies: &DependencyMap) -> Report {
+async fn run_plugin(wasm: &[u8], budgets: Budgets, dependencies: &DependencyMap) -> Report {
     let mut report = Report::default();
     let Some((kit_url, server)) = serve_stub().await else {
         report.push("stub_server", Err("cannot bind 127.0.0.1:0".to_string()));
@@ -210,7 +454,9 @@ async fn run_plugin(wasm: &[u8], budgets: Budgets, _dependencies: &DependencyMap
 
     let describe_host = match ProviderHost::new(
         host_config(budgets),
-        Arc::new(StaticSettings(SettingsSnapshot::new())),
+        Arc::new(KitSettings {
+            snapshots: std::collections::HashMap::new(),
+        }),
     ) {
         Ok(host) => host,
         Err(error) => {
@@ -292,6 +538,8 @@ async fn run_plugin(wasm: &[u8], budgets: Budgets, _dependencies: &DependencyMap
             "chat_stream",
             "opaque_tool_call",
             "error_return",
+            "dependencies",
+            "call_plugin",
             "budgets",
         ] {
             report.push(name, Err("no descriptor".to_string()));
@@ -321,11 +569,46 @@ async fn run_plugin(wasm: &[u8], budgets: Budgets, _dependencies: &DependencyMap
     );
     let kit_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, true);
     let error_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, false);
-    let kit_host = ProviderHost::new(host_config(budgets), Arc::new(StaticSettings(kit_snapshot)));
+    let (kit_dependencies, missing_dependencies) = match build_kit_dependencies(
+        &describe_host,
+        &descriptor,
+        dependencies,
+        &data_dir,
+        &kit_url,
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => {
+            report.push("dependencies", Err(error.clone()));
+            report.push("call_plugin", Err(error));
+            let _ = std::fs::remove_dir_all(&data_dir);
+            server.abort();
+            return report;
+        }
+    };
+    let kit_dependencies = Arc::new(kit_dependencies);
+    let mut kit_snapshots = std::collections::HashMap::new();
+    kit_snapshots.insert(PLUGIN_KEY.to_string(), kit_snapshot);
+    for (key, node) in &kit_dependencies.nodes {
+        kit_snapshots.insert(key.clone(), node.settings.clone());
+    }
+    let mut error_snapshots = std::collections::HashMap::new();
+    error_snapshots.insert(PLUGIN_KEY.to_string(), error_snapshot);
+    let kit_host = ProviderHost::new(
+        host_config(budgets),
+        Arc::new(KitSettings {
+            snapshots: kit_snapshots,
+        }),
+    )
+    .map(|host| host.with_dependencies(kit_dependencies.clone()));
     let error_host = ProviderHost::new(
         host_config(budgets),
-        Arc::new(StaticSettings(error_snapshot)),
-    );
+        Arc::new(KitSettings {
+            snapshots: error_snapshots,
+        }),
+    )
+    .map(|host| host.with_dependencies(kit_dependencies.clone()));
     let (kit_host, error_host) = match (kit_host, error_host) {
         (Ok(kit), Ok(error)) => (kit, error),
         (Err(error), _) | (_, Err(error)) => {
@@ -438,6 +721,14 @@ async fn run_plugin(wasm: &[u8], budgets: Budgets, _dependencies: &DependencyMap
     };
     report.push("error_return", error_result);
 
+    // D148 dependency checks: descriptor dependency graph + call-plugin round trip.
+    let dependencies_result =
+        dependencies_check(&descriptor, &kit_dependencies, &missing_dependencies);
+    report.push("dependencies", dependencies_result);
+    let call_plugin_result =
+        call_plugin_check(&kit_host, wasm, &data_dir, &hosts, &descriptor).await;
+    report.push("call_plugin", call_plugin_result);
+
     // budgets
     let mut exceeded = Vec::new();
     if describe_elapsed > Duration::from_millis(budgets.describe_ms) {
@@ -479,6 +770,189 @@ async fn run_plugin(wasm: &[u8], budgets: Budgets, _dependencies: &DependencyMap
     let _ = std::fs::remove_dir_all(&data_dir);
     server.abort();
     report
+}
+
+fn dependencies_check(
+    descriptor: &Value,
+    deps: &KitDependencies,
+    missing: &[String],
+) -> Result<String, String> {
+    let _ = descriptor;
+    if deps.main_declared.is_empty() {
+        return Ok("skipped: no dependencies".to_string());
+    }
+    let mut errors = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for id in &deps.main_declared {
+        let Some(key) = validate::dependency_plugin_key(id) else {
+            errors.push(format!("invalid dependency id {id:?}"));
+            continue;
+        };
+        if !seen.insert(id.clone()) {
+            errors.push(format!("duplicate dependency {id:?}"));
+        }
+        if key == deps.main_key {
+            errors.push(format!("dependency {id:?} is the plugin's own key"));
+        }
+    }
+    if !missing.is_empty() {
+        errors.push(format!(
+            "unmapped dependencies: {} (pass --dep <id>=<wasm>)",
+            missing.join(", ")
+        ));
+    }
+    let mut edges: Vec<(String, Vec<String>)> = vec![(
+        deps.main_key.clone(),
+        deps.main_declared
+            .iter()
+            .filter_map(|dependency| validate::dependency_plugin_key(dependency))
+            .collect(),
+    )];
+    for (key, node) in &deps.nodes {
+        edges.push((
+            key.clone(),
+            node.declared
+                .iter()
+                .filter_map(|dependency| validate::dependency_plugin_key(dependency))
+                .collect(),
+        ));
+    }
+    if let Some(cycle) = validate::dependency_cycle(&edges) {
+        errors.push(format!("dependency cycle: {}", cycle.join(" -> ")));
+    }
+    if errors.is_empty() {
+        Ok(format!(
+            "{} dependencies valid ({} resolved)",
+            deps.main_declared.len(),
+            deps.nodes.len()
+        ))
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+fn probe_summary(probe: &OpaqueProbe) -> String {
+    match probe {
+        OpaqueProbe::Response { response, .. } => response_summary(response),
+        OpaqueProbe::ProviderError {
+            status,
+            code,
+            message,
+        } => format!("provider-error {status} {code}: {message}"),
+    }
+}
+
+async fn call_plugin_check(
+    host: &ProviderHost,
+    wasm: &[u8],
+    data_dir: &Path,
+    hosts: &[String],
+    descriptor: &Value,
+) -> Result<String, String> {
+    let has_dependencies = descriptor
+        .get("dependencies")
+        .and_then(Value::as_array)
+        .is_some_and(|items| !items.is_empty());
+    if !has_dependencies {
+        return Ok("skipped: no dependencies".to_string());
+    }
+    let has_tool = |name: &str| {
+        descriptor
+            .get("entries")
+            .and_then(Value::as_array)
+            .is_some_and(|entries| {
+                entries.iter().any(|entry| {
+                    entry.get("kind").and_then(Value::as_str) == Some("tool")
+                        && entry
+                            .get("manifest")
+                            .and_then(|manifest| manifest.get("name"))
+                            .and_then(Value::as_str)
+                            == Some(name)
+                })
+            })
+    };
+    if !(has_tool("call_dep") && has_tool("call_undeclared")) {
+        return Ok("dependencies resolved (no call_dep fixture entry)".to_string());
+    }
+    let ok = call_opaque(
+        host,
+        wasm,
+        data_dir,
+        hosts,
+        Surface::Tool,
+        "call_dep",
+        json!({"message": "ping"}),
+    )
+    .await?;
+    match &ok {
+        OpaqueProbe::Response { response, .. } => {
+            if response.get("is_error").and_then(Value::as_bool) == Some(true) {
+                return Err(format!(
+                    "call_dep returned is_error=true: {}",
+                    response_summary(response)
+                ));
+            }
+            let text = response
+                .get("content")
+                .and_then(Value::as_array)
+                .and_then(|blocks| blocks.first())
+                .and_then(|block| block.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            if !text.contains("dep_echo") {
+                return Err(format!(
+                    "call_dep response missing dep_echo content: {text:?}"
+                ));
+            }
+        }
+        other => {
+            return Err(format!("call_dep failed: {}", probe_summary(other)));
+        }
+    }
+    let failed = call_opaque(
+        host,
+        wasm,
+        data_dir,
+        hosts,
+        Surface::Tool,
+        "call_dep",
+        json!({"message": "x", "fail": true}),
+    )
+    .await?;
+    match &failed {
+        OpaqueProbe::ProviderError { status, code, .. }
+            if *status == 400 && code == "dep_error" => {}
+        other => {
+            return Err(format!(
+                "dependency provider-error did not propagate: {}",
+                probe_summary(other)
+            ));
+        }
+    }
+    let undeclared = call_opaque(
+        host,
+        wasm,
+        data_dir,
+        hosts,
+        Surface::Tool,
+        "call_undeclared",
+        json!({}),
+    )
+    .await?;
+    match &undeclared {
+        OpaqueProbe::ProviderError { status, code, .. }
+            if *status == 400 && code == "dependency_not_declared" => {}
+        other => {
+            return Err(format!(
+                "undeclared dependency not rejected: {}",
+                probe_summary(other)
+            ));
+        }
+    }
+    Ok(
+        "call_plugin round-trip ok; dependency provider-error propagated; undeclared rejected"
+            .to_string(),
+    )
 }
 
 /// The loopback host of the in-process stub (`serve_stub`).
@@ -606,6 +1080,7 @@ async fn chat_stream_check(
         model: Some(model.to_string()),
         entry: None,
         payload,
+        context: CallContext::default(),
     };
     let started = Instant::now();
     let outcome = host
@@ -961,6 +1436,7 @@ async fn call_opaque(
         model: None,
         entry: Some(entry_name.to_string()),
         payload,
+        context: CallContext::default(),
     };
     let started = Instant::now();
     let outcome = tokio::time::timeout(
@@ -1151,6 +1627,7 @@ async fn opaque_error_return_check(
         model: None,
         entry: Some(entry_name.to_string()),
         payload,
+        context: CallContext::default(),
     };
     let outcome = tokio::time::timeout(
         Duration::from_millis(TOOL_RUN_MS + 1_000),
@@ -1195,6 +1672,7 @@ async fn error_return_check(
         model: Some(model.to_string()),
         entry: None,
         payload,
+        context: CallContext::default(),
     };
     let outcome = tokio::time::timeout(
         Duration::from_millis(budgets.first_event_ms + 1_000),

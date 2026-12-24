@@ -195,7 +195,13 @@ impl ProviderHost {
             Ok(permit) => permit,
             Err(_) => return Err(HostError::Timeout),
         };
-        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
+        let mut store = self.make_store(
+            plugin_key,
+            hosts,
+            data_dir,
+            snapshot,
+            crate::invoke::CallContext::default(),
+        )?;
         let (inbound_tx, inbound_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let reader = StreamReader::new(&mut store, InboundProducer { rx: inbound_rx })
             .map_err(|error| HostError::Protocol(format!("create inbound stream: {error}")))?;

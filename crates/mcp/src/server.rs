@@ -27,8 +27,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::tools::{
-    all_tools, content_blocks, host_error, opaque_request, paginate_tools, protocol_failure,
-    search_results_json, search_tool_args, total_timeout,
+    all_tools, call_tracker, content_blocks, host_error, opaque_request, paginate_tools,
+    protocol_failure, search_results_json, search_tool_args, total_timeout,
 };
 use crate::{McpRequestId, McpState, skills};
 
@@ -128,6 +128,8 @@ impl McpServer {
     ) -> Result<CallToolResult, McpError> {
         let started_at = now_ms();
         let started = Instant::now();
+        let tracker = call_tracker(&request_id, total_deadline);
+        let attempt_index = tracker.next_attempt_index();
         let (deadline_key, deadline_ms) = match entry.kind {
             EntryKind::Tool => ("tool_run_ms", self.state.config.tool_run_ms),
             EntryKind::Media => ("media_ms", self.state.config.media_ms),
@@ -137,7 +139,14 @@ impl McpServer {
             EntryKind::Media => AttemptKind::Media,
         };
         let outcome = self
-            .invoke_entry(&entry, args, deadline_key, deadline_ms, total_deadline)
+            .invoke_entry(
+                &entry,
+                args,
+                deadline_key,
+                deadline_ms,
+                total_deadline,
+                &tracker,
+            )
             .await;
         let (content, is_error, status, http_status, error, usage, media_output) = match outcome {
             EntryOutcome::Done {
@@ -170,6 +179,7 @@ impl McpServer {
             ),
         };
         let attempt = AttemptDraft {
+            attempt_index,
             kind: attempt_kind,
             plugin_id: Some(entry.plugin_id.clone()),
             provider_model: None,
@@ -183,6 +193,8 @@ impl McpServer {
             error_message: error.as_ref().map(|error| error.message.clone()),
             started_at,
         };
+        let mut attempts = vec![attempt];
+        attempts.extend(tracker.take_nested());
         let draft = RequestDraft {
             id: request_id,
             started_at,
@@ -201,7 +213,7 @@ impl McpServer {
             tool_rounds: 0,
             prompt_breakdown: None,
             media_output,
-            attempts: vec![attempt],
+            attempts,
         };
         self.state.telemetry.record(&draft);
         if is_error {
@@ -211,6 +223,7 @@ impl McpServer {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn invoke_entry(
         &self,
         entry: &ToolEntry,
@@ -218,6 +231,7 @@ impl McpServer {
         deadline_key: &'static str,
         deadline_ms: u64,
         total_deadline: tokio::time::Instant,
+        tracker: &atomic_router_telemetry::CallTracker,
     ) -> EntryOutcome {
         let slug = naming::slug(&entry.plugin_key);
         let module_path = self
@@ -270,6 +284,7 @@ impl McpServer {
             model: None,
             entry: Some(entry.local_name.clone()),
             payload,
+            context: tracker.context.clone(),
         };
         let outcome = tokio::time::timeout_at(
             total_deadline,

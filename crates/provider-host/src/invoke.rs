@@ -1,24 +1,105 @@
 //! describe / install / invoke over the WIT world: type check, store creation, budgets and
 //! result mapping (P1; P2 streams and attempt deadlines).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use atomic_router_shared::price::Price;
 use atomic_router_shared::settings::SettingsSnapshot;
-use atomic_router_shared::surface::Surface;
+use atomic_router_shared::surface::{AttemptKind, AttemptStatus, EntryKind, PluginStatus, Surface};
 use tokio::sync::OwnedSemaphorePermit;
 use wasmtime::component::{Source, StreamConsumer, StreamReader, StreamResult};
 use wasmtime::{Store, StoreContextMut, StoreLimitsBuilder, UpdateDeadline};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder};
 
+use crate::bindings::atomic_router::provider::host_api::PluginCall;
 use crate::bindings::atomic_router::provider::types as wit;
 use crate::bindings::{CONTRACT, ProviderWorldPre, descriptor_to_json};
 use crate::engine::cpu_ticks;
 use crate::host_api::HostState;
 use crate::pool::Compiled;
 use crate::{DescribeResult, HostError, ProviderHost};
+
+/// One nested `call-plugin` attempt as the host reports it to the telemetry sink (D148).
+#[derive(Debug, Clone)]
+pub struct NestedAttempt {
+    pub attempt_index: i64,
+    pub kind: AttemptKind,
+    pub plugin_id: String,
+    pub provider_model: Option<String>,
+    pub entry: Option<String>,
+    pub status: AttemptStatus,
+    pub http_status: Option<i64>,
+    pub latency_ms: i64,
+    /// Normalized usage object (`{"input_tokens",...,"measures":{...}}`) when present.
+    pub usage: Option<serde_json::Value>,
+    pub price: Option<Price>,
+    pub error_code: Option<String>,
+    pub error_message: Option<String>,
+    pub started_at: i64,
+}
+
+/// Sink for nested attempts emitted while the outer request is still running (D148).
+pub trait AttemptSink: Send + Sync {
+    fn record(&self, attempt: NestedAttempt);
+}
+
+/// Per-request call context threaded through `HostInvocation` into every nested call
+/// (D148): shared request id, one per-request attempt counter, recursion depth, the
+/// remaining outer deadline and the telemetry sink.
+#[derive(Clone)]
+pub struct CallContext {
+    pub request_id: String,
+    pub attempt_counter: Arc<AtomicU64>,
+    pub depth: u32,
+    pub outer_deadline: Option<tokio::time::Instant>,
+    pub telemetry_sink: Option<Arc<dyn AttemptSink>>,
+}
+
+impl Default for CallContext {
+    fn default() -> Self {
+        Self {
+            request_id: String::new(),
+            attempt_counter: Arc::new(AtomicU64::new(0)),
+            depth: 0,
+            outer_deadline: None,
+            telemetry_sink: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for CallContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallContext")
+            .field("request_id", &self.request_id)
+            .field("depth", &self.depth)
+            .field("outer_deadline", &self.outer_deadline)
+            .finish()
+    }
+}
+
+impl CallContext {
+    /// A fresh top-level context: counter at 0, depth 0, optional outer deadline.
+    pub fn new(
+        request_id: impl Into<String>,
+        outer_deadline: Option<tokio::time::Instant>,
+    ) -> Self {
+        Self {
+            request_id: request_id.into(),
+            outer_deadline,
+            ..Self::default()
+        }
+    }
+
+    /// Allocates the next `request_attempts.attempt_index` (occurrence order, outer first).
+    pub fn next_attempt_index(&self) -> i64 {
+        self.attempt_counter.fetch_add(1, Ordering::SeqCst) as i64
+    }
+}
 
 /// A caller's invocation request in shared vocabulary (D90).
 #[derive(Debug, Clone)]
@@ -27,6 +108,614 @@ pub struct HostInvocation {
     pub model: Option<String>,
     pub entry: Option<String>,
     pub payload: Vec<u8>,
+    /// Request attribution and deadline context for nested `call-plugin` calls (D148).
+    pub context: CallContext,
+}
+
+impl HostInvocation {
+    pub fn new(
+        surface: Surface,
+        model: Option<String>,
+        entry: Option<String>,
+        payload: Vec<u8>,
+    ) -> Self {
+        Self {
+            surface,
+            model,
+            entry,
+            payload,
+            context: CallContext::default(),
+        }
+    }
+}
+
+/// One installed plugin dependency as `call-plugin` sees it (D148).
+#[derive(Debug, Clone)]
+pub struct InstalledDependency {
+    pub id: String,
+    pub plugin_key: String,
+    pub slug: String,
+    pub status: PluginStatus,
+    pub hosts: Vec<String>,
+}
+
+/// Installed-plugin and catalog lookup used by `call-plugin` (implemented over the store
+/// in `control`, and over the dependency map in the conformance kit, D148).
+pub trait DependencyProvider: Send + Sync {
+    /// Declared dependency ids of the calling plugin, as written in its descriptor.
+    fn declared(&self, plugin_key: &str) -> Result<Vec<String>, String>;
+    /// The installed plugin row for `id_or_key`, when present.
+    fn installed(&self, id_or_key: &str) -> Result<Option<InstalledDependency>, String>;
+    /// Looks up a catalog entry of `plugin_key` by `manifest.name` and kind; returns its
+    /// effective price when present.
+    fn entry(
+        &self,
+        plugin_key: &str,
+        local_name: &str,
+        kind: EntryKind,
+    ) -> Result<Option<Price>, String>;
+    /// Looks up a declared model of `plugin_key` on `surface`.
+    fn model(
+        &self,
+        plugin_key: &str,
+        surface: Surface,
+        declared_name: &str,
+    ) -> Result<Option<Price>, String>;
+    /// The dependency's wasm module bytes.
+    fn wasm(&self, plugin_key: &str) -> Result<Vec<u8>, String>;
+    /// The dependency's `/data` directory.
+    fn data_dir(&self, plugin_key: &str) -> Result<PathBuf, String>;
+}
+
+/// Resolver used when no dependency lookup is wired (top-level calls still work; every
+/// `call-plugin` is `dependency_not_declared`).
+pub struct NoDependencies;
+
+impl DependencyProvider for NoDependencies {
+    fn declared(&self, _plugin_key: &str) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    fn installed(&self, _id_or_key: &str) -> Result<Option<InstalledDependency>, String> {
+        Ok(None)
+    }
+    fn entry(
+        &self,
+        _plugin_key: &str,
+        _local_name: &str,
+        _kind: EntryKind,
+    ) -> Result<Option<Price>, String> {
+        Ok(None)
+    }
+    fn model(
+        &self,
+        _plugin_key: &str,
+        _surface: Surface,
+        _declared_name: &str,
+    ) -> Result<Option<Price>, String> {
+        Ok(None)
+    }
+    fn wasm(&self, _plugin_key: &str) -> Result<Vec<u8>, String> {
+        Err("no dependency resolver configured".to_string())
+    }
+    fn data_dir(&self, _plugin_key: &str) -> Result<PathBuf, String> {
+        Err("no dependency resolver configured".to_string())
+    }
+}
+
+/// Result of one nested `call-plugin` invocation before converting to WIT.
+pub(crate) enum NestedResult {
+    Complete(Vec<u8>),
+    Stream(Vec<Vec<u8>>),
+}
+
+/// `provider-error` helper for `call-plugin` failures (D148).
+pub(crate) fn call_plugin_error(
+    status: u16,
+    code: &str,
+    message: impl Into<String>,
+) -> wit::ProviderError {
+    wit::ProviderError {
+        status,
+        code: code.to_string(),
+        message: message.into(),
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn extract_usage(bytes: &[u8]) -> Option<serde_json::Value> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    value
+        .get("usage")
+        .filter(|usage| usage.is_object())
+        .cloned()
+}
+
+fn extract_stream_usage(items: &[Vec<u8>]) -> Option<serde_json::Value> {
+    let mut found = None;
+    for item in items {
+        let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(item) else {
+            continue;
+        };
+        if value.get("type").and_then(serde_json::Value::as_str) == Some("usage") {
+            if let Some(object) = value.as_object_mut() {
+                object.remove("schema");
+                object.remove("type");
+            }
+            found = Some(value);
+        } else if let Some(usage) = value.get("usage").filter(|usage| usage.is_object()) {
+            found = Some(usage.clone());
+        }
+    }
+    found
+}
+
+impl ProviderHost {
+    /// Executes one `call-plugin` host call (D148): declared-dependency check, installed
+    /// and status check, catalog entry/model check, recursion depth and deadline rules,
+    /// nested invoke in the dependency's own sandbox, attempt reporting and provider-error
+    /// pass-through.
+    pub(crate) async fn call_plugin(
+        &self,
+        caller_key: &str,
+        ctx: &CallContext,
+        call: &PluginCall,
+    ) -> Result<NestedResult, wit::ProviderError> {
+        let plugin_name = call.plugin.clone();
+        let declared = match self.dependencies.declared(caller_key) {
+            Ok(declared) => declared,
+            Err(error) => {
+                return Err(call_plugin_error(
+                    500,
+                    "host_error",
+                    format!("read declared dependencies: {error}"),
+                ));
+            }
+        };
+        let resolved = declared.iter().find_map(|declared_id| {
+            let key = atomic_router_shared::validate::dependency_plugin_key(declared_id)?;
+            if call.plugin == *declared_id || call.plugin == key {
+                Some((declared_id.clone(), key))
+            } else {
+                None
+            }
+        });
+        let Some((_declared_id, dep_key)) = resolved else {
+            return Err(call_plugin_error(
+                400,
+                "dependency_not_declared",
+                format!("plugin {plugin_name:?} is not a declared dependency of {caller_key}"),
+            ));
+        };
+        let surface = match call.surface {
+            wit::Surface::Tool => Surface::Tool,
+            wit::Surface::Media => Surface::Media,
+            wit::Surface::Decision => Surface::Decision,
+            wit::Surface::Chat => Surface::Chat,
+            wit::Surface::Embedding => Surface::Embedding,
+            wit::Surface::AudioTts => Surface::AudioTts,
+            wit::Surface::AudioStt => Surface::AudioStt,
+            wit::Surface::Realtime => {
+                return Err(call_plugin_error(
+                    400,
+                    "unsupported_surface",
+                    "call-plugin does not support the realtime surface",
+                ));
+            }
+        };
+        let nested_depth = ctx.depth + 1;
+        if nested_depth > 8 {
+            return Err(call_plugin_error(
+                502,
+                "dependency_depth",
+                "dependency recursion depth exceeds 8",
+            ));
+        }
+        let dep = match self.dependencies.installed(&dep_key) {
+            Ok(Some(dep)) if dep.status != PluginStatus::Incompatible => dep,
+            Ok(Some(dep)) => {
+                return Err(call_plugin_error(
+                    502,
+                    "dependency_unavailable",
+                    format!("dependency {dep_key} is {}", dep.status.as_str()),
+                ));
+            }
+            Ok(None) => {
+                return Err(call_plugin_error(
+                    502,
+                    "dependency_unavailable",
+                    format!("dependency {dep_key} is not installed"),
+                ));
+            }
+            Err(error) => {
+                return Err(call_plugin_error(
+                    502,
+                    "dependency_unavailable",
+                    format!("dependency {dep_key} lookup failed: {error}"),
+                ));
+            }
+        };
+        let surface_budget = Duration::from_millis(self.surface_deadline_ms(surface).max(1));
+        let started = tokio::time::Instant::now();
+        let started_at = now_ms();
+        let mut deadline = started + surface_budget;
+        if let Some(outer) = ctx.outer_deadline
+            && outer < deadline
+        {
+            deadline = outer;
+        }
+        let attempt_kind = match surface {
+            Surface::Tool => AttemptKind::Tool,
+            Surface::Media => AttemptKind::Media,
+            _ => AttemptKind::Model,
+        };
+        let record = |status: AttemptStatus,
+                      http_status: Option<i64>,
+                      usage: Option<serde_json::Value>,
+                      price: Option<Price>,
+                      provider_model: Option<String>,
+                      entry: Option<String>,
+                      error_code: Option<String>,
+                      error_message: Option<String>| {
+            if let Some(sink) = &ctx.telemetry_sink {
+                sink.record(NestedAttempt {
+                    attempt_index: ctx.next_attempt_index(),
+                    kind: attempt_kind,
+                    plugin_id: dep.id.clone(),
+                    provider_model,
+                    entry,
+                    status,
+                    http_status,
+                    latency_ms: started.elapsed().as_millis() as i64,
+                    usage,
+                    price,
+                    error_code,
+                    error_message,
+                    started_at,
+                });
+            }
+        };
+        let (entry_name, model_name, price) = match surface {
+            Surface::Tool | Surface::Media => {
+                let kind = if surface == Surface::Tool {
+                    EntryKind::Tool
+                } else {
+                    EntryKind::Media
+                };
+                let Some(entry) = call.entry.clone() else {
+                    record(
+                        AttemptStatus::Error,
+                        Some(404),
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some("unknown_entry".to_string()),
+                        Some("call-plugin tool/media call requires `entry`".to_string()),
+                    );
+                    return Err(call_plugin_error(
+                        404,
+                        "unknown_entry",
+                        "call-plugin tool/media call requires `entry`",
+                    ));
+                };
+                match self.dependencies.entry(&dep.plugin_key, &entry, kind) {
+                    Ok(Some(price)) => (Some(entry), None, Some(price)),
+                    Ok(None) => {
+                        let message = format!("unknown entry {entry:?} for {}", dep.plugin_key);
+                        record(
+                            AttemptStatus::Error,
+                            Some(404),
+                            None,
+                            None,
+                            None,
+                            Some(entry.clone()),
+                            Some("unknown_entry".to_string()),
+                            Some(message.clone()),
+                        );
+                        return Err(call_plugin_error(404, "unknown_entry", message));
+                    }
+                    Err(error) => {
+                        let message = format!("catalog lookup failed: {error}");
+                        record(
+                            AttemptStatus::Error,
+                            Some(502),
+                            None,
+                            None,
+                            None,
+                            Some(entry),
+                            Some("dependency_unavailable".to_string()),
+                            Some(message.clone()),
+                        );
+                        return Err(call_plugin_error(502, "dependency_unavailable", message));
+                    }
+                }
+            }
+            _ => {
+                let Some(model) = call.model.clone() else {
+                    record(
+                        AttemptStatus::Error,
+                        Some(404),
+                        None,
+                        None,
+                        None,
+                        None,
+                        Some("unknown_model".to_string()),
+                        Some("call-plugin model call requires `model`".to_string()),
+                    );
+                    return Err(call_plugin_error(
+                        404,
+                        "unknown_model",
+                        "call-plugin model call requires `model`",
+                    ));
+                };
+                match self.dependencies.model(&dep.plugin_key, surface, &model) {
+                    Ok(Some(price)) => (None, Some(model), Some(price)),
+                    Ok(None) => {
+                        let message =
+                            format!("unknown {surface} model {model:?} for {}", dep.plugin_key);
+                        record(
+                            AttemptStatus::Error,
+                            Some(404),
+                            None,
+                            None,
+                            Some(model),
+                            None,
+                            Some("unknown_model".to_string()),
+                            Some(message.clone()),
+                        );
+                        return Err(call_plugin_error(404, "unknown_model", message));
+                    }
+                    Err(error) => {
+                        let message = format!("catalog lookup failed: {error}");
+                        record(
+                            AttemptStatus::Error,
+                            Some(502),
+                            None,
+                            None,
+                            Some(model),
+                            None,
+                            Some("dependency_unavailable".to_string()),
+                            Some(message.clone()),
+                        );
+                        return Err(call_plugin_error(502, "dependency_unavailable", message));
+                    }
+                }
+            }
+        };
+        let wasm = match self.dependencies.wasm(&dep.plugin_key) {
+            Ok(wasm) => wasm,
+            Err(error) => {
+                let message = format!("read dependency module: {error}");
+                record(
+                    AttemptStatus::Error,
+                    Some(502),
+                    None,
+                    price.clone(),
+                    model_name.clone(),
+                    entry_name.clone(),
+                    Some("dependency_unavailable".to_string()),
+                    Some(message.clone()),
+                );
+                return Err(call_plugin_error(502, "dependency_unavailable", message));
+            }
+        };
+        let data_dir = match self.dependencies.data_dir(&dep.plugin_key) {
+            Ok(dir) => dir,
+            Err(error) => {
+                let message = format!("dependency data dir: {error}");
+                record(
+                    AttemptStatus::Error,
+                    Some(502),
+                    None,
+                    price.clone(),
+                    model_name.clone(),
+                    entry_name.clone(),
+                    Some("dependency_unavailable".to_string()),
+                    Some(message.clone()),
+                );
+                return Err(call_plugin_error(502, "dependency_unavailable", message));
+            }
+        };
+        let nested_context = CallContext {
+            request_id: ctx.request_id.clone(),
+            attempt_counter: ctx.attempt_counter.clone(),
+            depth: nested_depth,
+            outer_deadline: Some(deadline),
+            telemetry_sink: ctx.telemetry_sink.clone(),
+        };
+        let invocation = HostInvocation {
+            surface,
+            model: model_name.clone(),
+            entry: entry_name.clone(),
+            payload: call.payload.clone(),
+            context: nested_context,
+        };
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            record(
+                AttemptStatus::Timeout,
+                None,
+                None,
+                price.clone(),
+                model_name.clone(),
+                entry_name.clone(),
+                Some("timeout".to_string()),
+                Some("timed out (deadline: outer)".to_string()),
+            );
+            return Err(call_plugin_error(504, "timeout", "dependency timed out"));
+        }
+        let outcome = self
+            .invoke(
+                &dep.plugin_key,
+                &wasm,
+                &data_dir,
+                &dep.hosts,
+                &invocation,
+                remaining,
+            )
+            .await;
+        match outcome {
+            Ok(CallOutcome::Complete(bytes)) => {
+                let usage = extract_usage(&bytes);
+                record(
+                    AttemptStatus::Ok,
+                    None,
+                    usage,
+                    price.clone(),
+                    model_name.clone(),
+                    entry_name.clone(),
+                    None,
+                    None,
+                );
+                Ok(NestedResult::Complete(bytes))
+            }
+            Ok(CallOutcome::Stream(mut stream)) => {
+                let mut items: Vec<Vec<u8>> = Vec::new();
+                if let Some(first) = stream.first.take() {
+                    items.push(first);
+                }
+                let mut stream_error: Option<HostError> = None;
+                loop {
+                    match tokio::time::timeout_at(deadline, stream.next_item()).await {
+                        Ok(Ok(Some(item))) => items.push(item),
+                        Ok(Ok(None)) => break,
+                        Ok(Err(error)) => {
+                            stream_error = Some(error);
+                            break;
+                        }
+                        Err(_) => {
+                            stream_error = Some(HostError::Timeout);
+                            break;
+                        }
+                    }
+                }
+                match stream_error {
+                    None => {
+                        let usage = extract_stream_usage(&items);
+                        record(
+                            AttemptStatus::Ok,
+                            None,
+                            usage,
+                            price.clone(),
+                            model_name.clone(),
+                            entry_name.clone(),
+                            None,
+                            None,
+                        );
+                        Ok(NestedResult::Stream(items))
+                    }
+                    Some(error) => {
+                        let (provider_error, status, code, message) = map_nested_error(error);
+                        record(
+                            status,
+                            provider_error_status(&provider_error),
+                            None,
+                            price.clone(),
+                            model_name.clone(),
+                            entry_name.clone(),
+                            Some(code),
+                            Some(message),
+                        );
+                        Err(provider_error)
+                    }
+                }
+            }
+            Ok(CallOutcome::Session(_)) => {
+                let message = "nested invoke returned a realtime session".to_string();
+                record(
+                    AttemptStatus::Error,
+                    Some(502),
+                    None,
+                    price.clone(),
+                    model_name.clone(),
+                    entry_name.clone(),
+                    Some("dependency_error".to_string()),
+                    Some(message.clone()),
+                );
+                Err(call_plugin_error(502, "dependency_error", message))
+            }
+            Err(HostError::Timeout) => {
+                record(
+                    AttemptStatus::Timeout,
+                    None,
+                    None,
+                    price.clone(),
+                    model_name.clone(),
+                    entry_name.clone(),
+                    Some("timeout".to_string()),
+                    Some("timed out (dependency deadline)".to_string()),
+                );
+                Err(call_plugin_error(504, "timeout", "dependency timed out"))
+            }
+            Err(error) => {
+                let (provider_error, status, code, message) = map_nested_error(error);
+                record(
+                    status,
+                    provider_error_status(&provider_error),
+                    None,
+                    price.clone(),
+                    model_name.clone(),
+                    entry_name.clone(),
+                    Some(code),
+                    Some(message),
+                );
+                Err(provider_error)
+            }
+        }
+    }
+}
+
+/// Maps a nested host error to the `provider-error` returned to the caller (D148): the
+/// dependency's own `provider-error` verbatim, host timeouts `{504, timeout}`.
+fn map_nested_error(error: HostError) -> (wit::ProviderError, AttemptStatus, String, String) {
+    match error {
+        HostError::Provider {
+            status,
+            code,
+            message,
+        } => (
+            wit::ProviderError {
+                status,
+                code: code.clone(),
+                message: message.clone(),
+            },
+            AttemptStatus::Error,
+            code,
+            message,
+        ),
+        HostError::Timeout => (
+            call_plugin_error(504, "timeout", "dependency timed out"),
+            AttemptStatus::Timeout,
+            "timeout".to_string(),
+            "dependency timed out".to_string(),
+        ),
+        HostError::Trap(message) => (
+            call_plugin_error(502, "wasm_trap", message.clone()),
+            AttemptStatus::Error,
+            "wasm_trap".to_string(),
+            message,
+        ),
+        HostError::Protocol(message) | HostError::NotComponent(message) => (
+            call_plugin_error(502, "dependency_error", message.clone()),
+            AttemptStatus::Error,
+            "dependency_error".to_string(),
+            message,
+        ),
+    }
+}
+
+fn provider_error_status(error: &wit::ProviderError) -> Option<i64> {
+    if error.status == 504 && error.code == "timeout" {
+        None
+    } else {
+        Some(error.status as i64)
+    }
 }
 
 /// A stream result kept alive by its store (P2 consumes it).
@@ -222,6 +911,7 @@ impl ProviderHost {
         hosts: &[String],
         data_dir: &Path,
         snapshot: SettingsSnapshot,
+        call: CallContext,
     ) -> Result<Store<HostState>, HostError> {
         let mut builder = WasiCtxBuilder::new();
         builder
@@ -239,6 +929,8 @@ impl ProviderHost {
             plugin_key: plugin_key.to_string(),
             hosts: hosts.to_vec(),
             limits,
+            host: self.clone(),
+            call,
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
@@ -269,7 +961,13 @@ impl ProviderHost {
         // D102: one settings snapshot per call, taken before queueing.
         let snapshot = self.settings.snapshot(plugin_key);
         let _permit = self.pool.acquire().await;
-        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
+        let mut store = self.make_store(
+            plugin_key,
+            hosts,
+            data_dir,
+            snapshot,
+            CallContext::default(),
+        )?;
         let deadline = self.config.describe_budget();
         let outcome = tokio::time::timeout(deadline, async {
             let bindings = pre
@@ -321,7 +1019,13 @@ impl ProviderHost {
         })?;
         let snapshot = self.settings.snapshot(plugin_key);
         let _permit = self.pool.acquire().await;
-        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
+        let mut store = self.make_store(
+            plugin_key,
+            hosts,
+            data_dir,
+            snapshot,
+            CallContext::default(),
+        )?;
         let outcome = tokio::time::timeout(budget, async {
             let bindings = pre
                 .instantiate_async(&mut store)
@@ -359,7 +1063,13 @@ impl ProviderHost {
         })?;
         let snapshot = self.settings.snapshot(plugin_key);
         let _permit = self.pool.acquire().await;
-        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
+        let mut store = self.make_store(
+            plugin_key,
+            hosts,
+            data_dir,
+            snapshot,
+            CallContext::default(),
+        )?;
         let deadline = self.config.sync_budget();
         let outcome = tokio::time::timeout(deadline, async {
             let bindings = pre
@@ -406,7 +1116,12 @@ impl ProviderHost {
         let snapshot = self.settings.snapshot(plugin_key);
         let permit = self.pool.acquire().await;
         let attempt_deadline = tokio::time::Instant::now() + deadline;
-        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
+        let mut context = invocation.context.clone();
+        context.outer_deadline = Some(match context.outer_deadline {
+            Some(outer) if outer < attempt_deadline => outer,
+            _ => attempt_deadline,
+        });
+        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot, context)?;
         let call = wit::Invocation {
             surface: surface_to_wit(invocation.surface),
             model: invocation.model.clone(),

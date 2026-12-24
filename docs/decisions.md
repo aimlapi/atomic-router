@@ -5949,3 +5949,131 @@ merge default/cap, migration 0004 from 0003); unit tests in `shared`, `config`,
 
 **Tests.** Covered by the D154 tests (`p11_dynamic_catalogs.rs`, `settings_set` reset +
 background tick, refresh failure active semantics, merge cap).
+
+---
+
+## D160 — `call-plugin` host details and nested attempt attribution (Stream 3 of D148)
+
+*2026-12-24*
+
+**Decision.** Implements the D148 host `call-plugin` import in `provider-host`.
+
+- **Call context.** `HostInvocation` carries a `CallContext {request_id,
+  attempt_counter, depth, outer_deadline, telemetry_sink}` (`Arc<AtomicU64>` counter,
+  shared per request). Every `invoke` caps the context's `outer_deadline` to its own
+  `attempt_deadline` (min of the two) so nested calls cannot outlive the outer attempt.
+  `ProviderHost` keeps `DependencyProvider` (declared ids, installed row, entry/model
+  price lookup, wasm bytes, data dir) and surface deadlines (`HostConfig` gains
+  `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `total_ms`).
+  `StoreDependencyProvider` (`control::plugins`) backs it over the store; the conformance
+  kit has its own map-backed implementation.
+- **Semantics.** Declared match by id string or key form → else `400
+  dependency_not_declared`; `realtime` → `400 unsupported_surface`; nesting > 8 → `502
+  dependency_depth`; missing or `incompatible` dependency → `502 dependency_unavailable`
+  (`error` is callable); opaque entry lookup by `manifest.name` + matching kind → `404
+  unknown_entry`; standardized model lookup → `404 unknown_model`. The nested call uses
+  the dependency's wasm, settings snapshot, hosts and `/data`, with deadline
+  `min(now + surface deadline, remaining outer deadline)`. The dependency's
+  `provider-error` is returned verbatim; host timeouts become `{504, timeout}`; trap is
+  `{502, wasm_trap}`; protocol errors `{502, dependency_error}`. Nested streams are
+  drained and returned as a host `StreamReader<Vec<u8>>` (the attempt is recorded with
+  the response usage scanned from its `usage` event).
+- **Attribution.** `AttemptDraft` gains an explicit `attempt_index`; every request
+  recorder allocates outer attempt indices from the shared context counter before the
+  call, so nested calls take subsequent indices in occurrence order and `build_record`
+  sorts attempts by index. Nested attempts are emitted through an `AttemptSink` into a
+  per-request `telemetry::AttemptBuffer` while the outer call is running and drained into
+  the request draft before `Telemetry::record` (the `requests` row is written in the
+  same transaction; `Db::insert_attempts` is the standalone nested-insert helper). Cost
+  uses the dependency's effective price and normalized usage, so `requests.*` sums, the
+  budget, `by_plugin` and CSV include nested cost unchanged. A failed nested call still
+  emits its attempt row (status/error code/http status) and does not fail the outer call
+  by itself.
+- **Setup.** `telemetry` now depends on `provider-host` (the `AttemptSink` trait) — the
+  allowlist test and `spec/implementation-plan.md` table are updated.
+
+**Refs.** D148, D154; `crates/provider-host/src/{lib,invoke,host_api,pool,realtime}.rs`;
+`crates/telemetry/**`; `crates/store/src/records.rs`; `crates/control/src/plugins.rs`;
+`crates/ingress/src/{attempts,surfaces,tool_loop,images,realtime}.rs`;
+`crates/mcp/src/{tools,server}.rs`.
+
+**Tests.** `p12_dependencies.rs` call-plugin paths and attribution; provider-host,
+telemetry, ingress and mcp unit tests.
+
+---
+
+## D161 — Dependency install resolution, cycle validation and boot repair (Stream 3)
+
+*2026-12-24*
+
+**Decision.** `control::install_source` and boot `Control::install_bytes` share the D148
+resolver before any catalog/module write for the dependent.
+
+- **Closure first.** After the pre-hook `describe()` exposes `dependencies`, the resolver
+  builds the missing closure recursively: already-installed keys satisfy the dependency
+  (one version per key); a missing pinned id resolves to itself; a missing key form
+  resolves to the dependent's own tag when the dependent is a GitHub install in the same
+  `<org>/<repo>`, else `github_latest_tag` (`/releases/latest` redirect); a missing
+  `local:<stem>` is `400 invalid_request` `details.field = "dependencies"`. Each missing
+  dependency is fetched and described in a scratch `/data` dir; the graph is checked for a
+  cycle (installed plugins + pending nodes) before anything is written → `400
+  invalid_descriptor` (`details.errors` names the cycle).
+- **Install order and failures.** Missing nodes install in topological order, each as its
+  own atomic install (record, catalog, module, hook, dynamic sync). On any failure the
+  already-installed dependencies stay installed and the dependent fails with `install_failed`
+  `details.stage = "dependency"` and `details.dependency = <declared id>` (502).
+- **Cycle validation on refresh.** `catalog::validate_descriptor` now also checks
+  `shared::validate::dependency_cycle` across installed plugins with the candidate's edges
+  replaced, so `apply_descriptor` (install, refresh, sync) rejects a cycle with
+  `invalid_descriptor {errors}`. `shared::validate::dependency_cycle` is the pure DFS used
+  by both the catalog and the install closure.
+- **Boot.** `Control::repair_dependencies` replaces the D154 stub: after boot defaults,
+  every active plugin's missing dependencies are resolved/installed with the same rules;
+  failures (including missing local deps) warn and leave the plugin active with the
+  dependency in `missing_dependencies`. Boot defaults resolve dependencies transitively
+  through `install_bytes`.
+- **Settings.** Dependencies install with no settings; the operator sets their keys as
+  usual; a dependency's `get-setting` reads its own snapshot (`settings.snapshot(key)`).
+
+**Refs.** D148; `crates/control/src/{plugins,lib}.rs`; `crates/catalog/src/{ingest,lib,refresh}.rs`;
+`crates/shared/src/validate.rs`; `crates/atomic-router/src/lib.rs`.
+
+**Tests.** `p12_dependencies.rs` pinned/key/latest/installed/missing/failure/cycle/boot
+repair; `catalog::ingest` cycle unit test; `shared::validate` cycle unit test.
+
+---
+
+## D162 — Remove guard, admin args, conformance dependency map and fixtures (Stream 3)
+
+*2026-12-24*
+
+**Decision.** Finishes the admin and conformance half of D148.
+
+- **Remove guard.** `admin_plugins_remove` takes `force` (`DELETE /plugins/{id}?force=true`,
+  MCP flat `force`); without `force`, a plugin that is a declared dependency (by key) of
+  any installed plugin returns `409 conflict` with `details.dependents = [installed ids]`.
+  Forced removal leaves dependents active with the dependency in `missing_dependencies`;
+  calls answer `502 dependency_unavailable`. `Plugin` already carries `dependencies`,
+  `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error` (D154).
+- **Conformance.** `run_with_dependencies` + `--dep <declared-id>=<wasm>` build a
+  map-backed dependency resolver by describing each mapped wasm; settings snapshots and
+  loopback hosts are built per dependency. Checks: `dependencies` (ids, duplicates, self,
+  cycles, map coverage) and `call_plugin` (uses the `call_dep`/`call_undeclared` fixture
+  tools when present: round-trip envelope, dependency provider-error propagation,
+  undeclared rejection). Both print `skipped: no dependencies` for plain plugins; combo
+  plugins without the fixture tools report the resolved dependency count.
+- **Fixtures.** `test-dep-plugin` exposes `dep_echo` (price `$0.25/call`; `message =
+  "fail"` returns `provider_error{400, dep_error}`, `message = "timeout"` spins) and the
+  `dep_slow` media entry (spins). `test-plugin` gains `dep-caller` (`call_dep`,
+  `call_undeclared`, and a forwarding `dep_echo` for chain depth tests; optional
+  `fail`/`slow`/`missing_entry`/`missing_model` fixture arguments), `dep-failure`
+  (two GitHub key-form dependencies, one failing asset) and `install-fail` (install hook
+  error) features, keeping `dynamic`/`incompatible` intact.
+
+**Refs.** D148; `crates/control/src/plugins.rs`; `crates/conformance/src/{lib,main,matrix}.rs`;
+`crates/test-plugin/**`; `crates/test-dep-plugin/**`; `spec/data-shapes.md`
+(details shapes for `dependency`/`dependents`).
+
+**Tests.** `crates/atomic-router/tests/p12_dependencies.rs` (8 tests);
+`cargo test -p atomic-router-conformance`; conformance CLI on the dep-caller fixture with
+`--dep` and on the plain test-plugin (skipped).
