@@ -6369,3 +6369,147 @@ eight curated media entries and their static estimates and the Queue opaque beha
 
 **Refs.** D126, D147, D154, D155; `crates/provider-fal/src/{lib,opaque}.rs`;
 `crates/conformance/src/matrix.rs`.
+
+---
+
+## D158 — `provider-aimlapi` dynamic catalog: models/tools mapping, pricing derivation and snapshot (Stream 2b of D147)
+
+*2026-12-24*
+
+**Decision.** Implements D147 for `provider-aimlapi`: `catalog_ttl_s = 86_400`; `sync()`
+fetches `GET {base_url}/models?include=pricing` and `GET {tools_base_url}/v1/tools` and
+writes `/data/catalog.json` atomically (temp file in `/data` + rename, `schema_version: 1`);
+`describe()` returns the existing static baseline plus the last snapshot (missing or
+malformed snapshot → static baseline, never an error). A missing/blank `api_key` makes
+`sync()` a no-op `ok` without network, leaving the snapshot unchanged; both upstream
+requests must succeed before the snapshot is replaced.
+
+- **Models.** Live measurement 2026-12-24: 1,511 rows / 793 unique ids. Row `type` maps to
+  the standardized model surfaces: `openai/chat-completions`, `anthropic/messages`,
+  `openai/responses/submit`, `anthropic/batches*` → `chat`; `openai/embeddings` →
+  `embedding`; `internal/decisions` → `decision`; `internal/text-to-speech` → `audio_tts`;
+  `internal/speech-to-text/submit` → `audio_stt`; `realtime/*` → `realtime`. Media-only
+  rows (image/video/audio-generation/OCR; 346 ids) have no standardized model surface and
+  stay covered by the six static media entries (each accepts a `model` argument), so the
+  catalog exposes **448 models over 447 ids** (one id has both `chat` and `decision` rows;
+  the 12 static baseline models are all present live and win the `(surface, declared_name)`
+  dedupe). The row-type table is `row_surface`; representative row order per id prefers
+  `openai/chat-completions`, `anthropic/messages`, `openai/responses/submit`.
+- **Prices.**
+  - `chat`: `input_tokens` (token, `provided`/`user`/`inference`), `cached_input_tokens`
+    (`cached`), `output_tokens` (`generated`/`inference`, else any `generated`), each at
+    the upstream `price`/`per` verbatim (per 1M).
+  - `embedding`: `input_tokens` from the provided token rate.
+  - `decision`: `requests` = input token rate × 50 tokens, matching the static baseline's
+    `liquid/d1.2` ($0.02/M → $0.000001/request); `scaledown/classify` $0 stays 0.
+  - `audio_tts`: `seconds` from a `second` unit, else the input token rate × 6 text tokens
+    per audio second (static `openai/tts-1` $0.015/1k → $0.00009/s).
+  - `audio_stt`: `seconds` from a `second` unit, else the input token rate × 6 (the three
+    token-priced STT rows).
+  - `realtime`: `seconds` from a `second` unit (per 60), else (highest provided + highest
+    generated token rate) × 30 tokens/s as a blended estimate.
+  - No matching rate → `{"currency":"USD","rules":[]}` (D147 unknown price).
+- **Capabilities (chat only).** `streaming` always; `tools` when the description mentions
+  tool calls/function calling/tools; `vision` when it mentions vision/image input/image
+  understanding; `reasoning` when it mentions reasoning/thinking.
+- **Agent Tools.** 979 tools → `aimlapi_tools_<slug>` `tool` entries (slug = tool `id`
+  lowercased with non-alphanumerics → `_`); description keeps the tool text (capped) plus
+  the Agent Tools id and price text (`$0.013 per call`, `from $… (tiered)`, or pricing
+  passthrough); tags `aimlapi`/`tools`/`agent-tools` plus provider and capabilities;
+  price `calls` 0 + `usd` 1 (same as `tools_run`). Schema is the `tools_run` schema minus
+  `tool` (`required: ["input"]`); `invoke` resolves the `tool_id` from the snapshot and
+  forces it into the POST `/v1/tools/run` body, so the entry pins the tool.
+  Entries = 8 static + 979 dynamic = **987**.
+- **Hosts/settings unchanged** (`api.aimlapi.com`, `tools.aimlapi.com`; `api_key`,
+  `base_url`, `tools_base_url`). All existing surfaces/mappings/behavior stay.
+- **Measurements (live smoke via `admin_plugins_install` + `admin_settings_set` +
+  `admin_plugins_refresh`, 2026-12-24, $0 listing calls).** Keyless descriptor = static
+  baseline (12 models / 8 entries). Keyed refresh: 2.84–3.53 s (sync ~2.4 s; sync budget
+  180 s); 448 models / 987 entries after; descriptor 0.93 MiB (cap 16 MiB); snapshot
+  453,468 bytes; keyless refresh with snapshot 0.43 s (two describes + two ingests, so
+  describe ≈0.15 s, well under `describe_ms` 5 s). Removing one snapshot entry and
+  refreshing (keyless) drops it from `admin_tools_list` (987 → 986); a keyed refresh
+  restores it.
+
+**Why.** The static 12-model table and 8 opaque entries covered a sliver of aimlapi's live
+catalog; the snapshot is the D147 rule and needs no host change.
+
+**Cost.** Snapshot ~0.45 MB per plugin data dir; descriptor ~0.93 MiB on every
+describe/refresh; decisions use an approximate per-request conversion and realtime a
+blended tokens/s estimate; media-only model ids are advertised through the static media
+entries' `model` arguments rather than as model rows.
+
+**Refs.** D117, D121, D122, D147, D155; `crates/provider-aimlapi/src/{lib,catalog,opaque}.rs`;
+`README.md`; `docs/architecture.md`; `skills/atomic-router-plugins/SKILL.md`;
+`spec/implementation-plan.md`.
+
+**Tests.** `crates/provider-aimlapi/src/catalog.rs`: row→surface/price mapping (chat caps,
+embedding, decision, tts, stt, realtime, media-only skip), tool→`aimlapi_tools_*` entry
+mapping and schema, snapshot round-trip + atomic writer + absent/malformed fallback,
+keyless no-op sync; `opaque.rs` dynamic entry acceptance and `tools_run_body` tool
+override; existing descriptor contract-limit test (448 models / 987 entries ≤ 8192 via
+live smoke); conformance kit on the wasm (generous budgets, keyless static baseline).
+
+---
+
+## D159 — `provider-monid` dynamic endpoint catalog, `provider-hirebase` static no-op (Stream 2b of D147)
+
+*2026-12-24*
+
+**Decision.** Implements D147 for `provider-monid` and finishes `provider-hirebase`.
+
+- **Monid mapping.** `catalog_ttl_s = 86_400`; `sync()` pages
+  `GET {base_url}/public/v1/endpoints?limit=50` with the returned `cursor` (50 is the API
+  maximum; 5,202 endpoints = 105 pages, checked against a 500-page bound), maps every
+  endpoint to a `tool` entry `monid_{provider}_{endpoint}` (provider and endpoint parts
+  lowercased, non-alphanumerics → `_`; names over 128 chars become the first 119 chars +
+  `_` + `sha256(name)[..8]`, 2 live names hit this), writes `/data/catalog.json` atomically
+  (`schema_version: 1`), and keeps the 8 static entries (static names win any dedupe;
+  entries = 8 + 5,202 = **5,210**). Each dynamic entry uses the generic `monid_run`
+  composite input schema without `provider`/`endpoint` (the same `input`
+  `{body, queryParams, pathParams}` plus `max_cost_usd`/`tag`/`wait_ms`), price
+  `calls` 0 + `usd` 1 (actual cost in `measures.usd`), description = display name +
+  display description + `(Monid <provider> <endpoint>; <price text>.)` (price text for
+  PER_CALL/PER_RESULT/PER_UNIT/TIERED/PER_UNIT_MATRIX; capped at 1200 chars), tags `monid`/
+  `tools`/provider + categories + endpoint tags. `invoke` resolves `(provider, endpoint)`
+  from the snapshot entry and pins them into the `monid_run` request (`input` and cost
+  arguments come from the caller). Missing/blank `api_key` → no-op `ok` sync; a failed page
+  keeps the previous snapshot; missing/malformed snapshot → static 8 entries.
+- **Measurements (live smoke 2026-12-24, $0 public listing).** Keyless descriptor = 8
+  entries. Keyed refresh: **62.93 s** first run (cold, ~0.6 s/page) and **22.14 s** second
+  run (~0.2 s/page), both well under `sync_ms` 180 s, so no config raise and no persisted
+  cross-sync cursor are needed. Descriptor = **5,210 entries**, compact JSON **7.68 MiB**
+  (cap 16 MiB), snapshot 1,909,796 bytes; keyless refresh with the snapshot took 0.73 s
+  for two describes + two ingests (describe ≈0.3 s, well under `describe_ms` 5 s; host
+  `admin_tools_list`/`tools/list` handle 5,210 entries, `tools/list` 53 pages). No change
+  to `sync_ms`, `describe_ms` or `MAX_DESCRIPTOR_BYTES`.
+- **Hirebase.** Contract 0.2.0 no-op `sync()`, 15 static tools, `catalog_ttl_s = 0` (the
+  provider has no listing endpoint); descriptor unchanged; added a unit test asserting
+  `sync()` returns `ok` and the descriptor stays static (15 tools, TTL 0). `SKILL.md`
+  untouched (Stream 6 owns the rename).
+- **Docs truth.** `README.md`, `docs/architecture.md`, `skills/atomic-router-plugins/
+  SKILL.md` and `spec/implementation-plan.md` now state aimlapi's 1,511 rows / 793 ids →
+  448 models + 979 Agent Tools, monid's 5,202-endpoint dynamic catalog, the static
+  12-model aimlapi baseline, and the two new `catalog.rs` files.
+
+**Why.** Monid's hand-picked 8 of 5,202 endpoints and aimlapi's curated slice were the
+reason for D147; monid's structured catalog lists description and price text that fit a
+generic per-endpoint tool with the existing `monid_run` semantics. Hirebase has no listing
+API, so it stays static by declaration (`catalog_ttl_s = 0`).
+
+**Cost.** Monid snapshots (~1.9 MB) and descriptors (~7.7 MiB) are the largest per-plugin
+payloads; every describe re-parses the snapshot in the guest (~0.3 s) and the host stores
+5,210 catalog rows; dynamic entries rely on `monid_inspect` for per-endpoint input
+schemas; sync spends 22–63 s of background time per TTL expiry.
+
+**Refs.** D127, D130, D147, D151, D155; `crates/provider-monid/src/{lib,catalog,opaque}.rs`;
+`crates/provider-monid/Cargo.toml` (`sha2`);
+`crates/provider-hirebase/src/lib.rs`; `README.md`; `docs/architecture.md`;
+`skills/atomic-router-plugins/SKILL.md`; `spec/implementation-plan.md`.
+
+**Tests.** `crates/provider-monid/src/catalog.rs`: entry-name normalization and >128-char
+hash suffix, endpoint mapping (description/price text/tags), `monid_run` composite schema
+parity, cursor page parsing, snapshot round-trip + atomic writer + malformed fallback,
+keyless no-op sync; `crates/provider-hirebase/src/lib.rs`: static 15-tool descriptor,
+TTL 0 and no-op `sync()`; conformance kit on both wasms (generous budgets); live smoke
+counts 5,210 monid entries and 15 hirebase entries.

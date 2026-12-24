@@ -356,6 +356,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sync_is_a_keyless_noop_and_catalog_is_static() {
+        use atomic_router_provider_sdk::exports::atomic_router::provider::provider::Guest;
+        let descriptor = descriptor();
+        assert_eq!(descriptor.catalog_ttl_s, 0);
+        assert_eq!(descriptor.entries.len(), 15);
+        let report = crate::Component::sync().expect("hirebase sync is a no-op ok");
+        assert!(report.message.is_none());
+    }
+
+    #[test]
     fn descriptor_has_settings_entries_hosts_and_skill() {
         let descriptor = descriptor();
         assert_eq!(descriptor.contract, CONTRACT);

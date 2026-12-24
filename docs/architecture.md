@@ -246,7 +246,7 @@ each is an opaque entry routed **synchronously, single request in → single res
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
 (D30, D64). Catalogs are dynamic by default (D147): a plugin's `sync()` pulls the
-provider's live list (fal 1,500 endpoints, aimlapi 793 ids + 979 Agent Tools, openrouter
+provider's live list (fal 1,500 endpoints, aimlapi 1,511 rows / 793 ids → 448 models + 979 Agent Tools, openrouter
 489 chat + 43 embedding models, monid 5,202 endpoints, Atomic Mail's 14 MCP tools, Jev's models) into a `/data`
 snapshot that `describe()` returns. Plugins compose: `provider-hirebase` (D130) bundles
 fifteen `hirebase_*` tools over Hirebase's live job index; `provider-atomic-mail` (D149)
