@@ -54,3 +54,5 @@ sequenceDiagram
   audio bytes in the OpenAI response content type.
 - Embeddings are served by provider modules that declare an `embedding` model; the router
   itself runs no model and its `search_tool` does not use embeddings in v1 (D70).
+- `POST /v1/images/generations` is the OpenAI Images shim over an opaque media entry; it
+  has its own flow in [media-images.md](./media-images.md) (D143).

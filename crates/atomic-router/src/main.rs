@@ -1,20 +1,33 @@
 use std::path::PathBuf;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 /// atomic-router — a local router for everything an agent needs.
 #[derive(Debug, Parser)]
 #[command(name = "atomic-router", version, about)]
 struct Cli {
     /// Path to the boot config (default: ~/.atomic-router/config.toml).
-    #[arg(long, value_name = "PATH")]
+    #[arg(long, value_name = "PATH", global = true)]
     config: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+enum Command {
+    /// Generate a new admin token and rewrite <managed_dir>/admin.token (0600); the old
+    /// token stops working immediately.
+    RotateAdminToken,
 }
 
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    if let Err(error) = atomic_router::run(cli.config).await {
+    let result = match cli.command {
+        None => atomic_router::run(cli.config).await,
+        Some(Command::RotateAdminToken) => atomic_router::rotate_admin_token(cli.config).await,
+    };
+    if let Err(error) = result {
         eprintln!("error: {error:#}");
         std::process::exit(1);
     }

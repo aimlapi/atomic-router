@@ -32,12 +32,19 @@ sequenceDiagram
 ## Notes
 
 - Serving and route rules: D132. Shapes: [`data-shapes.md`](../data-shapes.md) §6.
+- `GET /healthz`, `GET /readyz` and `GET /metrics` on the admin listener are explicit
+  unauthenticated routes before the SPA fallback (JSON status; Prometheus text, aggregate
+  counters only) — never `index.html` (D136).
 - `/api/v1/admin/*` stays exactly as before (bearer auth, 19 ops, admin JSON 404/405
   envelopes); unknown `/api/...` paths stay JSON 404 and are never swallowed by the SPA
   fallback. Static assets and `index.html` need no auth.
 - The SPA keeps the token in `localStorage` (`atomic-router.admin-token`) and sends
   `Authorization: Bearer <token>` on every API call; any 401 clears it and returns to
   Login. Same-origin fetch — no CORS.
+- Records (`ui/src/pages/Records.tsx`) filters by kind/status/model/alias/plugin, shows the
+  filter-wide counts and remaining budget from `admin_records_list`, and exports CSV with
+  the same filters (REST `?format=csv`, all matching rows; D141, D142); record detail shows the estimated
+  `prompt_breakdown` (D140).
 - The SPA source is `ui/` (SolidJS + Vite + TypeScript + Tailwind v4, tokens/kit ported
   from aimlapi-front); `npm run build` writes the committed `ui/dist`, embedded into the
   binary by `crates/admin-ui` with `include_dir!` (D131).

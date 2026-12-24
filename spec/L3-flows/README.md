@@ -15,6 +15,7 @@ One sequence diagram per flow, one file per trigger. A flow file has:
 | [llm-chat-request.md](./llm-chat-request.md) | a client sends a chat request in any supported wire format |
 | [tool-resolution.md](./tool-resolution.md) | a chat answer carries tool calls that resolve to the router's catalog |
 | [standardized-surfaces.md](./standardized-surfaces.md) | a client calls `/v1/decisions`, `/v1/embeddings`, `/v1/audio/speech` or `/v1/audio/transcriptions` |
+| [media-images.md](./media-images.md) | a client calls `POST /v1/images/generations` |
 | [realtime-session.md](./realtime-session.md) | a client opens an OpenAI Realtime WebSocket session |
 | [provider-load.md](./provider-load.md) | process start, install/remove/refresh, or a lazy lookup miss |
 | [catalog-discovery.md](./catalog-discovery.md) | an agent pointed at the router lists its models |

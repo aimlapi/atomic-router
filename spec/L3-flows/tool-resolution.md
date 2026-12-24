@@ -5,10 +5,12 @@
   whose registered MCP names match the tool calls.
 - **Priority (D35).** Client-declared tools shadow the catalog; the catalog shadows the
   provider's own tools. The router runs a tool only when the name resolves to its catalog.
-- **Names reach the model (D88).** Before the first invoke, `ingress` merges every catalog
-  entry whose `mcp_name` is not already client-declared into the request's `tools` (in
-  `mcp_name` order, no cap): `{name: mcp_name, description, parameters: input_schema}`.
-  Client-declared tools are never altered.
+- **Names reach the model (D88, D140).** Before the first invoke, `ingress` merges catalog
+  entries into the request's `tools` per `[tools] merge`: `all` (default) merges every entry
+  whose `mcp_name` is not already client-declared, `matching` merges only entries whose
+  tag/plugin-local-name words appear in the client message text, `off` adds none; entries
+  are `{name: mcp_name, description, parameters: input_schema}` in `mcp_name` order, no cap.
+  Client-declared tools are never altered and shadow a same-name catalog entry.
 
 ```mermaid
 sequenceDiagram

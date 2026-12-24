@@ -4,6 +4,9 @@
 
 ## Checklist
 
+Tick every item; write **N/A** with a short reason when an item does not apply (for
+example a docs-only change).
+
 - [ ] Tests added or updated for the behaviour change
 - [ ] Verification sequence run locally (see [CONTRIBUTING.md](../CONTRIBUTING.md) — the same order CI runs)
 - [ ] ADR appended to `docs/decisions.md` for any decision (`D<n>`) — no old ADR edited

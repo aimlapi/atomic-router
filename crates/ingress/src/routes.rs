@@ -4,14 +4,16 @@
 
 use std::sync::Arc;
 
+use atomic_router_shared::budget::{BudgetPeriod, window_start_ms};
 use atomic_router_shared::error::{ErrorKind, RouterError};
-use atomic_router_shared::surface::{Surface, WireFormat};
+use atomic_router_shared::surface::{RequestKind, RequestStatus, Surface, WireFormat};
+use atomic_router_telemetry::RequestDraft;
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
-use crate::{IngressState, errors, models, realtime, surfaces, tool_loop};
+use crate::{IngressState, errors, models, realtime, security, surfaces, tool_loop};
 
 /// The data-plane route table (data-shapes §5, D76): `(method, path)`.
 const ROUTES: &[(&str, &str)] = &[
@@ -22,6 +24,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/audio/speech"),
     ("POST", "/v1/audio/transcriptions"),
     ("POST", "/v1/decisions"),
+    ("POST", "/v1/images/generations"),
     ("GET", "/v1/models"),
     ("GET", "/v1/realtime"),
 ];
@@ -29,32 +32,178 @@ const ROUTES: &[(&str, &str)] = &[
 pub(crate) fn router(state: Arc<IngressState>) -> Router {
     let body_limit = state.config.body_limit_bytes;
     Router::new()
+        .route("/healthz", axum::routing::get(healthz))
+        .route("/readyz", axum::routing::get(readyz))
         .layer(axum::extract::DefaultBodyLimit::max(body_limit))
         .fallback(handle)
         .with_state(state)
+}
+
+/// `GET /healthz` on the data plane: `{"status":"ok"}` without auth (D136).
+async fn healthz() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        r#"{"status":"ok"}"#,
+    )
+        .into_response()
+}
+
+/// `GET /readyz` on the data plane: the database answers a trivial query (D136).
+async fn readyz(State(state): State<Arc<IngressState>>) -> Response {
+    let ready = state.catalog.db().user_version().is_ok();
+    let (status, body) = if ready {
+        (StatusCode::OK, r#"{"status":"ready"}"#)
+    } else {
+        (StatusCode::SERVICE_UNAVAILABLE, r#"{"status":"not_ready"}"#)
+    };
+    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
 }
 
 async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Response {
     let request_id = uuid::Uuid::now_v7().to_string();
     let method = request.method().clone();
     let path = request.uri().path().to_string();
+    let presented = security::presented_token(request.headers());
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let allowed_origins = state.config.allowed_origins.clone();
+    let cors =
+        |response: Response| security::with_cors(&allowed_origins, origin.as_deref(), response);
+
+    // Opt-in CORS preflight (D136); with no allowed origins OPTIONS stays a 405/404.
+    // Preflights carry no Authorization header, so they are answered before auth.
+    if method == Method::OPTIONS && !state.config.allowed_origins.is_empty() {
+        return security::preflight(&state.config.allowed_origins, origin.as_deref());
+    }
+
+    // Opt-in data-plane auth (D136): empty `[auth] data_tokens` keeps the any-key default.
+    if !state.config.data_tokens.is_empty() {
+        let authorized = presented.as_deref().is_some_and(|token| {
+            state.config.data_tokens.iter().any(|allowed| {
+                atomic_router_shared::auth::constant_time_eq(allowed.as_bytes(), token.as_bytes())
+            })
+        });
+        if !authorized {
+            return cors(errors::error_response(
+                &RouterError::new(
+                    ErrorKind::Unauthorized,
+                    "data plane requires a configured token: Authorization: Bearer <token> or x-api-key: <token>",
+                ),
+                &request_id,
+            ));
+        }
+    }
+
+    // Opt-in fixed-window rate limit per presented token (D136); with auth off the key is
+    // `"anonymous"` (an arbitrary client-supplied key cannot mint fresh buckets).
+    if state.config.rate_limit_rpm > 0 {
+        let key = if state.config.data_tokens.is_empty() {
+            "anonymous"
+        } else {
+            presented.as_deref().unwrap_or("anonymous")
+        };
+        let allowed = state
+            .rate_limiter
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .check(key, state.config.rate_limit_rpm, crate::now_ms());
+        if !allowed {
+            let mut error = RouterError::new(
+                ErrorKind::Overloaded,
+                format!(
+                    "rate limit exceeded: {} requests per minute",
+                    state.config.rate_limit_rpm
+                ),
+            )
+            .with_details(serde_json::json!({ "limit": "rate_limit_rpm" }));
+            error.status = 429;
+            return cors(errors::error_response(&error, &request_id));
+        }
+    }
+
     let known = ROUTES.iter().any(|(_, route)| *route == path);
     let allowed = ROUTES
         .iter()
         .any(|(route_method, route)| *route == path && *route_method == method.as_str());
     if !known {
-        return errors::error_response(
+        return cors(errors::error_response(
             &RouterError::new(ErrorKind::NotFound, "not found"),
             &request_id,
-        );
+        ));
     }
     if !allowed {
-        return errors::error_response(
+        return cors(errors::error_response(
             &RouterError::new(ErrorKind::MethodNotAllowed, "method not allowed"),
             &request_id,
-        );
+        ));
     }
-    match (method.as_str(), path.as_str()) {
+    // Spend cap (D141): `[limits] budget_usd > 0` rejects billable data-plane requests
+    // whose period spend has reached the cap, before any upstream invocation. `/v1/models`
+    // and ops routes are never blocked. The rejection is recorded as an error record.
+    if let Some((kind, wire_format)) = billable_route(method.as_str(), path.as_str())
+        && state.config.budget_usd > 0.0
+    {
+        let period = state
+            .config
+            .budget_period
+            .parse::<BudgetPeriod>()
+            .unwrap_or(BudgetPeriod::Month);
+        let since = window_start_ms(period, crate::now_ms());
+        let persisted = match state.catalog.db().spent_since(since) {
+            Ok(spent) => spent,
+            Err(error) => {
+                return cors(errors::error_response(
+                    &RouterError::new(ErrorKind::Internal, format!("store: {error}")),
+                    &request_id,
+                ));
+            }
+        };
+        // Queued-but-unwritten telemetry spend counts immediately (D142), so a sequential
+        // request cannot slip past the cap while the async writer is behind.
+        let spent = persisted + state.telemetry.pending_cost_usd();
+        if spent >= state.config.budget_usd {
+            let remaining = (state.config.budget_usd - spent).max(0.0);
+            let error = RouterError::new(
+                ErrorKind::BudgetExceeded,
+                format!(
+                    "spend budget exceeded: ${spent:.6} spent of ${:.6} for period {} (remaining ${remaining:.6})",
+                    state.config.budget_usd,
+                    period.as_str()
+                ),
+            )
+            .with_details(serde_json::json!({
+                "limit": "budget_usd",
+                "budget_usd": state.config.budget_usd,
+                "spent_usd": spent,
+                "remaining_usd": remaining,
+                "period": period.as_str(),
+            }));
+            let now = crate::now_ms();
+            let draft = RequestDraft {
+                id: request_id.clone(),
+                started_at: now,
+                finished_at: now,
+                kind,
+                wire_format,
+                model: None,
+                status: RequestStatus::Error,
+                http_status: Some(429),
+                error_code: Some(error.code.clone()),
+                error_message: Some(error.message.clone()),
+                tool_rounds: 0,
+                prompt_breakdown: None,
+                media_output: None,
+                attempts: Vec::new(),
+            };
+            state.telemetry.record(&draft);
+            return cors(wire_error_response(wire_format, &error, &request_id));
+        }
+    }
+    let response = match (method.as_str(), path.as_str()) {
         ("POST", "/v1/chat/completions") => {
             tool_loop::handle(state, request_id, request, WireFormat::OpenaiChat).await
         }
@@ -64,7 +213,9 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         ("POST", "/v1/messages") => {
             tool_loop::handle(state, request_id, request, WireFormat::AnthropicMessages).await
         }
-        ("GET", "/v1/models") => models::handle(state, request_id, request.headers()),
+        ("GET", "/v1/models") => {
+            models::handle(state, request_id, request.headers(), request.uri().query())
+        }
         ("POST", "/v1/embeddings") => {
             surfaces::handle(state, request_id, request, Surface::Embedding).await
         }
@@ -77,11 +228,34 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         ("POST", "/v1/decisions") => {
             surfaces::handle(state, request_id, request, Surface::Decision).await
         }
+        ("POST", "/v1/images/generations") => {
+            crate::images::handle(state, request_id, request).await
+        }
         ("GET", "/v1/realtime") => realtime::handle(state, request_id, request).await,
         _ => errors::error_response(
             &RouterError::new(ErrorKind::NotFound, "not found"),
             &request_id,
         ),
+    };
+    cors(response)
+}
+
+/// Billable data-plane routes that carry a request kind and wire format (D141);
+/// `/v1/models` and ops routes are `None`.
+fn billable_route(method: &str, path: &str) -> Option<(RequestKind, WireFormat)> {
+    match (method, path) {
+        ("POST", "/v1/chat/completions") => Some((RequestKind::Chat, WireFormat::OpenaiChat)),
+        ("POST", "/v1/responses") => Some((RequestKind::Chat, WireFormat::OpenaiResponses)),
+        ("POST", "/v1/messages") => Some((RequestKind::Chat, WireFormat::AnthropicMessages)),
+        ("POST", "/v1/embeddings") => Some((RequestKind::Embedding, WireFormat::OpenaiEmbeddings)),
+        ("POST", "/v1/audio/speech") => Some((RequestKind::AudioTts, WireFormat::OpenaiAudio)),
+        ("POST", "/v1/audio/transcriptions") => {
+            Some((RequestKind::AudioStt, WireFormat::OpenaiAudio))
+        }
+        ("POST", "/v1/decisions") => Some((RequestKind::Decision, WireFormat::Decisions)),
+        ("POST", "/v1/images/generations") => Some((RequestKind::Image, WireFormat::OpenaiImages)),
+        ("GET", "/v1/realtime") => Some((RequestKind::Realtime, WireFormat::OpenaiRealtime)),
+        _ => None,
     }
 }
 

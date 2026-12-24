@@ -1,43 +1,69 @@
-# Security — threat model and posture (D69)
+# Security — threat model and posture (D69, D135, D136)
 
-Local, single-developer machine (D10). Trust boundary: the loopback interface. Everything
-below is the v1 posture, with what is accepted explicitly.
+Local, single-developer machine (D10). Trust boundary: the loopback interface by default;
+a deliberate off-loopback bind is allowed and warned about (D136). Everything below is the
+v1 posture, with what is accepted explicitly.
 
 ## Assets
 
 1. **Provider keys** (secret settings in the SQLite database) and the spend they authorise.
 2. **Local data** the router and its plugins can reach (the database, the managed directory).
 3. **Availability** of the router on the workstation.
+4. **The admin token** (`<managed_dir>/admin.token`) that gates the REST admin plane.
 
 ## Adversaries and mitigations
 
 | Adversary | Path | Mitigation |
 | --- | --- | --- |
-| Malicious web page in a browser | Cross-origin requests / DNS rebinding to `127.0.0.1` ports | All listeners bind `127.0.0.1` only; no CORS headers; admin API requires a bearer token (`<managed_dir>/admin.token`, mode 0600, 32 random bytes hex, generated at first boot); POST/PUT on the data plane and admin REST require `application/json` (multipart only on `/v1/audio/transcriptions`) — wrong content type → 415 `unsupported_media_type` — and request bodies are capped at `body_limit_bytes` → 413 `payload_too_large` (D115). Data/MCP accept any key by design (D15) — a web page can still spend on them; accepted. |
+| Malicious web page in a browser | Cross-origin requests / DNS rebinding to `127.0.0.1` ports | All listeners bind `127.0.0.1` by default (a non-loopback bind logs a WARN). No CORS headers by default; `[cors] allowed_origins` (opt-in) matches `*` or exact origins and adds `Access-Control-Allow-Origin`/`Vary`, with a 204 `OPTIONS` preflight. The MCP plane checks the `Host` header: loopback always, the bound IP when specific, any IP literal on a wildcard bind, and `[mcp] allowed_hosts` entries (D135) — anything else 403. Admin API requires a bearer token (`<managed_dir>/admin.token`, mode 0600, 32 random bytes hex, minimum 32 ASCII graphic chars, constant-time compare, generated at first boot; `atomic-router rotate-admin-token` rotates it live). POST/PUT on the data plane and admin REST require `application/json` (multipart only on `/v1/audio/transcriptions`) — wrong content type → 415 `unsupported_media_type` — and request bodies are capped at `body_limit_bytes` → 413 `payload_too_large` (D115). Data/MCP accept any key by design (D15) unless `[auth] data_tokens` is set; a web page can still spend on them; accepted. |
 | Malicious plugin (third-party wasm) | Runs in-process next to keys and the database | Default-deny WASI: clocks, random and filesystem with one preopen `/data` (its own directory) (world imports `wasi:clocks`, `wasi:random`, `wasi:filesystem`, D85), no env, no stdio, no sockets. Outbound HTTP/WS only through host calls (`http-fetch`, `ws-connect`), host must match the descriptor's `hosts` allowlist (no port = any port on that host). CPU budget 5 s (epoch preemption, structured abort), 256 MiB memory per instance and a deadline for every call: `describe_ms`/`install_ms`/the surface deadline (D82). `get-setting` returns only the calling plugin's settings. Modules never touch SQLite or the managed directory outside `/data`. |
 | Supply chain | Wrong or swapped release asset | GitHub id pins `<org>/<repo>:<tag>:<asset>`; the wasm's sha256 is recorded at install and shown by `admin_plugins_get`; **no signature in v1** — trust anchor is the tag and the operator's choice (D31). Updating is naming a new tag. |
-| Other local processes / users | Loopback ports are reachable on the machine | Same-user trust accepted: data and MCP accept any key (D15) so any local process can spend. REST admin needs the token file (0600) to read settings or change configuration; the MCP admin tools are any-key by design (D79), so a process that can reach the MCP plane can read settings (masked unless `reveal=true`) and change configuration too. |
-| Malicious upstream | Response content | Not interpreted beyond translation; no prompt or response content is stored in records (D25, D68). |
-| Key leakage through output | Admin responses, records, errors, logs | Secret settings are masked `"••••"` in `admin_settings_list` unless `reveal=true`; keys never appear in request records, error messages or `tracing` logs. |
+| Other local processes / users | Loopback ports are reachable on the machine; shared hosts / NAS | Same-user trust accepted: data and MCP accept any key (D15) unless `[auth] data_tokens` requires `Authorization: Bearer <token>` or `x-api-key: <token>` (constant-time; per-token `[limits] rate_limit_rpm` optional) — any local process can otherwise spend. REST admin needs the token file (0600) to read settings or change configuration; the MCP admin tools are any-key by design (D79), so a process that can reach the MCP plane can read settings (secrets masked; `reveal=true` returns plaintext only with the admin bearer on the MCP request or `[mcp] reveal_secrets = true`, D135) and change configuration too. The SQLite database and its `-wal`/`-shm` sidecars are created and kept mode 0600, like `admin.token`; group/other users on the host cannot read the keys (permissions are POSIX mode bits; no encryption at rest). |
+| Malicious upstream | Response content | Not interpreted beyond translation; no prompt or response content is stored in records (D25, D68), except extracted media output URLs/metadata (`media_output`, up to 8 items, URL ≤ 2,048 chars) on media invocations (D143). Those URLs are untrusted provider-controlled data: the admin UI renders them only as links and image/video/audio previews in the record detail (admin listener, bearer-gated SPA); they are never interpreted by the router. |
+| Key leakage through output | Admin responses, records, errors, logs | Secret settings are masked `"••••"` in `admin_settings_list` unless `reveal=true` (REST, bearer-gated) or `reveal=true` over MCP with the admin bearer or `[mcp] reveal_secrets = true` (D135); keys never appear in request records, error messages or `tracing` logs, and `/metrics` carries aggregate counters only. |
 
 ## Request identity and auth surfaces
 
-- **Data plane** (`127.0.0.1:8787`): any key or none (D15). No per-client identity; a key is
-  not an identity and no budgets/rate limits exist in v1 (D78).
+- **Data plane** (`127.0.0.1:8787`): any key or none (D15). Optional `[auth] data_tokens =
+  [..]` (each ≥ 8 ASCII graphic chars): when non-empty, every route except `/healthz` and
+  `/readyz` requires `Authorization: Bearer <token>` or `x-api-key: <token>` matching an
+  entry (constant-time), else 401 `unauthorized`; optional `[limits] rate_limit_rpm` caps
+  requests per minute per presented token (`"anonymous"` when auth is off) → 429 with code
+  `overloaded` (`details.limit = "rate_limit_rpm"`); optional `[limits] budget_usd` per
+  `budget_period` returns 429 `budget_exceeded` on billable routes once recorded spend
+  reaches the cap (D141); optional `[cors] allowed_origins` enables CORS headers and a 204
+  `OPTIONS` preflight. Defaults: any key, unlimited, no cap, no CORS headers, `OPTIONS` 405
+  (D136, D141).
 - **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 19 admin
   tools — the admin token protects the REST admin listener only, not the MCP admin tools
   (D79); a local process that can reach the MCP plane can already run tools and spend.
+  Anything reaching `/mcp` can call all `admin_*` tools. `admin_settings_list
+  {"reveal": true}` returns plaintext secrets only when the request carries the admin
+  bearer token or `[mcp] reveal_secrets = true`; otherwise `reveal` is ignored and secrets
+  stay masked `"••••"` (`null` when unset). The plane's `Host` allowlist is loopback +
+  the bound address + `[mcp] allowed_hosts` + any IP literal on a wildcard bind (D135),
+  logged at boot; other Host values 403.
 - **Admin plane** (`127.0.0.1:8789`, `/api/v1/admin/*`): `Authorization: Bearer <token>`
-  required on every request; missing/wrong → 401 `unauthorized`. The same listener serves
-  the embedded admin UI (the SPA's `index.html` and hashed `/assets/*`) on every non-API
-  path without auth (D131, D132).
+  required on every request; missing/wrong → 401 `unauthorized`; comparison is
+  constant-time and the token is re-read from `<managed_dir>/admin.token` per request so
+  `atomic-router rotate-admin-token` invalidates the old token immediately (D136). The
+  same listener serves the embedded admin UI (the SPA's `index.html` and hashed
+  `/assets/*`) on every non-API path without auth (D131, D132), and the unauthenticated
+  ops endpoints `GET /healthz`, `GET /readyz`, `GET /metrics` (Prometheus text, aggregate
+  counters only — no secrets) (D136).
+- **Ops endpoints on every listener**: `GET /healthz` → `200 {"status":"ok"}`, `GET /readyz`
+  → `200 {"status":"ready"}` or `503 {"status":"not_ready"}` (database check); no auth.
 - **Request id**: `X-Request-Id` response header = `requests.id` (UUIDv7), allocated by
   `ingress` for every data-plane request and by `mcp` for every `tools/call` (it is a fresh
   id with no row for `/v1/models` and early errors; admin REST carries none) (D54, D68,
   D105).
-- **Network exposure**: none beyond loopback in v1 (`[listen]` values default to
-  `127.0.0.1`; an operator may bind another address deliberately, understanding there is no
-  TLS and data/MCP are any-key).
+- **Network exposure**: none beyond loopback by default (`[listen]` values default to
+  `127.0.0.1`); an operator may bind another address deliberately (every non-loopback
+  listener logs a WARN naming the plane's exposure, D136), understanding there is no TLS
+  and what each plane requires (data/MCP any-key by default; admin REST bearer; health and
+  metrics open). An MCP LAN bind works out of the box with an IP-literal `Host`; a
+  hostname needs `[mcp] allowed_hosts`. `docs/self-hosting.md` has a reverse-proxy/TLS and
+  systemd/Dockerfile example.
 
 ## Admin UI (D131, D132)
 
@@ -53,14 +79,27 @@ below is the v1 posture, with what is accepted explicitly.
   used, so there is no CSRF surface; no CSP in v1.
 - The admin UI adds no API surface: it calls the 19 admin ops only.
 
+## Audit log (D136)
+
+Every admin op (REST and MCP) writes one INFO `admin op` line with `op`, `surface`, `ok`
+and on failure `error_code`; admin REST bearer rejections log `admin auth rejected`.
+Arguments, bodies and secret values are never logged.
+
 ## Accepted risks
 
 - Any local process (or web page able to send a simple request) can spend provider keys via
   data/MCP — zero-setup is the point (D15); the admin token gates the REST admin listener
-  only, the MCP admin tools are any-key (D79).
+  only, the MCP admin tools are any-key (D79). Setting `[auth] data_tokens` closes the data
+  plane; the MCP plane stays any-key (it is the agent-facing admin plane).
+- On a wildcard MCP bind any IP-literal `Host` passes the allowlist (hostnames still need
+  `[mcp] allowed_hosts`); the data plane has no Host check (D136).
 - Plugins are unsigned; the operator trusts the exact GitHub tag they install (D31, D69).
 - The admin SPA token sits in the browser's `localStorage` for the admin origin (D132);
   clearing site data or pressing sign out forgets it.
-- No encryption at rest: the SQLite file and `admin.token` are protected by filesystem
-  permissions (`admin.token` 0600).
-- No audit log beyond request records (D68); admin operations are traced through `tracing`.
+- No encryption at rest: the SQLite file, its `-wal`/`-shm` sidecars, `admin.token` and a
+  first-boot `config.toml` (which can hold `[auth] data_tokens`) are protected by
+  filesystem permissions (mode 0600, D135, D136).
+- No audit log beyond request records (D68) and the INFO admin-op lines (D136); admin
+  operations are traced through `tracing`.
+- `/metrics` and the health endpoints are unauthenticated on the admin listener
+  (aggregate counts only; no secrets).

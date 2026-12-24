@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use atomic_router_catalog::ToolEntry;
 use atomic_router_catalog::refresh::lazy_refresh;
+use atomic_router_catalog::{ToolEntry, ToolResolution};
 use atomic_router_provider_host::{CallOutcome, HostInvocation};
 use atomic_router_shared::error::RouterError;
 use atomic_router_shared::naming;
@@ -37,10 +37,11 @@ pub const INSTRUCTIONS: &str = "\
 atomic-router is a local router for LLM, tool, media and realtime providers. \
 The router bundles two skills: `atomic-router` (endpoints, models, search_tool and the admin \
 tools) and `add-a-plugin` (build and install a provider module), and installed plugins may \
-declare their own (listed by `skills/list` under `skill://<owner>/<skill>/SKILL.md`). Read \
-the relevant skills with `skills/get` and `resources/read` before using the router. Use \
-`search_tool` to find catalog tools and media entries, then `tools/call` with the registered \
-name.";
+declare their own (listed by `skills/list` under `skill://<owner>/<skill>/SKILL.md`; the \
+short `skill://<skill>/SKILL.md` also resolves when one owner has it). Read the relevant \
+skills with `skills/get` and `resources/read` before using the router. Use `search_tool` to \
+find catalog tools and media entries, then `tools/call` with the registered name (or the \
+declared short name when it is unambiguous).";
 
 /// The MCP server handler: one cheap cloneable handle over the shared state.
 #[derive(Clone)]
@@ -80,6 +81,7 @@ enum EntryOutcome {
         content: Vec<ContentBlock>,
         is_error: bool,
         usage: Option<Usage>,
+        media_output: Option<Value>,
     },
     Failed {
         error: RouterError,
@@ -90,6 +92,21 @@ enum EntryOutcome {
 }
 
 impl McpServer {
+    /// True when `admin_settings_list reveal=true` may return plaintext secrets over MCP
+    /// (D135): `[mcp] reveal_secrets = true`, or the request carries the admin bearer token.
+    fn mcp_reveal_allowed(&self, context: &RequestContext<RoleServer>) -> bool {
+        if self.state.config.reveal_secrets {
+            return true;
+        }
+        context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.headers.get(axum::http::header::AUTHORIZATION))
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|token| self.state.control.admin_token_matches(token))
+    }
+
     async fn call_search_tool(&self, args: &Value) -> Result<CallToolResult, McpError> {
         let (query, limit) =
             search_tool_args(args).map_err(|message| McpError::invalid_params(message, None))?;
@@ -122,12 +139,21 @@ impl McpServer {
         let outcome = self
             .invoke_entry(&entry, args, deadline_key, deadline_ms, total_deadline)
             .await;
-        let (content, is_error, status, http_status, error, usage) = match outcome {
+        let (content, is_error, status, http_status, error, usage, media_output) = match outcome {
             EntryOutcome::Done {
                 content,
                 is_error,
                 usage,
-            } => (content, is_error, AttemptStatus::Ok, None, None, usage),
+                media_output,
+            } => (
+                content,
+                is_error,
+                AttemptStatus::Ok,
+                None,
+                None,
+                usage,
+                media_output,
+            ),
             EntryOutcome::Failed {
                 error,
                 status,
@@ -140,6 +166,7 @@ impl McpServer {
                 http_status,
                 Some(error),
                 usage,
+                None,
             ),
         };
         let attempt = AttemptDraft {
@@ -172,6 +199,8 @@ impl McpServer {
             error_code: error.as_ref().map(|error| error.code.clone()),
             error_message: error.as_ref().map(|error| error.message.clone()),
             tool_rounds: 0,
+            prompt_breakdown: None,
+            media_output,
             attempts: vec![attempt],
         };
         self.state.telemetry.record(&draft);
@@ -302,10 +331,16 @@ impl McpServer {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let usage = Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
+                let media_output = if entry.kind == EntryKind::Media {
+                    atomic_router_shared::media::media_output_json(&blocks)
+                } else {
+                    None
+                };
                 EntryOutcome::Done {
                     content,
                     is_error,
                     usage: Some(usage),
+                    media_output,
                 }
             }
             Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {
@@ -320,6 +355,103 @@ impl McpServer {
             }
         }
     }
+}
+
+fn closest_names(query: &str, names: &[String]) -> Vec<String> {
+    fn distance(left: &str, right: &str) -> usize {
+        let left: Vec<char> = left.chars().collect();
+        let right: Vec<char> = right.chars().collect();
+        let mut previous: Vec<usize> = (0..=right.len()).collect();
+        let mut current = vec![0usize; right.len() + 1];
+        for (i, lc) in left.iter().enumerate() {
+            current[0] = i + 1;
+            for (j, rc) in right.iter().enumerate() {
+                let cost = usize::from(lc != rc);
+                current[j + 1] = (previous[j] + cost)
+                    .min(previous[j + 1] + 1)
+                    .min(current[j] + 1);
+            }
+            std::mem::swap(&mut previous, &mut current);
+        }
+        previous[right.len()]
+    }
+    let threshold = (query.chars().count() / 3).max(2);
+    let mut scored: Vec<(usize, &str)> = names
+        .iter()
+        .map(|name| (distance(query, name), name.as_str()))
+        .filter(|(distance, _)| *distance <= threshold)
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    scored
+        .into_iter()
+        .take(5)
+        .map(|(_, name)| name.to_string())
+        .collect()
+}
+
+fn unknown_tool_error(name: &str, suggestions: Vec<String>) -> McpError {
+    let message = if suggestions.is_empty() {
+        format!("unknown tool: {name}; call search_tool or tools/list to see available tools")
+    } else {
+        format!(
+            "unknown tool: {name}; did you mean: {}?",
+            suggestions.join(", ")
+        )
+    };
+    McpError::invalid_params(
+        message,
+        (!suggestions.is_empty()).then(|| json!({ "candidates": suggestions })),
+    )
+}
+
+fn ambiguous_tool_error(name: &str, candidates: Vec<String>) -> McpError {
+    McpError::invalid_params(
+        format!(
+            "ambiguous tool `{name}`: matches {}; use the registered name",
+            candidates.join(", ")
+        ),
+        Some(json!({ "candidates": candidates })),
+    )
+}
+
+fn unknown_skill_error(uri: &str, suggestions: Vec<String>) -> McpError {
+    let message = if suggestions.is_empty() {
+        format!("unknown skill {uri}; call skills/list to see available skills")
+    } else {
+        format!(
+            "unknown skill {uri}; did you mean: {}?",
+            suggestions.join(", ")
+        )
+    };
+    McpError::invalid_params(
+        message,
+        (!suggestions.is_empty()).then(|| json!({ "candidates": suggestions })),
+    )
+}
+
+fn ambiguous_skill_error(uri: &str, candidates: Vec<String>) -> McpError {
+    McpError::invalid_params(
+        format!(
+            "ambiguous skill {uri}: matches {}; use the full skill://<owner>/<skill>/SKILL.md URI",
+            candidates.join(", ")
+        ),
+        Some(json!({ "candidates": candidates })),
+    )
+}
+
+fn resource_not_found_error(uri: &str, suggestions: Vec<String>) -> McpError {
+    let message = if suggestions.is_empty() {
+        format!("resource not found: {uri}")
+    } else {
+        format!(
+            "resource not found: {uri}; did you mean: {}?",
+            suggestions.join(", ")
+        )
+    };
+    McpError::resource_not_found(
+        message,
+        (!suggestions.is_empty()).then(|| json!({ "candidates": suggestions })),
+    )
 }
 
 impl ServerHandler for McpServer {
@@ -367,11 +499,22 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.to_string();
-        let args = request
+        let mut args = request
             .arguments
             .map(Value::Object)
             .unwrap_or_else(|| json!({}));
         let request_id = request_id(&context);
+
+        // D135: over MCP, `admin_settings_list reveal=true` returns plaintext secrets only
+        // when `[mcp] reveal_secrets = true` or the request carries the admin bearer token;
+        // otherwise reveal is masked exactly like `reveal=false` (shape stays type-stable).
+        if name == "admin_settings_list"
+            && args.get("reveal").and_then(Value::as_bool) == Some(true)
+            && !self.mcp_reveal_allowed(&context)
+            && let Some(map) = args.as_object_mut()
+        {
+            map.insert("reveal".to_string(), json!(false));
+        }
 
         if let Some(result) = self.state.control.call_admin_op(&name, args.clone()).await {
             let result = match result {
@@ -383,10 +526,11 @@ impl ServerHandler for McpServer {
             return Ok(result.into());
         }
         if name.starts_with("admin_") {
-            return Err(McpError::invalid_params(
-                format!("unknown tool: {name}"),
-                None,
-            ));
+            let names: Vec<String> = crate::tools::admin_tool_definitions()
+                .into_iter()
+                .map(|tool| tool.name.to_string())
+                .collect();
+            return Err(unknown_tool_error(&name, closest_names(&name, &names)));
         }
         if name == crate::tools::SEARCH_TOOL_NAME {
             return Ok(self.call_search_tool(&args).await?.into());
@@ -394,14 +538,12 @@ impl ServerHandler for McpServer {
 
         let total_deadline =
             tokio::time::Instant::now() + Duration::from_millis(self.state.config.total_ms.max(1));
-        let entry = match self
-            .state
-            .catalog
-            .tool_entry_by_mcp_name(&name)
-            .map_err(internal)?
-        {
-            Some(entry) => entry,
-            None => {
+        let entry = match self.state.catalog.resolve_tool(&name).map_err(internal)? {
+            ToolResolution::Found(entry) => entry,
+            ToolResolution::Ambiguous(candidates) => {
+                return Err(ambiguous_tool_error(&name, candidates));
+            }
+            ToolResolution::NotFound(_) => {
                 let refreshed = tokio::time::timeout_at(
                     total_deadline,
                     lazy_refresh(
@@ -429,18 +571,13 @@ impl ServerHandler for McpServer {
                     }
                     Ok(Ok(_)) => {}
                 }
-                match self
-                    .state
-                    .catalog
-                    .tool_entry_by_mcp_name(&name)
-                    .map_err(internal)?
-                {
-                    Some(entry) => entry,
-                    None => {
-                        return Err(McpError::invalid_params(
-                            format!("unknown tool: {name}"),
-                            None,
-                        ));
+                match self.state.catalog.resolve_tool(&name).map_err(internal)? {
+                    ToolResolution::Found(entry) => entry,
+                    ToolResolution::Ambiguous(candidates) => {
+                        return Err(ambiguous_tool_error(&name, candidates));
+                    }
+                    ToolResolution::NotFound(suggestions) => {
+                        return Err(unknown_tool_error(&name, suggestions));
                     }
                 }
             }
@@ -464,9 +601,15 @@ impl ServerHandler for McpServer {
         request: GetSkillRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<GetSkillResult, McpError> {
-        skills::get_skill(&self.state, &request.uri)
-            .map_err(internal)?
-            .ok_or_else(|| McpError::invalid_params(format!("unknown skill {}", request.uri), None))
+        match skills::get_skill(&self.state, &request.uri).map_err(internal)? {
+            skills::SkillGet::Found(result) => Ok(*result),
+            skills::SkillGet::Ambiguous(candidates) => {
+                Err(ambiguous_skill_error(&request.uri, candidates))
+            }
+            skills::SkillGet::NotFound(suggestions) => {
+                Err(unknown_skill_error(&request.uri, suggestions))
+            }
+        }
     }
 
     async fn list_resources(
@@ -482,9 +625,14 @@ impl ServerHandler for McpServer {
         request: ReadResourceRequestParams,
         _context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, McpError> {
-        skills::read_resource(&self.state, &request.uri)
-            .map_err(internal)?
-            .map(Into::into)
-            .ok_or_else(|| McpError::resource_not_found(request.uri, None))
+        match skills::read_resource(&self.state, &request.uri).map_err(internal)? {
+            skills::ResourceRead::Found(result) => Ok((*result).into()),
+            skills::ResourceRead::Ambiguous(candidates) => {
+                Err(ambiguous_skill_error(&request.uri, candidates))
+            }
+            skills::ResourceRead::NotFound(suggestions) => {
+                Err(resource_not_found_error(&request.uri, suggestions))
+            }
+        }
     }
 }

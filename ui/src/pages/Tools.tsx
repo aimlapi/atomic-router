@@ -193,6 +193,7 @@ export function Tools() {
                             <div class="flex flex-wrap items-center gap-2">
                               <span class="font-mono text-xs font-medium">{item.name}</span>
                               <Badge color="gray">score {item.score.toFixed(3)}</Badge>
+                              <Badge color="brand">{formatSortPrice(item.sort_price)} / call</Badge>
                               <span class="text-[11px] text-muted-foreground">{item.plugin_id}</span>
                             </div>
                             <p class="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.description}</p>

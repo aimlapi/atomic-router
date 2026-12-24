@@ -155,9 +155,28 @@ pub fn admin_op(attr: TokenStream, item: TokenStream) -> TokenStream {
             .await
             {
                 Ok(args) => args,
-                Err(error) => return crate::router::error_response(&error),
+                Err(error) => {
+                    tracing::info!(
+                        op = #mcp,
+                        surface = "rest",
+                        ok = false,
+                        error_code = %error.code,
+                        "admin op"
+                    );
+                    return crate::router::error_response(&error);
+                }
             };
             let result = ctl.#fn_name(args).await;
+            match &result {
+                Ok(_) => tracing::info!(op = #mcp, surface = "rest", ok = true, "admin op"),
+                Err(error) => tracing::info!(
+                    op = #mcp,
+                    surface = "rest",
+                    ok = false,
+                    error_code = %error.code,
+                    "admin op"
+                ),
+            }
             crate::router::result_response(result)
         }
 
@@ -189,13 +208,34 @@ pub fn admin_op(attr: TokenStream, item: TokenStream) -> TokenStream {
             ctl: &crate::Control,
             args: serde_json::Value,
         ) -> Result<serde_json::Value, atomic_router_shared::error::RouterError> {
-            let args: #args_type = serde_json::from_value(args).map_err(|error| {
-                atomic_router_shared::error::RouterError::new(
-                    atomic_router_shared::error::ErrorKind::InvalidRequest,
-                    error.to_string(),
-                )
-            })?;
-            match ctl.#fn_name(args).await {
+            let args: #args_type = match serde_json::from_value(args) {
+                Ok(args) => args,
+                Err(error) => {
+                    tracing::info!(
+                        op = #mcp,
+                        surface = "mcp",
+                        ok = false,
+                        error_code = "invalid_request",
+                        "admin op"
+                    );
+                    return Err(atomic_router_shared::error::RouterError::new(
+                        atomic_router_shared::error::ErrorKind::InvalidRequest,
+                        error.to_string(),
+                    ));
+                }
+            };
+            let result = ctl.#fn_name(args).await;
+            match &result {
+                Ok(_) => tracing::info!(op = #mcp, surface = "mcp", ok = true, "admin op"),
+                Err(error) => tracing::info!(
+                    op = #mcp,
+                    surface = "mcp",
+                    ok = false,
+                    error_code = %error.code,
+                    "admin op"
+                ),
+            }
+            match result {
                 Ok(output) => serde_json::to_value(output).map_err(|error| {
                     atomic_router_shared::error::RouterError::new(
                         atomic_router_shared::error::ErrorKind::Internal,

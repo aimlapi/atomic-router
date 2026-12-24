@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-24 to D1–D132. The record is [`architecture.md`](./architecture.md),
+> 2026-12-24 to D1–D144. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q80).
@@ -40,12 +40,15 @@ declare what they expose: models, tools, skills, prices, the settings they need.
 The normative detail lives in [`architecture.md`](./architecture.md); this is the picture.
 
 - **Rust, one binary, local, one developer (D1, D10, D46).** Three loopback listeners — data
-  plane, MCP plane, admin API — one SQLite database, one Wasmtime host.
+  plane, MCP plane, admin API — one SQLite database, one Wasmtime host; binding off
+  loopback is allowed and warned, with opt-in data-plane tokens/CORS, an MCP Host
+  allowlist and live admin-token rotation for self-hosting (D135, D136).
 - **Two faces to agents (D26, D27).** Standardized APIs adopted exactly — chat (OpenAI Chat
   Completions, OpenAI Responses, Anthropic Messages), realtime (OpenAI Realtime, adapted
   inside the module, D42/D44), decision models (Typesafe Decisions API with `model`, D92),
-  audio TTS/STT, embeddings, and `/v1/models` — plus an MCP server (Streamable HTTP,
-  2026-07-28, D32/D75): opaque tools and media, `search_tool`, admin tools, skills.
+  audio TTS/STT, embeddings, images (OpenAI Images mapped onto a media entry, D143), and
+  `/v1/models` — plus an MCP server (Streamable HTTP, 2026-07-28, D32/D75): opaque tools
+  and media, `search_tool` (with prices, D143), admin tools, skills.
 - **Opaque where there is no spec (D26, D30, D66).** Media and tools are single request
   in → single response out; the module owns the multi-step exchange; the manifest becomes
   the MCP tool definition under its composite name (D64).
@@ -57,11 +60,16 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
   first (plugin rate rules, operator-editable); fail over before the response starts;
   aliases fix misnamed models.
-- **A transparent pipe (D16, D60, D88, D103, D129).** No policy validation, no rewriting;
-  the provider's answer — success or error — is what the client gets, in its wire format;
-  unknown top-level fields survive in `extensions`; the request additions are merging
-  catalog entries into a chat request's `tools` (D88) and the configured system-prompt
-  instruction (D129).
+- **A transparent pipe (D16, D60, D88, D103, D129, D140).** No policy validation, no
+  rewriting; the provider's answer — success or error — is what the client gets, in its
+  wire format; unknown top-level fields survive in `extensions`; the request additions are
+  merging catalog entries into a chat request's `tools` (D88; configurable via `[tools]
+  merge = "all"|"matching"|"off"` and measured per record in `prompt_breakdown`, D140) and
+  the configured system-prompt instruction (D129).
+- **Cost is visible and bounded (D141).** `/v1/models?include=pricing,aliases` publishes
+  effective prices and aliases; records filter/count by model, alias and plugin and export
+  CSV (all matching rows, up to 10,000); `[limits] budget_usd` caps spend with 429
+  `budget_exceeded` before upstream.
 - **Zero-setup clients, one live store (D15, D20, D24).** The router owns the provider keys
   its modules declare; any client key is accepted; every model and tool is discoverable.
   State and settings live in one SQLite database (changing a value hot-swaps); a small TOML
@@ -137,13 +145,17 @@ The same picture, as the best-effort system-context layer:
   `/v1/decisions`; the decision model answers `choice`, `confidence`, `probabilities` (D11, D17).
 - **An app embeds or transcribes.** It calls `/v1/embeddings` or `/v1/audio/transcriptions`;
   a provider module that declares an embedding or audio model answers in the OpenAI shape (D36).
+- **An app generates an image.** It calls `POST /v1/images/generations` (OpenAI Images
+  shape); the router resolves `model` to the catalog media entry (`image_generate` on
+  fal/aimlapi), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
+  the output URL/metadata on the record (`media_output`) for the admin UI preview (D143).
 - **An agent edits the router.** `admin_plugins_install`, `admin_settings_set`,
   `admin_aliases_set` … are MCP admin tools — the same 19 operations as `/api/v1/admin` (D37,
   D63).
 - **An agent reads a skill.** The MCP `instructions` told it the router's own skills exist;
   it loads one with `skills/get` and `resources/read` (D41, D47).
 - **A plugin is a whole workflow, not just a provider.** `provider-hirebase` bundles the
-  `jobs` skill with fourteen `hirebase_*` tools — the universal toolbelt: the agent reads
+  `jobs` skill with fifteen `hirebase_*` tools — the universal toolbelt: the agent reads
   `skill://<owner>/jobs/SKILL.md`, interviews the user into a profile, writes a truthful
   resume, sizes and searches Hirebase's live job index (lexical filters and neural
   matching), checks salary benchmarks and market insights, looks up companies, and

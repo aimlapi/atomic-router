@@ -12,9 +12,9 @@ import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
 import { adminApi, type RecordFilter } from '../lib/api';
 import { formatMs, formatRelative, formatTimestamp, formatTokens, formatUsd } from '../lib/format';
 import { recordStatusColor } from '../lib/status';
-import type { RecordRow } from '../lib/types';
+import type { BudgetStatus, RecordCounts, RecordRow } from '../lib/types';
 
-const KINDS = ['chat', 'realtime', 'decision', 'audio_tts', 'audio_stt', 'embedding', 'mcp_tool'];
+const KINDS = ['chat', 'realtime', 'decision', 'audio_tts', 'audio_stt', 'embedding', 'image', 'mcp_tool'];
 const STATUSES = ['ok', 'error', 'cancelled'];
 const LIMITS = [25, 50, 100, 200, 500];
 
@@ -22,6 +22,8 @@ interface Filters {
   kind: string;
   status: string;
   model: string;
+  alias: string;
+  plugin: string;
   limit: number;
 }
 
@@ -29,12 +31,24 @@ export function Records() {
   const [kind, setKind] = createSignal('');
   const [status, setStatus] = createSignal('');
   const [model, setModel] = createSignal('');
+  const [alias, setAlias] = createSignal('');
+  const [plugin, setPlugin] = createSignal('');
   const [limit, setLimit] = createSignal(50);
-  const [applied, setApplied] = createSignal<Filters>({ kind: '', status: '', model: '', limit: 50 });
+  const [applied, setApplied] = createSignal<Filters>({
+    kind: '',
+    status: '',
+    model: '',
+    alias: '',
+    plugin: '',
+    limit: 50,
+  });
 
   const [items, setItems] = createSignal<RecordRow[]>([]);
+  const [counts, setCounts] = createSignal<RecordCounts | null>(null);
+  const [budget, setBudget] = createSignal<BudgetStatus | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [loadingMore, setLoadingMore] = createSignal(false);
+  const [exporting, setExporting] = createSignal(false);
   const [hasMore, setHasMore] = createSignal(false);
   const [error, setError] = createSignal<unknown>(null);
   const [loadedAt, setLoadedAt] = createSignal(0);
@@ -44,6 +58,8 @@ export function Records() {
       kind: overrides.kind ?? kind(),
       status: overrides.status ?? status(),
       model: overrides.model ?? model(),
+      alias: overrides.alias ?? alias(),
+      plugin: overrides.plugin ?? plugin(),
       limit: overrides.limit ?? limit(),
     });
   };
@@ -61,12 +77,19 @@ export function Records() {
       if (filters.kind) filter.kind = filters.kind;
       if (filters.status) filter.status = filters.status;
       if (filters.model.trim()) filter.model = filters.model.trim();
+      if (filters.alias.trim()) filter.alias = filters.alias.trim();
+      if (filters.plugin.trim()) filter.plugin = filters.plugin.trim();
       if (!reset) {
         const last = items().at(-1);
         if (last) filter.before = `${last.started_at}:${last.id}`;
       }
-      const page = (await adminApi.records.list(filter)).items;
+      const response = await adminApi.records.list(filter);
+      const page = response.items;
       setItems(reset ? page : [...items(), ...page]);
+      if (reset) {
+        setCounts(response.counts ?? null);
+        setBudget(response.budget ?? null);
+      }
       setHasMore(page.length === filters.limit);
       setLoadedAt(Date.now());
     } catch (err) {
@@ -84,16 +107,50 @@ export function Records() {
 
   const totalCost = () => items().reduce((sum, item) => sum + (item.cost_usd || 0), 0);
 
+  const exportCsv = async () => {
+    const filters = applied();
+    // CSV exports all matching rows; pagination is ignored (D142).
+    const filter: RecordFilter = {};
+    if (filters.kind) filter.kind = filters.kind;
+    if (filters.status) filter.status = filters.status;
+    if (filters.model.trim()) filter.model = filters.model.trim();
+    if (filters.alias.trim()) filter.alias = filters.alias.trim();
+    if (filters.plugin.trim()) filter.plugin = filters.plugin.trim();
+    setExporting(true);
+    try {
+      const csv = await adminApi.records.exportCsv(filter);
+      const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'records.csv';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div>
       <PageHeader
         title="Records"
         description="Request records (one row per client operation that reaches a provider or runs a catalog tool) and their attempts. Ordered started_at DESC, id DESC."
         actions={
-          <Button variant="outline" size="sm" loading={loading()} onClick={() => void load(true)}>
-            <Icon name="refresh" />
-            Refresh
-          </Button>
+          <div class="flex gap-2">
+            <Button variant="outline" size="sm" loading={exporting()} onClick={() => void exportCsv()}>
+              <Icon name="download" />
+              Export CSV
+            </Button>
+            <Button variant="outline" size="sm" loading={loading()} onClick={() => void load(true)}>
+              <Icon name="refresh" />
+              Refresh
+            </Button>
+          </div>
         }
       />
 
@@ -132,13 +189,31 @@ export function Records() {
             <For each={STATUSES}>{(item) => <option value={item}>{item}</option>}</For>
           </Select>
         </div>
-        <div class="flex flex-1 flex-col gap-1 sm:min-w-48">
+        <div class="flex flex-1 flex-col gap-1 sm:min-w-40">
           <span class="text-xs font-medium text-muted-foreground">Model</span>
           <Input
             class="h-9 text-sm"
             placeholder="exact model as requested"
             value={model()}
             onInput={(event) => setModel(event.currentTarget.value)}
+          />
+        </div>
+        <div class="flex flex-col gap-1 sm:w-36">
+          <span class="text-xs font-medium text-muted-foreground">Alias</span>
+          <Input
+            class="h-9 text-sm"
+            placeholder="alias name"
+            value={alias()}
+            onInput={(event) => setAlias(event.currentTarget.value)}
+          />
+        </div>
+        <div class="flex flex-col gap-1 sm:w-40">
+          <span class="text-xs font-medium text-muted-foreground">Plugin</span>
+          <Input
+            class="h-9 text-sm"
+            placeholder="plugin_id"
+            value={plugin()}
+            onInput={(event) => setPlugin(event.currentTarget.value)}
           />
         </div>
         <div class="flex flex-col gap-1 sm:w-28">
@@ -167,8 +242,10 @@ export function Records() {
               setKind('');
               setStatus('');
               setModel('');
+              setAlias('');
+              setPlugin('');
               setLimit(50);
-              setApplied({ kind: '', status: '', model: '', limit: 50 });
+              setApplied({ kind: '', status: '', model: '', alias: '', plugin: '', limit: 50 });
             }}
           >
             Reset
@@ -193,7 +270,7 @@ export function Records() {
                 icon="history"
                 title="No records"
                 description={
-                  applied().kind || applied().status || applied().model
+                  applied().kind || applied().status || applied().model || applied().alias || applied().plugin
                     ? 'No request records match these filters. Reset them or widen the window.'
                     : 'Records appear here once the router serves requests through the data plane or MCP.'
                 }
@@ -203,8 +280,23 @@ export function Records() {
         >
           <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
-              Showing <span class="font-semibold text-foreground">{items().length}</span> records · cost sum{' '}
+              Showing <span class="font-semibold text-foreground">{items().length}</span> of{' '}
+              <span class="font-semibold text-foreground">{counts()?.requests ?? '—'}</span> matching records · cost sum{' '}
               <span class="font-semibold text-foreground">{formatUsd(totalCost())}</span>
+              <Show when={counts()}>
+                {(c) => (
+                  <span>
+                    {' '}· filtered total <span class="font-semibold text-foreground">{formatUsd(c().cost_usd)}</span>
+                  </span>
+                )}
+              </Show>
+              <Show when={budget()?.budget_usd && budget()!.budget_usd > 0}>
+                <span>
+                  {' '}· budget <span class="font-semibold text-foreground">{formatUsd(budget()!.spent_usd)}</span> /{' '}
+                  {formatUsd(budget()!.budget_usd)} {budget()!.period} · remaining{' '}
+                  <span class="font-semibold text-foreground">{formatUsd(budget()!.remaining_usd ?? 0)}</span>
+                </span>
+              </Show>
               {loadedAt() ? ` · loaded ${formatRelative(loadedAt())}` : ''}
             </span>
             <span class="font-mono text-[11px]">

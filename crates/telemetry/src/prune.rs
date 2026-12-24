@@ -99,6 +99,10 @@ mod tests {
             error_message: None,
             attempts: 1,
             tool_rounds: 0,
+            prompt_tokens_router: None,
+            prompt_tokens_merged_tools: None,
+            prompt_tokens_client: None,
+            media_output: None,
         }
     }
 

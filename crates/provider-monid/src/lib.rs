@@ -486,6 +486,24 @@ mod tests {
         assert!(skill.files[0].contents.contains("monid_run"));
         assert!(skill.files[0].contents.contains("max_cost_usd"));
         assert!(skill.files[0].contents.len() <= 128 * 1024);
+        let names: std::collections::BTreeSet<&str> = descriptor
+            .entries
+            .iter()
+            .map(|entry| entry.manifest.name.as_str())
+            .collect();
+        let mut rest = skill.files[0].contents.as_str();
+        while let Some(start) = rest.find('`') {
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('`') else { break };
+            let token = &after[..end];
+            rest = &after[end + 1..];
+            if token.starts_with("monid_") && !token.contains('*') {
+                assert!(
+                    names.contains(token),
+                    "monid skill names unknown tool {token}"
+                );
+            }
+        }
     }
 
     #[test]

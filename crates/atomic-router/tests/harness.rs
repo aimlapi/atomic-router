@@ -104,6 +104,17 @@ impl Harness {
         Self::start_with_env(extra_toml, &[])
     }
 
+    /// Starts with a full config text built from `(managed_dir, database_path)`.
+    pub fn start_with_config_text(build: impl FnOnce(&Path, &Path) -> String) -> Self {
+        let home = tempfile::tempdir().expect("temp home");
+        let managed_dir = home.path().join("managed");
+        let database_path = managed_dir.join("router.sqlite3");
+        let config_path = home.path().join("config.toml");
+        let text = build(&managed_dir, &database_path);
+        std::fs::write(&config_path, text).expect("write config");
+        Self::spawn(home, managed_dir, database_path, config_path)
+    }
+
     /// Starts with additional TOML appended to the base config and extra environment
     /// variables for the child (e.g. `ATOMIC_ROUTER_GITHUB_BASE_URL`).
     pub fn start_with_env(extra_toml: &str, envs: &[(&str, &str)]) -> Self {

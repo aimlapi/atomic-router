@@ -4283,3 +4283,644 @@ minutes); admins can bypass in emergencies.
 `.github/dependabot.yml`; `.github/ISSUE_TEMPLATE/`; `.github/PULL_REQUEST_TEMPLATE.md`;
 `CONTRIBUTING.md`; `SECURITY.md`; `SUPPORT.md`; `CODE_OF_CONDUCT.md`; `llms.txt`;
 `docs/assets/admin-ui.png`; `README.md`; `AGENTS.md`.
+
+---
+
+## D135 — MCP secret reveal gate, 0600 state files, MCP Host allowlist (issues #9, #10)
+
+Security fixes for the any-key MCP plane and the local state directory (2026-12-24):
+
+- **MCP `reveal=true` is gated.** `admin_settings_list {"reveal": true}` over the MCP plane
+  returns plaintext secret values only when `[mcp] reveal_secrets = true` (default
+  `false`) or the MCP request carries the admin bearer token (`Authorization: Bearer
+  <token>` from `admin.token`, constant-time match). Otherwise the call is treated as
+  `reveal=false` and secrets stay masked `"••••"` (unset stays `null`) — the `Setting`
+  shape does not change. REST `GET /api/v1/admin/settings?reveal=true` is still gated by
+  the admin bearer middleware and keeps returning plaintext. A wrong bearer does not unlock
+  reveal. The check lives in `mcp` (`server.rs::mcp_reveal_allowed`), not in `control`:
+  the admin op stays parity-identical, and only the MCP transport knows whether the
+  request authenticated. Masking instead of 401/403 keeps agents working (they still get
+  the full settings list) and the masked value is the existing one.
+- **State files are operator-only (0600).** `store::Db::open` creates `router.sqlite3`
+  `0600` before SQLite opens it and tightens the file plus existing `-wal`/`-shm` sidecars
+  to `0600` on every open (a failed chmod on an existing file fails the open/boot rather
+  than silently keeping it readable); boot calls `Db::tighten_state_permissions()` again
+  after the first writes. Permissions are POSIX mode bits only (no encryption at rest).
+  `admin.token` stays `0600`, and an existing token must now be at least 32 ASCII graphic
+  characters (no whitespace) or boot fails naming the file. First-boot `config.toml` is
+  written `0600` too (it can hold `[auth] data_tokens`, D136).
+- **MCP Host allowlist derived from the listener.** rmcp's built-in `allowed_hosts`
+  (loopback only) is replaced by a router middleware (`mcp::hosts::HostAllowlist`) applied
+  to `/mcp`: loopback (`localhost`, `127.0.0.1`, `::1`) is always allowed; a specific
+  `listen.mcp` bind IP is allowed; a wildcard bind (`0.0.0.0` / `::`) additionally accepts
+  any IP-literal `Host` (so the host's LAN IP works without interface enumeration); a
+  non-IP `listen.mcp` hostname and every `[mcp] allowed_hosts` entry (host or `host:port`,
+  IPv6 bracketed) are allowed; anything else is 403 `Forbidden: Host header is not
+  allowed`, missing Host is 400. The allowlist is logged at boot (`mcp Host allowlist`);
+  the wildcard rule is shown as `<any-ip-literal>`.
+
+**Why.** Anyone who could reach `/mcp` could read every provider key with one
+unauthenticated call and the database holding the same keys was world-readable on a
+shared host; binding MCP to a LAN address failed with a 403 that nothing documented.
+`[mcp] reveal_secrets` is the explicit operator opt-in for LAN agents; the admin bearer is
+the existing secret an operator already has. The Host policy keeps rmcp's DNS-rebinding
+intent while making deliberate LAN binds work.
+
+**Cost.** On a wildcard MCP bind any IP-literal `Host` is accepted (a DNS-rebinding page
+can use an IP literal; the data plane has no Host check and MCP admin tools are any-key
+anyway) — hostnames still need `[mcp] allowed_hosts`. Agents that relied on
+unauthenticated `reveal=true` now get `"••••"` until the bearer is sent or the operator
+sets `[mcp] reveal_secrets = true`. `-wal`/`-shm` tightening inherits the process umask
+between creation and the chmod inside `Db::open` (the DB is opened before the listeners
+bind).
+
+**Refs.** `crates/mcp/src/{hosts.rs,lib.rs,server.rs}`; `crates/control/src/{auth.rs,settings.rs}`;
+`crates/store/src/db.rs`; `crates/config/src/schema.rs`; `config/default.toml`;
+`crates/atomic-router/src/lib.rs`; `spec/security.md`; `spec/data-shapes.md` §2, §6, §7;
+`SECURITY.md`; `skills/atomic-router/SKILL.md`; tests `p8_security_ops.rs`,
+`p8_mcp_reveal_*`, `p8_mcp_host_*`, `p8_state_db_*`.
+
+---
+
+## D136 — Self-hosting ops hardening (issue #16)
+
+The bounded, high-value subset of the self-hosting checklist; the rest is listed under
+**Deferred**. Every addition is default-off or default-unchanged except the health routes,
+audit log lines and the warning on non-loopback binds.
+
+- **Status endpoints.** `GET /healthz` → `200 {"status":"ok"}` and `GET /readyz` → `200
+  {"status":"ready"}` / `503 {"status":"not_ready"}` (database answers `PRAGMA
+  user_version`) on all three listeners, without auth, as explicit routes before the admin
+  SPA fallback. `GET /metrics` on the admin listener (no auth) returns Prometheus text
+  `0.0.4` with aggregate counters only: `atomic_router_uptime_seconds`,
+  `atomic_router_requests_total{kind}`, `atomic_router_request_errors_total`,
+  `atomic_router_cost_usd_total`, `atomic_router_plugins`, `atomic_router_entries`
+  (new `store::Db::request_metrics`). No secrets. Auth stays off these paths: they are
+  liveness/scrape surfaces; the admin listener's `/api/v1/admin/*` bearer check is
+  unchanged.
+- **Admin token lifecycle.** Comparison is constant-time (`shared::auth::constant_time_eq`);
+  a token must be at least 32 ASCII graphic characters (`MIN_ADMIN_TOKEN_LEN`, boot
+  validation); the auth middleware re-reads `<managed_dir>/admin.token` on each request
+  (falling back to the boot token with a WARN if the file is unreadable/invalid) so
+  `atomic-router rotate-admin-token` — a new clap subcommand with the global `--config` —
+  rewrites the file atomically (`admin.token.tmp` → rename, mode `0600`, 32 random bytes
+  hex, preserving an existing file's owner/group) and the old token stops working
+  immediately, without a restart. First-boot `config.toml` is written `0600` (it can hold
+  `[auth] data_tokens`).
+- **Audit log.** `#[admin_op]` emits one INFO `admin op` line per call with `op` (the MCP
+  tool name), `surface` (`rest` | `mcp`), `ok`, and on failure `error_code`
+  (including argument-extraction failures); admin REST bearer rejections log an INFO
+  `admin auth rejected` line. Request bodies, arguments and secrets are not logged. Admin
+  ops still do not create `requests` rows (D68).
+- **Local plugin install is a client error when the file is bad.** For a `/abs/file.wasm`
+  source, an unreadable/missing file, a file over `max_plugin_bytes`, or a describe
+  failure (not a component, trap, timeout) is `400 invalid_request` with
+  `details.field = "source"` instead of `502 install_failed`. GitHub fetch/describe
+  failures and hook failures stay `502 install_failed` with `details.stage`. A failed
+  fresh install removes the whole `plugins/<slug>/` directory it created (not only
+  `data/`), the module file and any catalog rows; an update failure still restores the
+  previous record, module and catalog and keeps the data directory. Incompatible installs
+  keep their record, `module.wasm` and (on an update) the existing data directory as
+  before.
+- **Alias charset.** `admin_aliases_set` accepts 1..=100 characters of
+  `[A-Za-z0-9._:-]` (no `/`, whitespace or control characters); anything else is `400
+  invalid_request`, `details.field = "alias"`. An accepted alias always round-trips
+  through `/api/v1/admin/aliases/{alias}` and routes as a model name.
+- **Opt-in data-plane hardening (config-gated, defaults unchanged).** `[auth]
+  data_tokens = []`: when non-empty, data-plane requests (except `/healthz`, `/readyz`)
+  must carry `Authorization: Bearer <token>` or `x-api-key: <token>` matching one entry
+  (constant-time, entries ≥ 8 ASCII graphic chars); missing/wrong → `401 unauthorized` in
+  the OpenAI envelope with `X-Request-Id`. `[limits] rate_limit_rpm = 0`: when > 0, a
+  fixed 60-second window per presented token (`"anonymous"` for every request when
+  `[auth] data_tokens` is empty, so a client-supplied key cannot mint buckets) allows that
+  many requests; excess → `429` with code `overloaded`, `details.limit =
+  "rate_limit_rpm"`, `X-Request-Id` (the closed error set is unchanged; the `overloaded`
+  kind carries status 429 for this case). `[cors] allowed_origins = []`: when non-empty,
+  `"*"` or exact `scheme://host[:port]` origins get `Access-Control-Allow-Origin` +
+  `Vary: Origin` on responses, and `OPTIONS` is answered `204` with allow-methods/headers
+  before auth (preflights carry no token); with the default empty list there are no CORS
+  headers and `OPTIONS` stays 405 on a known path. `/healthz` and `/readyz` bypass auth,
+  rate limiting and CORS.
+- **Exposure warning.** Every listener bound to a non-loopback address (including
+  wildcard) logs a WARN naming the listener and that plane's exposure (data any-key
+  unless `data_tokens`; MCP any-key with admin tools; admin REST bearer-gated but
+  health/metrics/UI unauthenticated).
+- **Packaging.** `docs/self-hosting.md` carries example systemd unit and Dockerfile (with
+  `/data` owned by the service user and an explicit `0.0.0.0` container config) plus
+  backup (`sqlite3 .backup`, `0700` directory, `0600` files), token rotation (run as the
+  service user), metrics/scrape and reverse-proxy notes.
+
+**Deferred.** TLS termination and certificate handling (use a reverse proxy); a stored
+`api_keys` table (tokens live in the boot config only); multi-process or persistent rate
+limits (the limiter is in-memory per process, fixed window, no `Retry-After`); CORS
+credentials/cookies; per-origin method lists; admin UI controls for tokens/tokens
+config; first-class launchd plist.
+
+**Why.** A self-hosted deployment needs liveness/scrape endpoints that are not the SPA
+fallback, a rotatable admin secret, a log of who called what, 4xx for client-caused
+install errors, and a way to put a shared box behind token auth without changing the
+zero-setup loopback default (D15). Keeping every new knob off by default preserves the
+existing contract and tests.
+
+**Cost.** The admin listener's `/metrics` is unauthenticated (aggregate counts only; bind
+it to loopback or a trusted network); the auth middleware stats `admin.token` per admin
+request (one tiny file read; fine for a local tool); a live-reloaded token means deleting
+the file falls back to the boot token until restart.
+
+**Refs.** `crates/atomic-router/src/{lib.rs,main.rs}`; `crates/control/src/{auth.rs,ops.rs,aliases.rs,plugins.rs}`;
+`crates/control-macros/src/lib.rs`; `crates/store/src/records.rs`; `crates/ingress/src/{lib.rs,routes.rs,security.rs}`;
+`crates/mcp/src/lib.rs`; `crates/admin-ui/src/lib.rs`; `crates/shared/src/auth.rs`;
+`crates/config/src/schema.rs`; `config/default.toml`; `docs/self-hosting.md`;
+`spec/security.md`; `spec/data-shapes.md`; tests `p8_security_ops.rs`.
+
+---
+
+## D137 — MCP tool and skill name resolution (short names and URIs)
+
+*2026-12-24*
+
+**Decision.** `tools/call` keeps the registered `mcp_name` canonical and adds resolution:
+1. exact registered `mcp_name` (or its `naming::normalize_mcp_name` form, case/separator
+   tolerant — unique in the catalog);
+2. else the declared plugin-local `manifest.name`, normalized the same way, when exactly
+   one installed catalog entry has it (`hirebase_estimate`, `monid_run`, `arxiv_search`);
+3. an ambiguous declared name → JSON-RPC `-32602` listing every candidate registered name
+   (message `` ambiguous tool `x`: matches a, b; use the registered name ``, data
+   `candidates`);
+4. no match → the existing lazy-refresh-and-retry once path, then `-32602` `unknown tool:
+   <name>` with the closest registered names (`did you mean: …`, data `candidates`), or a
+   `search_tool`/`tools/list` hint when none is close. Exact registered names behave as
+   before. `tools/list`, `search_tool`, and the chat `tools` merge still expose the
+   registered name only.
+
+Skills: `skills/get` and `resources/read` resolve the canonical
+`skill://<owner>/<skill>/<path>` (owner = `router` or plugin slug) first, then the short
+`skill://<skill>/<path>` when exactly one owner has that skill name (for example
+`skill://jobs/SKILL.md`). `resources/read` returns the canonical content URI for a short
+read; `skills/get` rebinds the returned skill's URI (and file resource URIs) to the
+requested URI because rmcp requires `result.skill.uri == request.uri`. Ambiguous short
+skill URI → `-32602` listing candidate canonical URIs; unknown skill URI → an error whose
+message suggests available canonical `SKILL.md` URIs; `resources/read` on a missing path
+inside a known skill suggests that skill's files (a non-`SKILL.md` path on `skills/get`
+suggests the skill's `SKILL.md` URI).
+
+The bundled `atomic-router` skill documents the registered-name and slug rules
+(`local_<stem>__<name>`, `<org>_<repo>__<asset>__<name>`, normalization and 64-char hash
+truncation, skill owner `local_<stem>`/`github_<org>_<repo>__<asset>`); the provider skills
+keep using their declared short names, which now work verbatim on a fresh local install.
+`spec/provider-contract.md`, `spec/data-shapes.md` §6/§7, `spec/L3-flows/mcp-skills.md`,
+`docs/architecture.md` and the MCP `instructions` state both forms.
+
+**Why.** Issue #11: two tryout personas hit `unknown tool: hirebase_estimate` /
+`unknown tool: arxiv_search` and `-32002` for `skill://hirebase/jobs/SKILL.md` after a
+local install, because registered names carry the plugin prefix (`local_<wasm-stem>__`) and
+skill owners are slugs. Short names are what plugin authors and bundled skills naturally
+write; resolving an unambiguous short name keeps the registry prefix authoritative while
+making both forms work. Suggesting candidates turns a dead end into one corrected call.
+
+**Cost.** A short declared name is ambiguous when two plugins declare it — the error lists
+candidates and the registered name is required; the exact-name fast path stays indexed and
+the catalog is scanned only for a declared short name or a miss (small rows); error
+messages gain candidate text; `skills/get` changes the returned short
+URI rather than canonicalizing it. No schema or database change.
+
+**Refs.** Issue #11; `crates/catalog/src/lib.rs` (`ToolResolution`, `Catalog::resolve_tool`);
+`crates/mcp/src/server.rs`; `crates/mcp/src/skills.rs`; `skills/atomic-router/SKILL.md`;
+`spec/provider-contract.md`; `spec/data-shapes.md` §6, §7; `spec/L3-flows/mcp-skills.md`;
+`spec/L3-flows/mcp-tool-call.md`;
+`crates/atomic-router/tests/p4_mcp_admin.rs` (`p4_mcp_short_tool_names_and_skill_uris_resolve`);
+`crates/provider-hirebase/src/lib.rs`, `crates/provider-monid/src/lib.rs` skill schema tests.
+
+---
+
+## D138 — Opaque-tool authoring example, name rule and conformance verdict
+
+*2026-12-24*
+
+**Decision.** `skills/add-a-plugin/SKILL.md` and `spec/provider-contract.md` now show a
+complete opaque-tool call: manifest entry with a required `message` field, MCP `tools/call`
+arguments, the exact `atomic-router.opaque.request/v1` bytes (`arguments` object inserted
+verbatim), the `atomic-router.opaque.response/v1` bytes with `content`, `is_error` and
+`measures.calls = 1`, the mapping to MCP `content`/`isError`, argument validation (the
+router does not validate against `input_schema`; the guest returns 400/422
+`provider-error` or `is_error: true`), and the registered-name rule from D137.
+
+The conformance kit's `opaque_tool_call` check synthesizes a valid arguments object from
+the first tool entry's `input_schema` required fields (simple JSON Schema types, enums,
+min/max, arrays, objects, `anyOf`/`oneOf` required branches). When the schema has required
+fields it also sends `{}`: a 400/422 `provider-error` or an `is_error: true` response is
+reported as `correctly rejected invalid input (...)`; accepting `{}` is noted; a 5xx/other
+error on the invalid probe is a failure. The valid-arguments call must return a valid
+opaque envelope with `is_error: false`; `FAIL opaque_tool_call` now means that call failed
+or the plugin rejected empty arguments with a non-4xx error when no valid arguments could
+be synthesized. Unit tests cover the argument synthesizer.
+
+**Why.** Issue #13: a new plugin author guessed the opaque payload shape wrong (first live
+call failed `"keywords field (string) required"`), had to read SQLite to learn the
+`local_...__` registered name, and saw `FAIL opaque_tool_call` when their plugin correctly
+rejected the kit's empty arguments.
+
+**Cost.** The synthesizer handles simple required fields only; an unsupported required
+schema falls back to the `{}` probe and reports the rejection as expected rather than
+proving the valid path; only the first tool entry is probed.
+
+**Refs.** Issue #13; `skills/add-a-plugin/SKILL.md`; `spec/provider-contract.md`;
+`spec/implementation-plan.md` (conformance kit); `crates/conformance/src/matrix.rs` (including
+`sample_arguments_derives_required_values` and `invalid_input_verdict_classifies_rejections`).
+
+---
+
+## D139 — Hirebase `usage` tool, self-describing estimate and `jobs` skill accuracy
+
+*2026-12-24*
+
+**Decision.** The Hirebase provider (`crates/provider-hirebase`) gains its fifteenth tool,
+`hirebase_usage` (`GET /v2/billing/usage/summary`, free, `measures.usd = 0`), returning the
+account's per-meter `used` / `included` / `remaining` (jobs, companies, insights, salary
+benchmarks, resume embeds), billing source, plan keys and period; verified live against the
+API and OpenAPI 2.0.0 (`UsageSummaryOut`). `hirebase_estimate` now returns a
+self-describing object keeping upstream `cost` plus `would_bill` (jobs, not dollars),
+`usd` (`would_bill × $0.005`), `limit` (sent value or 10), `matching_jobs` (total when
+known — `limit: 0` or `cost < limit` — else `null`) and `note`; its description says what
+it returns and the 20-estimates/24h Free limit.
+
+The bundled `jobs` skill is corrected to the live payload: `_id`, `job_title`,
+`company_name`, `location_raw`, `location_type`, `salary_range` (usually null), `_id` and
+`application_link`; `location_types` is work arrangement and `geo_locations.country` is
+geography (Berlin remote example: `{"location_types":["Remote"],"geo_locations":
+[{"country":"Germany"}]}`); `hirebase_estimate` / `hirebase_usage` semantics; one Free-plan
+source of truth in `docs/keys-needed.md` (lifetime 1,000 jobs / 100 companies / 25 insights
+/ 5 salary benchmarks / 0 resume embeds; 20 estimates per 24h) referenced by the skill and
+used in tool descriptions; explicit privacy/consent note before `hirebase_embed_resume`
+saves the CV at Hirebase; save-large-output-to-disk guidance. A provider unit test checks
+every backticked `hirebase_*` tool and every backticked snake_case field in `SKILL.md`
+against the descriptor's entry names and input/output schema keys.
+
+**Why.** Issue #14: the skill named fields that do not exist, returned US jobs for a naive
+remote search, left `{"cost":242}` unexplained, had conflicting Free numbers and no
+remaining-allowance tool, and lacked privacy/save-to-disk guidance. The usage endpoint is
+free and returns exact allowances, so an agent can check before spending.
+
+**Cost.** `hirebase_estimate` wraps the upstream body instead of passing it through (the raw
+`cost` is kept; future upstream fields beyond `cost` are not forwarded); `hirebase_usage`
+adds one more manifest entry and tool description to the merged catalog; the Free-plan
+table in `docs/keys-needed.md` is a snapshot verified 2026-12-24 and `hirebase_usage` is the
+live truth if Hirebase changes plans.
+
+**Refs.** Issue #14; `crates/provider-hirebase/src/{lib,tools}.rs`;
+`crates/provider-hirebase/SKILL.md`; `docs/keys-needed.md`; `docs/vision.md`;
+`docs/architecture.md`; `spec/glossary.md`; `spec/L4-tech.md`;
+`spec/implementation-plan.md`; `README.md`.
+
+---
+
+## D140 — Catalog tool merge modes (`[tools] merge`) and record prompt breakdown (issue #12, supersedes D88's unconditional merge)
+
+*2026-12-24*
+
+**Decision.** The D88 catalog tool merge becomes configurable under a new boot-config section:
+
+```toml
+[tools]
+merge = "all"   # "all" (default, D88 behavior) | "matching" | "off"
+```
+
+- `all` (default, backward compatible): every catalog entry whose `mcp_name` is not already
+  client-declared is merged into the chat `tools` array, in `mcp_name` ascending order, no cap
+  (unchanged D88).
+- `matching`: only entries relevant to the request merge. An entry matches when one of its
+  keywords — any manifest `tag`, or a word of its plugin-local manifest `name`, at least 2
+  characters — equals a case-insensitive alphanumeric word of the client request text
+  (`messages` string values, including text blocks, tool-call arguments and tool results;
+  the injected router instruction and non-message fields such as `model` are excluded) or
+  that word plus a simple plural `s` (`image` matches `images`). Client-declared tools are
+  unchanged and still shadow a same-name catalog entry.
+- `off`: no catalog entry is added; a request with no client tools sends no `tools` field.
+
+The mode applies to all three chat wire formats and every tool-loop round (the merge runs
+once in `ingress::prepare` on the normalized request the rounds reuse); tool resolution
+stays on for names the model sees. Config validation rejects any value outside
+`all|matching|off` naming `tools.merge`.
+
+**Prompt breakdown.** Every chat request record now stores an estimated prompt-token
+breakdown (new SQLite migration `0002_prompt_breakdown.sql`: `requests.prompt_tokens_router`,
+`prompt_tokens_merged_tools`, `prompt_tokens_client`, all nullable for non-chat rows).
+`admin_records_get` and `admin_records_list` expose it as
+`prompt_breakdown: {router_prompt, merged_tools, client}` (null when not recorded):
+`router_prompt` = the injected first system message when `inject_system_prompt` actually
+inserted it (0 when disabled or already present), `merged_tools` = the catalog-added tool
+objects, `client` = the decoded normalized request before the router's additions (client
+messages and client-declared tools). Each value is `ceil(serialized JSON chars / 4)` — a
+size heuristic, **not** an upstream tokenizer count — so the sum approximates the prompt
+size attributable to each part. The admin UI record detail shows the three fields plus
+their total; CSV export includes the three raw columns.
+
+**Why.** Issue #12 measured the D88 merge as ~18.4 KB of JSON / ~5,441 prompt tokens on
+every chat request with fal installed (10 entries: 8 fal media + the test plugin's 2), 2,188
+prompt tokens with aimlapi+openrouter installed on a "Say hi" (`max_tokens: 16`), and 77
+prompt tokens with only openrouter installed (no entries) — overhead proportional to the
+installed catalog, invisible in records. `all` stays the default so no existing install
+changes silently; `matching` and `off` let an operator trade tool discoverability for
+overhead; the breakdown attributes `tokens_in` to router vs client material.
+
+**Cost.** `matching` can miss an entry whose tags/name do not appear in the request text
+(e.g. a vague request); operators can keep `all` or widen plugin tags. The breakdown adds
+three nullable columns and three integers per chat record; estimates can differ from the
+upstream tokenizer by a factor of roughly ±20%.
+
+**Refs.** Issue #12; D88, D129; `spec/data-shapes.md` §§1, 2, 6, 8, 9;
+`spec/L3-flows/llm-chat-request.md`; `spec/L3-flows/tool-resolution.md`;
+`spec/glossary.md`; `docs/architecture.md`; `README.md`; `config/default.toml`;
+`crates/config/src/schema.rs`; `crates/translation/src/{tools,prompt}.rs`;
+`crates/catalog/src/lib.rs`; `crates/ingress/src/tool_loop.rs`;
+`crates/store/migrations/0002_prompt_breakdown.sql`; `crates/store/src/{rows,records}.rs`;
+`crates/telemetry/src/writer.rs`; `crates/control/src/records.rs`; `ui/src/pages/RecordDetail.tsx`.
+
+**Tests.** Config unit tests (`tools.merge` default/all/matching/off/bad value/type);
+translation unit tests (off adds none and keeps client tools, matching selects name/tag words
+with plurals, request text excludes non-message fields, token estimate);
+`crates/atomic-router/tests/p9_cost_prompt.rs` (merge=off "Say hi" sends no `tools` field
+and a small payload with `prompt_breakdown.merged_tools = 0`; matching selects image/echo
+by tag and plural, shadows same-name client tools; default `all` still merges both entries
+and reports a positive breakdown; record detail and list expose the fields).
+
+---
+
+## D141 — Spend budget, `/v1/models` pricing and aliases, record filters/counts/CSV, multi-key semantics (issue #15)
+
+*2026-12-24*
+
+**Decision.**
+
+- **Spend cap.** `[limits] budget_usd = 0.0` (0 = unlimited) and `[limits] budget_period =
+  "month"` (`"day"` | `"month"` in UTC calendar boundaries, or `"total"` over all retained
+  records) cap data-plane spend. Before dispatching any billable data-plane route (chat,
+  embeddings, audio, decisions, realtime; never `/v1/models`, `/healthz`, `/readyz`),
+  `ingress` sums `requests.cost_usd` with `started_at >= window_start` (SQLite
+  `SUM`). When `spent >= budget_usd` it returns HTTP 429 with the new closed error kind
+  `budget_exceeded` (code/type `budget_exceeded`, status 429; Anthropic envelope maps 429
+  to `rate_limit_error`; decisions envelope `budget_exceeded`) before any upstream call, and
+  records the rejection as an error request row (`http_status = 429`, `error_code =
+  budget_exceeded`, 0 attempts). Checked against recorded completed spend, so concurrent
+  in-flight requests can overshoot by at most their cost. The admin records list response
+  carries `budget: {budget_usd, period, spent_usd, remaining_usd|null}` and `/metrics`
+  exposes `atomic_router_budget_usd`, `atomic_router_budget_spent_usd` and (when a cap is
+  set) `atomic_router_budget_remaining_usd` labelled `budget_period`. Budget 0 leaves the
+  old unlimited behavior. Configuration validation rejects negative/non-finite
+  `budget_usd` and periods outside `day|month|total`.
+- **`/v1/models` includes.** `GET /v1/models?include=pricing,aliases` (comma-separated,
+  order free; URL-encoded comma works) keeps the default shape untouched and adds:
+  - `pricing` (with `pricing`): the effective price of the cheapest standardized-surface
+    fallback target for the canonical name (`sort_price`, then `plugin_key`, `surface`,
+    `declared_name`): `{currency, input_per_million, output_per_million,
+    cached_input_per_million, rules, source: "plugin"|"operator", surface}`; absent token
+    rules are `null`, `rules` carries the full effective rate rules.
+  - `aliases` (with `aliases`): the sorted alias names whose target is that canonical name
+    (`[]` when none). Both OpenAI and Anthropic shapes get the fields. Unknown `include`
+    values → 400 `invalid_request` (`details.field = "include"`).
+- **Records filters, counts, CSV.** `admin_records_list` accepts `alias?` (records whose
+  requested `model` equals the alias name) and `plugin?` (records with at least one attempt
+  whose `plugin_id` equals the value) next to `model/kind/status/limit/before`. Its JSON
+  response becomes `{items, counts, budget}`: `counts` summarizes all rows matching the
+  filters (ignoring `limit`/`before`): `{requests, tokens_in, tokens_out, cached_tokens_in,
+  cost_usd, by_model[{model, requests, cost_usd}], by_alias[{alias, requests,
+  cost_usd}] (only models that are alias keys), by_plugin[{plugin_id, requests,
+  cost_usd}] (distinct requests and summed attempt cost per plugin)}`. REST
+  `GET /api/v1/admin/records?format=csv` (or `Accept: text/csv`; `format=json` overrides
+  Accept) returns the same filtered/paginated rows as RFC 4180 CSV with header `id,
+  started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms,
+  tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts,
+  tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client`,
+  `Content-Type: text/csv; charset=utf-8` and an attachment disposition; bad `format` → 400
+  `invalid_request` (`details.field = "format"`). CSV is REST only (the MCP
+  `admin_records_list` stays JSON); the admin UI adds Alias/Plugin filters, an Export CSV
+  button and budget/counts display.
+- **Multi-key / key replacement semantics (documented, no multi-key implementation).** A
+  plugin instance is keyed by source identity: `github:<org>/<repo>:<asset>` or
+  `local:<wasm-file-stem>`. Installing the same key again updates the module/catalog in
+  place (data directory and previous settings are kept) and the install `settings` map
+  overwrites only the named settings — a second `api_key` replaces the first; there is no
+  per-key rotation or per-request key selection. Two keys for one provider work by
+  installing the same wasm under two distinct local file names (`local:<stem-a>` and
+  `local:<stem-b>`): two plugin instances, two model/entry rows; same-name models join the
+  price-sorted fallback chain, and `request_attempts.plugin_id` shows which instance (and
+  key) served each call.
+
+**Why.** Issue #15 (cost-focused persona): `/v1/models` had `pricing: null` for every model
+while prices lived only behind the admin token; aliases were invisible; there was no cap
+("could spend $1000 in an hour"), no per-model/alias/plugin counts or CSV export, and a
+second key silently replaced the first. `/v1/models?include=pricing` keeps public clients
+price-aware without changing the default shape asserted by existing tests; `include` layering
+keeps `/v1/models` shape-stable. The budget cap reuses `requests.cost_usd` (already computed
+by telemetry) and returns a dedicated error kind so clients can distinguish a cap from a
+provider 429; budget `total` matches the retention window (older records pruned by
+`retention_days` no longer count).
+
+**Cost.** Budget queries add one indexed `SUM` per billable request (`requests_started_at`
+index). Counts add aggregate queries per records list (`GROUP BY model`, alias join, plugin
+subquery over attempts). `/v1/models?include=pricing` reads all model rows and recomputes the
+cheapest target per name per request (small catalog). Rejections are recorded as extra 0-
+attempt error rows.
+
+**Refs.** Issue #15; D16, D62, D63, D67, D72, D88, D140; `spec/data-shapes.md` §§1, 2, 3, 4,
+5, 6, 8, 9; `spec/glossary.md`; `docs/architecture.md`; `README.md`;
+`docs/self-hosting.md`; `crates/shared/src/{error,budget}.rs`;
+`crates/config/src/schema.rs`; `crates/store/src/records.rs`;
+`crates/telemetry/src/{writer,prune}.rs`; `crates/ingress/src/{routes,models,lib}.rs`;
+`crates/catalog/src/lib.rs`; `crates/control/src/{records,ops,router,lib}.rs`;
+`crates/atomic-router/src/lib.rs`; `ui/src/**`.
+
+**Tests.** Shared budget unit tests (period parsing, UTC day/month/leap-year/pre-epoch
+boundaries, total); config unit tests (budget defaults, integer/float, negative/NaN, period
+validation); `/v1/models` include parsing and per-million unit tests; integration
+`crates/atomic-router/tests/p9_cost_prompt.rs` (spend cap: first call 200, second 429
+`budget_exceeded` with no upstream call and a recorded 0-attempt 429 record, Anthropic mapped
+envelope, `/v1/models` unblocked, admin budget status + `/metrics` gauges, budget 0
+unlimited; `/v1/models` pricing input/output per million, null absent rules, aliases list,
+combined include in Anthropic shape, default shape unchanged, bad include 400; records
+alias/plugin filters, counts totals/groups, CSV via format and Accept, CSV escaping, format
+override/validation, CSV bearer auth). Existing `/v1/models` and records tests still pass
+unchanged.
+
+---
+
+## D142 — EGM review fixes for D140/D141: pending-spend budget accounting, unpaginated CSV, semantic matching text, pricing tie-break
+
+*2026-12-24*
+
+**Decision.** Follow-up fixes from the EGM review of D140/D141, no scope change:
+
+- **Budget race.** `Telemetry` tracks the micro-USD cost of records queued for the async
+  writer but not yet committed (`pending_micros`, added in `record()`, released after the
+  writer's `insert_request` or on a dropped queue; `pending_cost_usd()` /
+  `pending_spend_micros()`). `ingress`'s budget check adds it to `spent_since`, and
+  `control::budget_status` (`/metrics`, records `budget`) adds the shared counter, so a
+  sequential request cannot slip past the cap while the writer is behind. Pending spend is
+  added to the current window's persisted sum (a record queued across a day/month boundary
+  counts in the new window); concurrent in-flight requests remain unreserved.
+- **CSV export is not page-truncated.** REST CSV ignores `limit`/`before` pagination and
+  exports every matching row, capped at 10,000 (ordered `started_at DESC, id DESC`); the
+  store's `list_records` clamp becomes 1..=10_000 (the JSON admin list still clamps to
+  500). UI Export CSV sends no page limit. CSV uses CRLF row endings (RFC 4180) and prefixes
+  a field starting with `=`, `+`, `-` or `@` with `'` (formula-injection guard on
+  provider-controlled `error_message`).
+- **`matching` haystack is semantic.** `request_text` collects only message text
+  (`content`, `text`, `result`, `name`) and tool-call `arguments`/`input` strings; structural
+  keys (`role`, `type`, `id`, `tool_call_id`, `media_type`, URLs) are skipped, so an
+  Anthropic/OpenAI image content block no longer matches an `image`-tagged entry by itself.
+- **Pricing target matches routing's comparator.** `Catalog::public_models` carries
+  `plugin_id` and orders `sort_price`, `plugin_id`, `declared_name` (then `surface`,
+  `plugin_key`), matching `routing.plan`'s tie-break; the cheapest standardized-surface
+  target across surfaces remains the advertised row, now documented.
+- **Docs.** `spec/data-shapes.md` validation list, `/v1/models` include shapes, list-wrapper
+  exception and CSV semantics; README/architecture measured-overhead wording ("fal + test
+  plugin, 10 entries"); implementation-plan dependency note; flow notes.
+
+**Why.** EGM review findings: [P1] budget race against the async telemetry writer (and a
+timing-dependent budget test); [P2] CSV silently truncated to one page; [P3] structural
+strings in the matching haystack; [P3] pricing tie-break diverging from routing; doc gaps
+and CSV formula/CRLF nits.
+
+**Cost.** One atomic counter per record and compare-exchange on writer release; CSV cap
+bounds export memory; semantic text extraction is slightly narrower (URLs/media types no
+longer trigger matches); pending spend can over-count the current window by queued records
+from the previous boundary until the writer commits.
+
+**Refs.** D140, D141; `crates/telemetry/src/writer.rs`; `crates/ingress/src/routes.rs`;
+`crates/control/src/{ops,lib,records}.rs`; `crates/store/src/records.rs`;
+`crates/translation/src/prompt.rs`; `crates/catalog/src/lib.rs`;
+`crates/atomic-router/src/lib.rs`; `ui/src/pages/Records.tsx`; `spec/data-shapes.md`;
+`spec/L3-flows/{catalog-discovery,admin-ui,mcp-admin}.md`; `README.md`;
+`docs/architecture.md`; `docs/vision.md`; `spec/implementation-plan.md`.
+
+**Tests.** Telemetry unit test `cost_micros_handles_edges`; translation unit test
+`request_text_skips_structural_strings_and_keeps_tool_arguments`; integration p9: budget
+enforcement without waiting for the writer, matching ignores an Anthropic image block,
+pricing tie-break picks the routing-first plugin (`local:pa` rates), CSV ignores `limit=1`
+and emits CRLF, formula guard on `=oops, "quoted"`.
+
+---
+
+## D143 — Wire-format validation, media search prices, `/v1/images/generations`, media output persistence (issues #18, #17)
+
+*2026-12-24*
+
+**Decision.**
+
+- **Local required-field validation (issue #18).** `translation::decode_chat_request`
+  checks each chat wire format's obvious required fields before Switchyard decoding,
+  conservatively (presence/type only): `/v1/chat/completions` requires a non-empty
+  `messages` array; `/v1/responses` requires `input` as a non-empty string or non-empty
+  array — when `input` is missing and `messages` is present → 400 `invalid_request`
+  `` `input` is required for /v1/responses (did you mean /v1/chat/completions?) ``
+  (`details.field = "input"`); `/v1/messages` requires a non-empty `messages` array and
+  `max_tokens`. Unknown top-level fields still survive in `extensions` (D88, D103); valid
+  bodies decode unchanged. Translation tests cover `/v1/responses` with `input` as a string
+  and as an array.
+- **Prices in catalog search (issue #17).** `SearchItem`/`SearchRow` gain `price` (the
+  effective `Price`) and `sort_price`; the FTS query selects `entries.price` and
+  `entries.sort_price`; MCP `search_tool` results and admin `admin_tools_search` both
+  return `{name, description, plugin_id, score, price, sort_price}`; the admin UI search
+  result shows the sort price.
+- **`POST /v1/images/generations` (issue #17).** OpenAI Images request
+  `{"model","prompt","n"?,"size"?,"response_format"?}` mapped onto a catalog `media` entry
+  (`image_generate` on fal/aimlapi). `model` resolves like `tools/call` (D137: registered
+  `mcp_name`, else a unique declared entry name; one lazy refresh on a miss) and must be a
+  `media` entry; unknown → 404 `unknown_model`, a tool entry / ambiguity / bad field → 400
+  `invalid_request`. The entry's `input_schema` decides the mapping names: `prompt` →
+  `prompt`; `n` → `n` when the schema declares `n`, else `num_images` when it declares
+  `num_images`, else `n` (bounded by the property's schema `maximum` when present, else
+  10 for `n` / 4 for `num_images`); `size` (`<width>x<height>`, each 1..14142) →
+  `image_size: {width, height}`;
+  `response_format` only `"url"`. The entry runs on the media invoke path (`surface =
+  media`, `entry = manifest.name`, `media_ms`, opaque request/response envelopes, one
+  attempt row kind `media`, cost from the entry's effective price) and returns
+  `{"created": <unix seconds>, "data": [{"url": ...}]}`. Opaque `is_error` → 502
+  `provider_error` with the entry's code/message; no image URL → 502 `chain_exhausted`.
+  New `RequestKind::Image` (`"image"`) and `WireFormat::OpenaiImages` (`"openai_images"`);
+  the route is billable for the spend budget (D141).
+- **Media output on records (issue #17).** Migration `0003_media_output.sql` adds
+  `requests.media_output TEXT`: a JSON array of `{url, kind, content_type?, width?,
+  height?}` extracted by `shared::media` from opaque content blocks (JSON text
+  `images[].url`, `image`/`video`/`audio`.url, `data[].url`, `files[].url`; image blocks as
+  `data:` URIs), deduplicated, at most 8 items, URLs ≤ 2,048 chars for persistence. It is
+  written only when the invoked catalog entry is kind `media` (MCP `tools/call` on a media
+  entry, `/v1/images/generations`, media entries invoked by the chat tool loop; non-media
+  tool records stay `null`); `record_json` (`admin_records_get`/`admin_records_list`)
+  returns `media_output`, and the admin UI record detail previews images/video/audio and
+  links the URL. Prompts and other response content are still not stored; CSV columns are
+  unchanged (no `media_output`).
+- **Docs.** README: "Media and creative" (8 fal entries + prices, the images endpoint,
+  `media_output`), MCP `Accept: application/json, text/event-stream` requirement (missing →
+  HTTP 406 `Not Acceptable: Client must accept both application/json and text/event-stream`),
+  and one curl example per chat wire format; `skills/atomic-router/SKILL.md` the same;
+  `docs/keys-needed.md` fal row (`FAL_KEY`/`api_key`, header `Authorization: Key <key>`);
+  `spec/data-shapes.md` §1/§5/§6/§7/§8; `spec/L3-flows/llm-chat-request.md`,
+  `standardized-surfaces.md` and the new `media-images.md`; glossary; architecture.
+
+**Why.** A chat-shaped body sent to `/v1/responses` failed upstream with an opaque 400
+(`Input must have at least 1 token.`) and the endpoint had no request example (issue #18).
+Agents could not compare media prices over MCP, had no OpenAI-style images path, and the
+returned media URL was lost after the call (issue #17).
+
+**Cost.** A body missing a wire format's required field now gets a local 400 instead of
+the provider's error; `/v1/images/generations` supports only media entries and
+`response_format=url` (no `b64_json`, no fallback chain across entries); `media_output`
+keeps URLs/metadata, not bytes, and drops data URIs longer than 2,048 chars from records;
+records now store media URL metadata (privacy wording updated); the images route is a
+single-entry invoke, not a routing plan.
+
+**Refs.** `crates/translation/src/chat.rs`; `crates/store/src/{rows,catalog,records,db}.rs`;
+`crates/store/migrations/0003_media_output.sql`; `crates/catalog/src/{lib,search}.rs`;
+`crates/shared/src/{media,surface}.rs`; `crates/ingress/src/{images,routes,tool_loop,lib}.rs`;
+`crates/mcp/src/{server,tools}.rs`; `crates/control/src/{records,tools}.rs`;
+`crates/telemetry/src/writer.rs`; `ui/src/{lib/types.ts,pages/RecordDetail.tsx,pages/Tools.tsx}`;
+`README.md`; `skills/atomic-router/SKILL.md`; `docs/keys-needed.md`; `spec/data-shapes.md`;
+`spec/L3-flows/{llm-chat-request,standardized-surfaces,media-images}.md`;
+`spec/glossary.md`; `docs/architecture.md`.
+
+**Tests.** Translation unit tests `responses_input_accepts_string_and_array`,
+`chat_shaped_body_to_responses_is_local_invalid_request`,
+`required_fields_are_validated_for_chat_and_anthropic`; shared media extraction tests;
+ingress images unit tests; integration `p10_wire_media` (chat-shaped `/v1/responses`,
+`/v1/messages` `max_tokens`, images happy path, mapping payload, record `media_output`,
+admin record detail, validation/failure paths, chat tool-loop media entry records
+`media_output`); `p4_mcp_admin` (search prices, media record `media_output`, non-media tool
+stays `null`); `p0_boot` (v2 → v3 migration keeps rows and adds `media_output`).
+
+---
+
+## D144 — Dependabot hygiene: grouped bumps, Solid majors ignored, `ui/dist` rebuild workflow (issue #8)
+
+*2026-12-24*
+
+**Decision.**
+
+- **PR triage.** Merged `#2` (`typescript` 5.9.3 → 7.1.2) and `#4` (`syn` 2.0.119 → 3.0.10,
+  both green). Took `vite` 8.4.4 from `#5` on `main` together with the regenerated
+  `ui/dist` (Vite 8 builds and typechecks but changes asset hashes). Closed `#3`
+  (`solid-js` 2.0.6) and `#6` (`@solidjs/router` 2.0.1): independent majors cannot
+  satisfy the peer graph (`solid-js@2` needs `@solidjs/router@2` and vice versa).
+- **`.github/dependabot.yml`.** Group Cargo minor+patch (`cargo-minor-patch`) and npm `/ui`
+  minor+patch (`ui-minor-patch`) into one PR each; ignore semver-major for `solid-js` and
+  `@solidjs/router` until the Solid 2 migration is intentional.
+- **`.github/workflows/dependabot-dist.yml`.** On Dependabot PRs touching
+  `ui/package.json` or `ui/package-lock.json`, run `npm ci && npm run build && npm run
+  typecheck`, commit `ui/dist` to the PR branch when it changed, and re-dispatch `ci.yml`
+  on that branch (`gh workflow run ci.yml --ref <head_ref>`) because pushes made with
+  `GITHUB_TOKEN` do not trigger workflow runs.
+- **Contributor wording (issue #7 follow-up).** `CONTRIBUTING.md` says CI runs the Rust
+  sequence above and then the UI checks; `.github/PULL_REQUEST_TEMPLATE.md` states the
+  N/A convention (write N/A with a short reason when an item does not apply).
+
+**Why.** Open Dependabot PRs could not become green without manual follow-up, and the
+UI manifest bumps could not update the committed `ui/dist` themselves (issue #8); the
+contributor docs overstated what CI runs and the PR template had no N/A rule.
+
+**Cost.** Minor/patch UI bumps lose per-package PR granularity; the auto-rebuild workflow
+needs `contents: write` + `actions: write` for Dependabot PRs and one extra CI run when
+`ui/dist` changes; Solid 2 majors require a manual coordinated migration.
+
+**Refs.** `.github/dependabot.yml`; `.github/workflows/dependabot-dist.yml`;
+`.github/PULL_REQUEST_TEMPLATE.md`; `CONTRIBUTING.md`; `ui/package.json`;
+`ui/package-lock.json`; `ui/dist`.

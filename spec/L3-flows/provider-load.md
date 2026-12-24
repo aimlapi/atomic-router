@@ -73,8 +73,9 @@ sequenceDiagram
   `conflict` for a reserved name / same-descriptor `mcp_name` collision; on install,
   rollback and nothing persisted; on refresh (admin or lazy) the last good catalog and
   `described_at` stay, `status = 'error'` with `status_error`, and the admin refresh
-  returns the 400/409 (D84, D99, D108). **Describe trap/timeout**: install fails
-  `install_failed` (stage `describe`), rollback; refresh marks `status = error` and keeps
+  returns the 400/409 (D84, D99, D108). **Describe trap/timeout**: a GitHub-source install
+  fails `install_failed` (stage `describe`), rollback; a local-source install fails 400
+  `invalid_request` (`details.field = "source"`, D136); refresh marks `status = error` and keeps
   the last good catalog (lazy), and an admin refresh returns 200 `Plugin` with
   `status = error` (D77, D81, D84, D109). A successful refresh sets `status = active` and
   clears `status_error` (D99).

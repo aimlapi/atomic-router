@@ -31,13 +31,14 @@ D95).
 | Decision models (`decision`) | Typesafe Decisions API: `model` + `state` + typed `questions` → `choice`, `confidence`, `probabilities` (D92) | `POST /v1/decisions` | standardized API |
 | Audio TTS / STT (`audio_tts`, `audio_stt`) | OpenAI audio spec (complete-only in v1, D85) | `POST /v1/audio/speech`, `/v1/audio/transcriptions` | standardized API |
 | Embeddings (`embedding`) | OpenAI embeddings API (a plugin's embedding model) | `POST /v1/embeddings` | standardized API (D36) |
-| Media (image, video, music/audio, OCR) (`media`) | none — **opaque** | MCP tools | `tools/call`: single in → single out (D66) |
+| Media (image, video, music/audio, OCR) (`media`) | none — **opaque**; images also have an OpenAI Images shim over a media entry (`image_generate`; D143) | MCP tools; `POST /v1/images/generations` | `tools/call`: single in → single out (D66); images shim: one media entry, `{created, data:[{url}]}` (D143) |
 | Tools (`tool`) | none — **opaque** | MCP tools | manifest + synchronous run (D30, D66) |
 | Models listing | OpenAI `/v1/models`; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value) | `GET /v1/models` | standardized API (D36, D76, D120) |
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 `bm25` in v1 (D70) | MCP tool | MCP |
 | Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
 | Router administration | 19 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63) | — | admin API + MCP |
 | Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg` | admin listener, no auth |
+| Ops endpoints | status, readiness, Prometheus metrics (D136) | `GET /healthz`, `GET /readyz` (all listeners); `GET /metrics` (admin listener) | no auth; aggregate counters only |
 | MCP transport | Streamable HTTP, revision 2026-07-28, `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp`, any key | — | MCP (D32, D75) |
 | System-prompt injection | router instruction prepended as the first system message on every normalized chat request (`[system_prompt]`, D129; default names the MCP endpoint, the `atomic-router` skill and `search_tool`) | all three chat routes | chat data plane (`ingress`) |
 
@@ -49,7 +50,7 @@ Shipped provider modules: `provider-aimlapi` (D117, D121 — all surfaces plus o
 entries), `provider-openrouter` (D125 — chat, embedding), `provider-fal` (D126 — eight
 `media` entries on the fal Queue API, `https://queue.fal.run`), `provider-monid` (D127 —
 eight `tool` entries and a bundled `monid` skill on the Monid API, `https://api.monid.ai`;
-run cost as `measures.usd`) and `provider-hirebase` (D130 — fourteen `tool` entries and
+run cost as `measures.usd`) and `provider-hirebase` (D130 — fifteen `tool` entries and
 the bundled `jobs` skill, the Jobs API workflow: Hirebase job search, neural search,
 lookup, companies, salary benchmark, insights and resume embed on
 `https://api.hirebase.org`; cost as `measures.usd`; supersedes the removed D128
@@ -61,7 +62,7 @@ Monid/OpenRouter Jobs API plugin).
 | --- | --- | --- |
 | Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124) |
 | SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105) |
-| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129) |
+| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136) |
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
 | Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115) |
 | Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100) |
@@ -70,7 +71,7 @@ Monid/OpenRouter Jobs API plugin).
 | MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68, D85, D89, D100, D105) |
 | Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101) |
-| Threat model | [security.md](./security.md) | decided (D69, D79) |
+| Threat model | [security.md](./security.md) | decided (D69, D79, D135, D136) |
 
 ## Storage
 

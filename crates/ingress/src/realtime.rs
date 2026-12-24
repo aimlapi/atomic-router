@@ -379,6 +379,8 @@ fn finish_record(
         error_code,
         error_message,
         tool_rounds: 0,
+        prompt_breakdown: None,
+        media_output: None,
         attempts,
     };
     state.telemetry.record(&draft);

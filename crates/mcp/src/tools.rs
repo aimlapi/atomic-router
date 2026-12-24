@@ -33,7 +33,7 @@ pub fn search_tool_definition() -> Tool {
     tool.name = SEARCH_TOOL_NAME.to_string().into();
     tool.description = Some(
         "Searches the router's catalog tools and media entries (SQLite FTS5 bm25); returns \
-         {\"results\":[{\"name\",\"description\",\"plugin_id\",\"score\"}]}"
+         {\"results\":[{\"name\",\"description\",\"plugin_id\",\"score\",\"price\",\"sort_price\"}]}"
             .to_string()
             .into(),
     );
@@ -268,8 +268,9 @@ pub fn search_tool_args(args: &Value) -> Result<(String, i64), String> {
     Ok((query.to_string(), limit.clamp(1, 50)))
 }
 
-/// The `search_tool` text result: `{"results":[{"name","description","plugin_id","score"}]}`
-/// where `name` is the registered `mcp_name` (data-shapes §6/§7).
+/// The `search_tool` text result:
+/// `{"results":[{"name","description","plugin_id","score","price","sort_price"}]}` where
+/// `name` is the registered `mcp_name` (data-shapes §6/§7, D143).
 pub fn search_results_json(rows: &[atomic_router_catalog::search::SearchItem]) -> Value {
     json!({
         "results": rows
@@ -279,6 +280,8 @@ pub fn search_results_json(rows: &[atomic_router_catalog::search::SearchItem]) -
                 "description": row.description,
                 "plugin_id": row.plugin_id,
                 "score": row.score,
+                "price": row.price,
+                "sort_price": row.sort_price,
             }))
             .collect::<Vec<_>>(),
     })

@@ -1,11 +1,12 @@
 //! Path resolution and first-boot bootstrap order (data-shapes §2, D82, D105).
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::schema::{Config, ConfigError, DEFAULT_CONFIG, parse_toml};
 
 /// A loaded boot config with its resolved absolute paths.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedConfig {
     pub config: Config,
     pub config_path: PathBuf,
@@ -84,6 +85,23 @@ pub fn load(cli_config: Option<&Path>, home: &Path) -> Result<ResolvedConfig, Co
                 ConfigError::file(format!("cannot create {}: {error}", parent.display()))
             })?;
         }
+        // Mode 0600: config.toml can hold `[auth] data_tokens` (D136).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&config_path)
+                .and_then(|mut file| file.write_all(DEFAULT_CONFIG.as_bytes()))
+                .map_err(|error| {
+                    ConfigError::file(format!("cannot write {}: {error}", config_path.display()))
+                })?;
+            let _ = std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600));
+        }
+        #[cfg(not(unix))]
         std::fs::write(&config_path, DEFAULT_CONFIG).map_err(|error| {
             ConfigError::file(format!("cannot write {}: {error}", config_path.display()))
         })?;
@@ -117,6 +135,12 @@ mod tests {
         let resolved = load(Some(&absent), home.path()).unwrap();
         assert!(absent.is_file());
         assert_eq!(std::fs::read_to_string(&absent).unwrap(), DEFAULT_CONFIG);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&absent).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "first-boot config.toml is 0600");
+        }
         assert_eq!(resolved.config_path, absent);
         assert_eq!(resolved.managed_dir, home.path().join(".atomic-router"));
         assert_eq!(

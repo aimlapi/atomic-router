@@ -10,11 +10,11 @@ sequenceDiagram
     participant I as ingress
     participant Cat as catalog
 
-    A->>I: GET /v1/models (any key — D15)
+    A->>I: GET /v1/models[?include=pricing,aliases] (any key — D15)
     I->>I: detect shape — Anthropic iff the request carries the anthropic-version or x-api-key header (presence, any value), else OpenAI
     I->>Cat: canonical model names (all standardized surfaces, deduplicated, sorted by id)
-    Cat-->>I: canonical names + owned_by
-    I-->>A: OpenAI list shape, or Anthropic list shape
+    Cat-->>I: canonical names + owned_by; with include: cheapest price row, alias map
+    I-->>A: OpenAI list shape, or Anthropic list shape (+ pricing/aliases when included)
 ```
 
 ## Notes
@@ -28,3 +28,11 @@ sequenceDiagram
 - Listing is catalog state, not health: rows of `active` and `status = 'error'` plugins stay
   listed and routable (an error plugin keeps its last good catalog, D77); an `incompatible`
   plugin has no catalog rows and is not listed (D84).
+- **`?include=pricing,aliases` (D141)** — opt-in, comma-separated; unknown values → 400
+  `invalid_request`. `pricing` adds `{currency, input_per_million, output_per_million,
+  cached_input_per_million, rules, source, surface}` from the cheapest standardized-surface
+  target ordered `sort_price`, `plugin_id`, `declared_name` like routing (input/output rules
+  absent → null). `aliases` adds the sorted alias names targeting
+  that canonical name (`[]` when none). Without `include`, the default shape is unchanged and
+  aliases are not listed (aliases are routing metadata, visible in `admin_aliases_list`).
+- A spend-budget rejection (429 `budget_exceeded`, D141) never blocks `/v1/models`.

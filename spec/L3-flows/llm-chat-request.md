@@ -24,7 +24,7 @@ sequenceDiagram
     I->>I: request id (UUIDv7) · route → wire format
     I->>T: decode(client body, wire format)
     T-->>I: normalized chat request (extensions kept)
-    I->>I: system-prompt injection (D129) · merge catalog entries into tools (D88)
+    I->>I: system-prompt injection (D129) · catalog tool merge per `[tools] merge` (D88, D140) · prompt-breakdown estimate (D140)
     I->>R: plan(surface=chat, model name)
     R->>Cat: resolve alias → canonical name, targets + sort_price
     Cat-->>R: targets
@@ -62,15 +62,41 @@ default instruction and `mcp_url` overrides the endpoint inferred from the bound
 `[listen].mcp` listener. Decisions, embeddings, audio and realtime have no system prompt
 and are not injected.
 
-## Passthrough and validation (D16, D60)
+## Catalog tool merge modes and prompt breakdown (D88, D140)
 
-Beyond the configured system-prompt instruction (D129) and the catalog tool merge (D88), the
+`[tools] merge` decides what the merge adds to the normalized `tools`: `all` (default)
+every catalog entry not already client-declared; `matching` only entries whose manifest tags
+or plugin-local-name words (≥ 2 chars) equal a case-insensitive alphanumeric word of the
+client message text (excluding the injected instruction) or that word plus a plural `s`;
+`off` nothing (no `tools` field when the client sent none). The merge runs once in
+`prepare`, shared by every tool-loop round and all three chat wire formats. Each chat
+request record stores the estimated `prompt_breakdown` (`router_prompt` = injected system
+message, `merged_tools` = catalog-added tools, `client` = decoded request before router
+additions; `ceil(serialized JSON chars / 4)`, not upstream tokenizer counts).
+
+## Spend budget (D141)
+
+Before dispatch, a billable request (chat included) checks `[limits] budget_usd` against
+recorded spend in the current `budget_period` window; when reached, `ingress` answers 429
+`budget_exceeded` in the route's envelope and records a 0-attempt error row, never calling a
+provider.
+
+## Passthrough and validation (D16, D60, D143)
+
+Beyond the configured system-prompt instruction (D129) and the catalog tool merge (D88, D140), the
 router validates no policy and rewrites nothing: it reads `model` (JSON body required,
 string), the fields the codec decodes, and tool calls when it resolves them (D61). Unknown
 top-level fields are kept in `extensions` and re-emitted on the response to that request
 (D88, D103); `ingress` merges catalog entries into the normalized `tools` array (D88). A body that is not JSON, has no
-`model`, or cannot be decoded → 400 `invalid_request` (D67). The provider's error or success
-is returned in the client's envelope.
+`model`, or cannot be decoded → 400 `invalid_request` (D67). The wire format's obvious
+required fields are checked locally before decoding (D143, conservative presence/type
+checks): `/v1/chat/completions` requires a non-empty `messages` array;
+`/v1/responses` requires `input` as a non-empty string or non-empty array — a chat-shaped
+body (`messages`, no `input`) → 400 `invalid_request` "`input` is required for
+/v1/responses (did you mean /v1/chat/completions?)" (`details.field = "input"`);
+`/v1/messages` requires a non-empty `messages` array and `max_tokens`. Each missing, empty
+or wrong-type required field is a local 400 `invalid_request` naming the field
+(`details.field`). The provider's error or success is returned in the client's envelope.
 
 ## Failure paths
 

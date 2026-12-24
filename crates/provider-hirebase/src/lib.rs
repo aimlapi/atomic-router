@@ -1,6 +1,6 @@
 //! Hirebase provider module (`hirebase`) for atomic-router (D130).
 //!
-//! A job-market data provider at `https://api.hirebase.org` (auth `x-api-key`): fourteen
+//! A job-market data provider at `https://api.hirebase.org` (auth `x-api-key`): fifteen
 //! opaque `tool` entries — `hirebase_estimate`, `hirebase_search_jobs`,
 //! `hirebase_neural_search`, `hirebase_get_job`, `hirebase_lookup_jobs`,
 //! `hirebase_insights`, `hirebase_salary_benchmark`, `hirebase_task_status`,
@@ -60,10 +60,18 @@ fn setting(
     }
 }
 
+fn skill_description() -> String {
+    include_str!("../SKILL.md")
+        .lines()
+        .find_map(|line| line.strip_prefix("description:"))
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default()
+}
+
 fn skill() -> Skill {
     Skill {
         name: "jobs".to_string(),
-        description: "Run a job hunt through the hirebase_* tools: interview the user into a profile, write a truthful resume, estimate and search live jobs, match with neural search, check salary and market insights, tailor and assemble the application package.".to_string(),
+        description: skill_description(),
         files: vec![SkillFile {
             path: "SKILL.md".to_string(),
             contents: include_str!("../SKILL.md").to_string(),
@@ -347,7 +355,7 @@ mod tests {
         assert_eq!(descriptor.contract, CONTRACT);
         assert!(descriptor.models.is_empty());
         assert_eq!(descriptor.hosts, vec!["api.hirebase.org".to_string()]);
-        assert_eq!(descriptor.entries.len(), 14);
+        assert_eq!(descriptor.entries.len(), 15);
         assert!(
             descriptor
                 .entries
@@ -373,6 +381,15 @@ mod tests {
         assert!(!skill.description.is_empty());
         assert_eq!(skill.files.len(), 1);
         assert_eq!(skill.files[0].path, "SKILL.md");
+        assert_eq!(
+            skill.description,
+            skill.files[0]
+                .contents
+                .lines()
+                .find_map(|line| line.strip_prefix("description:"))
+                .map(|value| value.trim().to_string())
+                .expect("frontmatter description")
+        );
         assert!(skill_frontmatter_valid_mirror(&skill.files[0].contents));
         assert!(skill.files[0].contents.starts_with("---\nname: jobs\n"));
         assert!(skill.files[0].contents.contains("hirebase_estimate"));
@@ -434,5 +451,148 @@ mod tests {
         assert_eq!(truncate("short", 10), "short");
         let long = "x".repeat(20);
         assert_eq!(truncate(&long, 5), "xxxxx…");
+    }
+
+    fn collect_schema_keys(value: &Value, keys: &mut std::collections::BTreeSet<String>) {
+        match value {
+            Value::Object(map) => {
+                for (key, child) in map {
+                    keys.insert(key.clone());
+                    if key == "properties"
+                        && let Value::Object(properties) = child
+                    {
+                        keys.extend(properties.keys().cloned());
+                    }
+                    if key == "enum"
+                        && let Value::Array(values) = child
+                    {
+                        keys.extend(values.iter().filter_map(Value::as_str).map(str::to_string));
+                    }
+                    collect_schema_keys(child, keys);
+                }
+            }
+            Value::Array(items) => {
+                for item in items {
+                    collect_schema_keys(item, keys);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn jobs_skill_names_and_fields_match_the_provider_schemas() {
+        let descriptor = descriptor();
+        let entries = &descriptor.entries;
+        let names: std::collections::BTreeSet<&str> = entries
+            .iter()
+            .map(|entry| entry.manifest.name.as_str())
+            .collect();
+        let mut keys = std::collections::BTreeSet::new();
+        for entry in entries {
+            let input: Value =
+                serde_json::from_str(&entry.manifest.input_schema).expect("input JSON");
+            let output: Value = serde_json::from_str(
+                entry
+                    .manifest
+                    .output_schema
+                    .as_deref()
+                    .expect("output schema"),
+            )
+            .expect("output JSON");
+            collect_schema_keys(&input, &mut keys);
+            collect_schema_keys(&output, &mut keys);
+        }
+        // Billing/error codes and a few English words that appear backticked in the skill.
+        let allowed = [
+            "free_estimate_limit",
+            "limit_exceeded",
+            "insufficient_balance",
+            "spend_limit_reached",
+            "overage_cap_reached",
+            "auth_required",
+            "feature_missing",
+            "validation_error",
+            "not_found",
+            "upstream_error",
+            "rate_limited",
+            "bad_request",
+            "payment_required",
+            "forbidden",
+            "internal",
+            "profile",
+            "resume",
+            "out",
+            "null",
+            "true",
+            "false",
+            "count",
+            "grade",
+            "name",
+            "email",
+            "phone",
+            "location",
+            "detail",
+            "code",
+            "status",
+            "message",
+        ];
+        let skill = &descriptor.skills[0].files[0].contents;
+        let mut rest = skill.as_str();
+        let mut checked_tools = 0usize;
+        while let Some(start) = rest.find('`') {
+            let after = &rest[start + 1..];
+            let Some(end) = after.find('`') else {
+                break;
+            };
+            let token = &after[..end];
+            rest = &after[end + 1..];
+            if token.starts_with("hirebase_") && !token.contains('*') {
+                assert!(names.contains(token), "skill names unknown tool {token}");
+                checked_tools += 1;
+                continue;
+            }
+            let identifier = !token.is_empty()
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+                && token.chars().next().is_some_and(|c| c.is_ascii_lowercase());
+            if identifier {
+                assert!(
+                    keys.contains(token) || allowed.contains(&token),
+                    "skill backticked `{token}` is not a provider schema key"
+                );
+            }
+        }
+        assert!(
+            checked_tools >= 12,
+            "expected many tool references, got {checked_tools}"
+        );
+        for needle in [
+            "job_title",
+            "company_name",
+            "location_raw",
+            "salary_range",
+            "geo_locations",
+            "country",
+            "location_types",
+            "hirebase_usage",
+            "would_bill",
+            "matching_jobs",
+            "ask",
+            "privacy",
+            "Privacy",
+            "save",
+            "docs/keys-needed.md",
+        ] {
+            assert!(skill.contains(needle), "jobs skill missing {needle}");
+        }
+        // Stale short field names from the old skill are gone from backticked output fields.
+        for stale in ["`title`", "`company`"] {
+            assert!(
+                !skill.contains(stale),
+                "jobs skill still backticks stale {stale}"
+            );
+        }
     }
 }

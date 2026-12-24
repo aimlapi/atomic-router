@@ -20,16 +20,33 @@ plugin — no fork, no release, no glue service.
 
 | You need | atomic-router gives you |
 | --- | --- |
-| **Inference** | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, translated by Switchyard — plus `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/realtime` (WebSocket) and `/v1/models`. Same-name models form a price-sorted fallback chain. |
-| **MCP tools** | Streamable HTTP MCP at `http://127.0.0.1:8788/mcp`: opaque tools and media entries appear as MCP tools, `search_tool` discovers them over SQLite FTS5, the 19 `admin_*` tools manage the router, and skills ride the MCP Skills extension. |
-| **Models** | Chat, embedding, decision, audio, realtime and media models travel with plugins; every model and tool has operator-editable prices, cost computation and request records. |
+| **Inference** | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, translated by Switchyard — plus `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/images/generations` (OpenAI Images → catalog media entry), `/v1/realtime` (WebSocket) and `/v1/models` (`?include=pricing,aliases` adds effective input/output prices and alias names). Same-name models form a price-sorted fallback chain. |
+| **MCP tools** | Streamable HTTP MCP at `http://127.0.0.1:8788/mcp`: opaque tools and media entries appear as MCP tools, `search_tool` discovers them over SQLite FTS5 with their `price` and `sort_price`, the 19 `admin_*` tools manage the router, and skills ride the MCP Skills extension. |
+| **Models** | Chat, embedding, decision, audio, realtime and media models travel with plugins; every model and tool has operator-editable prices, cost computation and request records (list/enable `?include=pricing`). |
 | **Skills** | Agent Skills (`SKILL.md`) served to agents: bundled `atomic-router` and `add-a-plugin`, plus plugin-bundled skills such as `jobs` (Hirebase) and `monid`. |
-| **Prompt injection** | Every chat request gets a short router instruction prepended as the first system message — it names the MCP endpoint and `search_tool`, and is configurable or disableable under `[system_prompt]` in `config.toml` (D129). |
+| **Prompt injection** | Every chat request gets a short router instruction prepended as the first system message — it names the MCP endpoint and `search_tool`, and is configurable or disableable under `[system_prompt]` in `config.toml` (D129). Every catalog entry is merged into chat `tools` by default (`[tools] merge = "all"`); `matching` merges only entries whose name/tag words match the request, `off` adds none (D140). Measured overhead: ~18.4 KB JSON / ~5,441 prompt tokens with fal + the test plugin installed (10 entries: 8 fal + 2 test), 2,188 with aimlapi+openrouter, 77 with openrouter alone (no entries). |
+| **Cost visibility & controls** | `[limits] budget_usd` + `budget_period` (`day`/`month`/`total`, 0 = unlimited) returns 429 `budget_exceeded` before upstream spend; `/metrics` and `admin_records_list` expose remaining budget; records filter by model, alias, plugin, kind and status, return counts grouped by model/alias/plugin and export CSV (`?format=csv` or `Accept: text/csv`); record detail shows the estimated prompt breakdown (router instruction / merged tools / client) (D140, D141). |
 | **Admin UI + API** | An embedded SolidJS + Tailwind v4 SPA on `http://127.0.0.1:8789/` with all 19 admin operations as pages, the same operations as REST `/api/v1/admin` and MCP `admin_*` tools, and an MCP admin plane. |
 
 Three loopback listeners, one SQLite database, one Wasmtime host. Data and MCP accept any
 key or none; only the admin REST API needs the bearer token from
-`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`).
+`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`; rotate it live with
+`atomic-router rotate-admin-token`). Anything that can reach `/mcp` can call all
+`admin_*` tools — `admin_settings_list {"reveal":true}` returns plaintext keys only with
+the admin bearer on the request or `[mcp] reveal_secrets = true`. The state files
+(`router.sqlite3`, `-wal`, `-shm`, `admin.token`) are mode 0600. Every listener answers
+`/healthz` and `/readyz`; the admin listener serves `/metrics`. Opt-in data-plane
+`[auth] data_tokens`, `[limits] rate_limit_rpm`, `[limits] budget_usd`/`budget_period`,
+`[tools] merge`, `[cors] allowed_origins` and `[mcp] allowed_hosts` are in `config.toml`; see
+[`docs/self-hosting.md`](./docs/self-hosting.md).
+
+Aliases are routing metadata: `GET /v1/models` lists canonical names only unless
+`?include=aliases` is passed (`aliases: [...]` per model). `GET /v1/models?include=pricing`
+adds each model's effective input/output price per million tokens. A plugin instance is
+keyed by its source id — reinstalling the same key with a new `api_key` replaces the old
+key (settings not named in the install map are kept); two keys for one provider need two
+local `.wasm` copies with distinct file names, whose same-name models join the fallback
+chain and whose `plugin_id` appears on every attempt record (D141).
 
 ## Quickstart
 
@@ -65,7 +82,10 @@ Point an agent at the router — nothing router-specific is required of it:
   `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=local claude`.
 - **OpenAI-compatible clients**: base URL `http://127.0.0.1:8787/v1`, any API key.
 - **MCP clients**: add `http://127.0.0.1:8788/mcp` as a Streamable HTTP MCP server (any key
-  or none).
+  or none). Raw HTTP clients must send `Accept: application/json, text/event-stream` on
+  every `POST /mcp` (Streamable HTTP spec, enforced by `rmcp`); without both media types
+  the server answers HTTP 406 `Not Acceptable: Client must accept both application/json and
+  text/event-stream` (a `GET /mcp` stream needs `Accept: text/event-stream`).
 - **Admin UI**: open `http://127.0.0.1:8789/` and paste the token from
   `~/.atomic-router/admin.token`.
 - **Skills**: `skills/list` on the MCP plane lists `atomic-router`, `add-a-plugin` and any
@@ -73,7 +93,9 @@ Point an agent at the router — nothing router-specific is required of it:
 
 Ports and paths live in `~/.atomic-router/config.toml` (defaults in
 [`config/default.toml`](./config/default.toml)); pass `--config <path>` to use another boot
-file.
+file. `atomic-router rotate-admin-token` rewrites `admin.token` (0600) and invalidates
+the old token immediately; systemd/Dockerfile/backup examples are in
+[`docs/self-hosting.md`](./docs/self-hosting.md).
 
 ## Plugins
 
@@ -88,7 +110,7 @@ allowlist. Five ship in this repo:
 | openrouter | `crates/provider-openrouter` | chat, embedding |
 | fal | `crates/provider-fal` | media (8 entries) |
 | monid | `crates/provider-monid` | tools (8 entries) + `monid` skill |
-| hirebase | `crates/provider-hirebase` | tools (14 entries) + `jobs` skill |
+| hirebase | `crates/provider-hirebase` | tools (15 entries) + `jobs` skill |
 
 Install a plugin from a local `.wasm` file (`/abs/path/module.wasm`) or a GitHub release
 asset (`github:org/repo:tag:asset`), then read or edit its settings with
@@ -96,10 +118,76 @@ asset (`github:org/repo:tag:asset`), then read or edit its settings with
 database and are masked in admin responses. Keys and credentials each workflow needs are
 tracked in [`docs/keys-needed.md`](./docs/keys-needed.md).
 
-The Hirebase plugin wraps `https://api.hirebase.org` (14 `hirebase_*` tools) and bundles the
+The Hirebase plugin wraps `https://api.hirebase.org` (15 `hirebase_*` tools) and bundles the
 `jobs` skill: interview → profile → truthful resume → estimate → search → details →
 salary/insights → tailor → application package. The Monid plugin exposes 8 `monid_*` tools
 and its `monid` skill. Another plugin is a dropped-in `.wasm`, not a PR to this repo.
+
+## Media and creative
+
+The fal plugin (`crates/provider-fal`, D126) is media-only: eight `media` entries invoked
+through MCP `tools/call` (or `POST /v1/images/generations` for images), each with a static
+per-call price estimate (the effective `price` and `sort_price` are in `search_tool`,
+`admin_tools_search` and the admin UI Tools page; operator overrides work like any entry):
+
+| fal entry | What it does | Estimate / call |
+| --- | --- | --- |
+| `image_generate` | Text → image (`fal-ai/flux/schnell`), `prompt`; `image_size`, `num_images` (1..4) | $0.003 (1 MP minimum) |
+| `image_edit` | Text + `image_url` → edited image (`ideogram/v4.6/edit`) | $0.06 |
+| `video_generate` | Text → video, polls the queue (`fal-ai/pixverse/v6/text-to-video`); on timeout call `video_get` with the id | $0.225 (5 s, 720p, no audio) |
+| `video_get` | Free read of a queued video job by `id` | free |
+| `audio_tts` | Text → speech (`heygen/heygen-voice/turbo`) | $0.004 (1,000 chars) |
+| `audio_stt` | Audio URL → text (`fal-ai/cohere-transcribe`) | $0.004167 (60 s clip) |
+| `upscale` | Image URL → upscaled image (`fal-ai/esrgan`) | $0.000575 |
+| `background_remove` | Image URL → background removed (`fal-ai/imageutils/rembg`) | $0.000575 |
+
+`POST /v1/images/generations` accepts the OpenAI Images shape
+`{"model": "image_generate", "prompt": "…", "n": 1, "size": "1024x1024", "response_format": "url"}`
+and maps it onto the catalog media entry named by `model` (registered `mcp_name` or unique
+declared name, e.g. `image_generate`; one lazy catalog refresh on a miss):
+`n` → `n`/`num_images` (whichever the entry schema declares, bounded by its schema `maximum` when present; default 10 for `n` / 4 for `num_images`), `size` → `image_size`
+`{width, height}`, `response_format` must be `url`. It returns `{"created": <unix s>,
+"data": [{"url": "…"}]}` and records an `image` request (kind `image`, wire format
+`openai_images`) with the same `media` attempt row and cost as a `tools/call`. An unknown
+name → 404 `unknown_model`; a tool (non-media) entry or bad field → 400 `invalid_request`.
+The returned media URLs/metadata (up to 8 items, URL ≤ 2,048 chars) are stored on the
+request record as `media_output` for media invocations and shown with a link/preview in
+the admin UI record detail; prompts and the rest of the provider response are not stored.
+`/v1/models` lists standardized-surface models only, so a fal-only install returns `[]` —
+discover media through `search_tool` (or the admin Tools page).
+
+```sh
+curl -sS http://127.0.0.1:8787/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"image_generate","prompt":"a red bicycle on a white background","size":"1024x1024"}'
+```
+
+## Request examples
+
+One curl per chat wire format (`<model>` is a canonical name from `GET /v1/models` —
+`/v1/responses` takes `input`, a string or an array of input items, and never `messages`):
+
+```sh
+# OpenAI Chat Completions
+curl -sS http://127.0.0.1:8787/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<model>","messages":[{"role":"user","content":"Say hi"}],"max_tokens":16}'
+
+# OpenAI Responses — `input` (string or array), not `messages`
+curl -sS http://127.0.0.1:8787/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<model>","input":"Say hi","max_output_tokens":16}'
+
+# Anthropic Messages
+curl -sS http://127.0.0.1:8787/v1/messages \
+  -H 'Content-Type: application/json' \
+  -H 'anthropic-version: 2023-06-01' \
+  -d '{"model":"<model>","max_tokens":16,"messages":[{"role":"user","content":"Say hi"}]}'
+```
+
+A chat-shaped body (`messages`) sent to `/v1/responses` fails locally with 400
+`invalid_request` naming `input` and suggesting `/v1/chat/completions` instead of an
+opaque upstream 400 (D143).
 
 ## Admin UI
 
@@ -126,9 +214,9 @@ cd ui && npm ci && npm run build && npm run typecheck
 
 | Listener | Default | What it serves |
 | --- | --- | --- |
-| data plane | `127.0.0.1:8787` | Standardized APIs: `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/*`, `/v1/decisions`, `/v1/realtime`, `/v1/models`. |
-| MCP plane | `127.0.0.1:8788` | Streamable HTTP at `/mcp` (revision 2026-07-28): opaque tools and media, `search_tool`, `admin_*` tools, skills, `instructions`. |
-| admin plane | `127.0.0.1:8789` | REST `/api/v1/admin/*` (bearer token) + the embedded admin UI. |
+| data plane | `127.0.0.1:8787` | Standardized APIs: `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/*`, `/v1/decisions`, `/v1/images/generations`, `/v1/realtime`, `/v1/models`; `/healthz`, `/readyz`. |
+| MCP plane | `127.0.0.1:8788` | Streamable HTTP at `/mcp` (revision 2026-07-28): opaque tools and media, `search_tool`, `admin_*` tools, skills, `instructions`; Host allowlist; `/healthz`, `/readyz`. |
+| admin plane | `127.0.0.1:8789` | REST `/api/v1/admin/*` (bearer token) + the embedded admin UI; `/healthz`, `/readyz`, `/metrics`. |
 
 Inside: **standardized APIs first**, and whatever has no spec is an **MCP tool**; a
 **transparent pipe** (no policy rewriting, unknown top-level fields survive in
@@ -136,14 +224,15 @@ Inside: **standardized APIs first**, and whatever has no spec is an **MCP tool**
 one **SQLite** store for plugins, settings, models, entries, skills, aliases, records and
 the FTS5 index; one **Wasmtime** host with default-deny WASI, host allowlists, CPU budget
 and memory limits. Provider keys never leave the machine except to the provider being
-called; prompts and responses are not stored in records.
+called; prompts and responses are not stored in records — media invocations store only
+their output URLs/metadata (`media_output`, D143).
 
 Start here: [`docs/vision.md`](./docs/vision.md) · [`docs/architecture.md`](./docs/architecture.md) ·
 [`spec/README.md`](./spec/README.md) (layers L0–L4, flows and diagrams) ·
 [`spec/provider-contract.md`](./spec/provider-contract.md) ·
 [`spec/data-shapes.md`](./spec/data-shapes.md) ·
 [`spec/security.md`](./spec/security.md) ·
-[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D134).
+[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D144).
 
 ## Write your own plugin
 
@@ -173,7 +262,10 @@ skill [`skills/add-a-plugin/SKILL.md`](./skills/add-a-plugin/SKILL.md); the cont
   non-negotiables, map of the docs, the exact verification sequence.
 - [`llms.txt`](./llms.txt) — a compact, LLM-friendly index of every document here.
 - [`skills/`](./skills/) — the `atomic-router` and `add-a-plugin` skills the router also
-  serves over MCP (`skill://router/<name>/SKILL.md`).
+  serves over MCP (`skill://router/<name>/SKILL.md`). `skills/list` shows canonical
+  `skill://<owner>/<skill>/SKILL.md` URIs; `skill://<skill>/SKILL.md` also resolves when one
+  owner has that skill, and `tools/call` accepts the registered `mcp_name` or an
+  unambiguous declared tool name (D137).
 - Every chat request carries the injected router instruction, and the MCP server advertises
   `instructions` plus skills so a connected agent can discover the router on its own.
 

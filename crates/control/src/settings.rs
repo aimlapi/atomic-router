@@ -1,5 +1,8 @@
 //! Settings admin operations: list (masked secrets unless `reveal=true`) and set
 //! (`{"value": null}` clears; otherwise kind-validated) — data-shapes §6 ops 6–7, D73, D102.
+//! Over MCP, `reveal=true` only returns plaintext when `[mcp] reveal_secrets = true` or the
+//! request carries the admin bearer token; otherwise the call is treated as `reveal=false`
+//! and secrets stay masked `"••••"` (D135). REST reveal (bearer-gated) is unchanged.
 
 use atomic_router_control_macros::{admin_args, admin_op};
 use atomic_router_shared::error::{ErrorKind, RouterError};

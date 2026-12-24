@@ -46,9 +46,12 @@ flowchart TB
   sees it.
 - **One binary, one process, one machine.** The data plane, MCP server, control plane and wasm
   host share the process (D1) on one developer's workstation (D10); nothing here is a sidecar.
-  All listeners bind `127.0.0.1` only; any key the protocol requires is accepted on the data
-  and MCP planes (D15, D79); the REST admin plane requires the bearer token from
-  `<managed_dir>/admin.token` (D69, D79); the MCP admin tools are any-key.
+  All listeners bind `127.0.0.1` by default (a non-loopback bind logs a WARN, D136); any
+  key the protocol requires is accepted on the data and MCP planes (D15, D79) unless
+  opt-in `[auth] data_tokens` is set (D136); the REST admin plane requires the bearer token
+  from `<managed_dir>/admin.token` (D69, D79, min 32 chars, constant-time, live rotation);
+  the MCP admin tools are any-key and bounded by the `Host` allowlist (D135); `/healthz`
+  and `/readyz` (all listeners) and `/metrics` (admin) need no auth (D136).
 - **The router holds the provider keys.** Provider modules declare the settings they need
   (keys are settings of kind `secret`); the operator sets their values in SQLite; the router
   hands each plugin its own values through the host `get-setting` call (D15, D57, D73).
@@ -67,8 +70,9 @@ flowchart TB
   write through it. All configuration is dynamic — changing a value hot-swaps it (D73); the
   boot settings file is the only configuration file and is read once at start (D33, D45,
   D71).
-- **Managed directory** `~/.atomic-router/` (D71): `config.toml`, `router.sqlite3`,
-  `admin.token`, `plugins/<slug>/module.wasm`, `plugins/<slug>/data/` (the plugin's private
+- **Managed directory** `~/.atomic-router/` (D71): `config.toml`, `router.sqlite3`
+  (+ `-wal`/`-shm`), `admin.token` — all three state files mode 0600 (D135) —
+  `plugins/<slug>/module.wasm`, `plugins/<slug>/data/` (the plugin's private
   data dir, preopened as `/data`), `models/` (reserved).
 - **Three listeners (D46, D71):** the data plane (`:8787`), the MCP plane (`:8788`) and the
   admin API (`:8789`) each have their own listener and port, so no traffic can block another

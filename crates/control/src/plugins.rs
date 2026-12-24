@@ -178,12 +178,17 @@ impl Control {
         let deadline = Instant::now() + budget;
         match parsed {
             ParsedSource::Local { path, .. } => {
+                // Local files are the client's own input: unreadable / oversized is a 400
+                // (invalid_request, details.field = "source"), not an upstream 502 (D136).
                 let bytes = std::fs::read(path).map_err(|error| {
-                    RouterError::install_failed("fetch", format!("read {path}: {error}"))
+                    invalid_field(
+                        "source",
+                        format!("cannot read local plugin {path}: {error}"),
+                    )
                 })?;
                 if bytes.len() as u64 > self.max_plugin_bytes {
-                    return Err(RouterError::install_failed(
-                        "fetch",
+                    return Err(invalid_field(
+                        "source",
                         format!(
                             "plugin is {} bytes, above max_plugin_bytes {}",
                             bytes.len(),
@@ -330,6 +335,7 @@ impl Control {
         let plugin_dir = self.managed_dir.join("plugins").join(&slug);
         let data_dir = plugin_dir.join("data");
         let module_path = plugin_dir.join("module.wasm");
+        let plugin_dir_existed = plugin_dir.exists();
         let data_existed = data_dir.exists();
         if let Err(error) = std::fs::create_dir_all(&data_dir) {
             return Err(RouterError::install_failed(
@@ -337,8 +343,12 @@ impl Control {
                 format!("create {}: {error}", data_dir.display()),
             ));
         }
-        let cleanup_new_data = |data_existed: bool| {
-            if !data_existed {
+        // A failed fresh install removes everything it created: the whole
+        // `plugins/<slug>/` directory, not just `data/` (D136).
+        let cleanup_new_data = |_: bool| {
+            if !plugin_dir_existed {
+                let _ = std::fs::remove_dir_all(&plugin_dir);
+            } else if !data_existed {
                 let _ = std::fs::remove_dir_all(&data_dir);
             }
         };
@@ -354,6 +364,12 @@ impl Control {
         match describe {
             Err(error) => {
                 cleanup_new_data(data_existed);
+                if matches!(&parsed, ParsedSource::Local { .. }) {
+                    return Err(invalid_field(
+                        "source",
+                        format!("invalid local plugin: {error}"),
+                    ));
+                }
                 let stage = if matches!(error, HostError::NotComponent(_)) {
                     "fetch"
                 } else {
@@ -368,7 +384,9 @@ impl Control {
                 std::fs::write(&module_path, &bytes).map_err(|error| {
                     RouterError::install_failed("fetch", format!("write module: {error}"))
                 })?;
-                let _ = std::fs::remove_dir_all(&data_dir);
+                if !data_existed {
+                    let _ = std::fs::remove_dir_all(&data_dir);
+                }
                 let plugin = PluginRow {
                     id: parsed.id(),
                     plugin_key: key.clone(),

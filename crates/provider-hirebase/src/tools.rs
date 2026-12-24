@@ -1,7 +1,7 @@
 //! Opaque `tool` entries on the Hirebase API (D130).
 //!
-//! Fourteen entries, kind `tool`:
-//! `hirebase_estimate`, `hirebase_search_jobs`, `hirebase_neural_search`,
+//! Fifteen entries, kind `tool`:
+//! `hirebase_estimate`, `hirebase_usage`, `hirebase_search_jobs`, `hirebase_neural_search`,
 //! `hirebase_get_job`, `hirebase_lookup_jobs`, `hirebase_insights`,
 //! `hirebase_salary_benchmark`, `hirebase_task_status`, `hirebase_search_companies`,
 //! `hirebase_get_company`, `hirebase_company_jobs`, `hirebase_embed_resume`,
@@ -388,8 +388,58 @@ fn lookup_output() -> Value {
 fn estimate_output() -> Value {
     json!({
         "type": "object",
-        "properties": {"cost": {"type": "number", "description": "Jobs that would be billed: min(limit, total matches); with limit 0 the total match count."}},
-        "required": ["cost"],
+        "properties": {
+            "cost": {"type": "number", "description": "Upstream raw field: jobs that would be billed = min(limit, total matches); with limit 0 the total match count."},
+            "would_bill": {"type": "number", "description": "Jobs a search with these filters and limit would bill (same as cost — a job count, not dollars)."},
+            "usd": {"type": "number", "description": "List-price cost of the billed jobs at $0.005/job (= would_bill * 0.005); a Free allowance may cover it."},
+            "limit": {"type": "integer", "description": "Effective limit used: the sent limit, else 10; 0 returns the total match count."},
+            "matching_jobs": {"type": ["number", "null"], "description": "Total matching jobs when known (limit 0, or cost < limit); null when capped at limit (total >= limit)."},
+            "note": {"type": "string", "description": "Plain reminder of what cost/would_bill/usd/limit/matching_jobs mean."}
+        },
+        "required": ["cost", "would_bill", "usd", "limit", "matching_jobs", "note"],
+        "additionalProperties": true
+    })
+}
+
+fn usage_input() -> Value {
+    json!({"type": "object", "properties": {}, "additionalProperties": false})
+}
+
+fn usage_output() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "billing_source": {"type": "string"},
+            "plan_lookup_keys": {"type": "array", "items": {"type": "string"}},
+            "subscription_status": {"type": ["string", "null"]},
+            "period_start": {"type": ["string", "null"]},
+            "period_end": {"type": ["string", "null"]},
+            "meters": {
+                "type": "array",
+                "description": "Per-meter allowance: event_name (m_jobs_api_calls, m_company_api_calls, m_insights_calls, m_salary_benchmarks, m_resume_embeds), display_name, used, included, remaining, overage_used, period, overage_mode, overage_unit, overage_cents_per_unit, estimated_overage_cents, overage_currency.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "event_name": {"type": "string"},
+                        "display_name": {"type": "string"},
+                        "used": {"type": "integer"},
+                        "included": {"type": ["integer", "null"]},
+                        "remaining": {"type": ["integer", "null"]},
+                        "overage_used": {"type": "integer"},
+                        "period": {"type": ["string", "null"]},
+                        "overage_mode": {"type": ["string", "null"]},
+                        "overage_unit": {"type": ["integer", "null"]},
+                        "overage_cents_per_unit": {"type": ["integer", "null"]},
+                        "estimated_overage_cents": {"type": "integer"},
+                        "overage_currency": {"type": "string"}
+                    },
+                    "required": ["event_name", "display_name", "used"],
+                    "additionalProperties": true
+                }
+            },
+            "hiring_manager_free_lookups": {"type": ["object", "null"]}
+        },
+        "required": ["meters"],
         "additionalProperties": true
     })
 }
@@ -557,10 +607,17 @@ struct EntrySpec {
 const ENTRY_SPECS: &[EntrySpec] = &[
     EntrySpec {
         name: "hirebase_estimate",
-        description: "Estimate how many jobs a Hirebase search or export would return and bill, without spending allowance (POST /v2/jobs/estimate; free on every plan). Accepts the same filters as hirebase_search_jobs; limit 0 returns the total match count. Free accounts: 20 estimates per 24h.",
+        description: "Estimate how many jobs a Hirebase search would match and bill, without spending allowance (POST /v2/jobs/estimate; free). Accepts the same filters as hirebase_search_jobs; limit 0 returns the total match count. Returns {cost, would_bill, usd, limit, matching_jobs, note}: cost/would_bill is the number of matching jobs a search with this limit would bill (min(limit, total matches)) — a job count, not dollars; usd is the list price at $0.005/job; matching_jobs is null when capped at limit. Free accounts: 20 estimates per 24h, then 429 free_estimate_limit.",
         tags: &["hirebase", "jobs", "free", "tools"],
         input_schema: estimate_input,
         output_schema: estimate_output,
+    },
+    EntrySpec {
+        name: "hirebase_usage",
+        description: "Read the Hirebase account's usage and remaining allowance per meter — jobs, companies, insights, salary benchmarks, resume embeds — plus billing source, plan keys and period (GET /v2/billing/usage/summary; free). Call before spending to see what is left on the plan.",
+        tags: &["hirebase", "billing", "free", "tools"],
+        input_schema: usage_input,
+        output_schema: usage_output,
     },
     EntrySpec {
         name: "hirebase_search_jobs",
@@ -599,7 +656,7 @@ const ENTRY_SPECS: &[EntrySpec] = &[
     },
     EntrySpec {
         name: "hirebase_salary_benchmark",
-        description: "Benchmark a role's posted salary against Hirebase market data by public_url or job_title (POST /v2/jobs/salary-benchmark). Queues a task; polls up to wait_ms (default 30000) and returns the task with result when finished — call hirebase_task_status if still pending. Costs 1 salary benchmark ($0.25; refunded if the task fails); Free includes 5.",
+        description: "Benchmark a role's posted salary against Hirebase market data by public_url or job_title (POST /v2/jobs/salary-benchmark). Queues a task; polls up to wait_ms (default 30000) and returns the task with result when finished — call hirebase_task_status if still pending. Costs 1 salary benchmark ($0.25; refunded if the task fails); Free includes 5 (check hirebase_usage for remaining).",
         tags: &["hirebase", "jobs", "salary", "tools"],
         input_schema: salary_benchmark_input,
         output_schema: task_output,
@@ -634,7 +691,7 @@ const ENTRY_SPECS: &[EntrySpec] = &[
     },
     EntrySpec {
         name: "hirebase_embed_resume",
-        description: "Parse a resume and get its 768-dimensional embedding for semantic job matching (POST /v2/resumes/embed; multipart). Send text (plain text) or file_base64 (+ filename/mime_type). Returns the parsed resume and embedding (pass embedding as vector.vectors to hirebase_neural_search). Costs $0.002 per resume (Free includes 0; needs a pay-as-you-go balance).",
+        description: "Parse a resume and get its 768-dimensional embedding for semantic job matching (POST /v2/resumes/embed; multipart). Send text (plain text) or file_base64 (+ filename/mime_type). Returns the parsed resume and embedding (pass embedding as vector.vectors to hirebase_neural_search). Costs $0.002 per resume (Free includes 0; needs a pay-as-you-go balance; the resume is uploaded to Hirebase).",
         tags: &["hirebase", "resume", "tools"],
         input_schema: embed_resume_input,
         output_schema: embed_resume_output,
@@ -709,6 +766,10 @@ pub(super) async fn opaque(
     let outcome = match entry.as_str() {
         "hirebase_estimate" => {
             let request = estimate_request(base_url, api_key, &args)?;
+            estimate_outcome(&http_fetch(request)?, &args)?
+        }
+        "hirebase_usage" => {
+            let request = usage_request(base_url, api_key);
             free_json_outcome(&http_fetch(request)?)?
         }
         "hirebase_search_jobs" => {
@@ -981,6 +1042,13 @@ pub(crate) fn estimate_request(
         format!("{}/v2/jobs/estimate", api_base(base_url)),
         api_key,
         &body,
+    )
+}
+
+pub(crate) fn usage_request(base_url: &str, api_key: &str) -> host_api::HttpRequest {
+    get_request(
+        format!("{}/v2/billing/usage/summary", api_base(base_url)),
+        api_key,
     )
 }
 
@@ -1763,6 +1831,43 @@ fn free_json_outcome(response: &host_api::HttpResponse) -> Result<Outcome, Provi
     Ok(Outcome::ok(vec![text_block(&value)], 0.0))
 }
 
+fn whole_number(value: f64) -> Value {
+    if value.fract() == 0.0 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    }
+}
+
+/// The self-describing `hirebase_estimate` response (D139): keeps the upstream `cost` and
+/// adds the unit, the effective limit, the job-count meaning and the list-price USD.
+fn estimate_outcome(
+    response: &host_api::HttpResponse,
+    args: &Map<String, Value>,
+) -> Result<Outcome, ProviderError> {
+    let value = success_json(response)?;
+    let cost = value
+        .get("cost")
+        .and_then(Value::as_f64)
+        .unwrap_or_default()
+        .max(0.0);
+    let limit = optional_integer(args, "limit", "hirebase_estimate", 0, Some(100))?.unwrap_or(10);
+    let matching_jobs = if limit == 0 || cost < limit as f64 {
+        whole_number(cost)
+    } else {
+        Value::Null
+    };
+    let enriched = json!({
+        "cost": whole_number(cost),
+        "would_bill": whole_number(cost),
+        "usd": round_usd(cost * JOB_USD),
+        "limit": limit,
+        "matching_jobs": matching_jobs,
+        "note": "cost/would_bill = min(limit, total matches): jobs a hirebase_search_jobs call with this limit would bill at $0.005/job (usd). limit 0 returns the total match count; matching_jobs is null when capped at limit. Free call."
+    });
+    Ok(Outcome::ok(vec![text_block(&enriched)], 0.0))
+}
+
 fn jobs_outcome(response: &host_api::HttpResponse) -> Result<Outcome, ProviderError> {
     let value = success_json(response)?;
     let usd = round_usd(count_array(&value, "jobs") as f64 * JOB_USD);
@@ -1990,7 +2095,7 @@ mod tests {
     #[test]
     fn entries_expose_all_tools_with_schemas_and_zero_sort_price() {
         let entries = entries();
-        assert_eq!(entries.len(), 14);
+        assert_eq!(entries.len(), 15);
         let names: Vec<&str> = entries
             .iter()
             .map(|entry| entry.manifest.name.as_str())
@@ -1999,6 +2104,7 @@ mod tests {
             names,
             vec![
                 "hirebase_estimate",
+                "hirebase_usage",
                 "hirebase_search_jobs",
                 "hirebase_neural_search",
                 "hirebase_get_job",
@@ -2122,7 +2228,19 @@ mod tests {
         assert!(embed["properties"]["file_base64"].is_object());
         assert!(input("hirebase_industries")["properties"]["industry"].is_object());
 
-        assert_eq!(output("hirebase_estimate")["required"], json!(["cost"]));
+        assert_eq!(
+            output("hirebase_estimate")["required"],
+            json!([
+                "cost",
+                "would_bill",
+                "usd",
+                "limit",
+                "matching_jobs",
+                "note"
+            ])
+        );
+        assert_eq!(output("hirebase_usage")["required"], json!(["meters"]));
+        assert_eq!(input("hirebase_usage")["additionalProperties"], false);
         assert_eq!(
             output("hirebase_lookup_jobs")["required"],
             json!(["jobs", "matches", "not_found"])
@@ -2643,6 +2761,84 @@ mod tests {
         let long = "x".repeat(600);
         let err = upstream_http_error(400, &[], long.as_bytes());
         assert_eq!(err.message.chars().count(), 501);
+    }
+
+    #[test]
+    fn estimate_outcome_is_self_describing() {
+        let total = estimate_outcome(
+            &http_response(200, json!({"cost": 242})),
+            &args(json!({"limit": 0})),
+        )
+        .expect("estimate total");
+        let env = envelope(&total);
+        assert_eq!(env["usage"]["measures"]["usd"], 0.0);
+        let content: Value =
+            serde_json::from_str(env["content"][0]["text"].as_str().expect("text")).expect("json");
+        assert_eq!(content["cost"], 242);
+        assert_eq!(content["would_bill"], 242);
+        assert_eq!(content["limit"], 0);
+        assert_eq!(content["matching_jobs"], 242);
+        assert!((content["usd"].as_f64().expect("usd") - 1.21).abs() < 1e-12);
+        assert!(
+            content["note"]
+                .as_str()
+                .unwrap()
+                .contains("min(limit, total matches)")
+        );
+
+        let capped = estimate_outcome(
+            &http_response(200, json!({"cost": 10})),
+            &args(json!({"job_titles": ["x"]})),
+        )
+        .expect("estimate default limit");
+        let content: Value = serde_json::from_str(
+            envelope(&capped)["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("json");
+        assert_eq!(content["limit"], 10);
+        assert_eq!(content["would_bill"], 10);
+        assert_eq!(content["matching_jobs"], Value::Null);
+        assert!((content["usd"].as_f64().expect("usd") - 0.05).abs() < 1e-12);
+
+        let smaller = estimate_outcome(
+            &http_response(200, json!({"cost": 3})),
+            &args(json!({"limit": 10})),
+        )
+        .expect("estimate smaller total");
+        let content: Value = serde_json::from_str(
+            envelope(&smaller)["content"][0]["text"]
+                .as_str()
+                .expect("text"),
+        )
+        .expect("json");
+        assert_eq!(content["limit"], 10);
+        assert_eq!(content["matching_jobs"], 3);
+    }
+
+    #[test]
+    fn usage_request_is_a_free_get() {
+        let request = usage_request("https://api.hirebase.org/", "key");
+        assert_eq!(request.method, "GET");
+        assert_eq!(
+            request.url,
+            "https://api.hirebase.org/v2/billing/usage/summary"
+        );
+        assert!(request.body.is_none());
+        assert!(
+            request
+                .headers
+                .contains(&("x-api-key".to_string(), "key".to_string()))
+        );
+        let usage = free_json_outcome(&http_response(
+            200,
+            json!({"meters": [{"event_name": "m_jobs_api_calls", "display_name": "Jobs", "used": 26, "included": 1000, "remaining": 974}]}),
+        ))
+        .expect("usage");
+        let env = envelope(&usage);
+        assert_eq!(env["usage"]["measures"]["usd"], 0.0);
+        assert_eq!(env["is_error"], false);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D132. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D144. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -41,13 +41,16 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 - **`atomic-router`** — one binary, one process. Three listeners on `127.0.0.1`: the **data
   plane** (standardized APIs, default 8787), the **MCP plane** (Streamable HTTP at `/mcp`,
   8788) and the **admin API** (REST under `/api/v1/admin` plus the embedded admin UI SPA,
-  8789) (D46, D71, D76, D131, D132). Inside: the provider host (Wasmtime), the SQLite
-  database, the boot settings.
+  8789) (D46, D71, D76, D131, D132). Every listener also answers `/healthz` and `/readyz`
+  (no auth); the admin listener serves `/metrics` (D136). Inside: the provider host
+  (Wasmtime), the SQLite database (0600 with its `-wal`/`-shm` sidecars, D135), the boot
+  settings.
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
   whole connector and the catalog entry, and the **only** extension point (D23). Installed
   from a GitHub release asset or a local `.wasm` file (D31, D40, D77).
-- **Clients** — coding agents, apps, MCP clients; all over the loopback, any key accepted
-  (D15); REST admin requests carry the bearer token (D69, D79).
+- **Clients** — coding agents, apps, MCP clients; all over the loopback by default, any
+  key accepted (D15) unless opt-in `[auth] data_tokens` is set (D136); REST admin requests
+  carry the bearer token (D69, D79; constant-time, rotatable live, D136).
 - **Upstream providers** — reached by the modules in the provider's own wire format.
 - **Local state** — one SQLite database (D20, D24) and the managed directory
   `~/.atomic-router/` (config, database, admin token, `plugins/<slug>/{module.wasm,data/}`,
@@ -57,13 +60,13 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the system-prompt injection (D129), the failover attempt loop and commit point (D56), the tool-resolution loop (D61) and the catalog tool merge into chat `tools` (D88), error encoding | provider calls directly, policy, business logic |
+| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the system-prompt injection (D129), the failover attempt loop and commit point (D56), the tool-resolution loop (D61) and the configurable catalog tool merge into chat `tools` (D88, D140), spend-budget enforcement (D141), `/v1/models` including pricing/aliases (D141), error encoding | provider calls directly, policy, business logic |
 | `mcp` | the MCP plane (`rmcp`, Streamable HTTP, revision 2026-07-28): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
 | `routing` | pure policy: `plan(surface, model_name)` applies aliases (D72, D91) and returns the ordered target chain by `sort_price` (D62) | bytes, wire formats, attempt outcomes, I/O |
-| `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); `extensions` (D60, D88, D103) | network, policy, wasm |
+| `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes and matching rule, prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
-| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records | the data path |
+| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141) | the data path |
 | `admin_ui` | the embedded admin SPA (`ui/dist` built from `ui/` with SolidJS + Vite + TypeScript + Tailwind v4, committed and `include_dir!`-ed, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with its cache headers (D132) | API logic, data |
 | `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68); asynchronous, never blocks a request | blocking a request |
 | `config` | the boot settings file, read once at start (D33, D45, D71) | owning runtime state |
@@ -92,9 +95,9 @@ Invariants — the boundaries that must not leak:
    calls when resolving), preserves unknown **top-level** client fields in `extensions`
    and re-emits them on the response to that request (the response always encodes into the
    client's wire format; nested unknowns are dropped), merges catalog entries into a chat
-   request's `tools` (D88), prepends the configured system-prompt instruction as the first
-   system message (D129), and returns the provider's error or success translated into the
-   client's wire format.
+   request's `tools` (D88; `[tools] merge = "all"|"matching"|"off"`, D140), prepends the configured system-prompt instruction as the first
+   system message (D129), enforces the opt-in spend cap (D141), and returns the provider's
+  error or success translated into the client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
    and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
    Standardized models are not MCP tools in v1 (D74).
@@ -206,10 +209,14 @@ upgrade (D31, D59, D82). Aggregate memory ceiling 16 GiB.
 | Decision models | Typesafe Decisions API (`model` + `state` + typed `questions` → `choice`, `confidence`, `probabilities`) — a surface only, never a judge (D11, D17, D92) | `POST /v1/decisions` |
 | Audio (TTS / STT) | OpenAI audio spec | `POST /v1/audio/speech`, `/v1/audio/transcriptions` |
 | Embeddings | OpenAI embeddings API, served by provider modules that declare an `embedding` model (D36, D70) | `POST /v1/embeddings` |
+| Images | OpenAI Images shape mapped onto a catalog `media` entry (e.g. `image_generate`; D143) | `POST /v1/images/generations` |
 | Models | `/v1/models` listing of canonical model names (OpenAI shape; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header — presence, any value) (D36, D76, D120) | `GET /v1/models` |
 
-Amazon Bedrock Converse is a Switchyard format but not a client route in v1 (D76). Detail:
-[`spec/data-shapes.md`](../spec/data-shapes.md) §5.
+Amazon Bedrock Converse is a Switchyard format but not a client route in v1 (D76). Chat
+bodies validate the wire format's obvious required fields locally (`messages`; Responses
+`input` — a chat-shaped body sent to `/v1/responses` is a local 400 naming `input` and
+`/v1/chat/completions`; Anthropic `messages` + `max_tokens`, D143) while unknown top-level
+fields still travel in `extensions`. Detail: [`spec/data-shapes.md`](../spec/data-shapes.md) §5.
 
 ### 6.2 Opaque surfaces (no spec → MCP tools)
 
@@ -219,7 +226,7 @@ each is an opaque entry routed **synchronously, single request in → single res
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
 (D30, D64). A whole workflow can be one plugin: `provider-hirebase` (D130) bundles
-fourteen `hirebase_*` tools over Hirebase's live job index and a `jobs` skill that chains
+fifteen `hirebase_*` tools over Hirebase's live job index and a `jobs` skill that chains
 them (interview → profile → resume → estimate → search → details → salary/insights →
 tailor → application package) — the Jobs API workflow (D130, superseding the removed D128 plugin).
 
@@ -227,23 +234,34 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 
 - **Revision 2026-07-28**, stateless Streamable HTTP at `/mcp` on the MCP listener, `rmcp`
   3.17.0, any key (D15). Capabilities: tools (`listChanged: false` in v1), resources, the
-  `io.modelcontextprotocol/skills` extension.
+  `io.modelcontextprotocol/skills` extension. The `Host` header is checked against the
+  allowlist derived from `listen.mcp` + `[mcp] allowed_hosts` (loopback always; any IP
+  literal on a wildcard bind; logged at boot; others 403, D135). Streamable HTTP requests
+  must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
+  `Not Acceptable: Client must accept both application/json and text/event-stream`).
 - **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 19 admin
   tools (any-key, D79). `tools/list` is sorted by name and paginated (100, opaque cursor).
   Standardized models are not MCP tools in v1 (D74).
 - **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (`bm25` over
-  `mcp_name`, name, description, tags, schema text), v1 only (D70, D104); semantic search
-  and the local embedding model are deferred (D70).
+  `mcp_name`, name, description, tags, schema text), v1 only (D70, D104); each result
+  carries the entry's effective `price` and `sort_price` (D143); semantic search and the
+  local embedding model are deferred (D70).
 - **Admin tools** — `admin_<resource>_<verb>`, every admin operation with its REST route
-  from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79).
+  from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79)
+  — anything reaching `/mcp` can call all of them. `admin_settings_list {"reveal": true}`
+  returns plaintext secrets only with the admin bearer on the MCP request or `[mcp]
+  reveal_secrets = true`; otherwise the values stay masked `"••••"` (D135).
 - **Skills** — Agent Skills (`SKILL.md`) over the MCP Skills extension
   (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
   `resources/read` (D41). A skill's URI is its `SKILL.md` URI
-  `skill://<owner>/<skill>/SKILL.md`; `skills/get` takes that URI, and `skills/list` /
+  `skill://<owner>/<skill>/SKILL.md`; `skills/get` takes that URI (or the short
+  `skill://<skill>/SKILL.md` when one owner has the skill, D137), and `skills/list` /
   `skills/get` return rmcp 3.17's `Skill {uri, frontmatter{name,description}, resources}`
   shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
   `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65). The
-  `instructions` field points agents at the router's skills (D47).
+  `instructions` field points agents at the router's skills (D47). `tools/call` resolves a
+  registered `mcp_name` first and an unambiguous declared plugin-local tool name second;
+  errors list candidates (D137).
 - **System-prompt injection** (D129): with `[system_prompt] enabled` (the default),
   `ingress` prepends a short router instruction as the first system message of every chat
   request — the MCP endpoint (derived from the bound `[listen].mcp` listener, wildcard
@@ -251,6 +269,22 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   `search_tool`; `text` and `mcp_url` override it, `enabled = false` disables it. It is
   idempotent (prefix check on the first system message), present once in every tool-loop
   round, and absent from decisions, embeddings, audio and realtime.
+- **Catalog tool merge modes** (D88, D140): every chat request merges catalog entries into
+  its normalized `tools` as `{name, description, parameters}` unless client-declared (same
+  name shadows), in `mcp_name` order. `[tools] merge = "all"` (default) merges all entries;
+  `matching` only entries whose tag or plugin-local-name words appear in client message text
+  (case-insensitive words; simple plural `s`); `off` adds none. The response record stores
+  an estimated prompt breakdown (`router_prompt`, `merged_tools`, `client`;
+  `ceil(serialized JSON chars / 4)`, not tokenizer counts) exposed on record detail/list
+  and in CSV. Measured: ~5,441 prompt tokens with fal + test plugin installed (10 entries), 2,188 with
+  aimlapi+openrouter, 77 with openrouter alone (`[tools] merge = "off"`).
+- **Spend budget and models discovery** (D141): `[limits] budget_usd` (USD per
+  `budget_period` = UTC `day`/`month` or `total`; 0 = unlimited) rejects billable data-plane
+  requests with 429 `budget_exceeded` once recorded spend reaches the cap, before any
+  upstream call (the rejection is recorded with 0 attempts); admin records and `/metrics`
+  expose remaining budget. `GET /v1/models?include=pricing,aliases` adds effective
+  input/output prices per million tokens (cheapest target) and aliases per canonical model;
+  default `/v1/models` shape is unchanged.
 
 ## 7. Routing, models, tools
 
@@ -268,10 +302,13 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Prices** (D53, D62): rate rules over usage measures (`input_tokens`, `output_tokens`,
   `cached_input_tokens`, custom `measures`), written from the descriptor, editable by the
   operator (`price_source = 'operator'` survives refresh), reset to the plugin default on
-  demand; `telemetry` computes the cost.
-- **Tool resolution is always on** for chat (D35, D61, D88, D90): `ingress` merges catalog
-  entries into the chat request's `tools` (every entry whose `mcp_name` is not already
-  client-declared, in `mcp_name` order, no cap); every tool call in a round that resolves to
+  demand; `telemetry` computes the cost. `GET /v1/models?include=pricing` publishes
+  effective per-million-token prices of the cheapest target (D141); aliases are routing
+  metadata, listed only with `?include=aliases` or in the admin API.
+- **Tool resolution is always on** for chat (D35, D61, D88, D90, D140): `ingress` merges
+  catalog entries into the chat request's `tools` according to `[tools] merge` (`all` =
+  every entry whose `mcp_name` is not already client-declared, in `mcp_name` order, no cap;
+  `matching` = keywords in request text; `off` = none); every tool call in a round that resolves to
   the catalog (and is not shadowed by a client-declared tool) is run by the router via
   `invoke(surface = entry.kind, entry = manifest.name, payload = full opaque envelope, D90)`
   and fed back, at most 5 rounds; if any call is left for the client the whole round's tool
@@ -302,6 +339,7 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 | LLM chat request (with attempt loop and tool resolution) | [`llm-chat-request.md`](../spec/L3-flows/llm-chat-request.md) |
 | Router-side tool resolution | [`tool-resolution.md`](../spec/L3-flows/tool-resolution.md) |
 | Standardized surfaces: decisions, audio, embeddings | [`standardized-surfaces.md`](../spec/L3-flows/standardized-surfaces.md) |
+| Images endpoint (`/v1/images/generations` → media entry) | [`media-images.md`](../spec/L3-flows/media-images.md) |
 | Realtime session | [`realtime-session.md`](../spec/L3-flows/realtime-session.md) |
 | Provider load, install, refresh | [`provider-load.md`](../spec/L3-flows/provider-load.md) |
 | Catalog discovery (models) | [`catalog-discovery.md`](../spec/L3-flows/catalog-discovery.md) |
@@ -323,20 +361,35 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   file (D24, D71).
 - **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
   <path>` override, read once at start: listen addresses, database path, managed directory,
-  default plugins, timeouts, limits, telemetry retention, refresh interval, system-prompt
-  injection (`[system_prompt]`, D129); default contents
+  default plugins, timeouts, limits (incl. spend budget `[limits] budget_usd`/
+  `budget_period`, D141), catalog tool merge (`[tools] merge`, D140), telemetry retention,
+  refresh interval, system-prompt injection (`[system_prompt]`, D129), MCP Host allowlist
+  and reveal gate (`[mcp]`, D135), opt-in data-plane tokens, rate limit and CORS (`[auth]`,
+  `[limits] rate_limit_rpm`, `[cors]`, D136); default contents
   in `config/default.toml`; unknown keys fail boot (D82). Managed directory layout and
   bootstrap order in [`spec/data-shapes.md`](../spec/data-shapes.md) §2.
-- **Request records** (D25, D68): `requests` + `request_attempts`; ids are UUIDv7 (also
-  `X-Request-Id`); no prompt or response content; 30-day retention by default.
+- **Request records** (D25, D68, D140, D141, D143): `requests` + `request_attempts`; ids
+  are UUIDv7 (also `X-Request-Id`); no prompt or response content — media invocations store
+  only their output URLs/metadata (`media_output`) for the record detail preview; 30-day
+  retention by default. Chat records carry the estimated `prompt_breakdown` (router
+  instruction / merged tools / client); `/v1/images/generations` records kind `image`,
+  wire format `openai_images`; budget rejections are 0-attempt 429 `budget_exceeded` error rows; admin records
+  list adds filter-wide counts by model/alias/plugin, budget status and CSV export
+  (`format=csv` or `Accept: text/csv`). A plugin instance is keyed by source id: a second
+  install of the same key replaces its named settings (a new `api_key` replaces the old);
+  two keys need two distinct local wasm names (two plugin instances in the fallback chain).
 
 ## 10. Administration
 
 - **Admin API**: REST under `/api/v1/admin` — resources **plugins, settings, aliases,
   models, tools, records** (D34, D63); `Authorization: Bearer <token>` from
-  `<managed_dir>/admin.token` (D69) is required on REST only — the `admin_*` MCP tools ride
-  the any-key MCP plane (D79). No CLI (D19); the same listener serves the embedded admin
-  UI SPA (D131, D132). Admin REST
+  `<managed_dir>/admin.token` (D69, minimum 32 chars, constant-time compare, live rotation
+  via `atomic-router rotate-admin-token`) is required on REST only — the `admin_*` MCP
+  tools ride the any-key MCP plane (D79). The admin listener also serves unauthenticated
+  `GET /healthz`, `/readyz`, `/metrics` (Prometheus text, aggregate counters, D136), as
+  does every listener for `/healthz`/`/readyz`. Every admin op logs one INFO `admin op`
+  line (REST and MCP, D136). No CLI beyond `rotate-admin-token` (D19, D136); the same
+  listener serves the embedded admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
 - **Parity by construction** (D37, D63, D93): the 19 operations are annotated Rust
@@ -347,7 +400,9 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   committed `ui/dist`) and packed into the binary with `include_dir!` by
   `crates/admin-ui`. It covers all 19 operations: login, overview, plugins
   (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
-  (FTS search, prices), aliases, records (+ detail with attempts). `GET /` and client
+  (FTS search with prices, prices), aliases, records (alias/plugin/model filters, counts,
+  budget, CSV export; detail shows attempts, media output previews/links and the estimated
+  prompt breakdown). `GET /` and client
   routes return `index.html` (`no-cache`), `/assets/*` return hashed files (`immutable`),
   static files need no auth; the SPA calls the same REST API same-origin with
   `Authorization: Bearer <token>` from `<managed_dir>/admin.token`, stored in
@@ -374,10 +429,12 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Observability** (D68): one request record per client operation that reaches a provider
   or runs a catalog tool, with attempt rows; read via `admin_records_list` /
   `admin_records_get`.
-- **Security** (D69, D79): [threat model and posture](../spec/security.md); plugins
-  sandboxed (D31, D57); loopback only; data and MCP (including admin tools) accept any key
-  (D15); only REST admin requires the bearer token; secret settings masked; plugins unsigned
-  but sha256-recorded.
+- **Security** (D69, D79, D135, D136): [threat model and posture](../spec/security.md);
+  plugins sandboxed (D31, D57); loopback by default (non-loopback binds log a WARN); data
+  and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set;
+  only REST admin requires the bearer token; secret settings masked (`reveal` over MCP
+  needs the admin bearer or `[mcp] reveal_secrets = true`); state files mode 0600; plugins
+  unsigned but sha256-recorded.
 
 ## 12. Risks and limits
 
@@ -386,15 +443,15 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
 | **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.1.0` (D57, D84) |
 | **Unsigned third-party plugins** | A plugin can be malicious | Sandbox, allowlist, budgets, settings scoped to the plugin; sha256 recorded, no signature — trust the pinned tag (D69, spec/security.md) |
-| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key (D79); loopback-only bind, no CORS (D69) |
+| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`/rate limit/CORS (D136) |
 | **Local single-user scale** | One developer's machine: hundreds of plugins, thousands of entries, one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`) (D70, D82, D100) |
 | **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
-| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68) |
+| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt by default (~5,441 prompt tokens with 10 fal+test entries) | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68); `[tools] merge = "matching"|"off"` cuts the merge overhead (D140); record `prompt_breakdown` attributes it |
 | **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
 | **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
 | **First-run network** | Default plugins and GitHub installs need the network; boot continues on failure | Boot warns and skips; retry next boot or `admin_plugins_install` (D77) |
 | **Storage growth** | Records grow with every request | 30-day retention by default, prune at boot and daily (D68) |
-| **Deferred features** | Caching/dedup, budgets and rate limits, provider pinning, reliability re-ordering, CLI tool runs, semantic search + local embedding model, standardized models as MCP tools, Bedrock Converse route, async run handles, other git hosts and rollback commands | Listed in D78 with the ADR that reopens each |
+| **Deferred features** | Caching/dedup, per-token/per-key budgets (global `[limits] budget_usd` is in, D141), provider pinning, reliability re-ordering, CLI tool runs, semantic search + local embedding model, standardized models as MCP tools, Bedrock Converse route, async run handles, other git hosts and rollback commands | Listed in D78 with the ADR that reopens each; D136 adds the opt-in data-plane tokens/rate limit/CORS and self-hosting ops |
 
 ## 13. Alternatives considered
 
@@ -450,7 +507,7 @@ Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0�
 doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
-fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132);
+fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
 `AGENTS.md` carries the commands that run.
 
 ## 16. Open questions

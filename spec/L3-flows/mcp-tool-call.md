@@ -20,11 +20,13 @@ sequenceDiagram
     Cat-->>M: matching entries (mcp_name, description, inputSchema)
     M-->>A: MCP tools
 
-    A->>M: tools/call(mcp_name, arguments)
+    A->>M: tools/call(name or declared short name, arguments)
     M->>M: request id (UUIDv7)
-    M->>Cat: resolve mcp_name → entry + plugin
-    alt unknown name (after one lazy refresh when eligible, D99)
-        M-->>A: JSON-RPC error -32602
+    M->>Cat: resolve mcp_name → declared short name → entry + plugin (D137)
+    alt ambiguous declared name
+        M-->>A: JSON-RPC -32602 listing candidate registered names
+    else unknown name (after one lazy refresh when eligible, D99)
+        M-->>A: JSON-RPC -32602 unknown tool with did-you-mean candidates
     else resolved
         M->>H: invoke(surface=entry.kind, entry=manifest.name, opaque.request/v1 envelope incl. schema)
         H->>P: invoke(call)
@@ -43,10 +45,15 @@ sequenceDiagram
   `inputSchema`; the arguments JSON passes through unvalidated; the module encapsulates
   every multi-step exchange. One synchronous `complete` result within `tool_run_ms` (60 s)
   or `media_ms` (300 s); no async run handle in v1.
-- **Lazy refresh on a name miss (D99):** an unknown `mcp_name` triggers one lazy refresh
-  when the plugin's `described_at` is older than `refresh_min_interval_ms` (single flight),
-  retries the lookup once, then answers `-32602` if still unknown. `tools/list` and
-  `search_tool` never trigger lazy refresh.
+- **Name resolution (D137):** `tools/call` resolves the exact/normalized registered
+  `mcp_name` first, then the declared plugin-local `manifest.name` when exactly one entry
+  has it; ambiguity returns `-32602` with the candidate registered names, a miss returns
+  `-32602` with the closest registered names (`did you mean`). `tools/list` and
+  `search_tool` keep showing registered names only.
+- **Lazy refresh on a name miss (D99):** an unknown name triggers one lazy refresh when the
+  plugin's `described_at` is older than `refresh_min_interval_ms` (single flight), retries
+  the lookup once, then answers `-32602` if still unknown. `tools/list` and `search_tool`
+  never trigger lazy refresh.
 - Registered MCP name = composite name (D64). `search_tool` is FTS5 `bm25` over
   `entries_fts` (mcp_name, local name, description, tags, schema text), default limit 10,
   clamped to 1..50; its result is text content JSON

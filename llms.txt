@@ -14,8 +14,9 @@ The links below are the repository files; read in this order.
 - [CONTRIBUTING.md](https://github.com/aimlapi/atomic-router/blob/main/CONTRIBUTING.md): dev setup, change flow, adding a provider plugin, branches/commits/PRs.
 - [docs/vision.md](https://github.com/aimlapi/atomic-router/blob/main/docs/vision.md): why atomic-router exists, the problem, the target picture.
 - [docs/architecture.md](https://github.com/aimlapi/atomic-router/blob/main/docs/architecture.md): the consolidated architecture — components, invariants, surfaces, routing, administration.
-- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D134, append-only.
+- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D144, append-only.
 - [docs/keys-needed.md](https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md): API keys and credentials the plugin workflows need.
+- [docs/self-hosting.md](https://github.com/aimlapi/atomic-router/blob/main/docs/self-hosting.md): systemd unit, Dockerfile, backups, admin token rotation, metrics, token auth and CORS examples.
 
 ## Spec
 
@@ -37,7 +38,7 @@ The links below are the repository files; read in this order.
 - [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.1.0` every plugin implements.
 - [skills/atomic-router/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router/SKILL.md): agent skill for using a running router — surfaces, MCP tools, skills, admin.
 - [skills/add-a-plugin/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): agent skill for writing and installing a provider plugin.
-- [config/default.toml](https://github.com/aimlapi/atomic-router/blob/main/config/default.toml): default boot config (listeners, timeouts, limits, `[system_prompt]`).
+- [config/default.toml](https://github.com/aimlapi/atomic-router/blob/main/config/default.toml): default boot config (listeners, timeouts, limits, `[system_prompt]`, `[mcp]`, `[auth]`, `[cors]`).
 - [ui/README.md](https://github.com/aimlapi/atomic-router/blob/main/ui/README.md): admin SPA source, pages, auth, build.
 - [crates/provider-sdk/src/lib.rs](https://github.com/aimlapi/atomic-router/blob/main/crates/provider-sdk/src/lib.rs): guest SDK for Rust plugins.
 - [crates/test-plugin/src/lib.rs](https://github.com/aimlapi/atomic-router/blob/main/crates/test-plugin/src/lib.rs): reference plugin and test double.

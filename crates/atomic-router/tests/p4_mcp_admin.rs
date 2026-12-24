@@ -253,6 +253,7 @@ fn record_json(row: &RequestRow) -> Value {
         "cached_tokens_in": row.cached_tokens_in, "cost_usd": row.cost_usd,
         "error_code": row.error_code, "error_message": row.error_message,
         "attempts": row.attempts, "tool_rounds": row.tool_rounds,
+        "media_output": row.media_output,
     })
 }
 
@@ -331,6 +332,10 @@ fn sample_request(
         },
         attempts: 1,
         tool_rounds: 0,
+        prompt_tokens_router: None,
+        prompt_tokens_merged_tools: None,
+        prompt_tokens_client: None,
+        media_output: None,
     }
 }
 
@@ -878,6 +883,9 @@ async fn p4_search_tool_fts() {
     assert_eq!(results[0]["name"], echo_name);
     assert_eq!(results[0]["description"], "Echo the arguments back");
     assert_eq!(results[0]["plugin_id"], plugin_id);
+    assert_eq!(results[0]["price"]["currency"], "USD");
+    assert_eq!(results[0]["price"]["rules"][0]["measure"], "calls");
+    assert_eq!(results[0]["sort_price"], json!(0.01));
     assert!(results[0]["score"].is_number());
     assert!(
         results[0]["score"].as_f64().unwrap() <= 0.0,
@@ -948,6 +956,8 @@ async fn p4_search_tool_fts() {
     let (status, body) = admin_get(&h, "/tools/search?q=echo").await;
     assert_eq!(status, 200);
     assert_eq!(body["items"][0]["name"], echo_name);
+    assert_eq!(body["items"][0]["sort_price"], json!(0.01));
+    assert_eq!(body["items"][0]["price"]["currency"], "USD");
     let (status, body) = admin_get(&h, "/tools/search?q=object&limit=0").await;
     assert_eq!(status, 200);
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
@@ -1715,6 +1725,10 @@ async fn p4_mcp_tool_call() {
     assert!(request["http_status"].is_null());
     assert_eq!(request["attempts"], 1);
     assert_eq!(request["tool_rounds"], 0);
+    assert!(
+        request["media_output"].is_null(),
+        "non-media tool records carry no media_output"
+    );
     assert!((request["cost_usd"].as_f64().unwrap() - 0.01).abs() < 1e-12);
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0]["kind"], "tool");
@@ -1733,7 +1747,10 @@ async fn p4_mcp_tool_call() {
         "media",
         json!({
             "schema": "atomic-router.opaque.response/v1",
-            "content": [{"type": "text", "text": "pic"}],
+            "content": [{"type": "text", "text": json!({
+                "images": [{"url": "https://v3b.fal.media/pic.jpg", "width": 64, "height": 32,
+                            "content_type": "image/jpeg"}]
+            }).to_string()}],
             "is_error": false,
             "usage": {"measures": {"calls": 1}}
         })
@@ -1747,14 +1764,26 @@ async fn p4_mcp_tool_call() {
         .to_str()
         .unwrap()
         .to_string();
-    assert_eq!(
-        media_response["result"]["content"][0],
-        json!({"type": "text", "text": "pic"})
+    assert!(
+        media_response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://v3b.fal.media/pic.jpg")
     );
     let (media_request, media_attempts) = wait_for_record(&h, &media_id).await;
     assert_eq!(media_request["kind"], "mcp_tool");
     assert_eq!(media_attempts[0]["kind"], "media");
     assert_eq!(media_attempts[0]["entry"], "image");
+    assert_eq!(
+        media_request["media_output"],
+        json!([{
+            "url": "https://v3b.fal.media/pic.jpg",
+            "kind": "image",
+            "content_type": "image/jpeg",
+            "width": 64,
+            "height": 32
+        }])
+    );
 
     // Provider failure → CallToolResult isError:true with the router error JSON text.
     set_setting(&h, &plugin_id, "api_key", json!(null)).await;
@@ -1936,6 +1965,150 @@ async fn p4_mcp_skills() {
         missing_resource["error"]["code"], -32602,
         "{missing_resource}"
     );
+}
+
+#[tokio::test]
+async fn p4_mcp_short_tool_names_and_skill_uris_resolve() {
+    let h = Harness::start();
+    let (plugin_id, _) = install_plugin(&h, "skills", "skills1").await;
+    set_setting(&h, &plugin_id, "api_key", json!("k")).await;
+    let canonical_tool = naming::mcp_name("local:skills", "echo");
+    let canonical_skill = "skill://local_skills/test-skill/SKILL.md";
+
+    // skills/list lists the canonical URI for the local plugin.
+    let (status, _, list) = mcp_rpc(&h, "skills/list", json!({})).await;
+    assert_eq!(status, 200, "{list}");
+    assert!(
+        list["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["uri"] == canonical_skill),
+        "{list}"
+    );
+
+    // Short skill URIs resolve when exactly one owner has that skill, returning the
+    // canonical URI.
+    let (status, _, read) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{read}");
+    let contents = &read["result"]["contents"][0];
+    assert_eq!(contents["uri"], canonical_skill);
+    assert!(
+        contents["text"]
+            .as_str()
+            .unwrap()
+            .contains("Test skill body.")
+    );
+    let (status, _, get) = mcp_rpc(
+        &h,
+        "skills/get",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{get}");
+    assert_eq!(
+        get["result"]["skill"]["uri"], "skill://test-skill/SKILL.md",
+        "{get}"
+    );
+    assert_eq!(
+        get["result"]["skill"]["resources"][0]["uri"], "skill://test-skill/SKILL.md",
+        "{get}"
+    );
+    let (status, _, read) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{read}");
+
+    // Short declared tool name and exact registered name both call the entry.
+    for name in ["echo", canonical_tool.as_str()] {
+        let (status, _, response) = mcp_tools_call(&h, name, json!({})).await;
+        assert_eq!(status, 200, "{name}: {response}");
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "{name}: {response}"
+        );
+        assert_eq!(
+            response["result"]["content"][0],
+            json!({"type": "text", "text": "ok"}),
+            "{name}: {response}"
+        );
+    }
+
+    // Unknown tool suggests the closest registered name; unknown skill resource lists
+    // candidates; missing file inside a known skill suggests its files.
+    let (_, _, unknown_tool) = mcp_tools_call(&h, "local_skills__ecoh", json!({})).await;
+    assert_eq!(unknown_tool["error"]["code"], -32602, "{unknown_tool}");
+    let message = unknown_tool["error"]["message"].as_str().unwrap();
+    assert!(message.contains("did you mean"), "{unknown_tool}");
+    assert!(message.contains(&canonical_tool), "{unknown_tool}");
+
+    let (_, _, unknown_skill) =
+        mcp_rpc(&h, "skills/get", json!({"uri": "skill://nope/SKILL.md"})).await;
+    assert_eq!(unknown_skill["error"]["code"], -32602, "{unknown_skill}");
+    let message = unknown_skill["error"]["message"].as_str().unwrap();
+    assert!(message.contains(canonical_skill), "{unknown_skill}");
+    assert!(
+        message.contains("skill://router/atomic-router/SKILL.md"),
+        "{unknown_skill}"
+    );
+
+    let (_, _, missing_file) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://local_skills/test-skill/NOPE.md"}),
+    )
+    .await;
+    assert_eq!(missing_file["error"]["code"], -32602, "{missing_file}");
+    let message = missing_file["error"]["message"].as_str().unwrap();
+    assert!(message.contains("did you mean"), "{missing_file}");
+    assert!(message.contains(canonical_skill), "{missing_file}");
+
+    // A second owner with the same declared tool and skill name makes the short forms
+    // ambiguous; the error lists both registered names / canonical URIs.
+    let (second_id, _) = install_plugin(&h, "skills2", "skills2").await;
+    set_setting(&h, &second_id, "api_key", json!("k")).await;
+    let second_tool = naming::mcp_name("local:skills2", "echo");
+    let (_, _, ambiguous_tool) = mcp_tools_call(&h, "echo", json!({})).await;
+    assert_eq!(ambiguous_tool["error"]["code"], -32602, "{ambiguous_tool}");
+    let message = ambiguous_tool["error"]["message"].as_str().unwrap();
+    assert!(message.contains("ambiguous tool"), "{ambiguous_tool}");
+    assert!(message.contains(&canonical_tool), "{ambiguous_tool}");
+    assert!(message.contains(&second_tool), "{ambiguous_tool}");
+    let (_, _, ambiguous_skill) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(
+        ambiguous_skill["error"]["code"], -32602,
+        "{ambiguous_skill}"
+    );
+    let message = ambiguous_skill["error"]["message"].as_str().unwrap();
+    assert!(message.contains("ambiguous skill"), "{ambiguous_skill}");
+    assert!(message.contains(canonical_skill), "{ambiguous_skill}");
+    assert!(
+        message.contains("skill://local_skills2/test-skill/SKILL.md"),
+        "{ambiguous_skill}"
+    );
+    // Exact registered names and full skill URIs still work.
+    for name in [canonical_tool.as_str(), second_tool.as_str()] {
+        let (_, _, response) = mcp_tools_call(&h, name, json!({})).await;
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "{name}: {response}"
+        );
+    }
 }
 
 #[tokio::test]

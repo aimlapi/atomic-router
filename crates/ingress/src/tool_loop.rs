@@ -16,13 +16,13 @@ use atomic_router_shared::price::Price;
 use atomic_router_shared::surface::{
     AttemptKind, AttemptStatus, EntryKind, RequestKind, RequestStatus, Surface, WireFormat,
 };
-use atomic_router_telemetry::{AttemptDraft, RequestDraft, Usage};
+use atomic_router_telemetry::{AttemptDraft, PromptBreakdown, RequestDraft, Usage};
 use atomic_router_translation::{
     CatalogTool, ChatStreamEncoder, DecodedChat, Extensions, ToolCall, ToolCallCollector,
     assistant_message, assistant_message_from_content, complete_tool_calls, decode_chat_request,
-    decode_chat_response, encode_chat_response, inject_system_prompt, merge_catalog_tools,
-    opaque_error_text, opaque_request, parse_chat_event, tool_result_content, tool_result_message,
-    usage_json,
+    decode_chat_response, encode_chat_response, estimate_prompt_tokens, inject_system_prompt,
+    merge_catalog_tools_with_mode, opaque_error_text, opaque_request, parse_chat_event,
+    request_text, tool_result_content, tool_result_message, usage_json,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -108,6 +108,7 @@ struct Prepared {
     normalized: Value,
     client_tools: HashSet<String>,
     canonical_model: String,
+    prompt_breakdown: PromptBreakdown,
 }
 
 async fn prepare(
@@ -149,11 +150,16 @@ async fn prepare(
         stream,
         extensions,
     } = decode_chat_request(wire_format, &body)?;
+    // Prompt-breakdown inputs (D140): the client payload before any router addition, and
+    // the client message text used by `[tools] merge = "matching"`.
+    let client_payload = normalized.clone();
+    let matching_text = request_text(&client_payload);
     // System-prompt injection (D129): prepend the router instruction once, before any
     // client-provided system/developer message; every tool-loop round reuses `normalized`.
-    if let Some(instruction) = state.config.system_prompt.as_deref() {
-        inject_system_prompt(&mut normalized, instruction);
-    }
+    let injected = match state.config.system_prompt.as_deref() {
+        Some(instruction) => inject_system_prompt(&mut normalized, instruction),
+        None => false,
+    };
     // Client-declared tools are captured before the catalog merge: they shadow the catalog.
     let client_tools: HashSet<String> = normalized
         .get("tools")
@@ -171,11 +177,53 @@ async fn prepare(
         .into_iter()
         .map(|tool| CatalogTool {
             mcp_name: tool.mcp_name,
+            local_name: tool.local_name,
             description: tool.description,
             input_schema: tool.input_schema,
+            tags: tool.tags,
         })
         .collect();
-    merge_catalog_tools(&mut normalized, &catalog_tools);
+    merge_catalog_tools_with_mode(
+        &mut normalized,
+        &catalog_tools,
+        state.config.tools_merge,
+        &matching_text,
+    );
+    // Prompt breakdown (D140): estimated tokens over the serialized JSON of each part;
+    // not upstream tokenizer counts.
+    let router_prompt = if injected {
+        // The injection inserts the instruction at messages[0] and never removes messages.
+        normalized
+            .get("messages")
+            .and_then(Value::as_array)
+            .and_then(|messages| messages.first())
+            .map(estimate_prompt_tokens)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    let before_names: HashSet<String> = client_tools.clone();
+    let merged_tools: u64 = normalized
+        .get("tools")
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter(|tool| {
+                    !tool
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .is_some_and(|name| before_names.contains(name))
+                })
+                .map(estimate_prompt_tokens)
+                .sum()
+        })
+        .unwrap_or(0);
+    let prompt_breakdown = PromptBreakdown {
+        router_prompt: router_prompt as i64,
+        merged_tools: merged_tools as i64,
+        client: estimate_prompt_tokens(&client_payload) as i64,
+    };
 
     // Plan: alias → canonical chain; on an unknown model run one lazy refresh and retry
     // (D77, D99).
@@ -212,6 +260,7 @@ async fn prepare(
         normalized,
         client_tools,
         canonical_model,
+        prompt_breakdown,
     })
 }
 
@@ -271,6 +320,8 @@ struct Recorder {
     started_at: i64,
     drafts: Vec<AttemptDraft>,
     tool_rounds: i64,
+    prompt_breakdown: PromptBreakdown,
+    media_output: Option<Value>,
     finished: bool,
     pending: Option<PendingAttempt>,
 }
@@ -282,6 +333,7 @@ impl Recorder {
         requested_model: String,
         wire_format: WireFormat,
         started_at: i64,
+        prompt_breakdown: PromptBreakdown,
     ) -> Self {
         Self {
             state,
@@ -291,6 +343,8 @@ impl Recorder {
             started_at,
             drafts: Vec::new(),
             tool_rounds: 0,
+            prompt_breakdown,
+            media_output: None,
             finished: false,
             pending: None,
         }
@@ -298,6 +352,12 @@ impl Recorder {
 
     fn push_attempt(&mut self, draft: AttemptDraft) {
         self.drafts.push(draft);
+    }
+
+    fn set_media_output(&mut self, output: Option<Value>) {
+        if output.is_some() {
+            self.media_output = output;
+        }
     }
 
     fn set_pending_model(&mut self, meta: InvokeMeta) {
@@ -370,6 +430,8 @@ impl Recorder {
             error_code,
             error_message,
             tool_rounds: self.tool_rounds,
+            prompt_breakdown: Some(self.prompt_breakdown),
+            media_output: self.media_output.take(),
             attempts: std::mem::take(&mut self.drafts),
         };
         self.state.telemetry.record(&draft);
@@ -628,6 +690,7 @@ struct ToolRun {
     draft: AttemptDraft,
     content: Vec<Value>,
     is_error: bool,
+    media_output: Option<Value>,
 }
 
 enum ToolInvoke {
@@ -662,6 +725,7 @@ fn tool_error_run(
             "text": opaque_error_text(&code, &message),
         })],
         is_error: true,
+        media_output: None,
     }
 }
 
@@ -773,6 +837,11 @@ async fn run_tool(
                 .get("is_error")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let media_output = if entry.kind == EntryKind::Media {
+                atomic_router_shared::media::media_output_json(&blocks)
+            } else {
+                None
+            };
             let usage = Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
             let draft = tool_attempt_draft(
                 entry,
@@ -788,6 +857,7 @@ async fn run_tool(
                 draft,
                 content,
                 is_error,
+                media_output,
             }))
         }
         Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {
@@ -835,6 +905,7 @@ async fn run_complete(
         extensions,
         mut normalized,
         client_tools,
+        prompt_breakdown,
         ..
     } = prepared;
     let requested_model = model.clone();
@@ -844,6 +915,7 @@ async fn run_complete(
         model,
         wire_format,
         started_at,
+        prompt_breakdown,
     );
     let mut total_usage = Usage::default();
     loop {
@@ -990,6 +1062,7 @@ async fn run_complete(
                     }
                     ToolInvoke::Done(run) => {
                         recorder.push_attempt(run.draft);
+                        recorder.set_media_output(run.media_output);
                         tool_messages.push(tool_result_message(
                             &call.id,
                             run.content,
@@ -1089,9 +1162,17 @@ impl ChatSession {
         client_tools: HashSet<String>,
         started_at: i64,
         total_deadline: tokio::time::Instant,
+        prompt_breakdown: PromptBreakdown,
     ) -> Self {
         let encoder = ChatStreamEncoder::new(wire_format, &canonical_model, extensions);
-        let recorder = Recorder::new(state.clone(), request_id, model, wire_format, started_at);
+        let recorder = Recorder::new(
+            state.clone(),
+            request_id,
+            model,
+            wire_format,
+            started_at,
+            prompt_breakdown,
+        );
         Self {
             state,
             recorder,
@@ -1570,6 +1651,7 @@ impl ChatSession {
                 }
                 ToolInvoke::Done(run) => {
                     self.recorder.push_attempt(run.draft);
+                    self.recorder.set_media_output(run.media_output);
                     tool_messages.push(tool_result_message(&call.id, run.content, run.is_error));
                 }
             }
@@ -1604,6 +1686,7 @@ async fn run_stream(
         normalized,
         client_tools,
         canonical_model,
+        prompt_breakdown,
         ..
     } = prepared;
     let session = ChatSession::new(
@@ -1617,6 +1700,7 @@ async fn run_stream(
         client_tools,
         started_at,
         total_deadline,
+        prompt_breakdown,
     );
     let session = session.start().await?;
     let body_stream = futures_util::stream::unfold(session, |mut session| async move {

@@ -17,9 +17,9 @@ sequenceDiagram
     M->>Cat: plugin skills (skills table)
     Cat-->>M: names, descriptions, skill files
     M-->>A: skills list — Skill {uri: skill://<owner>/<skill>/SKILL.md, frontmatter, resources}
-    A->>M: skills/get({"uri":"skill://<owner>/<skill>/SKILL.md"})
+    A->>M: skills/get({"uri":"skill://<owner>/<skill>/SKILL.md"}) or skill://<skill>/SKILL.md
     M-->>A: Skill {uri, frontmatter{name, description}, resources[{uri, digest, size}]}
-    A->>M: resources/read(skill://<owner>/<skill>/SKILL.md)
+    A->>M: resources/read(skill://<owner>/<skill>/SKILL.md) or skill://<skill>/SKILL.md
     alt owner is router (bundled)
         M->>M: embedded SKILL.md
     else plugin skill
@@ -45,7 +45,17 @@ sequenceDiagram
   tools) and `add-a-plugin` (build and install a provider module), owner `router`;
   embedded in the binary, not rows in `skills`.
 - **Plugin skills** (D65): declared in the descriptor (`skills`), stored in `skills`, owner =
-  plugin slug; served read-only under `skill://<slug>/<skill>/<path>`.
+  plugin slug; served read-only under `skill://<slug>/<skill>/<path>`. The owner slug is
+  `local_<wasm-stem>` for a local install and `github_<org>_<repo>__<asset>` for a GitHub
+  install (D137).
+- **Short skill URIs (D137):** `skills/get` and `resources/read` accept
+  `skill://<skill>/<path>` (for example `skill://jobs/SKILL.md`) when exactly one owner
+  has that skill; the response content URI is the canonical
+  `skill://<owner>/<skill>/<path>` for `resources/read`, and `skills/get` returns the
+  requested skill URI. Two owners with the same skill name → JSON-RPC `-32602` listing the
+  candidate canonical URIs; unknown URI → an error whose message suggests the available
+  canonical `SKILL.md` URIs (a missing path in `resources/read` suggests that skill's
+  files; a non-`SKILL.md` path in `skills/get` suggests its `SKILL.md` URI).
 - The server `instructions` field tells every connecting agent the router's skills exist and
   to read them first (D47); chat requests additionally carry the configured system-prompt
   injection (D129).
