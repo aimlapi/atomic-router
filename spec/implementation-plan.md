@@ -69,6 +69,7 @@ crates/atomic-router/tests/p5_surfaces.rs
 crates/atomic-router/tests/p6_lifecycle.rs
 crates/atomic-router/tests/p7_system_prompt.rs
 crates/atomic-router/tests/p7_admin_ui.rs
+crates/atomic-router/tests/p8_security_ops.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -418,6 +419,25 @@ bound port); `p7_system_prompt_idempotent` (exact and prefix matches);
 `p7_system_prompt_not_injected_other_surfaces` (embedding, decision, audio_tts);
 `p7_system_prompt_invalid_config_rejected` (bad `mcp_url` fails boot naming
 `system_prompt.mcp_url`).
+
+**P8 (D135, D136)** `p8_mcp_reveal_is_masked_by_default` (MCP `reveal=true` masked
+without auth, plaintext with the admin bearer; REST reveal unchanged);
+`p8_mcp_reveal_secrets_config_unlocks_reveal` (`[mcp] reveal_secrets = true`);
+`p8_state_db_and_sidecars_are_0600` (DB, `-wal`, `-shm`, `admin.token` 0600; existing
+0644 file tightened on open); `p8_mcp_host_allowlist_default_and_configured` (wrong Host
+403, loopback 200, `[mcp] allowed_hosts` hostname 200, other 403, boot log);
+`p8_mcp_wildcard_bind_accepts_lan_ip_literals` (`0.0.0.0:0` + LAN IP Host 200, hostname
+403); `p8_non_loopback_bind_logs_warn` (three WARN lines, none on loopback);
+`p8_health_ready_and_metrics` (`/healthz`, `/readyz` JSON on all listeners; `/metrics`
+text with counters, no token leak, not the SPA fallback); `p8_admin_token_rotation_and_min_length`
+(`rotate-admin-token` rewrites 0600, old token 401, new token 200 without restart; short
+token fails boot); `p8_admin_ops_are_audit_logged` (INFO `admin op` line per REST/MCP op,
+`ok=false` + error code on failure); `p8_local_plugin_install_failures_are_400_and_clean_up`
+(missing/garbage local wasm 400 `invalid_request` field `source`, failed install leaves no
+`plugins/<slug>` dir/rows); `p8_alias_charset_validation` (`/`, space rejected 400; valid
+alias routes); `p8_data_plane_tokens_and_cors` (401 without/wrong token, Bearer and
+x-api-key accepted, 204 preflight + ACAO on matching origin, default no CORS/405
+OPTIONS); `p8_data_plane_rate_limit` (429 `overloaded`, `/healthz` exempt).
 
 **Provider conformance kit** (`atomic-router-conformance`): given a `.wasm`, checks the
 contract predicate, descriptor validation (`shared::validate`), `describe`, `install`, a

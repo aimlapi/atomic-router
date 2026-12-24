@@ -413,7 +413,8 @@ same-descriptor `mcp_name` collision) are the exception: they fail with `conflic
 `status = 'error'` with `status_error`; the admin refresh returns the error (400 or 409),
 except that a describe trap/timeout returns 200 `Plugin` with `status = 'error'`
 (D99, D109). Wrong contract → `status = 'incompatible'` record (above); on install a
-describe trap/timeout → `install_failed` (stage `describe`).
+describe trap/timeout → `install_failed` (stage `describe`) for a GitHub source, 400
+`invalid_request` (`details.field = "source"`) for a local `/abs/file.wasm` source (D136).
 
 | item | rule |
 | --- | --- |

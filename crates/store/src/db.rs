@@ -1,7 +1,7 @@
 //! The single SQLite connection: WAL, foreign keys on, embedded migrations with
 //! `PRAGMA user_version` (D55).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -11,33 +11,50 @@ use crate::Result;
 
 const MIGRATIONS: &[(u32, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
 
+/// Mode of the database and its sidecar files (`-wal`, `-shm`) (D135).
+pub const STATE_FILE_MODE: u32 = 0o600;
+
 /// The store: one connection serialized behind a mutex.
 pub struct Db {
     conn: Mutex<Connection>,
+    path: PathBuf,
 }
 
 impl Db {
     /// Opens (creating if needed) the database at `path`, enables WAL and foreign keys and
-    /// applies pending migrations. Idempotent.
+    /// applies pending migrations. Idempotent. The database and its `-wal`/`-shm` sidecars
+    /// are owned by the operator: created `0600` and tightened on every open (D135).
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
             std::fs::create_dir_all(parent)?;
         }
+        create_private_file(path)?;
         let conn = Connection::open(path)?;
-        Self::from_connection(conn)
+        let db = Self::from_connection(conn, path.to_path_buf())?;
+        db.tighten_state_permissions()?;
+        Ok(db)
     }
 
-    fn from_connection(conn: Connection) -> Result<Self> {
+    fn from_connection(conn: Connection, path: PathBuf) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(Duration::from_millis(5000))?;
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         let db = Self {
             conn: Mutex::new(conn),
+            path,
         };
         db.migrate()?;
         Ok(db)
+    }
+
+    /// Sets the database file and its existing `-wal`/`-shm` sidecars to mode `0600`
+    /// (no-op on non-Unix). Called on open; boot calls it again after the first writes.
+    /// Fails when an existing state file cannot be chmodded (the 0600 promise is enforced).
+    pub fn tighten_state_permissions(&self) -> Result<()> {
+        tighten_state_file(&self.path)?;
+        Ok(())
     }
 
     /// Applies pending migrations; idempotent. Returns the resulting schema version.
@@ -67,4 +84,46 @@ impl Db {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+}
+
+/// Creates the database file `0600` before SQLite opens it when it does not exist yet.
+#[cfg(unix)]
+fn create_private_file(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(STATE_FILE_MODE)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(not(unix))]
+fn create_private_file(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// Tightens `path`, `path-wal` and `path-shm` to `0600` when they exist (Unix only); an
+/// error is returned for the first existing file that cannot be chmodded.
+#[cfg(unix)]
+fn tighten_state_file(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    for suffix in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        let file = PathBuf::from(name);
+        if file.exists() {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(STATE_FILE_MODE))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn tighten_state_file(_path: &Path) -> std::io::Result<()> {
+    Ok(())
 }

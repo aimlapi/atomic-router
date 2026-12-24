@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D132. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D136. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -41,13 +41,16 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 - **`atomic-router`** — one binary, one process. Three listeners on `127.0.0.1`: the **data
   plane** (standardized APIs, default 8787), the **MCP plane** (Streamable HTTP at `/mcp`,
   8788) and the **admin API** (REST under `/api/v1/admin` plus the embedded admin UI SPA,
-  8789) (D46, D71, D76, D131, D132). Inside: the provider host (Wasmtime), the SQLite
-  database, the boot settings.
+  8789) (D46, D71, D76, D131, D132). Every listener also answers `/healthz` and `/readyz`
+  (no auth); the admin listener serves `/metrics` (D136). Inside: the provider host
+  (Wasmtime), the SQLite database (0600 with its `-wal`/`-shm` sidecars, D135), the boot
+  settings.
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
   whole connector and the catalog entry, and the **only** extension point (D23). Installed
   from a GitHub release asset or a local `.wasm` file (D31, D40, D77).
-- **Clients** — coding agents, apps, MCP clients; all over the loopback, any key accepted
-  (D15); REST admin requests carry the bearer token (D69, D79).
+- **Clients** — coding agents, apps, MCP clients; all over the loopback by default, any
+  key accepted (D15) unless opt-in `[auth] data_tokens` is set (D136); REST admin requests
+  carry the bearer token (D69, D79; constant-time, rotatable live, D136).
 - **Upstream providers** — reached by the modules in the provider's own wire format.
 - **Local state** — one SQLite database (D20, D24) and the managed directory
   `~/.atomic-router/` (config, database, admin token, `plugins/<slug>/{module.wasm,data/}`,
@@ -227,7 +230,9 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 
 - **Revision 2026-07-28**, stateless Streamable HTTP at `/mcp` on the MCP listener, `rmcp`
   3.17.0, any key (D15). Capabilities: tools (`listChanged: false` in v1), resources, the
-  `io.modelcontextprotocol/skills` extension.
+  `io.modelcontextprotocol/skills` extension. The `Host` header is checked against the
+  allowlist derived from `listen.mcp` + `[mcp] allowed_hosts` (loopback always; any IP
+  literal on a wildcard bind; logged at boot; others 403, D135).
 - **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 19 admin
   tools (any-key, D79). `tools/list` is sorted by name and paginated (100, opaque cursor).
   Standardized models are not MCP tools in v1 (D74).
@@ -235,7 +240,10 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   `mcp_name`, name, description, tags, schema text), v1 only (D70, D104); semantic search
   and the local embedding model are deferred (D70).
 - **Admin tools** — `admin_<resource>_<verb>`, every admin operation with its REST route
-  from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79).
+  from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79)
+  — anything reaching `/mcp` can call all of them. `admin_settings_list {"reveal": true}`
+  returns plaintext secrets only with the admin bearer on the MCP request or `[mcp]
+  reveal_secrets = true`; otherwise the values stay masked `"••••"` (D135).
 - **Skills** — Agent Skills (`SKILL.md`) over the MCP Skills extension
   (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
   `resources/read` (D41). A skill's URI is its `SKILL.md` URI
@@ -324,7 +332,9 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
   <path>` override, read once at start: listen addresses, database path, managed directory,
   default plugins, timeouts, limits, telemetry retention, refresh interval, system-prompt
-  injection (`[system_prompt]`, D129); default contents
+  injection (`[system_prompt]`, D129), MCP Host allowlist and reveal gate (`[mcp]`, D135),
+  opt-in data-plane tokens, rate limit and CORS (`[auth]`, `[limits] rate_limit_rpm`,
+  `[cors]`, D136); default contents
   in `config/default.toml`; unknown keys fail boot (D82). Managed directory layout and
   bootstrap order in [`spec/data-shapes.md`](../spec/data-shapes.md) §2.
 - **Request records** (D25, D68): `requests` + `request_attempts`; ids are UUIDv7 (also
@@ -334,9 +344,13 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 
 - **Admin API**: REST under `/api/v1/admin` — resources **plugins, settings, aliases,
   models, tools, records** (D34, D63); `Authorization: Bearer <token>` from
-  `<managed_dir>/admin.token` (D69) is required on REST only — the `admin_*` MCP tools ride
-  the any-key MCP plane (D79). No CLI (D19); the same listener serves the embedded admin
-  UI SPA (D131, D132). Admin REST
+  `<managed_dir>/admin.token` (D69, minimum 32 chars, constant-time compare, live rotation
+  via `atomic-router rotate-admin-token`) is required on REST only — the `admin_*` MCP
+  tools ride the any-key MCP plane (D79). The admin listener also serves unauthenticated
+  `GET /healthz`, `/readyz`, `/metrics` (Prometheus text, aggregate counters, D136), as
+  does every listener for `/healthz`/`/readyz`. Every admin op logs one INFO `admin op`
+  line (REST and MCP, D136). No CLI beyond `rotate-admin-token` (D19, D136); the same
+  listener serves the embedded admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
 - **Parity by construction** (D37, D63, D93): the 19 operations are annotated Rust
@@ -374,10 +388,12 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Observability** (D68): one request record per client operation that reaches a provider
   or runs a catalog tool, with attempt rows; read via `admin_records_list` /
   `admin_records_get`.
-- **Security** (D69, D79): [threat model and posture](../spec/security.md); plugins
-  sandboxed (D31, D57); loopback only; data and MCP (including admin tools) accept any key
-  (D15); only REST admin requires the bearer token; secret settings masked; plugins unsigned
-  but sha256-recorded.
+- **Security** (D69, D79, D135, D136): [threat model and posture](../spec/security.md);
+  plugins sandboxed (D31, D57); loopback by default (non-loopback binds log a WARN); data
+  and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set;
+  only REST admin requires the bearer token; secret settings masked (`reveal` over MCP
+  needs the admin bearer or `[mcp] reveal_secrets = true`); state files mode 0600; plugins
+  unsigned but sha256-recorded.
 
 ## 12. Risks and limits
 
@@ -386,7 +402,7 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
 | **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.1.0` (D57, D84) |
 | **Unsigned third-party plugins** | A plugin can be malicious | Sandbox, allowlist, budgets, settings scoped to the plugin; sha256 recorded, no signature — trust the pinned tag (D69, spec/security.md) |
-| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key (D79); loopback-only bind, no CORS (D69) |
+| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`/rate limit/CORS (D136) |
 | **Local single-user scale** | One developer's machine: hundreds of plugins, thousands of entries, one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`) (D70, D82, D100) |
 | **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
 | **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68) |
@@ -394,7 +410,7 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 | **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
 | **First-run network** | Default plugins and GitHub installs need the network; boot continues on failure | Boot warns and skips; retry next boot or `admin_plugins_install` (D77) |
 | **Storage growth** | Records grow with every request | 30-day retention by default, prune at boot and daily (D68) |
-| **Deferred features** | Caching/dedup, budgets and rate limits, provider pinning, reliability re-ordering, CLI tool runs, semantic search + local embedding model, standardized models as MCP tools, Bedrock Converse route, async run handles, other git hosts and rollback commands | Listed in D78 with the ADR that reopens each |
+| **Deferred features** | Caching/dedup, budgets (rate limit is opt-in only), provider pinning, reliability re-ordering, CLI tool runs, semantic search + local embedding model, standardized models as MCP tools, Bedrock Converse route, async run handles, other git hosts and rollback commands | Listed in D78 with the ADR that reopens each; D136 adds the opt-in data-plane tokens/rate limit/CORS and self-hosting ops |
 
 ## 13. Alternatives considered
 

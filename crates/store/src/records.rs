@@ -175,3 +175,57 @@ impl<T> OptionalRow<T> for rusqlite::Result<T> {
         }
     }
 }
+
+/// Cheap aggregate counters for `GET /metrics` (D136): no secrets, one read transaction.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RequestMetrics {
+    pub total: i64,
+    pub errors: i64,
+    pub cost_usd: f64,
+    pub by_kind: Vec<(String, i64)>,
+    pub by_status: Vec<(String, i64)>,
+    pub plugins: i64,
+    pub entries: i64,
+}
+
+impl Db {
+    /// Aggregate request/plugin/entry counters over the store (D136).
+    pub fn request_metrics(&self) -> Result<RequestMetrics> {
+        let conn = self.lock();
+        let (total, cost_usd): (i64, f64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(cost_usd), 0.0) FROM requests",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let errors: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM requests WHERE status != 'ok'",
+            [],
+            |row| row.get(0),
+        )?;
+        let by_kind = group_counts(
+            &conn,
+            "SELECT kind, COUNT(*) FROM requests GROUP BY kind ORDER BY kind",
+        )?;
+        let by_status = group_counts(
+            &conn,
+            "SELECT status, COUNT(*) FROM requests GROUP BY status ORDER BY status",
+        )?;
+        let plugins: i64 = conn.query_row("SELECT COUNT(*) FROM plugins", [], |row| row.get(0))?;
+        let entries: i64 = conn.query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))?;
+        Ok(RequestMetrics {
+            total,
+            errors,
+            cost_usd,
+            by_kind,
+            by_status,
+            plugins,
+            entries,
+        })
+    }
+}
+
+fn group_counts(conn: &rusqlite::Connection, sql: &str) -> Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}

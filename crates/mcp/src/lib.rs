@@ -2,6 +2,7 @@
 //! stateless, any key; data-shapes §7, D32, D41, D47, D63, D64, D70, D75, D79, D104,
 //! D105).
 
+pub mod hosts;
 pub mod server;
 pub mod skills;
 pub mod tools;
@@ -17,7 +18,7 @@ use atomic_router_telemetry::Telemetry;
 use axum::Router;
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{HeaderValue, Method, StatusCode};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use rmcp::transport::streamable_http_server::StreamableHttpServerConfig;
@@ -25,6 +26,7 @@ use rmcp::transport::streamable_http_server::StreamableHttpService;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use serde_json::Value;
 
+use crate::hosts::HostAllowlist;
 use crate::server::McpServer;
 
 /// Timeouts and limits the MCP plane needs (data-shapes §2/§6/§7).
@@ -35,6 +37,11 @@ pub struct McpConfig {
     pub total_ms: u64,
     pub refresh_min_interval_ms: u64,
     pub body_limit_bytes: usize,
+    /// `[mcp] reveal_secrets`: `admin_settings_list reveal=true` over MCP returns plaintext
+    /// secrets without the admin bearer token (D135).
+    pub reveal_secrets: bool,
+    /// The Host-header allowlist derived from `listen.mcp` + `[mcp] allowed_hosts` (D135).
+    pub host_allowlist: HostAllowlist,
 }
 
 /// Shared MCP-plane state built by the composition root.
@@ -54,10 +61,13 @@ pub(crate) struct McpRequestId(pub String);
 /// The MCP listener router: Streamable HTTP at `/mcp`, JSON-RPC 404/405 envelopes, and the
 /// per-`tools/call` request id allocation.
 pub fn router(state: Arc<McpState>) -> Router {
+    // rmcp's own Host guard is disabled; the middleware below applies the router's policy
+    // (loopback + bound address + `[mcp] allowed_hosts` + wildcard IP literals, D135).
     let config = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_sse_keep_alive(None)
+        .disable_allowed_hosts()
         .with_max_request_body_bytes(state.config.body_limit_bytes.max(1));
     let factory_state = state.clone();
     let service: StreamableHttpService<McpServer, LocalSessionManager> = StreamableHttpService::new(
@@ -67,8 +77,43 @@ pub fn router(state: Arc<McpState>) -> Router {
     );
     Router::new()
         .route_service("/mcp", service)
-        .layer(middleware::from_fn_with_state(state, request_id_middleware))
+        .route("/healthz", axum::routing::get(healthz))
+        .route("/readyz", axum::routing::get(readyz))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            request_id_middleware,
+        ))
         .fallback(fallback)
+        .with_state(state)
+}
+
+/// `GET /healthz` on the MCP listener: `{"status":"ok"}` without auth (D136).
+async fn healthz() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        r#"{"status":"ok"}"#,
+    )
+        .into_response()
+}
+
+/// `GET /readyz` on the MCP listener: the database answers a trivial query (D136).
+async fn readyz(State(state): State<Arc<McpState>>) -> Response {
+    if state.control.ready() {
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"status":"ready"}"#,
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "application/json")],
+            r#"{"status":"not_ready"}"#,
+        )
+            .into_response()
+    }
 }
 
 fn jsonrpc_response(status: StatusCode, code: i64, message: &str) -> Response {
@@ -104,6 +149,26 @@ async fn request_id_middleware(
 ) -> Response {
     if request.uri().path() != "/mcp" {
         return next.run(request).await;
+    }
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+        .or_else(|| request.uri().authority().map(|a| a.as_str().to_string()));
+    let Some(host) = host else {
+        return (StatusCode::BAD_REQUEST, "Bad Request: missing Host header").into_response();
+    };
+    if !state.config.host_allowlist.allows(Some(&host)) {
+        tracing::warn!(
+            host = %host,
+            "mcp request rejected: Host header is not allowed"
+        );
+        return (
+            StatusCode::FORBIDDEN,
+            "Forbidden: Host header is not allowed",
+        )
+            .into_response();
     }
     if request.method() != Method::POST {
         return method_not_allowed();

@@ -9,7 +9,9 @@ verbatim (`mimeType`, D105).
 
 One file, `<managed_dir>/router.sqlite3` (default `~/.atomic-router/router.sqlite3`), WAL,
 foreign keys on, schema version in `PRAGMA user_version`, migrations in
-`crates/store/migrations/NNNN_*.sql`. Only `store` touches it (D55). Child tables key on
+`crates/store/migrations/NNNN_*.sql`. Only `store` touches it (D55). The database file and
+its `-wal`/`-shm` sidecars are created mode `0600` and tightened to `0600` on every open
+and at boot (POSIX permissions, no encryption at rest, D135). Child tables key on
 `plugin_key` so an update (same key, new tag) keeps them (D80).
 
 ```sql
@@ -162,8 +164,9 @@ than the window (attempts cascade) at boot and every 24 h (D68).
 
 ## 2. Boot config (`config.toml`)
 
-TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the binary's only
-argument `--config <path>` (D45, D71, D82). The default contents live in the repo at
+TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
+`--config <path>` flag (the binary's only option besides the `rotate-admin-token`
+subcommand, D136) (D45, D71, D82). The default contents live in the repo at
 `config/default.toml`, embedded in the binary and written on first boot if the file is
 absent. It is the only configuration **file**; all other configuration is in the database
 (D24). Keys absent take the default shown; unknown keys, bad TOML or bad values fail boot
@@ -177,7 +180,11 @@ enabled` is not a boolean, `text` is non-empty but all whitespace, or `mcp_url` 
 and not an `http://`/`https://` URL with a non-empty host and no whitespace (D129); a
 `[listen]` value is not `host:port` (non-empty host, port 0..=65535; two listeners may not
 share a non-zero address); `[database] path` is empty; `[paths] managed_dir` is neither
-absolute nor `~`-rooted; or `[plugins] default` is not an array of plugin-id strings.
+absolute nor `~`-rooted; `[plugins] default` is not an array of plugin-id strings;
+`[limits] rate_limit_rpm` < 0; an `[mcp] allowed_hosts` entry is not `host`/`host:port`
+(IPv6 bracketed, no scheme/path); an `[auth] data_tokens` entry is shorter than 8 ASCII
+graphic characters or contains whitespace; or a `[cors] allowed_origins` entry is neither
+`"*"` nor an `http://`/`https://` origin without a path (D135, D136).
 
 ```toml
 [listen]
@@ -218,6 +225,7 @@ tool_rounds             = 5
 cpu_budget_ms           = 5000
 memory_mib              = 256
 refresh_min_interval_ms = 10000
+rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
 
 [telemetry]
 retention_days = 30        # 0 = keep forever
@@ -226,7 +234,35 @@ retention_days = 30        # 0 = keep forever
 enabled = true             # false = inject nothing
 text    = ""               # "" = built-in default mentioning mcp_url
 mcp_url = ""               # "" = derived from the bound [listen].mcp listener
+
+[mcp]                      # MCP plane hardening (D135, D136)
+reveal_secrets = false     # false = admin_settings_list reveal=true over MCP stays masked unless the request carries the admin bearer token
+allowed_hosts  = []        # extra Host authorities accepted by /mcp (host or host:port); loopback, the bound host and (wildcard binds) any IP literal are always allowed
+
+[auth]                     # opt-in data-plane auth (D136)
+data_tokens = []           # [] = any key or none (D15); non-empty = Authorization: Bearer <token> or x-api-key: <token> must match one entry (>= 8 ASCII graphic chars)
+
+[cors]                     # opt-in data-plane CORS (D136)
+allowed_origins = []       # [] = no CORS headers (OPTIONS stays 405); entries: "*" or scheme://host[:port]
 ```
+
+**MCP Host allowlist (D135).** The MCP plane validates the `Host` header (rmcp's built-in
+loopback-only check is replaced by the router middleware): loopback (`localhost`,
+`127.0.0.1`, `::1`) is always allowed; a specific `[listen].mcp` bind IP or non-IP
+hostname is allowed; a wildcard bind (`0.0.0.0` / `::`) additionally accepts any IP-literal
+`Host`; `[mcp] allowed_hosts` entries (`host` or `host:port`) are allowed. Anything else
+is `403 Forbidden: Host header is not allowed` (missing `Host` 400). The effective allowlist
+is logged at boot (`mcp Host allowlist`; wildcard shown as `<any-ip-literal>`).
+
+**Opt-in data-plane hardening (D136).** `[auth] data_tokens` non-empty requires
+`Authorization: Bearer <token>` or `x-api-key: <token>` matching an entry (constant-time)
+on every data-plane route except `/healthz` and `/readyz`; missing/wrong → 401
+`unauthorized` in the OpenAI envelope. `[limits] rate_limit_rpm > 0` enforces a fixed
+60-second window per presented token (`"anonymous"` when auth is off) → 429 `overloaded`
+with `details.limit = "rate_limit_rpm"`. `[cors] allowed_origins` non-empty adds
+`Access-Control-Allow-Origin` (`*` or the matching origin) and `Vary: Origin` on responses
+and answers `OPTIONS` with 204 and allow-methods/headers before auth; default empty means
+no CORS headers and `OPTIONS` 405 on a known path.
 
 **System-prompt injection (D129).** With `[system_prompt] enabled = true` (the default),
 `ingress` prepends a short instruction as the first `role: system` message of every
@@ -274,18 +310,20 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   the key (D101).
 - First-boot order: parse config (absent → embedded default) → create `managed_dir`,
   `plugins/`, `models/` → write the default `config.toml` at the effective config path if
-  absent → open the database (create, WAL, migrate) → load or create `admin.token` (32
-  random bytes hex, 0600) → bind the three listeners (`host:port`; port `0` accepted) →
-  install `[plugins] default` → describe active plugins → log INFO
+  absent → open the database (create `0600`, WAL, migrate, tighten `-wal`/`-shm`) → load
+  or create `admin.token` (32 random bytes hex, 0600; an existing token must be ≥ 32 ASCII
+  graphic chars or boot fails) → bind the three listeners (`host:port`; port `0` accepted)
+  → log INFO the MCP Host allowlist and WARN for every non-loopback listener → install
+  `[plugins] default` → describe active plugins → log INFO
   `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the readiness
   line, D105). Logs go to **stderr** (D105).
 
 **Managed directory layout** (`~/.atomic-router/`):
 
 ```
-config.toml                       boot config (written from the embedded default if absent)
-router.sqlite3                    SQLite database (+ -wal, -shm)
-admin.token                       admin bearer token, 32 random bytes hex, mode 0600 (first boot)
+config.toml                       boot config, 0600 on first boot (it can hold data_tokens)
+router.sqlite3                    SQLite database (+ -wal, -shm), mode 0600 (D135)
+admin.token                       admin bearer token, 32 random bytes hex, mode 0600 (first boot; `atomic-router rotate-admin-token` rewrites it)
 plugins/<slug>/module.wasm        the copied wasm component
 plugins/<slug>/data/              the plugin's private data dir, the only WASI preopen (/data)
 models/                           reserved (empty in v1)
@@ -342,7 +380,7 @@ message names the deadline, setting or limit where relevant), and the request re
 | `invalid_request` | 400 | body is not JSON / no `model` / undecodable body / bad admin arguments / bad alias target / bad setting value / bad query parameter |
 | `payload_too_large` | 413 | body > `body_limit_bytes` |
 | `unsupported_media_type` | 415 | wrong content type |
-| `unauthorized` | 401 | missing/wrong admin bearer token (REST admin only, D79) |
+| `unauthorized` | 401 | missing/wrong admin bearer token (REST admin, D79) or missing/wrong `[auth] data_tokens` token on the data plane (D136) |
 | `unknown_model` | 404 | no canonical model or alias by that name for the requested surface (after lazy refresh) |
 | `not_found` | 404 | unknown route, record, plugin, alias, model row, tool row (admin price ops) or undeclared setting |
 | `method_not_allowed` | 405 | wrong method on a known route |
@@ -350,8 +388,8 @@ message names the deadline, setting or limit where relevant), and the request re
 | `conflict` | 409 | a registered `mcp_name` or a plugin `slug` already belongs to another plugin, two entries of one descriptor normalize to the same `mcp_name`, or an `mcp_name` normalizes to a reserved router name (`search_tool`, `admin_*`) (D64, D86, D105); alias shadowing is legal (D72) |
 | `invalid_descriptor` | 400 | install/refresh descriptor validation failed (D84, D99) |
 | `invalid_skill` | 400 | install/refresh skill validation failed (D84, D99) |
-| `install_failed` | 502 | install-time fetch, describe or install-hook failure (admin op only; `details.stage`) |
-| `overloaded` | 503 | `max_realtime_sessions` reached (`details.limit` = `"max_realtime_sessions"`, D105) |
+| `install_failed` | 502 | install-time fetch, describe or install-hook failure (admin op only; `details.stage`); a bad local `/abs/file.wasm` source is 400 `invalid_request` (`details.field = "source"`), not 502 (D136) |
+| `overloaded` | 503 or 429 | `max_realtime_sessions` reached (`details.limit` = `"max_realtime_sessions"`, D105) or `[limits] rate_limit_rpm` exceeded on the data plane (HTTP 429, `details.limit` = `"rate_limit_rpm"`, D136) |
 | `chain_exhausted` | 502 | every target failed before commit and the last failure was a module protocol failure (no more specific kind) |
 | `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: an attempt deadline, see details, D105) |
 | `wasm_trap` | 502 | module trapped, exceeded `cpu_budget_ms`, or ran out of memory |
@@ -382,7 +420,7 @@ REST envelope and MCP tool-error text, D114): `configuration_error {plugin_id,
 setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_found
 {resource, id}`; `conflict {mcp_name?|slug?}`; `invalid_descriptor` / `invalid_skill
 {errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"}`;
-`overloaded {limit: string}` (value `"max_realtime_sessions"`); `timeout {deadline}` (one of the attempt deadline keys: `first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
+`overloaded {limit: string}` (value `"max_realtime_sessions"` or `"rate_limit_rpm"`); `timeout {deadline}` (one of the attempt deadline keys: `first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
 
 Per-listener envelopes:
 
@@ -420,9 +458,14 @@ Listener `[listen] data`, default `127.0.0.1:8787`.
 | POST | `/v1/decisions` | decision | Decisions API (below) |
 | GET | `/v1/models` | listing | OpenAI shape; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value; header names case-insensitive) |
 | GET | `/v1/realtime?model=<name>` | realtime | OpenAI Realtime (WebSocket upgrade; 101 then JSON events) |
+| GET | `/healthz` | ops | `200 {"status":"ok"}`, no auth (D136) |
+| GET | `/readyz` | ops | `200 {"status":"ready"}` / `503 {"status":"not_ready"}` (database check), no auth (D136) |
 
 Detection is path-first. Anything else → 404 `not_found` in the OpenAI envelope; wrong
-method → 405. Chat bodies are `application/json` only. The `/v1/models` shape trigger is
+method → 405. `/healthz` and `/readyz` bypass `[auth] data_tokens`, the rate limit and
+CORS; every other route passes the opt-in auth (401 `unauthorized`), per-token fixed-window
+rate limit (429 `overloaded`) and CORS handling described in §2 (D136), then the route
+table. Chat bodies are `application/json` only. The `/v1/models` shape trigger is
 header presence only — either `anthropic-version` or `x-api-key` is on the request (any
 value, empty included; header names case-insensitive; neither is validated or treated as a
 key), otherwise the OpenAI shape (D120). `/v1/models` lists canonical names of
@@ -450,7 +493,17 @@ Realtime server `error` event + close 1011; the commit point is the first server
 
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
-D79). The 19 `admin_*` MCP tools ride the any-key MCP plane (D79). Path parameters are
+D79) — compared in constant time against the file re-read on each request, so
+`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 19
+`admin_*` MCP tools ride the any-key MCP plane (D79): anything reaching `/mcp` can call
+all of them. Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
+only when the MCP request carries `Authorization: Bearer <admin token>` or `[mcp]
+reveal_secrets = true`; otherwise reveal is masked exactly like `reveal=false` (D135).
+The admin listener also serves unauthenticated `GET /healthz`, `GET /readyz` and
+`GET /metrics` (Prometheus text: uptime, request counts by kind, errors, total cost,
+plugins, entries — aggregate counters, no secrets), as explicit routes before the SPA
+fallback (D136). Every admin op (REST and MCP) logs one INFO `admin op` line (`op`,
+`surface`, `ok`, `error_code` on failure); admin arguments are not logged (D136). Path parameters are
 percent-encoded; every `{plugin_id}` path parameter — and the `plugin_id?` query filter of
 `admin_settings_list` — accepts `plugins.id` or `plugins.plugin_key` (resolved by id then key)
 (D105). Request and response bodies are JSON, snake_case; admin REST POST/PUT require
@@ -503,7 +556,12 @@ Unknown `/api/...` paths stay JSON 404 `not_found` (JSON 405 for a wrong method)
 never swallowed by the SPA fallback; `/api/v1/admin/*` behavior is otherwise unchanged.
 
 `Setting.value` is the operator value; for `kind = secret` it is `"••••"` when set and
-masked, `null` when unset. `admin_settings_set` with `{"value": null}` clears the operator
+masked, `null` when unset; `reveal=true` returns the plaintext over REST (bearer) and over
+MCP only with the admin bearer or `[mcp] reveal_secrets = true` (D135). Alias names are
+`[A-Za-z0-9._:-]{1,100}` (no `/` or whitespace; bad alias → 400 `invalid_request`,
+`details.field = "alias"`, D136). A local `/abs/file.wasm` install source that cannot be
+read, exceeds `max_plugin_bytes` or fails describe is 400 `invalid_request` (`details.field
+= "source"`); a failed fresh install removes `plugins/<slug>/` and its rows (D136). `admin_settings_set` with `{"value": null}` clears the operator
 value back to unset (kind validation skipped, D102). `admin_records_list` order is
 `started_at DESC, id DESC`; `before` is the cursor `"<started_at>:<id>"` (the last item of
 the previous page), exclusive under that order (D105).
@@ -543,7 +601,9 @@ it, a failed fresh install discards it, a failed update restores the previous va
 bad query or body values → 400 `invalid_request`; descriptor/skill validation failures on
 install or refresh → 400 `invalid_descriptor` / `invalid_skill`; duplicate `mcp_name`/`slug`,
 same-descriptor `mcp_name` collision or a reserved router name → 409 `conflict`;
-`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`).
+`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`) and
+applies to GitHub sources; for a local `/abs/file.wasm` source a fetch/describe failure is
+400 `invalid_request` (`details.field = "source"`, D136).
 On refresh, a describe trap/timeout returns 200 `Plugin` with `status = error` (last good
 catalog and `described_at` kept, D109); validation failures set `status = error` and return
 400/409. Refresh on an `incompatible` plugin returns the record unchanged (200); refresh on
@@ -578,6 +638,13 @@ registered `mcp_name` — the value `tools/call` takes.
   request), implemented with `rmcp` 3.17.0, **Streamable HTTP** at
   `http://127.0.0.1:8788/mcp`; any key or none (D15). Server name `atomic-router`, server
   version = binary version.
+- **Host allowlist (D135).** `/mcp` accepts loopback Hosts, the specific bound address
+  (or non-IP `listen.mcp` hostname), any IP-literal Host on a wildcard bind, and
+  `[mcp] allowed_hosts`; other Hosts → 403 `Forbidden: Host header is not allowed`. The
+  allowlist is logged at boot. `GET /healthz` and `GET /readyz` on the MCP listener return
+  the same status JSON as the other planes, no auth (D136). Anything reaching `/mcp` can
+  call all `admin_*` tools; `admin_settings_list reveal=true` returns plaintext secrets
+  only with the admin bearer on the request or `[mcp] reveal_secrets = true` (D135).
 - **Capabilities**: `tools` (`listChanged: false` — no change notifications in v1; clients
   re-list after install/remove), `resources` (skills), extension
   `io.modelcontextprotocol/skills`.
@@ -666,3 +733,9 @@ start; D55, D89, D109).
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill | D65 |
 | admin ops | 19 | D63 |
+| MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
+| MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
+| data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers) | D136 |
+| admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation | D69, D136 |
+| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` mode 0600 | D135 |
+| ops endpoints | `/healthz`, `/readyz` all listeners; `/metrics` admin listener; no auth | D136 |

@@ -4,6 +4,7 @@
 pub mod aliases;
 pub mod auth;
 pub mod models;
+pub mod ops;
 pub mod plugins;
 pub mod records;
 pub mod router;
@@ -152,6 +153,7 @@ impl Control {
         let plugin_dir = self.managed_dir.join("plugins").join(&slug);
         let data_dir = plugin_dir.join("data");
         let module_path = plugin_dir.join("module.wasm");
+        let plugin_dir_existed = plugin_dir.exists();
         let data_existed = data_dir.exists();
         if let Err(error) = std::fs::create_dir_all(&data_dir) {
             return Err(RouterError::install_failed(
@@ -160,7 +162,9 @@ impl Control {
             ));
         }
         let cleanup_new_data = || {
-            if !data_existed {
+            if !plugin_dir_existed {
+                let _ = std::fs::remove_dir_all(&plugin_dir);
+            } else if !data_existed {
                 let _ = std::fs::remove_dir_all(&data_dir);
             }
         };
@@ -192,7 +196,11 @@ impl Control {
                         format!("write module: {error}"),
                     ));
                 }
-                cleanup_new_data();
+                // The incompatible record keeps module.wasm; drop the data dir only when this
+                // install created it (an update keeps the existing data dir, D80).
+                if !data_existed {
+                    let _ = std::fs::remove_dir_all(&data_dir);
+                }
                 let plugin = PluginRow {
                     id,
                     plugin_key: key.clone(),
@@ -290,6 +298,44 @@ impl Control {
                 }
             }
         }
+    }
+
+    /// The admin token file path (`<managed_dir>/admin.token`).
+    pub fn admin_token_path(&self) -> PathBuf {
+        self.managed_dir.join("admin.token")
+    }
+
+    /// The current admin token: re-read from `<managed_dir>/admin.token` when the file
+    /// exists and holds a valid token, else the boot token (rotation is live, D136).
+    pub fn current_admin_token(&self) -> String {
+        let path = self.admin_token_path();
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let token = text.trim();
+                if crate::auth::valid_token(token) {
+                    token.to_string()
+                } else {
+                    tracing::warn!(
+                        path = %path.display(),
+                        "admin token file is invalid; keeping the boot token"
+                    );
+                    self.admin_token.clone()
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %error,
+                    "cannot read admin token file; keeping the boot token"
+                );
+                self.admin_token.clone()
+            }
+        }
+    }
+
+    /// Constant-time match of a presented admin token against [`Self::current_admin_token`].
+    pub fn admin_token_matches(&self, presented: &str) -> bool {
+        crate::auth::tokens_equal(&self.current_admin_token(), presented)
     }
 
     /// Registers every admin op route on `router` (state `Arc<Control>`).

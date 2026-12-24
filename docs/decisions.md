@@ -4283,3 +4283,152 @@ minutes); admins can bypass in emergencies.
 `.github/dependabot.yml`; `.github/ISSUE_TEMPLATE/`; `.github/PULL_REQUEST_TEMPLATE.md`;
 `CONTRIBUTING.md`; `SECURITY.md`; `SUPPORT.md`; `CODE_OF_CONDUCT.md`; `llms.txt`;
 `docs/assets/admin-ui.png`; `README.md`; `AGENTS.md`.
+
+---
+
+## D135 — MCP secret reveal gate, 0600 state files, MCP Host allowlist (issues #9, #10)
+
+Security fixes for the any-key MCP plane and the local state directory (2026-12-24):
+
+- **MCP `reveal=true` is gated.** `admin_settings_list {"reveal": true}` over the MCP plane
+  returns plaintext secret values only when `[mcp] reveal_secrets = true` (default
+  `false`) or the MCP request carries the admin bearer token (`Authorization: Bearer
+  <token>` from `admin.token`, constant-time match). Otherwise the call is treated as
+  `reveal=false` and secrets stay masked `"••••"` (unset stays `null`) — the `Setting`
+  shape does not change. REST `GET /api/v1/admin/settings?reveal=true` is still gated by
+  the admin bearer middleware and keeps returning plaintext. A wrong bearer does not unlock
+  reveal. The check lives in `mcp` (`server.rs::mcp_reveal_allowed`), not in `control`:
+  the admin op stays parity-identical, and only the MCP transport knows whether the
+  request authenticated. Masking instead of 401/403 keeps agents working (they still get
+  the full settings list) and the masked value is the existing one.
+- **State files are operator-only (0600).** `store::Db::open` creates `router.sqlite3`
+  `0600` before SQLite opens it and tightens the file plus existing `-wal`/`-shm` sidecars
+  to `0600` on every open (a failed chmod on an existing file fails the open/boot rather
+  than silently keeping it readable); boot calls `Db::tighten_state_permissions()` again
+  after the first writes. Permissions are POSIX mode bits only (no encryption at rest).
+  `admin.token` stays `0600`, and an existing token must now be at least 32 ASCII graphic
+  characters (no whitespace) or boot fails naming the file. First-boot `config.toml` is
+  written `0600` too (it can hold `[auth] data_tokens`, D136).
+- **MCP Host allowlist derived from the listener.** rmcp's built-in `allowed_hosts`
+  (loopback only) is replaced by a router middleware (`mcp::hosts::HostAllowlist`) applied
+  to `/mcp`: loopback (`localhost`, `127.0.0.1`, `::1`) is always allowed; a specific
+  `listen.mcp` bind IP is allowed; a wildcard bind (`0.0.0.0` / `::`) additionally accepts
+  any IP-literal `Host` (so the host's LAN IP works without interface enumeration); a
+  non-IP `listen.mcp` hostname and every `[mcp] allowed_hosts` entry (host or `host:port`,
+  IPv6 bracketed) are allowed; anything else is 403 `Forbidden: Host header is not
+  allowed`, missing Host is 400. The allowlist is logged at boot (`mcp Host allowlist`);
+  the wildcard rule is shown as `<any-ip-literal>`.
+
+**Why.** Anyone who could reach `/mcp` could read every provider key with one
+unauthenticated call and the database holding the same keys was world-readable on a
+shared host; binding MCP to a LAN address failed with a 403 that nothing documented.
+`[mcp] reveal_secrets` is the explicit operator opt-in for LAN agents; the admin bearer is
+the existing secret an operator already has. The Host policy keeps rmcp's DNS-rebinding
+intent while making deliberate LAN binds work.
+
+**Cost.** On a wildcard MCP bind any IP-literal `Host` is accepted (a DNS-rebinding page
+can use an IP literal; the data plane has no Host check and MCP admin tools are any-key
+anyway) — hostnames still need `[mcp] allowed_hosts`. Agents that relied on
+unauthenticated `reveal=true` now get `"••••"` until the bearer is sent or the operator
+sets `[mcp] reveal_secrets = true`. `-wal`/`-shm` tightening inherits the process umask
+between creation and the chmod inside `Db::open` (the DB is opened before the listeners
+bind).
+
+**Refs.** `crates/mcp/src/{hosts.rs,lib.rs,server.rs}`; `crates/control/src/{auth.rs,settings.rs}`;
+`crates/store/src/db.rs`; `crates/config/src/schema.rs`; `config/default.toml`;
+`crates/atomic-router/src/lib.rs`; `spec/security.md`; `spec/data-shapes.md` §2, §6, §7;
+`SECURITY.md`; `skills/atomic-router/SKILL.md`; tests `p8_security_ops.rs`,
+`p8_mcp_reveal_*`, `p8_mcp_host_*`, `p8_state_db_*`.
+
+---
+
+## D136 — Self-hosting ops hardening (issue #16)
+
+The bounded, high-value subset of the self-hosting checklist; the rest is listed under
+**Deferred**. Every addition is default-off or default-unchanged except the health routes,
+audit log lines and the warning on non-loopback binds.
+
+- **Status endpoints.** `GET /healthz` → `200 {"status":"ok"}` and `GET /readyz` → `200
+  {"status":"ready"}` / `503 {"status":"not_ready"}` (database answers `PRAGMA
+  user_version`) on all three listeners, without auth, as explicit routes before the admin
+  SPA fallback. `GET /metrics` on the admin listener (no auth) returns Prometheus text
+  `0.0.4` with aggregate counters only: `atomic_router_uptime_seconds`,
+  `atomic_router_requests_total{kind}`, `atomic_router_request_errors_total`,
+  `atomic_router_cost_usd_total`, `atomic_router_plugins`, `atomic_router_entries`
+  (new `store::Db::request_metrics`). No secrets. Auth stays off these paths: they are
+  liveness/scrape surfaces; the admin listener's `/api/v1/admin/*` bearer check is
+  unchanged.
+- **Admin token lifecycle.** Comparison is constant-time (`shared::auth::constant_time_eq`);
+  a token must be at least 32 ASCII graphic characters (`MIN_ADMIN_TOKEN_LEN`, boot
+  validation); the auth middleware re-reads `<managed_dir>/admin.token` on each request
+  (falling back to the boot token with a WARN if the file is unreadable/invalid) so
+  `atomic-router rotate-admin-token` — a new clap subcommand with the global `--config` —
+  rewrites the file atomically (`admin.token.tmp` → rename, mode `0600`, 32 random bytes
+  hex, preserving an existing file's owner/group) and the old token stops working
+  immediately, without a restart. First-boot `config.toml` is written `0600` (it can hold
+  `[auth] data_tokens`).
+- **Audit log.** `#[admin_op]` emits one INFO `admin op` line per call with `op` (the MCP
+  tool name), `surface` (`rest` | `mcp`), `ok`, and on failure `error_code`
+  (including argument-extraction failures); admin REST bearer rejections log an INFO
+  `admin auth rejected` line. Request bodies, arguments and secrets are not logged. Admin
+  ops still do not create `requests` rows (D68).
+- **Local plugin install is a client error when the file is bad.** For a `/abs/file.wasm`
+  source, an unreadable/missing file, a file over `max_plugin_bytes`, or a describe
+  failure (not a component, trap, timeout) is `400 invalid_request` with
+  `details.field = "source"` instead of `502 install_failed`. GitHub fetch/describe
+  failures and hook failures stay `502 install_failed` with `details.stage`. A failed
+  fresh install removes the whole `plugins/<slug>/` directory it created (not only
+  `data/`), the module file and any catalog rows; an update failure still restores the
+  previous record, module and catalog and keeps the data directory. Incompatible installs
+  keep their record, `module.wasm` and (on an update) the existing data directory as
+  before.
+- **Alias charset.** `admin_aliases_set` accepts 1..=100 characters of
+  `[A-Za-z0-9._:-]` (no `/`, whitespace or control characters); anything else is `400
+  invalid_request`, `details.field = "alias"`. An accepted alias always round-trips
+  through `/api/v1/admin/aliases/{alias}` and routes as a model name.
+- **Opt-in data-plane hardening (config-gated, defaults unchanged).** `[auth]
+  data_tokens = []`: when non-empty, data-plane requests (except `/healthz`, `/readyz`)
+  must carry `Authorization: Bearer <token>` or `x-api-key: <token>` matching one entry
+  (constant-time, entries ≥ 8 ASCII graphic chars); missing/wrong → `401 unauthorized` in
+  the OpenAI envelope with `X-Request-Id`. `[limits] rate_limit_rpm = 0`: when > 0, a
+  fixed 60-second window per presented token (`"anonymous"` for every request when
+  `[auth] data_tokens` is empty, so a client-supplied key cannot mint buckets) allows that
+  many requests; excess → `429` with code `overloaded`, `details.limit =
+  "rate_limit_rpm"`, `X-Request-Id` (the closed error set is unchanged; the `overloaded`
+  kind carries status 429 for this case). `[cors] allowed_origins = []`: when non-empty,
+  `"*"` or exact `scheme://host[:port]` origins get `Access-Control-Allow-Origin` +
+  `Vary: Origin` on responses, and `OPTIONS` is answered `204` with allow-methods/headers
+  before auth (preflights carry no token); with the default empty list there are no CORS
+  headers and `OPTIONS` stays 405 on a known path. `/healthz` and `/readyz` bypass auth,
+  rate limiting and CORS.
+- **Exposure warning.** Every listener bound to a non-loopback address (including
+  wildcard) logs a WARN naming the listener and that plane's exposure (data any-key
+  unless `data_tokens`; MCP any-key with admin tools; admin REST bearer-gated but
+  health/metrics/UI unauthenticated).
+- **Packaging.** `docs/self-hosting.md` carries example systemd unit and Dockerfile (with
+  `/data` owned by the service user and an explicit `0.0.0.0` container config) plus
+  backup (`sqlite3 .backup`, `0700` directory, `0600` files), token rotation (run as the
+  service user), metrics/scrape and reverse-proxy notes.
+
+**Deferred.** TLS termination and certificate handling (use a reverse proxy); a stored
+`api_keys` table (tokens live in the boot config only); multi-process or persistent rate
+limits (the limiter is in-memory per process, fixed window, no `Retry-After`); CORS
+credentials/cookies; per-origin method lists; admin UI controls for tokens/tokens
+config; first-class launchd plist.
+
+**Why.** A self-hosted deployment needs liveness/scrape endpoints that are not the SPA
+fallback, a rotatable admin secret, a log of who called what, 4xx for client-caused
+install errors, and a way to put a shared box behind token auth without changing the
+zero-setup loopback default (D15). Keeping every new knob off by default preserves the
+existing contract and tests.
+
+**Cost.** The admin listener's `/metrics` is unauthenticated (aggregate counts only; bind
+it to loopback or a trusted network); the auth middleware stats `admin.token` per admin
+request (one tiny file read; fine for a local tool); a live-reloaded token means deleting
+the file falls back to the boot token until restart.
+
+**Refs.** `crates/atomic-router/src/{lib.rs,main.rs}`; `crates/control/src/{auth.rs,ops.rs,aliases.rs,plugins.rs}`;
+`crates/control-macros/src/lib.rs`; `crates/store/src/records.rs`; `crates/ingress/src/{lib.rs,routes.rs,security.rs}`;
+`crates/mcp/src/lib.rs`; `crates/admin-ui/src/lib.rs`; `crates/shared/src/auth.rs`;
+`crates/config/src/schema.rs`; `config/default.toml`; `docs/self-hosting.md`;
+`spec/security.md`; `spec/data-shapes.md`; tests `p8_security_ops.rs`.

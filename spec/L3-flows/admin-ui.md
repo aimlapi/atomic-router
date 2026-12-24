@@ -32,6 +32,9 @@ sequenceDiagram
 ## Notes
 
 - Serving and route rules: D132. Shapes: [`data-shapes.md`](../data-shapes.md) §6.
+- `GET /healthz`, `GET /readyz` and `GET /metrics` on the admin listener are explicit
+  unauthenticated routes before the SPA fallback (JSON status; Prometheus text, aggregate
+  counters only) — never `index.html` (D136).
 - `/api/v1/admin/*` stays exactly as before (bearer auth, 19 ops, admin JSON 404/405
   envelopes); unknown `/api/...` paths stay JSON 404 and are never swallowed by the SPA
   fallback. Static assets and `index.html` need no auth.

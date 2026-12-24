@@ -40,7 +40,9 @@ declare what they expose: models, tools, skills, prices, the settings they need.
 The normative detail lives in [`architecture.md`](./architecture.md); this is the picture.
 
 - **Rust, one binary, local, one developer (D1, D10, D46).** Three loopback listeners — data
-  plane, MCP plane, admin API — one SQLite database, one Wasmtime host.
+  plane, MCP plane, admin API — one SQLite database, one Wasmtime host; binding off
+  loopback is allowed and warned, with opt-in data-plane tokens/CORS, an MCP Host
+  allowlist and live admin-token rotation for self-hosting (D135, D136).
 - **Two faces to agents (D26, D27).** Standardized APIs adopted exactly — chat (OpenAI Chat
   Completions, OpenAI Responses, Anthropic Messages), realtime (OpenAI Realtime, adapted
   inside the module, D42/D44), decision models (Typesafe Decisions API with `model`, D92),

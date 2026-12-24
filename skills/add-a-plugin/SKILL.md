@@ -63,7 +63,10 @@ tool:
   `PUT /api/v1/admin/settings/{plugin_id}/{name}`, MCP tool, or `"settings"` at install);
   a change hot-swaps for the next invocation.
 - `install()` runs once after the catalog is written, bounded by `install_ms`; a failure
-  rolls the install back with `install_failed` (`stage: install`).
+  rolls the install back with `install_failed` (`stage: install`). A missing, unreadable,
+  oversized or non-wasm local `/absolute/path/module.wasm` is a `400 invalid_request`
+  (`details.field = "source"`) and leaves no `plugins/<slug>` directory or catalog rows
+  (D136).
 - `admin_plugins_refresh` re-describes the plugin; `admin_plugins_remove` deletes it
   (record, catalog rows, module and data directory); `admin_plugins_get` shows the record
   (`status`, `contract`, `hosts`, `sha256`) and descriptor.

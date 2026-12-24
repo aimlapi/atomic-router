@@ -7,11 +7,12 @@
 //! like `/favicon.svg`, and the SPA `index.html` for `/` and every other GET client route.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use atomic_router_control::Control;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use include_dir::{Dir, File, include_dir};
@@ -28,19 +29,89 @@ const METHOD_NOT_ALLOWED_BODY: &str =
 const INTERNAL_BODY: &str =
     r#"{"error":{"code":"internal","message":"embedded index.html is missing"}}"#;
 
-/// The admin listener router: `/api` → control's REST router, everything else → the SPA.
-pub fn admin_listener(control: Arc<Control>) -> Router {
+/// The admin listener router: `/healthz`, `/readyz`, `/metrics` (no auth, D136), `/api` →
+/// control's REST router, everything else → the SPA. `started` feeds the uptime metric.
+pub fn admin_listener(control: Arc<Control>, started: Instant) -> Router {
     let state = Listener {
-        api: atomic_router_control::router(control),
+        api: atomic_router_control::router(control.clone()),
         ui: router(),
+        control,
+        started,
     };
-    Router::new().fallback(dispatch).with_state(state)
+    Router::new()
+        .route("/healthz", axum::routing::get(healthz))
+        .route("/readyz", axum::routing::get(readyz))
+        .route("/metrics", axum::routing::get(metrics))
+        .fallback(dispatch)
+        .with_state(state)
 }
 
 #[derive(Clone)]
 struct Listener {
     api: Router,
     ui: Router,
+    control: Arc<Control>,
+    started: Instant,
+}
+
+const HEALTHY_BODY: &str = r#"{"status":"ok"}"#;
+const READY_BODY: &str = r#"{"status":"ready"}"#;
+const NOT_READY_BODY: &str = r#"{"status":"not_ready"}"#;
+const METRICS_ERROR_BODY: &str =
+    r#"{"error":{"code":"internal","message":"metrics query failed"}}"#;
+
+/// `GET /healthz`: liveness JSON without auth; never the SPA fallback (D136).
+async fn healthz() -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "application/json")],
+        HEALTHY_BODY,
+    )
+        .into_response()
+}
+
+/// `GET /readyz`: readiness JSON (`503` when the database cannot be read), no auth (D136).
+async fn readyz(State(listener): State<Listener>) -> Response {
+    if listener.control.ready() {
+        (
+            StatusCode::OK,
+            [(header::CONTENT_TYPE, "application/json")],
+            READY_BODY,
+        )
+            .into_response()
+    } else {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::CONTENT_TYPE, "application/json")],
+            NOT_READY_BODY,
+        )
+            .into_response()
+    }
+}
+
+/// `GET /metrics`: Prometheus text exposition without auth (aggregate counters only, no
+/// secrets), never the SPA fallback (D136).
+async fn metrics(State(listener): State<Listener>) -> Response {
+    match listener
+        .control
+        .prometheus_metrics(listener.started.elapsed().as_secs_f64())
+    {
+        Ok(body) => (
+            StatusCode::OK,
+            [(
+                header::CONTENT_TYPE,
+                "text/plain; version=0.0.4; charset=utf-8",
+            )],
+            body,
+        )
+            .into_response(),
+        Err(_) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            [(header::CONTENT_TYPE, "application/json")],
+            METRICS_ERROR_BODY,
+        )
+            .into_response(),
+    }
 }
 
 /// `/api/v1/admin` (exact or prefix) is `control`'s REST surface; any other `/api/...` path

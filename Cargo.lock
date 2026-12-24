@@ -178,6 +178,7 @@ dependencies = [
 name = "atomic-router-config"
 version = "0.1.0"
 dependencies = [
+ "atomic-router-shared",
  "serde",
  "tempfile",
  "toml",
@@ -210,6 +211,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

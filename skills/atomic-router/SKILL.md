@@ -46,12 +46,33 @@ Read `add-a-plugin` when you need to build or install a provider module.
 ## Admin
 
 There are 19 admin operations, available both as REST under `/api/v1/admin` (bearer
-token) and as MCP `admin_*` tools (no token) with the same JSON bodies and responses:
-`admin_plugins_list`, `admin_plugins_get`, `admin_plugins_install`,
-`admin_plugins_remove`, `admin_plugins_refresh`; `admin_settings_list`,
-`admin_settings_set`; `admin_aliases_list`, `admin_aliases_set`, `admin_aliases_remove`;
-`admin_models_list`, `admin_models_set_price`, `admin_models_reset_price`;
-`admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`,
-`admin_tools_reset_price`; `admin_records_list`, `admin_records_get`. Lists are
-`{"items": [...]}`; errors are `{"error": {"code", "message", "details"?}}`; secret
-setting values are masked unless `reveal=true`.
+token from `<managed_dir>/admin.token`) and as MCP `admin_*` tools (no token) with the
+same JSON bodies and responses: `admin_plugins_list`, `admin_plugins_get`,
+`admin_plugins_install`, `admin_plugins_remove`, `admin_plugins_refresh`;
+`admin_settings_list`, `admin_settings_set`; `admin_aliases_list`, `admin_aliases_set`,
+`admin_aliases_remove`; `admin_models_list`, `admin_models_set_price`,
+`admin_models_reset_price`; `admin_tools_list`, `admin_tools_search`,
+`admin_tools_set_price`, `admin_tools_reset_price`; `admin_records_list`,
+`admin_records_get`. Lists are `{"items": [...]}`; errors are
+`{"error": {"code", "message", "details"?}}`.
+
+**Anything that can reach `/mcp` can call all `admin_*` tools** — it is the any-key plane,
+so treat `/mcp` as admin access; the bearer token only gates REST. Alias names are
+`[A-Za-z0-9._:-]{1,100}` (no `/`). A local plugin source that cannot be read or is not a
+wasm component is a `400 invalid_request` (`details.field = "source"`).
+
+**Secrets.** `admin_settings_list` returns secret values masked `"••••"` (`null` when
+unset). `reveal=true` returns the plaintext value only:
+- over REST (`GET /api/v1/admin/settings?reveal=true`) — the request has the admin bearer;
+- over MCP — only when the MCP request carries `Authorization: Bearer <admin token>`, or
+  the operator set `[mcp] reveal_secrets = true` in `config.toml`. Otherwise `reveal=true`
+  over MCP is ignored and the value stays `"••••"`.
+
+**Health and metrics.** `GET /healthz` (`{"status":"ok"}`) and `GET /readyz`
+(`{"status":"ready"}`/`503`) work without a key on every listener; `GET /metrics`
+(Prometheus text, aggregate counters, no secrets) is on the admin listener. Admin ops log
+one INFO `admin op` line; rotate the admin token with `atomic-router rotate-admin-token`
+(the old token stops working immediately). Optional `[auth] data_tokens`,
+`[limits] rate_limit_rpm` and `[cors] allowed_origins` harden the data plane and
+`[mcp] allowed_hosts` widens the MCP `Host` allowlist for LAN hostnames (IP literals work
+on a `0.0.0.0` bind out of the box).

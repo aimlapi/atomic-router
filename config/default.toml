@@ -36,6 +36,7 @@ tool_rounds             = 5
 cpu_budget_ms           = 5000
 memory_mib              = 256
 refresh_min_interval_ms = 10000
+rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
 
 [telemetry]
 retention_days = 30        # 0 = keep forever
@@ -44,3 +45,13 @@ retention_days = 30        # 0 = keep forever
 enabled = true             # false = inject nothing
 text    = ""               # "" = built-in default mentioning mcp_url
 mcp_url = ""               # "" = derived from the bound [listen].mcp listener
+
+[mcp]                      # MCP plane hardening (D135, D136)
+reveal_secrets = false     # false = admin_settings_list reveal=true over MCP returns masked secrets unless the request carries the admin bearer token
+allowed_hosts  = []        # extra Host authorities accepted by /mcp (host or host:port); loopback, the bound host and (wildcard binds) any IP literal are always allowed
+
+[auth]                     # opt-in data-plane auth (D136)
+data_tokens = []           # [] = any key or none (D15); non-empty = Authorization: Bearer <token> or x-api-key: <token> must match one entry (>= 8 chars)
+
+[cors]                     # opt-in data-plane CORS (D136)
+allowed_origins = []       # [] = no CORS headers (OPTIONS stays 405); entries: "*" or scheme://host[:port]

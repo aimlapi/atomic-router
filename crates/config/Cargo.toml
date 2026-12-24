@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+atomic-router-shared = { path = "../shared" }
 serde = { workspace = true }
 toml = { workspace = true }
 

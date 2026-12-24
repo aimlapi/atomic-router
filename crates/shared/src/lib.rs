@@ -1,6 +1,7 @@
 //! Cross-cutting types: the router error model, surface/kind enums, pricing, naming,
 //! descriptor validation and the settings snapshot source (glossary, D54).
 
+pub mod auth;
 pub mod error;
 pub mod naming;
 pub mod price;

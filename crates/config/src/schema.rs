@@ -53,6 +53,9 @@ pub struct Config {
     pub limits: LimitsConfig,
     pub telemetry: TelemetryConfig,
     pub system_prompt: SystemPromptConfig,
+    pub mcp: McpConfig,
+    pub auth: AuthConfig,
+    pub cors: CorsConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -175,6 +178,8 @@ pub struct LimitsConfig {
     pub cpu_budget_ms: i64,
     pub memory_mib: i64,
     pub refresh_min_interval_ms: i64,
+    /// Data-plane requests per minute per token (`0` = unlimited, D136).
+    pub rate_limit_rpm: i64,
 }
 
 impl Default for LimitsConfig {
@@ -189,8 +194,34 @@ impl Default for LimitsConfig {
             cpu_budget_ms: 5000,
             memory_mib: 256,
             refresh_min_interval_ms: 10000,
+            rate_limit_rpm: 0,
         }
     }
+}
+
+/// MCP-plane settings (D135, D136): whether `admin_settings_list` over MCP returns
+/// plaintext secret values for `reveal=true` (the admin bearer token always may), and the
+/// extra Host authorities accepted by the MCP plane next to loopback, the bound address
+/// and (for wildcard binds) any IP literal.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpConfig {
+    pub reveal_secrets: bool,
+    pub allowed_hosts: Vec<String>,
+}
+
+/// Opt-in data-plane auth (D136): empty `data_tokens` = any key or none (D15).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    pub data_tokens: Vec<String>,
+}
+
+/// Opt-in data-plane CORS (D136): empty `allowed_origins` = no CORS headers.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CorsConfig {
+    pub allowed_origins: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -303,10 +334,14 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "cpu_budget_ms",
             "memory_mib",
             "refresh_min_interval_ms",
+            "rate_limit_rpm",
         ],
     ),
     ("telemetry", &["retention_days"]),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
+    ("mcp", &["reveal_secrets", "allowed_hosts"]),
+    ("auth", &["data_tokens"]),
+    ("cors", &["allowed_origins"]),
 ];
 
 /// Parses and validates boot config text; unknown keys and invalid values name the key.
@@ -379,8 +414,8 @@ impl Expected {
 fn expected_type(key: &str) -> Expected {
     match key {
         "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" => Expected::String,
-        "enabled" => Expected::Bool,
-        "default" => Expected::StringArray,
+        "enabled" | "reveal_secrets" => Expected::Bool,
+        "default" | "allowed_hosts" | "data_tokens" | "allowed_origins" => Expected::StringArray,
         _ => Expected::Integer,
     }
 }
@@ -432,6 +467,42 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             "limits.refresh_min_interval_ms",
             format!("must be >= 0, got {}", limits.refresh_min_interval_ms),
         ));
+    }
+    if limits.rate_limit_rpm < 0 {
+        return Err(ConfigError::new(
+            "limits.rate_limit_rpm",
+            format!("must be >= 0, got {}", limits.rate_limit_rpm),
+        ));
+    }
+
+    for (i, host) in config.mcp.allowed_hosts.iter().enumerate() {
+        if !valid_allowed_host(host) {
+            return Err(ConfigError::new(
+                "mcp.allowed_hosts",
+                format!("entry {i} must be host or host:port, got {host:?}"),
+            ));
+        }
+    }
+    for (i, token) in config.auth.data_tokens.iter().enumerate() {
+        if !atomic_router_shared::auth::valid_data_token(token) {
+            return Err(ConfigError::new(
+                "auth.data_tokens",
+                format!(
+                    "entry {i} must be at least {} ASCII non-whitespace characters",
+                    atomic_router_shared::auth::MIN_DATA_TOKEN_LEN
+                ),
+            ));
+        }
+    }
+    for (i, origin) in config.cors.allowed_origins.iter().enumerate() {
+        if !valid_origin(origin) {
+            return Err(ConfigError::new(
+                "cors.allowed_origins",
+                format!(
+                    "entry {i} must be \"*\" or an http:// / https:// origin without a path, got {origin:?}"
+                ),
+            ));
+        }
     }
     if config.telemetry.retention_days < 0 {
         return Err(ConfigError::new(
@@ -500,6 +571,57 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
     }
     Ok(())
+}
+
+/// `host` or `host:port` (IPv6 bracketed `[addr]` or `[addr]:port`); no scheme or path.
+fn valid_allowed_host(value: &str) -> bool {
+    if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c == '/') {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix('[') {
+        let Some((host, remainder)) = rest.split_once(']') else {
+            return false;
+        };
+        if host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        return match remainder.strip_prefix(':') {
+            Some(port) => !port.is_empty() && port.parse::<u16>().is_ok(),
+            None => remainder.is_empty(),
+        };
+    }
+    let (host, port) = match value.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (value, None),
+    };
+    if host.is_empty()
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+    {
+        return false;
+    }
+    match port {
+        Some(port) => !port.is_empty() && port.parse::<u16>().is_ok(),
+        None => true,
+    }
+}
+
+/// `"*"` or `scheme://host[:port]` with no path/query/fragment and no trailing slash.
+fn valid_origin(value: &str) -> bool {
+    if value == "*" {
+        return true;
+    }
+    if value.ends_with('/') {
+        return false;
+    }
+    let Some(rest) = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    !rest.is_empty() && !rest.contains(['/', '?', '#']) && valid_http_url(value)
 }
 
 fn valid_http_url(value: &str) -> bool {
@@ -758,6 +880,45 @@ mod tests {
             ..SystemPromptConfig::default()
         };
         assert_eq!(disabled.effective_text(bound), None);
+    }
+
+    #[test]
+    fn mcp_auth_cors_and_rate_limit_parse_and_validate() {
+        let config = parse_toml(
+            "[mcp]\nreveal_secrets = true\nallowed_hosts = [\"router.lan\", \"10.0.0.5:8788\", \"[::1]:8788\"]\n             [auth]\ndata_tokens = [\"secret-token-1\"]\n             [cors]\nallowed_origins = [\"*\", \"https://app.example\", \"http://127.0.0.1:3000\"]\n             [limits]\nrate_limit_rpm = 60\n",
+        )
+        .unwrap();
+        assert!(config.mcp.reveal_secrets);
+        assert_eq!(config.mcp.allowed_hosts.len(), 3);
+        assert_eq!(config.auth.data_tokens, vec!["secret-token-1"]);
+        assert_eq!(config.cors.allowed_origins.len(), 3);
+        assert_eq!(config.limits.rate_limit_rpm, 60);
+
+        let err = parse_toml("[mcp]\nreveal_secrets = \"yes\"\n").unwrap_err();
+        assert!(err.to_string().contains("mcp.reveal_secrets"), "{err}");
+        for bad in ["http://x", "10.0.0.5:notaport", "a b", "host/path", "[::1"] {
+            let err = parse_toml(&format!("[mcp]\nallowed_hosts = [\"{bad}\"]\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("mcp.allowed_hosts"),
+                "{bad}: {err}"
+            );
+        }
+        let err = parse_toml("[auth]\ndata_tokens = [\"short\"]\n").unwrap_err();
+        assert!(err.to_string().contains("auth.data_tokens"), "{err}");
+        for bad in [
+            "ftp://x",
+            "https://app.example/",
+            "app.example",
+            "https://app.example/path",
+        ] {
+            let err = parse_toml(&format!("[cors]\nallowed_origins = [\"{bad}\"]\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("cors.allowed_origins"),
+                "{bad}: {err}"
+            );
+        }
+        let err = parse_toml("[limits]\nrate_limit_rpm = -1\n").unwrap_err();
+        assert!(err.to_string().contains("limits.rate_limit_rpm"), "{err}");
     }
 
     #[test]

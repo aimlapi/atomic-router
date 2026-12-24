@@ -17,6 +17,17 @@ fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
     RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
 }
 
+/// Alias charset (D136): 1..=100 characters of `[A-Za-z0-9._:-]` — no `/`, whitespace or
+/// control characters, so an accepted alias is addressable in `/aliases/{alias}` and can
+/// always be sent as a model name.
+pub fn valid_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 100
+        && alias
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b':'))
+}
+
 fn alias_json(row: &AliasRow) -> Value {
     json!({
         "alias": row.alias,
@@ -58,8 +69,11 @@ impl Control {
     #[admin_op(mcp = "admin_aliases_set", method = "PUT", path = "/aliases/{alias}")]
     /// Sets a single-step alias to an existing canonical model name.
     async fn aliases_set(&self, args: AliasSetArgs) -> Result<Value, RouterError> {
-        if args.alias.is_empty() {
-            return Err(invalid_field("alias", "alias must be non-empty"));
+        if !valid_alias(&args.alias) {
+            return Err(invalid_field(
+                "alias",
+                "alias must be 1..=100 characters of [A-Za-z0-9._:-] (no `/` or whitespace)",
+            ));
         }
         if args.alias == args.target {
             return Err(invalid_field(

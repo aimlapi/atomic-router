@@ -29,7 +29,14 @@ plugin — no fork, no release, no glue service.
 
 Three loopback listeners, one SQLite database, one Wasmtime host. Data and MCP accept any
 key or none; only the admin REST API needs the bearer token from
-`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`).
+`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`; rotate it live with
+`atomic-router rotate-admin-token`). Anything that can reach `/mcp` can call all
+`admin_*` tools — `admin_settings_list {"reveal":true}` returns plaintext keys only with
+the admin bearer on the request or `[mcp] reveal_secrets = true`. The state files
+(`router.sqlite3`, `-wal`, `-shm`, `admin.token`) are mode 0600. Every listener answers
+`/healthz` and `/readyz`; the admin listener serves `/metrics`. Opt-in data-plane
+`[auth] data_tokens`, `[limits] rate_limit_rpm`, `[cors] allowed_origins` and `[mcp]
+allowed_hosts` are in `config.toml`; see [`docs/self-hosting.md`](./docs/self-hosting.md).
 
 ## Quickstart
 
@@ -73,7 +80,9 @@ Point an agent at the router — nothing router-specific is required of it:
 
 Ports and paths live in `~/.atomic-router/config.toml` (defaults in
 [`config/default.toml`](./config/default.toml)); pass `--config <path>` to use another boot
-file.
+file. `atomic-router rotate-admin-token` rewrites `admin.token` (0600) and invalidates
+the old token immediately; systemd/Dockerfile/backup examples are in
+[`docs/self-hosting.md`](./docs/self-hosting.md).
 
 ## Plugins
 
@@ -126,9 +135,9 @@ cd ui && npm ci && npm run build && npm run typecheck
 
 | Listener | Default | What it serves |
 | --- | --- | --- |
-| data plane | `127.0.0.1:8787` | Standardized APIs: `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/*`, `/v1/decisions`, `/v1/realtime`, `/v1/models`. |
-| MCP plane | `127.0.0.1:8788` | Streamable HTTP at `/mcp` (revision 2026-07-28): opaque tools and media, `search_tool`, `admin_*` tools, skills, `instructions`. |
-| admin plane | `127.0.0.1:8789` | REST `/api/v1/admin/*` (bearer token) + the embedded admin UI. |
+| data plane | `127.0.0.1:8787` | Standardized APIs: `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/*`, `/v1/decisions`, `/v1/realtime`, `/v1/models`; `/healthz`, `/readyz`. |
+| MCP plane | `127.0.0.1:8788` | Streamable HTTP at `/mcp` (revision 2026-07-28): opaque tools and media, `search_tool`, `admin_*` tools, skills, `instructions`; Host allowlist; `/healthz`, `/readyz`. |
+| admin plane | `127.0.0.1:8789` | REST `/api/v1/admin/*` (bearer token) + the embedded admin UI; `/healthz`, `/readyz`, `/metrics`. |
 
 Inside: **standardized APIs first**, and whatever has no spec is an **MCP tool**; a
 **transparent pipe** (no policy rewriting, unknown top-level fields survive in
@@ -143,7 +152,7 @@ Start here: [`docs/vision.md`](./docs/vision.md) · [`docs/architecture.md`](./d
 [`spec/provider-contract.md`](./spec/provider-contract.md) ·
 [`spec/data-shapes.md`](./spec/data-shapes.md) ·
 [`spec/security.md`](./spec/security.md) ·
-[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D134).
+[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D136).
 
 ## Write your own plugin
 

@@ -3,7 +3,9 @@
 - **Trigger.** An agent calls one of the 19 `admin_*` MCP tools, or an operator/script calls
   the matching route under `/api/v1/admin`.
 - **Preconditions.** Router running; for REST, `Authorization: Bearer <token>` from
-  `<managed_dir>/admin.token` (D69, D79). The MCP admin tools are any-key (D79).
+  `<managed_dir>/admin.token` (D69, D79; constant-time, rotatable live). The MCP admin
+  tools are any-key (D79) but the MCP plane checks the `Host` allowlist (D135); anything
+  reaching `/mcp` can call all `admin_*` tools.
 
 ```mermaid
 sequenceDiagram
@@ -34,9 +36,13 @@ sequenceDiagram
   input schema, text-JSON result; D105).
   The list, REST paths and MCP names are the table in
   [`data-shapes.md`](../data-shapes.md) §6.
-- REST auth: bearer token checked by `control` on every REST request; missing/wrong → 401
-  `unauthorized` envelope. MCP admin tools ride the any-key MCP plane (D15, D79) — they
-  need no token and may read settings (masked unless `reveal=true`) and change configuration.
+- REST auth: bearer token checked by `control` on every REST request (constant-time,
+  re-read from `admin.token` per request, D136); missing/wrong → 401 `unauthorized`
+  envelope. MCP admin tools ride the any-key MCP plane (D15, D79) — they need no token and
+  may read settings and change configuration. `admin_settings_list {"reveal": true}` over
+  MCP returns plaintext secrets only with the admin bearer on the MCP request or `[mcp]
+  reveal_secrets = true`; otherwise it is masked like `reveal=false` (D135). Every admin op
+  logs one INFO `admin op` line (`op`, `surface`, `ok`, `error_code`, D136).
 - Shapes, path keys, list wrapper (`{"items":[...]}`), flat MCP arguments and error
   `details`: `data-shapes.md` §6 (D93). A `RouterError` over REST is the admin envelope with
   its HTTP status; over MCP it is `CallToolResult{isError:true}` with the same error JSON
@@ -45,7 +51,8 @@ sequenceDiagram
   `status = error` (200, D109); a wrong-contract install returns the `incompatible` plugin
   record (D84).
 - Resource nouns are canonical: **plugins, settings, aliases, models, tools, records**
-  (D54). Settings of kind `secret` are masked unless `reveal=true`.
+  (D54). Settings of kind `secret` are masked `"••••"` unless `reveal=true` (REST,
+  bearer-gated; over MCP gated by the admin bearer or `[mcp] reveal_secrets`, D135).
 - Admin REST POST/PUT require `Content-Type: application/json` (wrong or missing → 415
   `unsupported_media_type`) and bodies over `body_limit_bytes` → 413 `payload_too_large` (D115).
 - Admin operations are not written to `requests` (D68).

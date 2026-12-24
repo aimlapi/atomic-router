@@ -27,9 +27,12 @@ pub async fn run(cli_config: Option<PathBuf>) -> anyhow::Result<()> {
 /// load or create `admin.token`, bind the three listeners, finish boot work, log the
 /// readiness line to stderr, then serve.
 pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
+    let started = Instant::now();
     let db =
         Arc::new(atomic_router_store::Db::open(&resolved.database_path).context("open database")?);
     db.rebuild_entries_fts().context("rebuild entries FTS")?;
+    db.tighten_state_permissions()
+        .context("tighten database permissions")?;
 
     let admin_token =
         load_or_create_admin_token(&resolved.managed_dir).context("load admin.token")?;
@@ -48,6 +51,43 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let data_addr = data_listener.local_addr().context("data local_addr")?;
     let mcp_addr = mcp_listener.local_addr().context("mcp local_addr")?;
     let admin_addr = admin_listener.local_addr().context("admin local_addr")?;
+    // D135: the MCP Host allowlist is derived from the bound listener (`listen.mcp`) plus
+    // `[mcp] allowed_hosts`: loopback always, the literal bind IP when specific, any IP
+    // literal on a wildcard bind, and a non-IP `listen.mcp` hostname.
+    let mut mcp_extra_hosts = resolved.config.mcp.allowed_hosts.clone();
+    let listen_mcp_host = listen
+        .mcp
+        .rsplit_once(':')
+        .map(|(host, _)| host.trim_matches(['[', ']']).to_string())
+        .unwrap_or_default();
+    if !listen_mcp_host.is_empty()
+        && listen_mcp_host.parse::<std::net::IpAddr>().is_err()
+        && listen_mcp_host != "localhost"
+    {
+        mcp_extra_hosts.push(listen_mcp_host);
+    }
+    let mcp_allowlist =
+        atomic_router_mcp::hosts::HostAllowlist::new(mcp_addr.ip(), mcp_extra_hosts);
+    tracing::info!(
+        allowed_hosts = ?mcp_allowlist.describe(),
+        "mcp Host allowlist"
+    );
+    // D136: warn when any listener binds off-loopback (no TLS; each plane's exposure).
+    warn_non_loopback(
+        "data",
+        data_addr,
+        "the data plane accepts any key unless [auth] data_tokens is set",
+    );
+    warn_non_loopback(
+        "mcp",
+        mcp_addr,
+        "the MCP plane accepts any key and exposes all admin_* tools; Host allowlist applies",
+    );
+    warn_non_loopback(
+        "admin",
+        admin_addr,
+        "admin REST requires the bearer token; /healthz, /readyz, /metrics and the admin UI are unauthenticated",
+    );
     // System-prompt injection (D129): resolved against the bound MCP listener so `0.0.0.0`
     // and port 0 produce a usable endpoint URL.
     let system_prompt = resolved.config.system_prompt.effective_text(mcp_addr);
@@ -103,9 +143,13 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             tool_rounds: limits.tool_rounds.max(0) as usize,
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             system_prompt,
+            data_tokens: resolved.config.auth.data_tokens.clone(),
+            allowed_origins: resolved.config.cors.allowed_origins.clone(),
+            rate_limit_rpm: limits.rate_limit_rpm.max(0) as u64,
         },
         managed_dir: resolved.managed_dir.clone(),
         realtime_sessions: std::sync::atomic::AtomicUsize::new(0),
+        rate_limiter: std::sync::Mutex::new(atomic_router_ingress::security::RateLimiter::new()),
     });
 
     // Boot: install `[plugins] default` ids whose plugin key is missing (D43, D77, D99);
@@ -155,11 +199,13 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             total_ms: timeouts.total_ms.max(1) as u64,
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
+            reveal_secrets: resolved.config.mcp.reveal_secrets,
+            host_allowlist: mcp_allowlist,
         },
         managed_dir: resolved.managed_dir.clone(),
     });
     let mcp_router = atomic_router_mcp::router(mcp_state);
-    let admin_router = atomic_router_admin_ui::admin_listener(control.clone());
+    let admin_router = atomic_router_admin_ui::admin_listener(control.clone(), started);
 
     tokio::try_join!(
         async {
@@ -283,29 +329,35 @@ fn fetch_default_asset(
     Ok(bytes)
 }
 
-/// Loads `<managed_dir>/admin.token` or creates it on first boot: 32 random bytes as 64
-/// hex chars, mode 0600 (D69, D71).
-pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> {
-    let path = managed_dir.join("admin.token");
-    if path.exists() {
-        let token =
-            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-        let token = token.trim().to_string();
-        anyhow::ensure!(!token.is_empty(), "admin token {} is empty", path.display());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
-        }
-        return Ok(token);
+/// Logs a WARN line when a listener bound a non-loopback address (D136).
+fn warn_non_loopback(name: &str, addr: std::net::SocketAddr, note: &str) {
+    if !addr.ip().is_loopback() {
+        tracing::warn!(
+            listener = name,
+            addr = %addr,
+            "listener bound to a non-loopback address; {note}"
+        );
     }
-    std::fs::create_dir_all(managed_dir)?;
+}
+
+fn generate_admin_token() -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|error| anyhow::anyhow!("getrandom failed: {error}"))?;
     let mut token = String::with_capacity(64);
     for byte in bytes {
         token.push_str(&format!("{byte:02x}"));
     }
+    Ok(token)
+}
+
+/// Generates a new token and atomically rewrites `<managed_dir>/admin.token` (mode 0600);
+/// returns the path and token (D136).
+fn write_admin_token(managed_dir: &Path) -> anyhow::Result<(PathBuf, String)> {
+    std::fs::create_dir_all(managed_dir)?;
+    let token = generate_admin_token()?;
+    let path = managed_dir.join("admin.token");
+    let tmp = managed_dir.join("admin.token.tmp");
+    let _ = std::fs::remove_file(&tmp);
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -313,16 +365,69 @@ pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> 
             .write(true)
             .create_new(true)
             .mode(0o600)
-            .open(&path)?;
+            .open(&tmp)?;
         file.write_all(token.as_bytes())?;
         file.sync_all()?;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
     #[cfg(not(unix))]
     {
-        std::fs::write(&path, &token)?;
+        std::fs::write(&tmp, &token)?;
     }
+    // Preserve the existing token file's owner/group (e.g. rotating as root for a service
+    // user); best-effort — an unprivileged owner already matches.
+    #[cfg(unix)]
+    if let Ok(metadata) = std::fs::metadata(&path) {
+        use std::os::unix::fs::MetadataExt;
+        let _ = std::os::unix::fs::chown(&tmp, Some(metadata.uid()), Some(metadata.gid()));
+    }
+    std::fs::rename(&tmp, &path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok((path, token))
+}
+
+/// Loads `<managed_dir>/admin.token` or creates it on first boot: 32 random bytes as 64
+/// hex chars, mode 0600; an existing token shorter than the minimum (or containing
+/// whitespace) fails boot with a message pointing at `atomic-router rotate-admin-token`
+/// (D69, D71, D136).
+pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> {
+    let path = managed_dir.join("admin.token");
+    if path.exists() {
+        let token =
+            std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+        let token = token.trim().to_string();
+        anyhow::ensure!(
+            atomic_router_control::auth::valid_token(&token),
+            "admin token {} must be at least {} ASCII non-whitespace characters; run `atomic-router rotate-admin-token`",
+            path.display(),
+            atomic_router_control::auth::MIN_TOKEN_LEN
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        return Ok(token);
+    }
+    let (_path, token) = write_admin_token(managed_dir)?;
     Ok(token)
+}
+
+/// `atomic-router rotate-admin-token`: writes a fresh 32-byte hex token to
+/// `<managed_dir>/admin.token` (0600, atomic replace). A running router re-reads the file
+/// on every request, so the old token stops working immediately (D136).
+pub async fn rotate_admin_token(cli_config: Option<PathBuf>) -> anyhow::Result<()> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let (path, _token) = write_admin_token(&resolved.managed_dir)?;
+    println!("rotated admin token: {}", path.display());
+    Ok(())
 }
 
 fn init_tracing() {

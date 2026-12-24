@@ -90,6 +90,21 @@ enum EntryOutcome {
 }
 
 impl McpServer {
+    /// True when `admin_settings_list reveal=true` may return plaintext secrets over MCP
+    /// (D135): `[mcp] reveal_secrets = true`, or the request carries the admin bearer token.
+    fn mcp_reveal_allowed(&self, context: &RequestContext<RoleServer>) -> bool {
+        if self.state.config.reveal_secrets {
+            return true;
+        }
+        context
+            .extensions
+            .get::<axum::http::request::Parts>()
+            .and_then(|parts| parts.headers.get(axum::http::header::AUTHORIZATION))
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .is_some_and(|token| self.state.control.admin_token_matches(token))
+    }
+
     async fn call_search_tool(&self, args: &Value) -> Result<CallToolResult, McpError> {
         let (query, limit) =
             search_tool_args(args).map_err(|message| McpError::invalid_params(message, None))?;
@@ -367,11 +382,22 @@ impl ServerHandler for McpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, McpError> {
         let name = request.name.to_string();
-        let args = request
+        let mut args = request
             .arguments
             .map(Value::Object)
             .unwrap_or_else(|| json!({}));
         let request_id = request_id(&context);
+
+        // D135: over MCP, `admin_settings_list reveal=true` returns plaintext secrets only
+        // when `[mcp] reveal_secrets = true` or the request carries the admin bearer token;
+        // otherwise reveal is masked exactly like `reveal=false` (shape stays type-stable).
+        if name == "admin_settings_list"
+            && args.get("reveal").and_then(Value::as_bool) == Some(true)
+            && !self.mcp_reveal_allowed(&context)
+            && let Some(map) = args.as_object_mut()
+        {
+            map.insert("reveal".to_string(), json!(false));
+        }
 
         if let Some(result) = self.state.control.call_admin_op(&name, args.clone()).await {
             let result = match result {

@@ -406,8 +406,10 @@ async fn p1_install_hook_failure_rolls_back() {
     assert!(db.list_skills().unwrap().is_empty());
     assert_eq!(fts_rows(&h), 0);
     let plugin_dir = h.managed_dir.join("plugins").join(LOCAL_SLUG);
-    assert!(!plugin_dir.join("module.wasm").exists());
-    assert!(!plugin_dir.join("data").exists());
+    assert!(
+        !plugin_dir.exists(),
+        "a failed fresh install leaves no plugins/<slug> dir"
+    );
 }
 
 #[tokio::test]
@@ -1095,9 +1097,9 @@ async fn p1_install_fetch_failures_and_settings_validation() {
         json!({ "source": missing.to_string_lossy() }),
     )
     .await;
-    assert_eq!(status, 502, "{body}");
-    assert_eq!(body["error"]["code"], "install_failed");
-    assert_eq!(body["error"]["details"]["stage"], "fetch");
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_request");
+    assert_eq!(body["error"]["details"]["field"], "source");
 
     let garbage = h.home.path().join("garbage.wasm");
     std::fs::write(&garbage, b"not a wasm component").unwrap();
@@ -1107,9 +1109,9 @@ async fn p1_install_fetch_failures_and_settings_validation() {
         json!({ "source": garbage.to_string_lossy() }),
     )
     .await;
-    assert_eq!(status, 502, "{body}");
-    assert_eq!(body["error"]["code"], "install_failed");
-    assert_eq!(body["error"]["details"]["stage"], "fetch");
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_request");
+    assert_eq!(body["error"]["details"]["field"], "source");
 
     let source = support::test_plugin_wasm_path()
         .to_string_lossy()
@@ -1167,9 +1169,9 @@ async fn p1_install_max_plugin_bytes_enforced() {
         .to_string_lossy()
         .to_string();
     let (status, body) = admin_post(&h, "/plugins", json!({ "source": source })).await;
-    assert_eq!(status, 502, "{body}");
-    assert_eq!(body["error"]["code"], "install_failed");
-    assert_eq!(body["error"]["details"]["stage"], "fetch");
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_request");
+    assert_eq!(body["error"]["details"]["field"], "source");
     let (_, list) = admin_get(&h, "/plugins").await;
     assert_eq!(list["items"].as_array().unwrap().len(), 0);
 }
