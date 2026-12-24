@@ -1,0 +1,20 @@
+[package]
+name = "atomic-router-provider-atomic-mail"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+atomic-router-provider-sdk = { path = "../provider-sdk" }
+
+[package.metadata.component]
+[package.metadata.component.target]
+path = "../../wit"
+world = "provider-world"
+dependencies = { "wasi:clocks" = { path = "../../wit/deps/clocks.wit" }, "wasi:random" = { path = "../../wit/deps/random.wit" }, "wasi:filesystem" = { path = "../../wit/deps/filesystem.wit" } }
+
+[lints]
+workspace = true

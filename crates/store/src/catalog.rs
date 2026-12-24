@@ -197,6 +197,15 @@ impl Db {
     }
 
     /// Resolves an opaque entry by registered MCP name (D90 addressing).
+    /// Every `(mcp_name, plugin_key)` pair currently in `entries`, for the catalog-wide
+    /// `mcp_name` uniqueness check in one query (D147).
+    pub fn entry_mcp_name_owners(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare("SELECT mcp_name, plugin_key FROM entries")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn get_entry_by_mcp_name(&self, mcp_name: &str) -> Result<Option<EntryRow>> {
         let conn = self.lock();
         let sql = format!(

@@ -11,6 +11,7 @@ use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
 use atomic_router_shared::surface::{PluginSource, PluginStatus};
 use atomic_router_shared::validate::validate_setting_value;
+use atomic_router_store::Db;
 use atomic_router_store::rows::{PluginRow, SettingDesc};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,7 +33,25 @@ fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
     RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
 }
 
-pub(crate) fn plugin_json(plugin: &PluginRow) -> Value {
+/// Declared dependency ids not satisfied by an installed (non-incompatible) plugin key
+/// (D148), computed on read.
+fn missing_dependencies(plugin: &PluginRow, all: &[PluginRow]) -> Vec<String> {
+    plugin
+        .dependencies
+        .iter()
+        .filter(|dependency| {
+            let Some(key) = atomic_router_shared::validate::dependency_plugin_key(dependency)
+            else {
+                return true;
+            };
+            !all.iter()
+                .any(|other| other.plugin_key == key && other.status != PluginStatus::Incompatible)
+        })
+        .cloned()
+        .collect()
+}
+
+pub(crate) fn plugin_json(plugin: &PluginRow, all: &[PluginRow]) -> Value {
     json!({
         "id": plugin.id,
         "plugin_key": plugin.plugin_key,
@@ -48,7 +67,17 @@ pub(crate) fn plugin_json(plugin: &PluginRow) -> Value {
         "installed_at": plugin.installed_at,
         "updated_at": plugin.updated_at,
         "described_at": plugin.described_at,
+        "dependencies": plugin.dependencies,
+        "missing_dependencies": missing_dependencies(plugin, all),
+        "catalog_ttl_s": plugin.catalog_ttl_s,
+        "synced_at": plugin.synced_at,
+        "sync_error": plugin.sync_error,
     })
+}
+
+pub(crate) fn plugin_json_single(db: &Db, plugin: &PluginRow) -> Value {
+    let all = db.list_plugins().unwrap_or_default();
+    plugin_json(plugin, &all)
 }
 
 pub(crate) fn setting_desc_json(desc: &SettingDesc) -> Value {
@@ -162,11 +191,129 @@ fn parse_source(source: &str) -> Result<ParsedSource, RouterError> {
     }
 }
 
-fn github_base_url() -> String {
+/// GitHub base URL (`ATOMIC_ROUTER_GITHUB_BASE_URL` keeps the loopback test override, D152).
+pub fn github_base_url() -> String {
     std::env::var("ATOMIC_ROUTER_GITHUB_BASE_URL")
         .unwrap_or_else(|_| "https://github.com".to_string())
         .trim_end_matches('/')
         .to_string()
+}
+
+/// `ATOMIC_ROUTER_GITHUB_TOKEN` when set and non-empty (D152).
+pub fn github_token() -> Option<String> {
+    std::env::var("ATOMIC_ROUTER_GITHUB_TOKEN")
+        .ok()
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty())
+}
+
+fn same_origin(left: &str, right: &str) -> bool {
+    match (reqwest::Url::parse(left), reqwest::Url::parse(right)) {
+        (Ok(left), Ok(right)) => {
+            left.scheme() == right.scheme()
+                && left.host_str() == right.host_str()
+                && left.port_or_known_default() == right.port_or_known_default()
+        }
+        _ => false,
+    }
+}
+
+/// One GitHub GET response after following redirects (up to 10), with the final URL and
+/// only the body of the final response read.
+#[derive(Debug, Clone)]
+pub struct GithubResponse {
+    pub status: u16,
+    pub final_url: String,
+    pub body: Vec<u8>,
+}
+
+/// GETs a GitHub URL within `budget`. `Authorization: Bearer <ATOMIC_ROUTER_GITHUB_TOKEN>`
+/// is attached only to requests whose origin is the GitHub base origin (the token is
+/// never sent to the cross-host signed asset redirect, D152); redirects are followed
+/// manually so that rule holds at every hop.
+pub async fn github_fetch(url: &str, budget: Duration) -> Result<GithubResponse, String> {
+    let base = github_base_url();
+    let token = github_token();
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| error.to_string())?;
+    let deadline = Instant::now() + budget;
+    let mut current = url.to_string();
+    for _ in 0..=10 {
+        let mut request = client.get(&current);
+        if let Some(token) = &token
+            && same_origin(&current, &base)
+        {
+            request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let response = tokio::time::timeout(remaining, request.send())
+            .await
+            .map_err(|_| "github fetch timed out".to_string())?
+            .map_err(|error| format!("GET {current}: {error}"))?;
+        let status = response.status().as_u16();
+        if matches!(status, 301 | 302 | 303 | 307 | 308)
+            && let Some(location) = response.headers().get("location")
+        {
+            let location = location.to_str().map_err(|error| error.to_string())?;
+            let next = reqwest::Url::parse(&current)
+                .and_then(|base_url| base_url.join(location))
+                .map_err(|error| format!("invalid redirect from {current}: {error}"))?;
+            current = next.to_string();
+            continue;
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let body = tokio::time::timeout(remaining, response.bytes())
+            .await
+            .map_err(|_| "github fetch timed out".to_string())?
+            .map_err(|error| format!("GET {current}: {error}"))?
+            .to_vec();
+        return Ok(GithubResponse {
+            status,
+            final_url: current,
+            body,
+        });
+    }
+    Err(format!("GET {url}: too many redirects"))
+}
+
+/// A GitHub fetch failure message: keeps the URL and status and hints the token env var on
+/// 404/401/403 (private repositories, D152).
+pub fn github_status_message(url: &str, status: u16) -> String {
+    if matches!(status, 401 | 403 | 404) {
+        format!(
+            "GET {url} returned {status}; repository may be private — set ATOMIC_ROUTER_GITHUB_TOKEN"
+        )
+    } else {
+        format!("GET {url} returned {status}")
+    }
+}
+
+/// Resolves `/releases/latest` to its release tag by following the redirect to
+/// `/releases/tag/<tag>` (no API rate limit, D148). The caller maps the error to its
+/// install stage.
+pub async fn github_latest_tag(org: &str, repo: &str, budget: Duration) -> Result<String, String> {
+    let url = format!("{}/{org}/{repo}/releases/latest", github_base_url());
+    let response = github_fetch(&url, budget).await?;
+    if !(200..300).contains(&response.status) && !(300..400).contains(&response.status) {
+        return Err(github_status_message(&url, response.status));
+    }
+    let path = reqwest::Url::parse(&response.final_url)
+        .map(|url| url.path().to_string())
+        .unwrap_or_default();
+    let tag = path
+        .rsplit("/releases/tag/")
+        .next()
+        .filter(|tag| *tag != path.as_str() && !tag.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| {
+            format!(
+                "/releases/latest did not redirect to a tag: {}",
+                response.final_url
+            )
+        })?;
+    Ok(tag)
 }
 
 impl Control {
@@ -210,31 +357,17 @@ impl Control {
                     "{}/{org}/{repo}/releases/download/{tag}/{asset}",
                     github_base_url()
                 );
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(10))
-                    .build()
-                    .map_err(|error| RouterError::install_failed("fetch", error.to_string()))?;
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                let response = tokio::time::timeout(remaining, client.get(&url).send())
+                let response = github_fetch(&url, remaining)
                     .await
-                    .map_err(|_| RouterError::install_failed("fetch", "github fetch timed out"))?
-                    .map_err(|error| {
-                        RouterError::install_failed("fetch", format!("GET {url}: {error}"))
-                    })?;
-                if !response.status().is_success() {
+                    .map_err(|error| RouterError::install_failed("fetch", error))?;
+                if !(200..300).contains(&response.status) {
                     return Err(RouterError::install_failed(
                         "fetch",
-                        format!("GET {url} returned {}", response.status()),
+                        github_status_message(&url, response.status),
                     ));
                 }
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                let bytes = tokio::time::timeout(remaining, response.bytes())
-                    .await
-                    .map_err(|_| RouterError::install_failed("fetch", "github fetch timed out"))?
-                    .map_err(|error| {
-                        RouterError::install_failed("fetch", format!("GET {url}: {error}"))
-                    })?
-                    .to_vec();
+                let bytes = response.body;
                 if bytes.len() as u64 > self.max_plugin_bytes {
                     return Err(RouterError::install_failed(
                         "fetch",
@@ -257,7 +390,10 @@ impl Control {
     async fn plugins_list(&self, _args: PluginsListArgs) -> Result<Value, RouterError> {
         let plugins = self.db.list_plugins().map_err(store_internal)?;
         Ok(json!({
-            "items": plugins.iter().map(plugin_json).collect::<Vec<_>>(),
+            "items": plugins
+                .iter()
+                .map(|plugin| plugin_json(plugin, &plugins))
+                .collect::<Vec<_>>(),
         }))
     }
 
@@ -286,7 +422,7 @@ impl Control {
             .map(setting_desc_json)
             .collect();
         Ok(json!({
-            "plugin": plugin_json(&plugin),
+            "plugin": plugin_json_single(&self.db, &plugin),
             "descriptor": descriptor,
             "settings": settings,
         }))
@@ -402,11 +538,15 @@ impl Control {
                     installed_at: previous.as_ref().map(|p| p.installed_at).unwrap_or(now),
                     updated_at: now,
                     described_at: 0,
+                    dependencies: vec![],
+                    catalog_ttl_s: 0,
+                    synced_at: 0,
+                    sync_error: None,
                 };
                 self.db
                     .apply_plugin_incompatible(&plugin)
                     .map_err(store_internal)?;
-                Ok(plugin_json(&plugin))
+                Ok(plugin_json_single(&self.db, &plugin))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
                 let prepared = match catalog::prepare(&self.db, &key, &descriptor_json, now) {
@@ -453,6 +593,10 @@ impl Control {
                     installed_at: previous.as_ref().map(|p| p.installed_at).unwrap_or(now),
                     updated_at: now,
                     described_at: now,
+                    dependencies: catalog::dependencies_from(&descriptor_json),
+                    catalog_ttl_s: catalog::catalog_ttl_s_from(&descriptor_json),
+                    synced_at: previous.as_ref().map(|p| p.synced_at).unwrap_or(0),
+                    sync_error: None,
                 };
                 let previous_module = if previous.is_some() {
                     std::fs::read(&module_path).ok()
@@ -497,7 +641,33 @@ impl Control {
                     .install(&key, &bytes, &data_dir, &hosts, remaining)
                     .await
                 {
-                    Ok(()) => Ok(plugin_json(&plugin)),
+                    Ok(()) => {
+                        if plugin.catalog_ttl_s > 0 {
+                            if let Err(error) = catalog::refresh::sync_and_ingest(
+                                &self.db,
+                                &self.host,
+                                &self.managed_dir,
+                                &plugin,
+                                now,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    plugin = %plugin.id,
+                                    error = %error,
+                                    "install sync failed; keeping the pre-sync catalog"
+                                );
+                            }
+                            let current = self
+                                .db
+                                .get_plugin(&key)
+                                .map_err(store_internal)?
+                                .unwrap_or(plugin);
+                            Ok(plugin_json_single(&self.db, &current))
+                        } else {
+                            Ok(plugin_json_single(&self.db, &plugin))
+                        }
+                    }
                     Err(error) => {
                         let message = error.to_string();
                         if let Some(state) = &previous_state {
@@ -561,14 +731,27 @@ impl Control {
         method = "POST",
         path = "/plugins/{plugin_id}/refresh"
     )]
-    /// Re-describes a plugin and rebuilds its catalog.
+    /// Re-describes a plugin and rebuilds its catalog (dynamic plugins sync first).
     async fn plugins_refresh(&self, args: PluginIdArgs) -> Result<Value, RouterError> {
         self.refresh_plugin(&args.plugin_id).await
     }
 
-    /// Re-describes one plugin by `plugins.id` or `plugins.plugin_key` (admin refresh and
-    /// the boot describe of active plugins).
+    /// Re-describes one plugin by `plugins.id` or `plugins.plugin_key`: admin refresh
+    /// (`describe` → for `catalog_ttl_s > 0` `sync()` → `describe`, D147).
     pub async fn refresh_plugin(&self, plugin_id: &str) -> Result<Value, RouterError> {
+        self.refresh_plugin_inner(plugin_id, true).await
+    }
+
+    /// Describes one plugin from its snapshot only (boot path, no `sync()`, D147).
+    pub async fn describe_plugin(&self, plugin_id: &str) -> Result<Value, RouterError> {
+        self.refresh_plugin_inner(plugin_id, false).await
+    }
+
+    async fn refresh_plugin_inner(
+        &self,
+        plugin_id: &str,
+        sync_dynamic: bool,
+    ) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
         let now = now_ms();
         let plugin = self
@@ -577,7 +760,7 @@ impl Control {
             .map_err(store_internal)?
             .ok_or_else(|| RouterError::not_found("plugin", plugin_id))?;
         if plugin.status == PluginStatus::Incompatible {
-            return Ok(plugin_json(&plugin));
+            return Ok(plugin_json_single(&self.db, &plugin));
         }
         let module_path = self
             .managed_dir
@@ -598,22 +781,44 @@ impl Control {
             .await
         {
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
-                match catalog::prepare(&self.db, &plugin.plugin_key, &descriptor_json, now) {
-                    Ok(prepared) => {
-                        let mut updated = plugin.clone();
-                        updated.status = PluginStatus::Active;
-                        updated.status_error = None;
-                        updated.updated_at = now;
-                        updated.described_at = now;
-                        updated.hosts = hosts_from(&descriptor_json);
-                        if let Some(contract) =
-                            descriptor_json.get("contract").and_then(Value::as_str)
-                        {
-                            updated.contract = contract.to_string();
+                match catalog::apply_descriptor(
+                    &self.db,
+                    &plugin,
+                    &descriptor_json,
+                    &wasm,
+                    now,
+                    plugin.synced_at,
+                    None,
+                ) {
+                    Ok(updated) => {
+                        if sync_dynamic && updated.catalog_ttl_s > 0 {
+                            match catalog::refresh::sync_and_ingest(
+                                &self.db,
+                                &self.host,
+                                &self.managed_dir,
+                                &updated,
+                                now,
+                            )
+                            .await
+                            {
+                                Ok(row) => Ok(plugin_json_single(&self.db, &row)),
+                                Err(error) => {
+                                    tracing::warn!(
+                                        plugin = %updated.id,
+                                        error = %error,
+                                        "refresh sync failed; keeping the catalog"
+                                    );
+                                    let current = self
+                                        .db
+                                        .get_plugin(&updated.plugin_key)
+                                        .map_err(store_internal)?
+                                        .unwrap_or(updated);
+                                    Ok(plugin_json_single(&self.db, &current))
+                                }
+                            }
+                        } else {
+                            Ok(plugin_json_single(&self.db, &updated))
                         }
-                        updated.sha256 = naming::sha256_hex(&wasm);
-                        catalog::write_catalog(&self.db, &updated, &prepared)?;
-                        Ok(plugin_json(&updated))
                     }
                     Err(error) => {
                         self.mark_plugin_error(&plugin, &error.to_string(), now)?;
@@ -623,7 +828,8 @@ impl Control {
             }
             Ok(DescribeResult::Incompatible { message, .. }) => {
                 self.mark_plugin_error(&plugin, &format!("contract mismatch: {message}"), now)?;
-                Ok(plugin_json(
+                Ok(plugin_json_single(
+                    &self.db,
                     &self
                         .db
                         .get_plugin(&plugin.plugin_key)
@@ -633,7 +839,8 @@ impl Control {
             }
             Err(error) => {
                 self.mark_plugin_error(&plugin, &error.to_string(), now)?;
-                Ok(plugin_json(
+                Ok(plugin_json_single(
+                    &self.db,
                     &self
                         .db
                         .get_plugin(&plugin.plugin_key)

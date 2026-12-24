@@ -1596,12 +1596,14 @@ async fn p4_admin_errors() {
         })
     };
     let descriptor = json!({
-        "contract": "atomic-router:provider@0.1.0",
+        "contract": "atomic-router:provider@0.2.0",
         "models": [],
         "entries": [entry("Echo"), entry("echo")],
         "skills": [],
         "settings": [],
         "hosts": [],
+        "dependencies": [],
+        "catalog_ttl_s": 0,
     });
     let error = atomic_router_catalog::prepare(&db, "local:collide", &descriptor, 1)
         .expect_err("same-descriptor mcp_name collision");

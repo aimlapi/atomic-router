@@ -4,16 +4,21 @@
 //! `test-skill` skill, four settings and the `127.0.0.1` host. `install()`
 //! calls `GET {upstream_url}/install`; `invoke()` checks `api_key`, applies the
 //! chat-only `behavior` overrides and otherwise forwards to `{upstream_url}`.
-//! The `incompatible` feature makes `describe().contract` return a 0.2.0
-//! string while the module stays typed by the 0.1.0 WIT package.
+//! The `incompatible` feature makes `describe().contract` return a 0.1.0
+//! string while the module stays typed by the 0.2.0 WIT package.
+//! The `dynamic` feature declares `catalog_ttl_s = 3600`: `sync()` writes the
+//! `catalog_json` setting to `/data/catalog.json` atomically (no-op when `api_key`
+//! is unset or `catalog_json` is empty; `sync_behavior` forces `error`/`trap`/`timeout`)
+//! and `describe()` returns the static descriptor plus the snapshot entries (D147).
 
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
 use atomic_router_provider_sdk::atomic_router::provider::types::*;
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.1.0";
-const INCOMPATIBLE_CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const INCOMPATIBLE_CONTRACT: &str = "atomic-router:provider@0.1.0";
+const DYNAMIC_CATALOG_TTL_S: u32 = 3600;
 const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:18080";
 
 fn price(rules: &[(&str, f64, f64)]) -> Price {
@@ -51,6 +56,78 @@ fn descriptor() -> Descriptor {
         INCOMPATIBLE_CONTRACT
     } else {
         CONTRACT
+    };
+    let mut entries = vec![
+        Entry {
+            kind: EntryKind::Tool,
+            manifest: Manifest {
+                name: "echo".to_string(),
+                description: "Echo the arguments back".to_string(),
+                input_schema: r#"{"type":"object"}"#.to_string(),
+                output_schema: None,
+                tags: vec!["echo".to_string(), "test".to_string()],
+                price: price(&[("calls", 0.01, 1.0)]),
+            },
+        },
+        Entry {
+            kind: EntryKind::Media,
+            manifest: Manifest {
+                name: "image".to_string(),
+                description: "Generate an image".to_string(),
+                input_schema: r#"{"type":"object"}"#.to_string(),
+                output_schema: None,
+                tags: vec!["image".to_string(), "media".to_string()],
+                price: price(&[("calls", 0.01, 1.0)]),
+            },
+        },
+    ];
+    entries.extend(snapshot_entries());
+    #[allow(unused_mut)]
+    let mut settings = vec![
+        setting(
+            "upstream_url",
+            SettingKind::Url,
+            false,
+            Some(DEFAULT_UPSTREAM),
+            "Fake upstream base URL",
+        ),
+        setting("api_key", SettingKind::Secret, true, None, "API key"),
+        setting(
+            "behavior",
+            SettingKind::String,
+            false,
+            Some("ok"),
+            "Chat behavior override",
+        ),
+        setting(
+            "tool_name",
+            SettingKind::String,
+            false,
+            Some(""),
+            "Tool name emitted by the tool_call behavior",
+        ),
+    ];
+    #[cfg(feature = "dynamic")]
+    {
+        settings.push(setting(
+            "catalog_json",
+            SettingKind::String,
+            false,
+            Some(""),
+            "Snapshot JSON written by sync() to /data/catalog.json",
+        ));
+        settings.push(setting(
+            "sync_behavior",
+            SettingKind::String,
+            false,
+            Some("ok"),
+            "sync behavior: ok | error | trap | timeout",
+        ));
+    }
+    let catalog_ttl_s = if cfg!(feature = "dynamic") {
+        DYNAMIC_CATALOG_TTL_S
+    } else {
+        0
     };
     Descriptor {
         contract: contract.to_string(),
@@ -95,30 +172,7 @@ fn descriptor() -> Descriptor {
                 price: price(&[("seconds", 0.01, 1.0)]),
             },
         ],
-        entries: vec![
-            Entry {
-                kind: EntryKind::Tool,
-                manifest: Manifest {
-                    name: "echo".to_string(),
-                    description: "Echo the arguments back".to_string(),
-                    input_schema: r#"{"type":"object"}"#.to_string(),
-                    output_schema: None,
-                    tags: vec!["echo".to_string(), "test".to_string()],
-                    price: price(&[("calls", 0.01, 1.0)]),
-                },
-            },
-            Entry {
-                kind: EntryKind::Media,
-                manifest: Manifest {
-                    name: "image".to_string(),
-                    description: "Generate an image".to_string(),
-                    input_schema: r#"{"type":"object"}"#.to_string(),
-                    output_schema: None,
-                    tags: vec!["image".to_string(), "media".to_string()],
-                    price: price(&[("calls", 0.01, 1.0)]),
-                },
-            },
-        ],
+        entries,
         skills: vec![Skill {
             name: "test-skill".to_string(),
             description: "A test skill".to_string(),
@@ -129,32 +183,69 @@ fn descriptor() -> Descriptor {
                         .to_string(),
             }],
         }],
-        settings: vec![
-            setting(
-                "upstream_url",
-                SettingKind::Url,
-                false,
-                Some(DEFAULT_UPSTREAM),
-                "Fake upstream base URL",
-            ),
-            setting("api_key", SettingKind::Secret, true, None, "API key"),
-            setting(
-                "behavior",
-                SettingKind::String,
-                false,
-                Some("ok"),
-                "Chat behavior override",
-            ),
-            setting(
-                "tool_name",
-                SettingKind::String,
-                false,
-                Some(""),
-                "Tool name emitted by the tool_call behavior",
-            ),
-        ],
+        settings,
         hosts: vec!["127.0.0.1".to_string()],
+        dependencies: vec![],
+        catalog_ttl_s,
     }
+}
+
+fn snapshot_entries() -> Vec<Entry> {
+    let Ok(contents) = std::fs::read_to_string("/data/catalog.json") else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return Vec::new();
+    };
+    if value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+    {
+        return Vec::new();
+    }
+    let Some(items) = value.get("entries").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.trim();
+            if name.is_empty() || name.chars().count() > 128 {
+                return None;
+            }
+            let description = item
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let tags = item
+                .get("tags")
+                .and_then(serde_json::Value::as_array)
+                .map(|tags| {
+                    tags.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rate = item
+                .get("price_calls")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            Some(Entry {
+                kind: EntryKind::Tool,
+                manifest: Manifest {
+                    name: name.to_string(),
+                    description,
+                    input_schema: r#"{"type":"object"}"#.to_string(),
+                    output_schema: None,
+                    tags,
+                    price: price(&[("calls", rate, 1.0)]),
+                },
+            })
+        })
+        .collect()
 }
 
 fn upstream_url() -> String {
@@ -374,6 +465,42 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             ));
         }
         Ok(InstallReport { message: None })
+    }
+
+    fn sync() -> Result<SyncReport, ProviderError> {
+        #[cfg(feature = "dynamic")]
+        {
+            // Missing required setting -> no-op ok, snapshot unchanged (D147).
+            if host_api::get_setting("api_key").is_none() {
+                return Ok(SyncReport { message: None });
+            }
+            let behavior =
+                host_api::get_setting("sync_behavior").unwrap_or_else(|| "ok".to_string());
+            match behavior.as_str() {
+                "error" => return Err(provider_error(502, "upstream_error", "sync failed")),
+                "trap" => unreachable!("test-plugin sync trap behavior"),
+                "timeout" => loop {
+                    std::hint::spin_loop();
+                },
+                _ => {}
+            }
+            let json = host_api::get_setting("catalog_json").unwrap_or_default();
+            if json.trim().is_empty() {
+                return Ok(SyncReport { message: None });
+            }
+            if serde_json::from_str::<serde_json::Value>(&json).is_err() {
+                return Err(provider_error(
+                    400,
+                    "invalid_request",
+                    "catalog_json is not valid JSON",
+                ));
+            }
+            std::fs::write("/data/catalog.json.tmp", json.as_bytes())
+                .map_err(|error| provider_error(500, "io_error", error.to_string()))?;
+            std::fs::rename("/data/catalog.json.tmp", "/data/catalog.json")
+                .map_err(|error| provider_error(500, "io_error", error.to_string()))?;
+        }
+        Ok(SyncReport { message: None })
     }
 
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {

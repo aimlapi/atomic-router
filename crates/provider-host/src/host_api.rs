@@ -10,8 +10,10 @@ use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::bindings::WsHandle;
 use crate::bindings::atomic_router::provider::host_api::{
-    Host, HostWsHandle, HostWsHandleWithStore, HttpRequest, HttpResponse, LogLevel, WsMessage,
+    Host, HostWithStore, HostWsHandle, HostWsHandleWithStore, HttpRequest, HttpResponse, LogLevel,
+    PluginCall, WsMessage,
 };
+use crate::bindings::atomic_router::provider::types::{CallResult, ProviderError};
 
 /// Per-call store data: the settings snapshot taken at the call start, the WASI context,
 /// the resource table (shared by WASI and `ws-handle`) and the plugin's host allowlist.
@@ -284,6 +286,20 @@ impl HostWsHandle for HostState {
             .map(|_| ())
             .map_err(wasmtime::Error::from);
         async move { result }
+    }
+}
+
+impl HostWithStore<HostState> for HasSelf<HostState> {
+    async fn call_plugin(
+        _accessor: &Accessor<HostState, Self>,
+        _call: PluginCall,
+    ) -> Result<CallResult, ProviderError> {
+        // Stream 1 stub: the dependency engine lands in Stream 3 (D148).
+        Err(ProviderError {
+            status: 400,
+            code: "dependency_not_declared".to_string(),
+            message: "plugin dependencies are not wired yet".to_string(),
+        })
     }
 }
 

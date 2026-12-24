@@ -26,6 +26,10 @@ env:
     --exclude atomic-router-provider-fal
     --exclude atomic-router-provider-monid
     --exclude atomic-router-provider-hirebase
+    --exclude atomic-router-provider-atomic-mail
+    --exclude atomic-router-provider-jev
+    --exclude atomic-router-provider-jobs
+    --exclude atomic-router-test-dep-plugin
 
 jobs:
   verify:

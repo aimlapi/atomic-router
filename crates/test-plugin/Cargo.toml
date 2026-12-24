@@ -9,9 +9,11 @@ crate-type = ["cdylib"]
 
 [dependencies]
 atomic-router-provider-sdk = { path = "../provider-sdk" }
+serde_json = { workspace = true }
 
 [features]
 incompatible = []
+dynamic = []
 
 [package.metadata.component]
 [package.metadata.component.target]

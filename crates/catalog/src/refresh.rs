@@ -1,21 +1,20 @@
-//! Lazy refresh: on a model (or tool) lookup miss, re-describe active plugins whose
-//! `described_at` is older than `refresh_min_interval_ms` — single flight per plugin —
-//! and retry the lookup once (D77, D99, D109).
+//! Lazy refresh on a lookup miss and the background dynamic-catalog sync (D77, D99, D109,
+//! D147): single flight per plugin, `describe()` snapshot-only on lazy refresh, `sync()`
+//! from the background `catalog_sync_loop`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atomic_router_provider_host::{DescribeResult, ProviderHost};
 use atomic_router_shared::error::RouterError;
-use atomic_router_shared::naming;
 use atomic_router_shared::surface::PluginStatus;
 use atomic_router_store::Db;
 use atomic_router_store::rows::PluginRow;
-use serde_json::Value;
 
+use crate::apply_descriptor;
 use crate::internal as catalog_internal;
-use crate::{prepare, write_catalog};
 
 fn plugin_locks() -> &'static Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>> {
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
@@ -32,18 +31,19 @@ fn plugin_lock(plugin_key: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
-fn hosts_from(descriptor: &Value) -> Vec<String> {
-    descriptor
-        .get("hosts")
-        .and_then(Value::as_array)
-        .map(|hosts| {
-            hosts
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn read_wasm(managed_dir: &Path, plugin: &PluginRow) -> Result<Vec<u8>, String> {
+    let module_path = managed_dir
+        .join("plugins")
+        .join(&plugin.slug)
+        .join("module.wasm");
+    std::fs::read(&module_path).map_err(|error| format!("read {}: {error}", module_path.display()))
 }
 
 /// Re-describes every active plugin whose `described_at` is older than
@@ -83,7 +83,8 @@ pub async fn lazy_refresh(
     Ok(refreshed)
 }
 
-/// Describes one plugin and rebuilds its catalog in place; failures mark `status = error`.
+/// Describes one plugin (snapshot only) and rebuilds its catalog in place; failures mark
+/// `status = error`.
 async fn refresh_plugin(
     db: &Arc<Db>,
     host: &Arc<ProviderHost>,
@@ -91,19 +92,10 @@ async fn refresh_plugin(
     plugin: &PluginRow,
     now_ms: i64,
 ) -> Result<bool, RouterError> {
-    let module_path = managed_dir
-        .join("plugins")
-        .join(&plugin.slug)
-        .join("module.wasm");
-    let wasm = match std::fs::read(&module_path) {
+    let wasm = match read_wasm(managed_dir, plugin) {
         Ok(wasm) => wasm,
-        Err(error) => {
-            mark_error(
-                db,
-                plugin,
-                &format!("read {}: {error}", module_path.display()),
-                now_ms,
-            )?;
+        Err(message) => {
+            mark_error(db, plugin, &message, now_ms)?;
             return Ok(false);
         }
     };
@@ -114,22 +106,16 @@ async fn refresh_plugin(
         .await
     {
         Ok(DescribeResult::Descriptor(descriptor_json)) => {
-            match prepare(db, &plugin.plugin_key, &descriptor_json, now_ms) {
-                Ok(prepared) => {
-                    let mut updated = plugin.clone();
-                    updated.status = PluginStatus::Active;
-                    updated.status_error = None;
-                    updated.updated_at = now_ms;
-                    updated.described_at = now_ms;
-                    updated.hosts = hosts_from(&descriptor_json);
-                    if let Some(contract) = descriptor_json.get("contract").and_then(Value::as_str)
-                    {
-                        updated.contract = contract.to_string();
-                    }
-                    updated.sha256 = naming::sha256_hex(&wasm);
-                    write_catalog(db, &updated, &prepared)?;
-                    Ok(true)
-                }
+            match apply_descriptor(
+                db,
+                plugin,
+                &descriptor_json,
+                &wasm,
+                now_ms,
+                plugin.synced_at,
+                plugin.sync_error.clone(),
+            ) {
+                Ok(_) => Ok(true),
                 Err(error) => {
                     mark_error(db, plugin, &error.to_string(), now_ms)?;
                     Ok(false)
@@ -143,6 +129,129 @@ async fn refresh_plugin(
         Err(error) => {
             mark_error(db, plugin, &error.to_string(), now_ms)?;
             Ok(false)
+        }
+    }
+}
+
+/// Runs `sync()` then `describe()` + ingest for one dynamic plugin (D147): on success the
+/// row has `synced_at = now` and `sync_error = None`; any failure keeps the previous
+/// catalog and `status = active`, records `sync_error`, and returns the error message.
+pub async fn sync_and_ingest(
+    db: &Db,
+    host: &ProviderHost,
+    managed_dir: &Path,
+    plugin: &PluginRow,
+    now_ms: i64,
+) -> Result<PluginRow, String> {
+    let lock = plugin_lock(&plugin.plugin_key);
+    let _guard = lock.lock().await;
+    let wasm = match read_wasm(managed_dir, plugin) {
+        Ok(wasm) => wasm,
+        Err(message) => {
+            let _ = db.set_plugin_sync_error(&plugin.plugin_key, &message);
+            return Err(message);
+        }
+    };
+    let data_dir = atomic_router_provider_host::data_dir(managed_dir, &plugin.slug);
+    let _ = std::fs::create_dir_all(&data_dir);
+    if let Err(error) = host
+        .sync(&plugin.plugin_key, &wasm, &data_dir, &plugin.hosts)
+        .await
+    {
+        let message = error.to_string();
+        let _ = db.set_plugin_sync_error(&plugin.plugin_key, &message);
+        return Err(message);
+    }
+    let descriptor_json = match host
+        .describe(&plugin.plugin_key, &wasm, &data_dir, &plugin.hosts)
+        .await
+    {
+        Ok(DescribeResult::Descriptor(descriptor_json)) => descriptor_json,
+        Ok(DescribeResult::Incompatible { message, .. }) => {
+            let message = format!("contract mismatch: {message}");
+            let _ = db.set_plugin_sync_error(&plugin.plugin_key, &message);
+            return Err(message);
+        }
+        Err(error) => {
+            let message = error.to_string();
+            let _ = db.set_plugin_sync_error(&plugin.plugin_key, &message);
+            return Err(message);
+        }
+    };
+    match apply_descriptor(db, plugin, &descriptor_json, &wasm, now_ms, now_ms, None) {
+        Ok(updated) => Ok(updated),
+        Err(error) => {
+            let message = error.to_string();
+            let _ = db.set_plugin_sync_error(&plugin.plugin_key, &message);
+            Err(message)
+        }
+    }
+}
+
+/// The background `catalog_sync_loop` (D147): runs one pass immediately, then every
+/// `interval_s` seconds (`0` disables the loop): for each active plugin with
+/// `catalog_ttl_s > 0` and `now - synced_at >= catalog_ttl_s * 1000`, single flight,
+/// `sync()` → `describe()` → ingest; failures log WARN and set `sync_error`.
+pub fn spawn_catalog_sync_loop(
+    db: Arc<Db>,
+    host: Arc<ProviderHost>,
+    managed_dir: PathBuf,
+    interval_s: u64,
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if interval_s == 0 {
+            return;
+        }
+        let period = Duration::from_secs(interval_s.max(1));
+        let mut ticker = tokio::time::interval(period);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            ticker.tick().await;
+            sync_stale_plugins(&db, &host, &managed_dir, &lifecycle).await;
+        }
+    })
+}
+
+/// One pass of the background sync loop (exposed for tests).
+pub async fn sync_stale_plugins(
+    db: &Db,
+    host: &ProviderHost,
+    managed_dir: &Path,
+    lifecycle: &tokio::sync::Mutex<()>,
+) {
+    let plugins = match db.list_plugins() {
+        Ok(plugins) => plugins,
+        Err(error) => {
+            tracing::warn!(error = %error, "catalog sync loop: list plugins failed");
+            return;
+        }
+    };
+    let now = now_ms();
+    for plugin in plugins {
+        if plugin.status != PluginStatus::Active || plugin.catalog_ttl_s <= 0 {
+            continue;
+        }
+        let ttl_ms = plugin.catalog_ttl_s.saturating_mul(1000);
+        if now.saturating_sub(plugin.synced_at) < ttl_ms {
+            continue;
+        }
+        let _lifecycle = lifecycle.lock().await;
+        let Some(current) = db.get_plugin(&plugin.plugin_key).ok().flatten() else {
+            continue;
+        };
+        if current.status != PluginStatus::Active || current.catalog_ttl_s <= 0 {
+            continue;
+        }
+        let now = now_ms();
+        let ttl_ms = current.catalog_ttl_s.saturating_mul(1000);
+        if now.saturating_sub(current.synced_at) < ttl_ms {
+            continue;
+        }
+        if let Err(error) = sync_and_ingest(db, host, managed_dir, &current, now).await {
+            tracing::warn!(plugin = %current.id, error = %error, "catalog sync failed");
+        } else {
+            tracing::debug!(plugin = %current.id, "catalog sync ok");
         }
     }
 }

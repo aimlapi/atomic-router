@@ -18,10 +18,15 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_atomic-router");
 /// Base config text for a spawned test: port-0 listeners, temp managed dir and database.
 pub fn base_config(managed_dir: &Path, database_path: &Path) -> String {
     format!(
-        "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n\n[database]\npath = \"{}\"\n\n[paths]\nmanaged_dir = \"{}\"\n",
+        "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n\n[database]\npath = \"{}\"\n\n[paths]\nmanaged_dir = \"{}\"\n\n[plugins]\ndefault = []\n",
         database_path.display(),
         managed_dir.display()
     )
+}
+
+/// Removes the empty `[plugins]` block so a test may append its own `[plugins]` table.
+pub fn without_plugins_table(text: &str) -> String {
+    text.replace("\n[plugins]\ndefault = []\n", "\n")
 }
 
 /// Runs the binary with `--config <config_path>` expecting it to exit, with a 10 s timeout
@@ -122,7 +127,11 @@ impl Harness {
         let managed_dir = home.path().join("managed");
         let database_path = managed_dir.join("router.sqlite3");
         let config_path = home.path().join("config.toml");
-        let mut text = base_config(&managed_dir, &database_path);
+        let mut text = if extra_toml.contains("[plugins]") {
+            without_plugins_table(&base_config(&managed_dir, &database_path))
+        } else {
+            base_config(&managed_dir, &database_path)
+        };
         text.push('\n');
         text.push_str(extra_toml);
         std::fs::write(&config_path, text).expect("write config");

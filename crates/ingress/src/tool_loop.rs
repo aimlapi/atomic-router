@@ -188,6 +188,7 @@ async fn prepare(
         &catalog_tools,
         state.config.tools_merge,
         &matching_text,
+        state.config.tools_merge_max,
     );
     // Prompt breakdown (D140): estimated tokens over the serialized JSON of each part;
     // not upstream tokenizer counts.

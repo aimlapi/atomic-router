@@ -190,7 +190,9 @@ fn header_str(response: &reqwest::Response, name: &str) -> Option<String> {
 
 #[tokio::test]
 async fn p2_chat_stream_openai() {
-    let h = Harness::start();
+    // Explicit `all` keeps this test about the normalized request; the default is
+    // `matching` since D147.
+    let h = Harness::start_with("[tools]\nmerge = \"all\"\n");
     let (plugin_id, _base) = install_plugin(&h, "stream", "stream1").await;
     configure_plugin(&h, &plugin_id, "ok").await;
 

@@ -28,11 +28,16 @@ pub struct HostConfig {
     pub max_instances: usize,
     pub describe_ms: u64,
     pub install_ms: u64,
+    pub sync_ms: u64,
 }
 
 impl HostConfig {
     pub fn describe_budget(&self) -> Duration {
         Duration::from_millis(self.describe_ms)
+    }
+
+    pub fn sync_budget(&self) -> Duration {
+        Duration::from_millis(self.sync_ms)
     }
 }
 

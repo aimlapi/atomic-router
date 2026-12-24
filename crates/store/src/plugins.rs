@@ -8,7 +8,7 @@ use crate::catalog::rebuild_fts_tx;
 use crate::rows::{EntryRow, ModelRow, PluginRow, SettingDesc, SkillRow};
 use crate::{Db, Result};
 
-const SELECT_PLUGIN: &str = "SELECT id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at FROM plugins";
+const SELECT_PLUGIN: &str = "SELECT id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error FROM plugins";
 
 impl Db {
     /// Inserts a fresh plugin record (errors on a duplicate key, slug or id).
@@ -21,40 +21,35 @@ impl Db {
     /// `ON DELETE CASCADE` children survive an update, D80).
     pub fn upsert_plugin(&self, plugin: &PluginRow) -> Result<()> {
         let conn = self.lock();
-        let hosts = serde_json::to_string(&plugin.hosts)?;
+        upsert_plugin_conn(&conn, plugin)
+    }
+
+    /// Records a successful `sync()`: `synced_at = synced_at_ms`, clears `sync_error`.
+    pub fn set_plugin_synced(&self, plugin_key: &str, synced_at_ms: i64) -> Result<()> {
+        let conn = self.lock();
         conn.execute(
-            "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-             ON CONFLICT(plugin_key) DO UPDATE SET
-               id = excluded.id,
-               slug = excluded.slug,
-               source = excluded.source,
-               source_ref = excluded.source_ref,
-               version = excluded.version,
-               sha256 = excluded.sha256,
-               status = excluded.status,
-               status_error = excluded.status_error,
-               contract = excluded.contract,
-               hosts = excluded.hosts,
-               installed_at = excluded.installed_at,
-               updated_at = excluded.updated_at,
-               described_at = excluded.described_at",
-            params![
-                &plugin.id,
-                &plugin.plugin_key,
-                &plugin.slug,
-                plugin.source.as_str(),
-                &plugin.source_ref,
-                plugin.version.as_deref(),
-                &plugin.sha256,
-                plugin.status.as_str(),
-                plugin.status_error.as_deref(),
-                &plugin.contract,
-                hosts,
-                plugin.installed_at,
-                plugin.updated_at,
-                plugin.described_at,
-            ],
+            "UPDATE plugins SET synced_at = ?2, sync_error = NULL WHERE plugin_key = ?1",
+            params![plugin_key, synced_at_ms],
+        )?;
+        Ok(())
+    }
+
+    /// Records a failed `sync()`: sets `sync_error`, leaves `synced_at` and status unchanged.
+    pub fn set_plugin_sync_error(&self, plugin_key: &str, message: &str) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE plugins SET sync_error = ?2 WHERE plugin_key = ?1",
+            params![plugin_key, message],
+        )?;
+        Ok(())
+    }
+
+    /// Marks a dynamic plugin due for sync (`synced_at = 0`) after a setting change.
+    pub fn reset_plugin_synced(&self, plugin_key: &str) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE plugins SET synced_at = 0 WHERE plugin_key = ?1",
+            params![plugin_key],
         )?;
         Ok(())
     }
@@ -98,9 +93,10 @@ impl Db {
 
 fn insert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result<()> {
     let hosts = serde_json::to_string(&plugin.hosts)?;
+    let dependencies = serde_json::to_string(&plugin.dependencies)?;
     conn.execute(
-        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         params![
             &plugin.id,
             &plugin.plugin_key,
@@ -116,6 +112,10 @@ fn insert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
             plugin.installed_at,
             plugin.updated_at,
             plugin.described_at,
+            dependencies,
+            plugin.catalog_ttl_s,
+            plugin.synced_at,
+            plugin.sync_error.as_deref(),
         ],
     )?;
     Ok(())
@@ -351,9 +351,10 @@ impl Db {
 
 fn upsert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result<()> {
     let hosts = serde_json::to_string(&plugin.hosts)?;
+    let dependencies = serde_json::to_string(&plugin.dependencies)?;
     conn.execute(
-        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT(plugin_key) DO UPDATE SET
            id = excluded.id,
            slug = excluded.slug,
@@ -367,7 +368,11 @@ fn upsert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
            hosts = excluded.hosts,
            installed_at = excluded.installed_at,
            updated_at = excluded.updated_at,
-           described_at = excluded.described_at",
+           described_at = excluded.described_at,
+           dependencies = excluded.dependencies,
+           catalog_ttl_s = excluded.catalog_ttl_s,
+           synced_at = excluded.synced_at,
+           sync_error = excluded.sync_error",
         params![
             &plugin.id,
             &plugin.plugin_key,
@@ -383,6 +388,10 @@ fn upsert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
             plugin.installed_at,
             plugin.updated_at,
             plugin.described_at,
+            dependencies,
+            plugin.catalog_ttl_s,
+            plugin.synced_at,
+            plugin.sync_error.as_deref(),
         ],
     )?;
     Ok(())
@@ -601,4 +610,76 @@ fn replace_entries_preserving_operator(
         insert_entry_exact(conn, &row)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atomic_router_shared::surface::{PluginSource, PluginStatus};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("router.sqlite3")).expect("open");
+        (dir, db)
+    }
+
+    #[test]
+    fn plugin_sync_fields_round_trip() {
+        let (_dir, db) = temp_db();
+        let mut plugin = PluginRow {
+            id: "local:demo".to_string(),
+            plugin_key: "local:demo".to_string(),
+            slug: "local_demo".to_string(),
+            source: PluginSource::Local,
+            source_ref: "/tmp/demo.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.2.0".to_string(),
+            hosts: vec!["127.0.0.1".to_string()],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![
+                "github:org/repo:v1:dep.wasm".to_string(),
+                "local:other".to_string(),
+            ],
+            catalog_ttl_s: 3600,
+            synced_at: 0,
+            sync_error: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let loaded = db.get_plugin("local:demo").unwrap().unwrap();
+        assert_eq!(loaded.dependencies, plugin.dependencies);
+        assert_eq!(loaded.catalog_ttl_s, 3600);
+        assert_eq!(loaded.synced_at, 0);
+        assert_eq!(loaded.sync_error, None);
+
+        db.set_plugin_synced("local:demo", 42).unwrap();
+        let loaded = db.get_plugin("local:demo").unwrap().unwrap();
+        assert_eq!(loaded.synced_at, 42);
+        assert_eq!(loaded.sync_error, None);
+
+        db.set_plugin_sync_error("local:demo", "boom").unwrap();
+        let loaded = db.get_plugin("local:demo").unwrap().unwrap();
+        assert_eq!(loaded.synced_at, 42);
+        assert_eq!(loaded.sync_error.as_deref(), Some("boom"));
+
+        db.reset_plugin_synced("local:demo").unwrap();
+        let loaded = db.get_plugin("local:demo").unwrap().unwrap();
+        assert_eq!(loaded.synced_at, 0);
+        assert_eq!(loaded.sync_error.as_deref(), Some("boom"));
+
+        plugin.status = PluginStatus::Error;
+        plugin.sync_error = Some("kept".to_string());
+        db.upsert_plugin(&plugin).unwrap();
+        let loaded = db.get_plugin("local:demo").unwrap().unwrap();
+        assert_eq!(loaded.status, PluginStatus::Error);
+        assert_eq!(loaded.sync_error.as_deref(), Some("kept"));
+        assert_eq!(loaded.dependencies.len(), 2);
+    }
 }

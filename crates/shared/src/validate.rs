@@ -10,11 +10,14 @@ use crate::error::ErrorKind;
 use crate::naming;
 use crate::surface::{SettingKind, Surface, is_capability};
 
-pub const MAX_MODELS: usize = 256;
-pub const MAX_ENTRIES: usize = 1024;
+pub const MAX_MODELS: usize = 8192;
+pub const MAX_ENTRIES: usize = 8192;
 pub const MAX_SETTINGS: usize = 64;
 pub const MAX_HOSTS: usize = 64;
 pub const MAX_SKILLS: usize = 16;
+pub const MAX_DEPENDENCIES: usize = 16;
+pub const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_CATALOG_TTL_S: u64 = 2_592_000;
 pub const MAX_SKILL_FILES: usize = 32;
 pub const MAX_SKILL_BYTES: usize = 128 * 1024;
 pub const MAX_NAME_CHARS: usize = 128;
@@ -85,6 +88,16 @@ pub fn validate(plugin_key: &str, descriptor: &Value) -> Result<(), ValidationEr
     validate_settings(root.get("settings"), &mut errors);
     validate_hosts(root.get("hosts"), &mut errors);
     validate_skills(root.get("skills"), &mut errors);
+    validate_dependencies(plugin_key, root.get("dependencies"), &mut errors);
+    validate_catalog_ttl_s(root.get("catalog_ttl_s"), &mut errors);
+    if let Ok(bytes) = serde_json::to_vec(descriptor)
+        && bytes.len() > MAX_DESCRIPTOR_BYTES
+    {
+        errors.descriptor.push(format!(
+            "descriptor: serialized size {} bytes exceeds {MAX_DESCRIPTOR_BYTES}",
+            bytes.len()
+        ));
+    }
 
     if errors.is_empty() {
         Ok(())
@@ -488,6 +501,71 @@ fn parse_host(text: &str) -> Result<(&str, Option<u16>), String> {
     Ok((hostname, port))
 }
 
+/// The plugin key of a dependency id: `github:<org>/<repo>:<asset>` for both GitHub
+/// forms, the `local:<stem>` string itself for a local dependency (D148).
+pub fn dependency_plugin_key(id: &str) -> Option<String> {
+    if id.starts_with("github:") {
+        if let Some((org, repo, _, asset)) = naming::parse_github_id(id) {
+            return Some(format!("github:{org}/{repo}:{asset}"));
+        }
+        if let Some((org, repo, asset)) = naming::parse_github_key(id) {
+            return Some(format!("github:{org}/{repo}:{asset}"));
+        }
+        None
+    } else {
+        naming::local_stem(id).map(|_| id.to_string())
+    }
+}
+
+fn validate_dependencies(plugin_key: &str, value: Option<&Value>, errors: &mut ValidationErrors) {
+    let dependencies = array_field(value, "dependencies", &mut errors.descriptor);
+    if dependencies.len() > MAX_DEPENDENCIES {
+        errors.descriptor.push(format!(
+            "dependencies: at most {MAX_DEPENDENCIES} allowed, got {}",
+            dependencies.len()
+        ));
+    }
+    let mut seen: HashSet<String> = HashSet::new();
+    for (i, dependency) in dependencies.iter().enumerate() {
+        let path = format!("dependencies[{i}]");
+        let Some(text) = dependency.as_str() else {
+            errors.descriptor.push(format!("{path}: must be a string"));
+            continue;
+        };
+        let Some(key) = dependency_plugin_key(text) else {
+            errors.descriptor.push(format!(
+                "{path}: {text:?} must be github:<org>/<repo>:<tag>:<asset>, github:<org>/<repo>:<asset> or local:<stem>"
+            ));
+            continue;
+        };
+        if !seen.insert(text.to_string()) {
+            errors
+                .descriptor
+                .push(format!("{path}: duplicate dependency {text:?}"));
+        }
+        if key == plugin_key {
+            errors
+                .descriptor
+                .push(format!("{path}: {text:?} is the plugin's own key"));
+        }
+    }
+}
+
+fn validate_catalog_ttl_s(value: Option<&Value>, errors: &mut ValidationErrors) {
+    match value {
+        None => errors.descriptor.push("catalog_ttl_s: missing".to_string()),
+        Some(value) => match value.as_u64() {
+            Some(ttl) if ttl <= MAX_CATALOG_TTL_S => {}
+            Some(ttl) => errors.descriptor.push(format!(
+                "catalog_ttl_s: must be 0..={MAX_CATALOG_TTL_S} seconds, got {ttl}"
+            )),
+            None => errors
+                .descriptor
+                .push("catalog_ttl_s: must be an integer 0..=2592000 seconds".to_string()),
+        },
+    }
+}
+
 fn validate_skills(value: Option<&Value>, errors: &mut ValidationErrors) {
     let skills = array_field(value, "skills", &mut errors.skill);
     if skills.len() > MAX_SKILLS {
@@ -640,7 +718,7 @@ mod tests {
 
     fn valid_descriptor() -> Value {
         json!({
-            "contract": "atomic-router:provider@0.1.0",
+            "contract": "atomic-router:provider@0.2.0",
             "models": [{
                 "declared_name": "claude-sonnet-5.5",
                 "surface": "chat",
@@ -670,7 +748,9 @@ mod tests {
                 "default": null,
                 "description": "key"
             }],
-            "hosts": ["127.0.0.1"]
+            "hosts": ["127.0.0.1"],
+            "dependencies": [],
+            "catalog_ttl_s": 0
         })
     }
 
@@ -827,5 +907,104 @@ mod tests {
         ));
         assert!(!validate_setting_value(SettingKind::Url, "/relative"));
         assert!(!validate_setting_value(SettingKind::Url, "not a url"));
+    }
+
+    #[test]
+    fn dependency_and_ttl_rules() {
+        // Valid forms: pinned GitHub id, GitHub key, local stem.
+        let mut d = valid_descriptor();
+        d["dependencies"] = json!([
+            "github:org/repo:v1:asset.wasm",
+            "github:org/repo:other.wasm",
+            "local:dep"
+        ]);
+        assert_eq!(validate("local:demo", &d), Ok(()));
+
+        for bad in [
+            json!("local:dep"),
+            json!(["nope"]),
+            json!(["github:org/repo"]),
+            json!(["github:org/repo:"]),
+            json!(["github:org/repo:v1:"]),
+            json!(["github:/repo:v1:asset.wasm"]),
+            json!(["local:"]),
+            json!(["local:dep", "local:dep"]),
+        ] {
+            let mut d = valid_descriptor();
+            d["dependencies"] = bad;
+            assert_eq!(
+                validate("local:demo", &d).unwrap_err().kind(),
+                Some(ErrorKind::InvalidDescriptor)
+            );
+        }
+
+        // Self dependency by key (pinned id and key form) is invalid.
+        let mut d = valid_descriptor();
+        d["dependencies"] = json!(["local:demo"]);
+        assert!(validate("local:demo", &d).unwrap_err().descriptor[0].contains("own key"));
+        let mut d = valid_descriptor();
+        d["dependencies"] = json!(["github:org/repo:v1:asset.wasm"]);
+        assert!(
+            validate("github:org/repo:asset.wasm", &d)
+                .unwrap_err()
+                .descriptor[0]
+                .contains("own key")
+        );
+
+        // > 16 dependencies fails.
+        let mut d = valid_descriptor();
+        d["dependencies"] = json!((0..17).map(|i| format!("local:dep{i}")).collect::<Vec<_>>());
+        assert_eq!(
+            validate("local:demo", &d).unwrap_err().kind(),
+            Some(ErrorKind::InvalidDescriptor)
+        );
+
+        // catalog_ttl_s range 0..=2_592_000.
+        let mut d = valid_descriptor();
+        d["catalog_ttl_s"] = json!(2_592_000);
+        assert_eq!(validate("local:demo", &d), Ok(()));
+        for bad in [json!(-1), json!(2_592_001), json!("60"), json!(null)] {
+            let mut d = valid_descriptor();
+            d["catalog_ttl_s"] = bad;
+            assert_eq!(
+                validate("local:demo", &d).unwrap_err().kind(),
+                Some(ErrorKind::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn descriptor_caps_and_empty_price_rules() {
+        let mut d = valid_descriptor();
+        d["models"] = json!(
+            (0..=8192)
+                .map(|i| json!({
+                    "declared_name": format!("m{i}"),
+                    "surface": "chat",
+                    "capabilities": [],
+                    "price": {"currency": "USD", "rules": []}
+                }))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            validate("local:demo", &d).unwrap_err().kind(),
+            Some(ErrorKind::InvalidDescriptor)
+        );
+
+        // Empty price rules are valid (unknown/unavailable price, D147).
+        let mut d = valid_descriptor();
+        d["models"][0]["price"]["rules"] = json!([]);
+        d["entries"][0]["manifest"]["price"]["rules"] = json!([]);
+        assert_eq!(validate("local:demo", &d), Ok(()));
+
+        // Serialized descriptor size cap (16 MiB).
+        let mut d = valid_descriptor();
+        d["entries"][0]["manifest"]["description"] = json!("x".repeat(MAX_DESCRIPTOR_BYTES + 1));
+        let err = validate("local:demo", &d).unwrap_err();
+        assert!(
+            err.descriptor
+                .iter()
+                .any(|message| message.contains("serialized size"))
+        );
     }
 }

@@ -1,7 +1,7 @@
 //! The contract matrix: fixture comparison (`translation`), contract predicate,
-//! descriptor validation (`shared::validate`), `describe`, `install`, a chat stream, an
-//! opaque tool call, an error return, and the budgets (implementation-plan "Provider
-//! conformance kit").
+//! descriptor validation (`shared::validate`), `describe`, `install`, `sync`, a chat
+//! stream, an opaque tool call, an error return, and the budgets (implementation-plan
+//! "Provider conformance kit", contract 0.2.0 D147).
 
 use std::path::Path;
 use std::sync::Arc;
@@ -29,11 +29,13 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 /// The exact contract string (D84).
-pub const CONTRACT: &str = "atomic-router:provider@0.1.0";
+pub const CONTRACT: &str = "atomic-router:provider@0.2.0";
 const PLUGIN_KEY: &str = "local:conformance";
 
 const DESCRIBE_MS: u64 = 5_000;
 const INSTALL_MS: u64 = 30_000;
+/// `sync_ms` default (data-shapes §2, D147).
+const SYNC_MS: u64 = 180_000;
 const FIRST_EVENT_MS: u64 = 30_000;
 const CPU_BUDGET_MS: u64 = 5_000;
 const MEMORY_MIB: u64 = 256;
@@ -132,8 +134,13 @@ fn host_config(budgets: Budgets) -> HostConfig {
         max_instances: MAX_INSTANCES,
         describe_ms: budgets.describe_ms,
         install_ms: budgets.install_ms,
+        sync_ms: SYNC_MS,
     }
 }
+
+/// Local wasm build per declared dependency id or plugin key (D148); wired into the
+/// dependency checks in Stream 3.
+pub type DependencyMap = std::collections::BTreeMap<String, std::path::PathBuf>;
 
 /// Runs the whole kit against the plugin at `path` (golden fixtures + all plugin checks)
 /// with the default [`Budgets`].
@@ -145,6 +152,15 @@ pub fn run(path: impl AsRef<Path>) -> Report {
 /// with caller-supplied timing [`Budgets`]. The default budget check is the same as
 /// [`run`]'s; only the thresholds change.
 pub fn run_with(path: impl AsRef<Path>, budgets: Budgets) -> Report {
+    run_with_dependencies(path, budgets, &DependencyMap::new())
+}
+
+/// [`run_with`] with a dependency map (`declared id`/plugin key → local wasm path, D148).
+pub fn run_with_dependencies(
+    path: impl AsRef<Path>,
+    budgets: Budgets,
+    dependencies: &DependencyMap,
+) -> Report {
     let mut report = Report::default();
     report.push("golden_fixtures", check_fixtures());
     let wasm = match std::fs::read(path.as_ref()) {
@@ -164,7 +180,7 @@ pub fn run_with(path: impl AsRef<Path>, budgets: Budgets) -> Report {
             return report;
         }
     };
-    let plugin_report = runtime.block_on(run_plugin(&wasm, budgets));
+    let plugin_report = runtime.block_on(run_plugin(&wasm, budgets, dependencies));
     report.checks.extend(plugin_report.checks);
     report
 }
@@ -179,7 +195,7 @@ fn temp_data_dir() -> std::path::PathBuf {
     ))
 }
 
-async fn run_plugin(wasm: &[u8], budgets: Budgets) -> Report {
+async fn run_plugin(wasm: &[u8], budgets: Budgets, _dependencies: &DependencyMap) -> Report {
     let mut report = Report::default();
     let Some((kit_url, server)) = serve_stub().await else {
         report.push("stub_server", Err("cannot bind 127.0.0.1:0".to_string()));
@@ -272,6 +288,7 @@ async fn run_plugin(wasm: &[u8], budgets: Budgets) -> Report {
     let Some(descriptor) = descriptor else {
         for name in [
             "install",
+            "sync",
             "chat_stream",
             "opaque_tool_call",
             "error_return",
@@ -285,6 +302,23 @@ async fn run_plugin(wasm: &[u8], budgets: Budgets) -> Report {
     };
 
     let hosts = runtime_hosts(&descriptor);
+    // D147: the contract exports `sync`; with the empty settings snapshot a plugin with a
+    // required setting unset must return ok without network (keyless no-op).
+    let started = Instant::now();
+    let sync_result = describe_host
+        .sync(PLUGIN_KEY, wasm, &data_dir, &hosts)
+        .await;
+    let sync_elapsed = started.elapsed();
+    report.push(
+        "sync",
+        match sync_result {
+            Ok(()) => Ok(format!(
+                "{} ms (budget {SYNC_MS} ms)",
+                sync_elapsed.as_millis()
+            )),
+            Err(error) => Err(error.to_string()),
+        },
+    );
     let kit_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, true);
     let error_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, false);
     let kit_host = ProviderHost::new(host_config(budgets), Arc::new(StaticSettings(kit_snapshot)));

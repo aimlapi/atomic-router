@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.1.0";
+const CONTRACT: &str = "atomic-router:provider@0.2.0";
 const DEFAULT_BASE_URL: &str = "https://api.aimlapi.com/v1";
 const DEFAULT_TOOLS_BASE_URL: &str = "https://tools.aimlapi.com";
 const CHAT_REQUEST_SCHEMA: &str = "atomic-router.chat.request/v1";
@@ -394,6 +394,8 @@ fn descriptor() -> Descriptor {
             "api.aimlapi.com".to_string(),
             "tools.aimlapi.com".to_string(),
         ],
+        dependencies: vec![],
+        catalog_ttl_s: 0,
     }
 }
 
@@ -1725,6 +1727,10 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
         Ok(InstallReport { message: None })
     }
 
+    fn sync() -> Result<SyncReport, ProviderError> {
+        Ok(SyncReport { message: None })
+    }
+
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
         let api_key = setting_nonempty("api_key")
             .ok_or_else(|| provider_error(400, "missing_setting", "api_key"))?;
@@ -1940,9 +1946,9 @@ mod tests {
     #[test]
     fn descriptor_validates_against_contract_limits() {
         let descriptor = descriptor();
-        assert_eq!(descriptor.contract, "atomic-router:provider@0.1.0");
-        assert!(descriptor.models.len() <= 256);
-        assert!(descriptor.entries.len() <= 1024);
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.2.0");
+        assert!(descriptor.models.len() <= 8192);
+        assert!(descriptor.entries.len() <= 8192);
         assert!(descriptor.settings.len() <= 64);
         assert!(descriptor.hosts.len() <= 64);
         assert!(descriptor.skills.len() <= 16);

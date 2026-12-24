@@ -1,4 +1,4 @@
-//! WIT bindings for `atomic-router:provider@0.1.0` and the descriptor JSON view
+//! WIT bindings for `atomic-router:provider@0.2.0` and the descriptor JSON view
 //! (provider-contract.md "Descriptor JSON view").
 
 use wasmtime::component::bindgen;
@@ -17,7 +17,7 @@ bindgen!({
     world: "provider-world",
     with: {
         "wasi": wasmtime_wasi::p3::bindings,
-        "atomic-router:provider/host-api@0.1.0.ws-handle": WsHandle,
+        "atomic-router:provider/host-api@0.2.0.ws-handle": WsHandle,
     },
     imports: { default: async },
     exports: { default: async | store },
@@ -27,7 +27,7 @@ bindgen!({
 use crate::bindings::atomic_router::provider::types as wit;
 
 /// The contract string every compatible plugin must report (D84).
-pub const CONTRACT: &str = "atomic-router:provider@0.1.0";
+pub const CONTRACT: &str = "atomic-router:provider@0.2.0";
 
 fn surface_token(surface: &wit::Surface) -> &'static str {
     match surface {
@@ -151,5 +151,34 @@ pub fn descriptor_to_json(descriptor: &wit::Descriptor) -> serde_json::Value {
         "skills": skills,
         "settings": settings,
         "hosts": descriptor.hosts,
+        "dependencies": descriptor.dependencies,
+        "catalog_ttl_s": descriptor.catalog_ttl_s,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descriptor_json_carries_contract_020_fields() {
+        let descriptor = wit::Descriptor {
+            contract: CONTRACT.to_string(),
+            models: vec![],
+            entries: vec![],
+            skills: vec![],
+            settings: vec![],
+            hosts: vec!["api.example.com".to_string()],
+            dependencies: vec!["github:org/repo:dep.wasm".to_string()],
+            catalog_ttl_s: 86400,
+        };
+        let json = descriptor_to_json(&descriptor);
+        assert_eq!(json["contract"], "atomic-router:provider@0.2.0");
+        assert_eq!(
+            json["dependencies"],
+            serde_json::json!(["github:org/repo:dep.wasm"])
+        );
+        assert_eq!(json["catalog_ttl_s"], 86400);
+        assert_eq!(json["hosts"], serde_json::json!(["api.example.com"]));
+    }
 }

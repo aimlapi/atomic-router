@@ -419,7 +419,8 @@ async fn p3_extensions() {
 
 #[tokio::test]
 async fn p3_catalog_tools_merged() {
-    let h = Harness::start();
+    // Explicit `all`: the default `[tools] merge` is `matching` since D147.
+    let h = Harness::start_with("[tools]\nmerge = \"all\"\n");
     let (plugin_id, _) = install_plugin(&h, "merge", "merge1").await;
     configure_ok(&h, &plugin_id).await;
     let client = reqwest::Client::new();
@@ -607,7 +608,8 @@ async fn p3_tool_loop_two_rounds() {
 
 #[tokio::test]
 async fn p3_tool_loop_client_shadow() {
-    let h = Harness::start();
+    // Explicit `all`: the default `[tools] merge` is `matching` since D147.
+    let h = Harness::start_with("[tools]\nmerge = \"all\"\n");
     let (plugin_id, _) = install_plugin(&h, "shadow", "shadow1").await;
     configure_plugin(&h, &plugin_id, "ok").await;
     let echo = mcp_name("shadow", "echo");

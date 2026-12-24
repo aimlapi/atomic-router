@@ -344,7 +344,9 @@ right after the readiness line, then every `[limits] catalog_check_interval_s = 
 disables): for each active plugin with `catalog_ttl_s > 0` and
 `now - synced_at >= catalog_ttl_s * 1000`, single flight, `sync()` → `describe()` →
 ingest, warnings on failure; success sets `synced_at = now` and clears `sync_error`.
-Boot describe and lazy lookup-miss refresh read the snapshot only (no sync).
+Boot describe and lazy lookup-miss refresh read the snapshot only (no sync). A setting
+change through `admin_settings_set` on a plugin with `catalog_ttl_s > 0` sets
+`synced_at = 0` so the next loop tick re-syncs (D155).
 
 **Spend budget (D141).** With `[limits] budget_usd > 0`, every billable data-plane request
 (chat, embeddings, audio, decisions, images, realtime; not `/v1/models`, `/healthz`,
@@ -710,7 +712,8 @@ MCP only with the admin bearer or `[mcp] reveal_secrets = true` (D135). Alias na
 `details.field = "alias"`, D136). A local `/abs/file.wasm` install source that cannot be
 read, exceeds `max_plugin_bytes` or fails describe is 400 `invalid_request` (`details.field
 = "source"`); a failed fresh install removes `plugins/<slug>/` and its rows (D136). `admin_settings_set` with `{"value": null}` clears the operator
-value back to unset (kind validation skipped, D102). `admin_records_list` order is
+value back to unset (kind validation skipped, D102); on a plugin with `catalog_ttl_s > 0`
+it sets `synced_at = 0` so the next `catalog_sync_loop` tick re-syncs (D155). `admin_records_list` order is
 `started_at DESC, id DESC`; `before` is the cursor `"<started_at>:<id>"` (the last item of
 the previous page), exclusive under that order (D105).
 

@@ -55,6 +55,9 @@ struct BaseState {
 
 struct ServerState {
     bases: Mutex<HashMap<String, BaseState>>,
+    github_auth: Mutex<Vec<Option<String>>>,
+    github_status: Mutex<u16>,
+    github_latest_tag: Mutex<String>,
 }
 
 static SERVER: OnceLock<(String, Arc<ServerState>)> = OnceLock::new();
@@ -63,6 +66,9 @@ fn server() -> &'static (String, Arc<ServerState>) {
     SERVER.get_or_init(|| {
         let state = Arc::new(ServerState {
             bases: Mutex::new(HashMap::new()),
+            github_auth: Mutex::new(Vec::new()),
+            github_status: Mutex::new(0),
+            github_latest_tag: Mutex::new("v1".to_string()),
         });
         let app: Router = Router::new()
             .route("/t/{id}/install", get(install_handler))
@@ -71,6 +77,8 @@ fn server() -> &'static (String, Arc<ServerState>) {
                 "/{org}/{repo}/releases/download/{tag}/{asset}",
                 get(github_asset),
             )
+            .route("/{org}/{repo}/releases/latest", get(github_latest))
+            .route("/{org}/{repo}/releases/tag/{tag}", get(github_tag_page))
             .with_state(state.clone());
         let std_listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("bind fake upstream listener");
@@ -113,6 +121,31 @@ pub fn set_install_status(id: &str, status: u16) {
     let (_, state) = server();
     let mut bases = state.bases.lock().unwrap();
     bases.entry(id.to_string()).or_default().install_status = status;
+}
+
+/// Clears the recorded GitHub request `Authorization` headers (D152 tests).
+pub fn clear_github_requests() {
+    let (_, state) = server();
+    state.github_auth.lock().unwrap().clear();
+}
+
+/// Every `Authorization` header (present or absent) seen on GitHub asset requests in
+/// order.
+pub fn github_auth_headers() -> Vec<Option<String>> {
+    let (_, state) = server();
+    state.github_auth.lock().unwrap().clone()
+}
+
+/// Sets the status returned by GitHub asset downloads (`0` = 200 wasm; e.g. 404).
+pub fn set_github_status(status: u16) {
+    let (_, state) = server();
+    *state.github_status.lock().unwrap() = status;
+}
+
+/// The tag `/releases/latest` redirects to (default `v1`).
+pub fn set_github_latest_tag(tag: &str) {
+    let (_, state) = server();
+    *state.github_latest_tag.lock().unwrap() = tag.to_string();
 }
 
 /// How many `GET /install` requests base `id` received.
@@ -373,12 +406,52 @@ async fn surface_get(
 }
 
 async fn github_asset(
+    State(state): State<Arc<ServerState>>,
     AxumPath((_org, _repo, _tag, _asset)): AxumPath<(String, String, String, String)>,
+    headers: axum::http::HeaderMap,
 ) -> Response {
+    let auth = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.github_auth.lock().unwrap().push(auth);
+    let status = *state.github_status.lock().unwrap();
+    if status != 0 {
+        return (
+            StatusCode::from_u16(status).unwrap_or(StatusCode::NOT_FOUND),
+            "not found",
+        )
+            .into_response();
+    }
     let bytes = test_plugin_wasm_bytes();
     (
         [(axum::http::header::CONTENT_TYPE, "application/wasm")],
         bytes,
     )
         .into_response()
+}
+
+async fn github_latest(
+    State(state): State<Arc<ServerState>>,
+    AxumPath((org, repo)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let auth = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.github_auth.lock().unwrap().push(auth);
+    let tag = state.github_latest_tag.lock().unwrap().clone();
+    (
+        StatusCode::FOUND,
+        [(
+            axum::http::header::LOCATION,
+            format!("/{org}/{repo}/releases/tag/{tag}"),
+        )],
+    )
+        .into_response()
+}
+
+async fn github_tag_page() -> Response {
+    (StatusCode::OK, "release").into_response()
 }

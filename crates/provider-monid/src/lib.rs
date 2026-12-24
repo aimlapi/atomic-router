@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.1.0";
+const CONTRACT: &str = "atomic-router:provider@0.2.0";
 const DEFAULT_BASE_URL: &str = "https://api.monid.ai";
 const OPAQUE_REQUEST_SCHEMA: &str = "atomic-router.opaque.request/v1";
 const OPAQUE_RESPONSE_SCHEMA: &str = "atomic-router.opaque.response/v1";
@@ -102,6 +102,8 @@ fn descriptor() -> Descriptor {
             ),
         ],
         hosts: vec!["api.monid.ai".to_string()],
+        dependencies: vec![],
+        catalog_ttl_s: 0,
     }
 }
 
@@ -376,6 +378,10 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             );
         }
         Ok(InstallReport { message: None })
+    }
+
+    fn sync() -> Result<SyncReport, ProviderError> {
+        Ok(SyncReport { message: None })
     }
 
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {

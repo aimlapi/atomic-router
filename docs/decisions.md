@@ -5840,3 +5840,112 @@ includes the four; `instructions` contains all four names and `search_tool`; def
 system prompt mentions the four skills (or the overview skill + search_tool).
 
 ---
+
+---
+
+## D154 — Contract 0.2.0 host core: caps, validation, migration 0004, sync loop, token helper and conformance (Stream 1 of D147/D148)
+
+*2026-12-24*
+
+**Decision.** Implements the host half of D147 and the contract-side half of D148.
+
+- **WIT and host.** `wit/provider.wit` is the D147/D148 text verbatim; `provider-host`
+  `CONTRACT = "atomic-router:provider@0.2.0"`, `descriptor_to_json` emits `dependencies`
+  and `catalog_ttl_s`, `HostConfig.sync_ms` bounds a new `ProviderHost::sync()` (same
+  shape as `install()`, returns `ok(())` for `ok(sync-report)`). `call-plugin` is a stub
+  `HostWithStore` method returning `{400, dependency_not_declared}` until D162; `host_api.rs`
+  is otherwise untouched.
+- **Validation (`shared::validate`).** `MAX_MODELS = MAX_ENTRIES = 8192`,
+  `MAX_DESCRIPTOR_BYTES = 16 MiB` (serialized descriptor JSON), `catalog_ttl_s` integer
+  `0..=2_592_000`, `dependencies` ≤ 16 syntactic ids (`github:<org>/<repo>:<tag>:<asset>`,
+  `github:<org>/<repo>:<asset>`, `local:<stem>`), unique, and not equal to the declaring
+  plugin's own key; both fields are required in the descriptor JSON view. Cycle detection
+  across the installed graph is left to the install/refresh graph check in D162+.
+- **Store.** `0004_dynamic_catalogs_dependencies.sql` adds `plugins.dependencies`,
+  `catalog_ttl_s`, `synced_at`, `sync_error`; `PluginRow` round-trips them;
+  `set_plugin_synced` / `set_plugin_sync_error` / `reset_plugin_synced` update sync state
+  without touching the catalog; the catalog-wide `mcp_name` check is one owner-map scan
+  (`entry_mcp_name_owners`) instead of a per-entry probe.
+- **Catalog and boot.** `apply_descriptor` is the single describe→validate→replace ingest
+  (replacement semantics unchanged, metadata fields updated from the descriptor).
+  `sync_and_ingest` runs `sync()` → `describe()` → ingest and on any failure keeps the
+  previous catalog and `status = active`, records `sync_error`, and returns the message.
+  `spawn_catalog_sync_loop` runs one pass after the readiness line then every
+  `catalog_check_interval_s` (0 disables), sharing the control lifecycle mutex and the
+  per-plugin lock (single flight), logging WARN on failure. Boot uses a describe-only
+  `Control::describe_plugin`; `refresh_dependencies_stub` is the no-op boot dependency
+  repair seam for D162+. Install (`install_source` and boot `install_bytes`) runs
+  `sync_and_ingest` after a successful hook when `catalog_ttl_s > 0`.
+- **Config and merge.** `config/default.toml` and `Config::default()` carry the 8 shipped
+  GitHub ids at `v0.1.0`, `sync_ms = 180000`, `catalog_check_interval_s = 60`,
+  `[tools] merge = "matching"`, `merge_max = 64` (0..=1024); validation names each key.
+  `translation::merge_catalog_tools_with_mode` takes `merge_max` and caps merged entries
+  after filtering in `mcp_name` order; `IngressConfig.tools_merge_max` carries it and
+  `prompt_breakdown.merged_tools` already measures the capped merge.
+- **Conformance and fixtures.** `matrix.rs` moves to 0.2.0 and adds a `sync` smoke check
+  (empty settings snapshot → keyless no-op `ok` for dynamic plugins); `DependencyMap` +
+  `run_with_dependencies(path, budgets, deps)` is the plumbing D162+ fills, and
+  `run_network_plugins.rs` passes the `jobs` dependency paths. `incompatible.wasm` is
+  rebuilt from the 0.1.0 WIT with the 0.2.0 contract string (type-check branch, stored
+  contract `""`). `test-plugin` gains feature `dynamic` (`catalog_ttl_s = 3600`, settings
+  `catalog_json`/`sync_behavior`, atomic `/data/catalog.json` snapshot written by `sync()`,
+  snapshot entries appended by `describe()`); `p11` builds it on demand into
+  `target/dynamic` unless `ATOMIC_ROUTER_TEST_DYNAMIC_PLUGIN` is set.
+- **Existing tests adapted.** Contract strings move to 0.2.0; default merge expectations
+  (`p2`, `p3`, `p9`) either set `merge = "all"` explicitly or match request words; the
+  incompatible-fixture assertions expect `contract = ""`; user_version moves to 4; harness
+  configs default `[plugins] default = []`.
+
+**Refs.** D147, D148, D149, D152; `wit/provider.wit`; `crates/provider-host/src/*`;
+`crates/shared/src/validate.rs`; `crates/store/**`; `crates/catalog/**`;
+`crates/control/src/{lib,plugins,settings}.rs`; `crates/atomic-router/src/lib.rs`;
+`crates/translation/src/tools.rs`; `crates/ingress/src/{lib,tool_loop}.rs`;
+`crates/config/src/schema.rs`; `config/default.toml`; `crates/conformance/**`;
+`crates/test-plugin/src/lib.rs`; `crates/atomic-router/tests/p11_dynamic_catalogs.rs`.
+
+**Tests.** `p11_dynamic_catalogs.rs` (7 tests: install/refresh sync and removed entries,
+keyless no-op then background TTL sync, sync failure keeps snapshot and sets
+`sync_error`, GitHub token/latest helper/404 hint, empty price rules → `null` pricing,
+merge default/cap, migration 0004 from 0003); unit tests in `shared`, `config`,
+`translation`, `store`, `catalog`, `provider-host`; conformance kit on `test-plugin`.
+
+---
+
+## D155 — Dynamic sync trigger details, merge cap counting and token scope (Stream 1 completion)
+
+*2026-12-24*
+
+**Decision.** Details left open by D147/D148/D152, fixed during implementation.
+
+- **Setting changes mark the catalog due.** `admin_settings_set` on a plugin with
+  `catalog_ttl_s > 0` sets `synced_at = 0` so the next `catalog_sync_loop` tick (≤
+  `catalog_check_interval_s`) re-syncs; this is how setting a key after a keyless default
+  install gets entries populated (D149/D152). A keyless `sync()` no-op still returns `ok`
+  and records `synced_at = now` per D147; failure leaves `synced_at` unchanged (0 after
+  install → the loop retries each tick).
+- **Install / refresh outcomes.** Install (`admin_plugins_install`, boot defaults) calls
+  `sync_and_ingest` after the hook; a sync, post-sync describe or validation failure
+  records `sync_error`, keeps the pre-sync catalog and leaves the plugin `active` (install
+  succeeds). Admin refresh applies the pre-sync describe first (active, clears
+  `sync_error`), then for `catalog_ttl_s > 0` syncs and re-ingests; sync or post-sync
+  failure records `sync_error`, keeps the catalog and returns 200 `Plugin` with
+  `status = active`; a pre-sync describe trap/timeout/validation keeps D109 semantics.
+  The background loop never changes `status`.
+- **Merge cap counting.** `merge_max` counts catalog entries actually merged (after
+  skipping entries already shadowed by client-declared tools), in `mcp_name` ascending
+  order, for both `all` and `matching`; `0` is uncapped.
+- **GitHub token scope and latest tag.** `github_fetch` follows redirects manually (≤ 10)
+  and attaches `Authorization: Bearer <ATOMIC_ROUTER_GITHUB_TOKEN>` only when the request
+  origin equals the `ATOMIC_ROUTER_GITHUB_BASE_URL` origin, so the signed asset redirect
+  never sees the token; `github_latest_tag` reads the tag from the final
+  `/releases/tag/<tag>` URL; 401/403/404 messages keep URL and status and name
+  `ATOMIC_ROUTER_GITHUB_TOKEN`. Boot `fetch_default_asset` shares the helper.
+- **Doc touch.** `spec/data-shapes.md` and `spec/provider-contract.md` note the
+  `synced_at = 0` reset on setting changes.
+
+**Refs.** D147, D148, D149, D152; `crates/control/src/{plugins,settings}.rs`;
+`crates/catalog/src/refresh.rs`; `crates/translation/src/tools.rs`; `spec/data-shapes.md`
+§§1, 2, 6; `spec/provider-contract.md`.
+
+**Tests.** Covered by the D154 tests (`p11_dynamic_catalogs.rs`, `settings_set` reset +
+background tick, refresh failure active semantics, merge cap).

@@ -197,6 +197,8 @@ world provider-world {
     and `sync_error` are stored on the plugin row. Lazy lookup-miss refresh and boot
     describe only read the snapshot. Setting fields belong to the host; see
     `data-shapes.md` §2 for the config keys.
+  - A setting change through `admin_settings_set` sets `synced_at = 0` so the next
+    `catalog_sync_loop` tick re-syncs (D155).
   - Removed remote entries disappear on the next ingest (replacement semantics D109);
     operator price edits on surviving rows stay; aliases to gone models stay and resolve
     `unknown_model`; the FTS index is rebuilt in the same transaction.

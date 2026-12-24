@@ -8,4 +8,4 @@
 
 pub mod matrix;
 
-pub use matrix::{Budgets, Check, Report, run, run_with};
+pub use matrix::{Budgets, Check, DependencyMap, Report, run, run_with, run_with_dependencies};

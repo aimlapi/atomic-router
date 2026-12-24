@@ -183,7 +183,7 @@ fn build_linker(
 
 impl ProviderHost {
     /// Compiles the component (or reuses the cached one for the same sha256) and performs
-    /// the authoritative component-type check against `atomic-router:provider@0.1.0`.
+    /// the authoritative component-type check against `atomic-router:provider@0.2.0`.
     pub(crate) fn compile(
         &self,
         plugin_key: &str,
@@ -330,6 +330,45 @@ impl ProviderHost {
             let guest = bindings.atomic_router_provider_provider();
             let (result,) = guest
                 .func_install()
+                .call_async(&mut store, ())
+                .await
+                .map_err(|error| HostError::Trap(error.to_string()))?;
+            match result {
+                Ok(_) => Ok(()),
+                Err(error) => Err(provider_error(error)),
+            }
+        })
+        .await;
+        match outcome {
+            Ok(result) => result,
+            Err(_) => Err(HostError::Timeout),
+        }
+    }
+
+    /// Runs `sync()` within `sync_ms` (one dynamic-catalog refresh call, D147).
+    pub async fn sync(
+        &self,
+        plugin_key: &str,
+        wasm: &[u8],
+        data_dir: &Path,
+        hosts: &[String],
+    ) -> Result<(), HostError> {
+        let compiled = self.compile(plugin_key, wasm)?;
+        let pre = compiled.pre.clone().ok_or_else(|| {
+            HostError::Protocol("component is not typed by the provider contract".to_string())
+        })?;
+        let snapshot = self.settings.snapshot(plugin_key);
+        let _permit = self.pool.acquire().await;
+        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot)?;
+        let deadline = self.config.sync_budget();
+        let outcome = tokio::time::timeout(deadline, async {
+            let bindings = pre
+                .instantiate_async(&mut store)
+                .await
+                .map_err(|error| HostError::Trap(error.to_string()))?;
+            let guest = bindings.atomic_router_provider_provider();
+            let (result,) = guest
+                .func_sync()
                 .call_async(&mut store, ())
                 .await
                 .map_err(|error| HostError::Trap(error.to_string()))?;
