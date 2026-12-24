@@ -65,6 +65,8 @@ pub struct ToolEntry {
     pub plugin_key: String,
     pub kind: EntryKind,
     pub local_name: String,
+    pub mcp_name: String,
+    pub input_schema: serde_json::Value,
     pub price: Price,
 }
 
@@ -266,6 +268,8 @@ impl Catalog {
             plugin_key: entry.plugin_key,
             kind: entry.kind,
             local_name: entry.local_name,
+            mcp_name: entry.mcp_name,
+            input_schema: entry.input_schema,
             price: entry.price,
         }))
     }

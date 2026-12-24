@@ -164,9 +164,78 @@ fn tool_choice_json(choice: &ToolChoice) -> Value {
     }
 }
 
+/// Local validation of the wire format's obvious required fields (D143): conservative
+/// presence/type checks only, so a chat-shaped body sent to the wrong route fails with a
+/// local 400 naming the expected field instead of an opaque upstream error. A chat-shaped
+/// body (`messages`, no `input`) sent to `/v1/responses` gets a pointer to
+/// `/v1/chat/completions` (D143).
+fn validate_required_fields(
+    wire_format: WireFormat,
+    object: &Map<String, Value>,
+) -> Result<(), RouterError> {
+    let require_messages = |route: &str| -> Result<(), RouterError> {
+        match object.get("messages") {
+            None | Some(Value::Null) => Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                format!("`messages` is required for {route}"),
+            )
+            .with_field("messages")),
+            Some(Value::Array(messages)) if messages.is_empty() => Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                format!("`messages` must not be empty for {route}"),
+            )
+            .with_field("messages")),
+            Some(Value::Array(_)) => Ok(()),
+            Some(_) => Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                format!("`messages` must be an array for {route}"),
+            )
+            .with_field("messages")),
+        }
+    };
+    match wire_format {
+        WireFormat::OpenaiChat => require_messages("/v1/chat/completions"),
+        WireFormat::OpenaiResponses => match object.get("input") {
+            Some(Value::String(text)) if !text.trim().is_empty() => Ok(()),
+            Some(Value::Array(items)) if !items.is_empty() => Ok(()),
+            Some(Value::String(_)) | Some(Value::Array(_)) => Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                "`input` for /v1/responses must not be empty",
+            )
+            .with_field("input")),
+            Some(Value::Null) | None => {
+                let message = if object.contains_key("messages") {
+                    "`input` is required for /v1/responses (did you mean /v1/chat/completions?)"
+                } else {
+                    "`input` is required for /v1/responses"
+                };
+                Err(RouterError::new(ErrorKind::InvalidRequest, message).with_field("input"))
+            }
+            Some(_) => Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                "`input` for /v1/responses must be a string or an array",
+            )
+            .with_field("input")),
+        },
+        WireFormat::AnthropicMessages => {
+            require_messages("/v1/messages")?;
+            if object.get("max_tokens").is_none_or(Value::is_null) {
+                return Err(RouterError::new(
+                    ErrorKind::InvalidRequest,
+                    "`max_tokens` is required for /v1/messages",
+                )
+                .with_field("max_tokens"));
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Decodes a client chat body into the normalized `atomic-router.chat.request/v1` JSON
 /// (provider-contract.md). Unknown top-level fields go to `extensions`; a non-object body,
-/// a missing/empty `model` or an undecodable body is 400 `invalid_request` (D67).
+/// a missing/empty `model`, a missing required field for the wire format or an undecodable
+/// body is 400 `invalid_request` (D67, D143).
 pub fn decode_chat_request(
     wire_format: WireFormat,
     body: &Value,
@@ -186,6 +255,7 @@ pub fn decode_chat_request(
                 .with_field("model")
         })?
         .to_string();
+    validate_required_fields(wire_format, object)?;
     let format = switchyard_format(wire_format).ok_or_else(|| {
         RouterError::new(
             ErrorKind::InvalidRequest,
@@ -731,6 +801,119 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::InvalidRequest);
         let error = decode_chat_request(WireFormat::OpenaiChat, &json!("nope")).unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidRequest);
+    }
+
+    #[test]
+    fn responses_input_accepts_string_and_array() {
+        let as_string = json!({"model": "m", "input": "Say hi"});
+        let decoded = decode_chat_request(WireFormat::OpenaiResponses, &as_string).unwrap();
+        let messages = decoded.normalized["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"][0]["text"], "Say hi");
+
+        let as_array = json!({
+            "model": "m",
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": "Say hi"}]}
+            ]
+        });
+        let decoded = decode_chat_request(WireFormat::OpenaiResponses, &as_array).unwrap();
+        let messages = decoded.normalized["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0]["role"], "user");
+        assert_eq!(messages[0]["content"][0]["text"], "Say hi");
+    }
+
+    #[test]
+    fn chat_shaped_body_to_responses_is_local_invalid_request() {
+        let body = json!({
+            "model": "m",
+            "messages": [{"role": "user", "content": "hi"}],
+            "max_tokens": 16
+        });
+        let error = decode_chat_request(WireFormat::OpenaiResponses, &body).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        assert_eq!(error.status, 400);
+        assert_eq!(error.code, "invalid_request");
+        assert!(
+            error
+                .message
+                .contains("`input` is required for /v1/responses")
+                && error.message.contains("/v1/chat/completions"),
+            "{}",
+            error.message
+        );
+        assert_eq!(error.details, Some(json!({"field": "input"})));
+
+        // Missing `input` and no `messages` still names `input`.
+        let error =
+            decode_chat_request(WireFormat::OpenaiResponses, &json!({"model": "m"})).unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "input"})));
+        // Empty string/array input is rejected locally.
+        let error = decode_chat_request(
+            WireFormat::OpenaiResponses,
+            &json!({"model": "m", "input": ""}),
+        )
+        .unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "input"})));
+        let error = decode_chat_request(
+            WireFormat::OpenaiResponses,
+            &json!({"model": "m", "input": []}),
+        )
+        .unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "input"})));
+        let error = decode_chat_request(
+            WireFormat::OpenaiResponses,
+            &json!({"model": "m", "input": 5}),
+        )
+        .unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "input"})));
+    }
+
+    #[test]
+    fn required_fields_are_validated_for_chat_and_anthropic() {
+        let error =
+            decode_chat_request(WireFormat::OpenaiChat, &json!({"model": "m"})).unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "messages"})));
+        let error = decode_chat_request(
+            WireFormat::OpenaiChat,
+            &json!({"model": "m", "messages": []}),
+        )
+        .unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "messages"})));
+        let error = decode_chat_request(
+            WireFormat::AnthropicMessages,
+            &json!({"model": "m", "max_tokens": 16}),
+        )
+        .unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "messages"})));
+        let error = decode_chat_request(
+            WireFormat::AnthropicMessages,
+            &json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}),
+        )
+        .unwrap_err();
+        assert_eq!(error.details, Some(json!({"field": "max_tokens"})));
+        // Valid bodies still decode on every format.
+        for (wire_format, body) in [
+            (
+                WireFormat::OpenaiChat,
+                json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]}),
+            ),
+            (
+                WireFormat::OpenaiResponses,
+                json!({"model": "m", "input": "hi"}),
+            ),
+            (
+                WireFormat::AnthropicMessages,
+                json!({"model": "m", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]}),
+            ),
+        ] {
+            assert!(
+                decode_chat_request(wire_format, &body).is_ok(),
+                "{wire_format:?}"
+            );
+        }
     }
 
     #[test]

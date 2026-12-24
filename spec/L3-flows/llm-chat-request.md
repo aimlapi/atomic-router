@@ -81,15 +81,22 @@ recorded spend in the current `budget_period` window; when reached, `ingress` an
 `budget_exceeded` in the route's envelope and records a 0-attempt error row, never calling a
 provider.
 
-## Passthrough and validation (D16, D60)
+## Passthrough and validation (D16, D60, D143)
 
 Beyond the configured system-prompt instruction (D129) and the catalog tool merge (D88, D140), the
 router validates no policy and rewrites nothing: it reads `model` (JSON body required,
 string), the fields the codec decodes, and tool calls when it resolves them (D61). Unknown
 top-level fields are kept in `extensions` and re-emitted on the response to that request
 (D88, D103); `ingress` merges catalog entries into the normalized `tools` array (D88). A body that is not JSON, has no
-`model`, or cannot be decoded → 400 `invalid_request` (D67). The provider's error or success
-is returned in the client's envelope.
+`model`, or cannot be decoded → 400 `invalid_request` (D67). The wire format's obvious
+required fields are checked locally before decoding (D143, conservative presence/type
+checks): `/v1/chat/completions` requires a non-empty `messages` array;
+`/v1/responses` requires `input` as a non-empty string or non-empty array — a chat-shaped
+body (`messages`, no `input`) → 400 `invalid_request` "`input` is required for
+/v1/responses (did you mean /v1/chat/completions?)" (`details.field = "input"`);
+`/v1/messages` requires a non-empty `messages` array and `max_tokens`. Each missing, empty
+or wrong-type required field is a local 400 `invalid_request` naming the field
+(`details.field`). The provider's error or success is returned in the client's envelope.
 
 ## Failure paths
 

@@ -321,6 +321,7 @@ struct Recorder {
     drafts: Vec<AttemptDraft>,
     tool_rounds: i64,
     prompt_breakdown: PromptBreakdown,
+    media_output: Option<Value>,
     finished: bool,
     pending: Option<PendingAttempt>,
 }
@@ -343,6 +344,7 @@ impl Recorder {
             drafts: Vec::new(),
             tool_rounds: 0,
             prompt_breakdown,
+            media_output: None,
             finished: false,
             pending: None,
         }
@@ -350,6 +352,12 @@ impl Recorder {
 
     fn push_attempt(&mut self, draft: AttemptDraft) {
         self.drafts.push(draft);
+    }
+
+    fn set_media_output(&mut self, output: Option<Value>) {
+        if output.is_some() {
+            self.media_output = output;
+        }
     }
 
     fn set_pending_model(&mut self, meta: InvokeMeta) {
@@ -423,6 +431,7 @@ impl Recorder {
             error_message,
             tool_rounds: self.tool_rounds,
             prompt_breakdown: Some(self.prompt_breakdown),
+            media_output: self.media_output.take(),
             attempts: std::mem::take(&mut self.drafts),
         };
         self.state.telemetry.record(&draft);
@@ -681,6 +690,7 @@ struct ToolRun {
     draft: AttemptDraft,
     content: Vec<Value>,
     is_error: bool,
+    media_output: Option<Value>,
 }
 
 enum ToolInvoke {
@@ -715,6 +725,7 @@ fn tool_error_run(
             "text": opaque_error_text(&code, &message),
         })],
         is_error: true,
+        media_output: None,
     }
 }
 
@@ -826,6 +837,11 @@ async fn run_tool(
                 .get("is_error")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
+            let media_output = if entry.kind == EntryKind::Media {
+                atomic_router_shared::media::media_output_json(&blocks)
+            } else {
+                None
+            };
             let usage = Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
             let draft = tool_attempt_draft(
                 entry,
@@ -841,6 +857,7 @@ async fn run_tool(
                 draft,
                 content,
                 is_error,
+                media_output,
             }))
         }
         Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {
@@ -1045,6 +1062,7 @@ async fn run_complete(
                     }
                     ToolInvoke::Done(run) => {
                         recorder.push_attempt(run.draft);
+                        recorder.set_media_output(run.media_output);
                         tool_messages.push(tool_result_message(
                             &call.id,
                             run.content,
@@ -1633,6 +1651,7 @@ impl ChatSession {
                 }
                 ToolInvoke::Done(run) => {
                     self.recorder.push_attempt(run.draft);
+                    self.recorder.set_media_output(run.media_output);
                     tool_messages.push(tool_result_message(&call.id, run.content, run.is_error));
                 }
             }

@@ -9,6 +9,10 @@ updates:
     labels: ["dependencies"]
     commit-message:
       prefix: "chore(deps)"
+    groups:
+      cargo-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
   - package-ecosystem: npm
     directory: "/ui"
     schedule:
@@ -18,6 +22,20 @@ updates:
     labels: ["dependencies"]
     commit-message:
       prefix: "chore(deps)"
+    groups:
+      # Minor and patch UI bumps land as one PR; the Dependabot ui/dist workflow rebuilds
+      # the committed build output for it (D144).
+      ui-minor-patch:
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
+    ignore:
+      # Solid 2 is a coordinated migration: solid-js@2 needs @solidjs/router@2 and
+      # @solidjs/router@2 needs solid-js@2, so independent major PRs cannot pass npm ci.
+      # Remove these ignores when the Solid 2 migration is intentional (D144).
+      - dependency-name: "solid-js"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "@solidjs/router"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: "/"
     schedule:

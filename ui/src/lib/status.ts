@@ -44,6 +44,8 @@ export function surfaceColor(surface: string): BadgeColor {
     case 'audio_tts':
     case 'audio_stt':
       return 'red';
+    case 'image':
+      return 'amber';
     default:
       return 'gray';
   }

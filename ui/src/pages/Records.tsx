@@ -14,7 +14,7 @@ import { formatMs, formatRelative, formatTimestamp, formatTokens, formatUsd } fr
 import { recordStatusColor } from '../lib/status';
 import type { BudgetStatus, RecordCounts, RecordRow } from '../lib/types';
 
-const KINDS = ['chat', 'realtime', 'decision', 'audio_tts', 'audio_stt', 'embedding', 'mcp_tool'];
+const KINDS = ['chat', 'realtime', 'decision', 'audio_tts', 'audio_stt', 'embedding', 'image', 'mcp_tool'];
 const STATUSES = ['ok', 'error', 'cancelled'];
 const LIMITS = [25, 50, 100, 200, 500];
 

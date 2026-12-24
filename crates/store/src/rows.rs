@@ -274,15 +274,18 @@ pub struct RequestRow {
     pub prompt_tokens_router: Option<i64>,
     pub prompt_tokens_merged_tools: Option<i64>,
     pub prompt_tokens_client: Option<i64>,
+    /// Media output URLs/metadata (D143); `None` for records without media output.
+    pub media_output: Option<Value>,
 }
 
 impl RequestRow {
-    pub const COLUMNS: &'static str = "id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client";
+    pub const COLUMNS: &'static str = "id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client, media_output";
 
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let kind: String = row.get(3)?;
         let wire_format: String = row.get(4)?;
         let status: String = row.get(6)?;
+        let media_output: Option<String> = row.get(20)?;
         Ok(Self {
             id: row.get(0)?,
             started_at: row.get(1)?,
@@ -304,6 +307,7 @@ impl RequestRow {
             prompt_tokens_router: row.get(17)?,
             prompt_tokens_merged_tools: row.get(18)?,
             prompt_tokens_client: row.get(19)?,
+            media_output: opt_json_field(media_output, 20)?,
         })
     }
 }
@@ -377,4 +381,6 @@ pub struct SearchRow {
     pub description: String,
     pub plugin_id: String,
     pub score: f64,
+    pub price: Price,
+    pub sort_price: f64,
 }

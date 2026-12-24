@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-24 to D1–D139. The record is [`architecture.md`](./architecture.md),
+> 2026-12-24 to D1–D144. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q80).
@@ -46,8 +46,9 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 - **Two faces to agents (D26, D27).** Standardized APIs adopted exactly — chat (OpenAI Chat
   Completions, OpenAI Responses, Anthropic Messages), realtime (OpenAI Realtime, adapted
   inside the module, D42/D44), decision models (Typesafe Decisions API with `model`, D92),
-  audio TTS/STT, embeddings, and `/v1/models` — plus an MCP server (Streamable HTTP,
-  2026-07-28, D32/D75): opaque tools and media, `search_tool`, admin tools, skills.
+  audio TTS/STT, embeddings, images (OpenAI Images mapped onto a media entry, D143), and
+  `/v1/models` — plus an MCP server (Streamable HTTP, 2026-07-28, D32/D75): opaque tools
+  and media, `search_tool` (with prices, D143), admin tools, skills.
 - **Opaque where there is no spec (D26, D30, D66).** Media and tools are single request
   in → single response out; the module owns the multi-step exchange; the manifest becomes
   the MCP tool definition under its composite name (D64).
@@ -144,6 +145,10 @@ The same picture, as the best-effort system-context layer:
   `/v1/decisions`; the decision model answers `choice`, `confidence`, `probabilities` (D11, D17).
 - **An app embeds or transcribes.** It calls `/v1/embeddings` or `/v1/audio/transcriptions`;
   a provider module that declares an embedding or audio model answers in the OpenAI shape (D36).
+- **An app generates an image.** It calls `POST /v1/images/generations` (OpenAI Images
+  shape); the router resolves `model` to the catalog media entry (`image_generate` on
+  fal/aimlapi), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
+  the output URL/metadata on the record (`media_output`) for the admin UI preview (D143).
 - **An agent edits the router.** `admin_plugins_install`, `admin_settings_set`,
   `admin_aliases_set` … are MCP admin tools — the same 19 operations as `/api/v1/admin` (D37,
   D63).

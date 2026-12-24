@@ -642,6 +642,7 @@ fn sample_request(
         prompt_tokens_router: Some(10),
         prompt_tokens_merged_tools: Some(20),
         prompt_tokens_client: Some(30),
+        media_output: None,
     }
 }
 

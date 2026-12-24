@@ -306,7 +306,7 @@ impl Db {
         let limit = limit.clamp(1, 50);
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT entries_fts.mcp_name, e.description, p.id, bm25(entries_fts)
+            "SELECT entries_fts.mcp_name, e.description, p.id, bm25(entries_fts), e.price, e.sort_price
              FROM entries_fts
              JOIN entries e ON e.mcp_name = entries_fts.mcp_name
              JOIN plugins p ON p.plugin_key = e.plugin_key
@@ -315,11 +315,20 @@ impl Db {
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![match_expr, limit], |row| {
+            let price: String = row.get(4)?;
             Ok(SearchRow {
                 name: row.get(0)?,
                 description: row.get(1)?,
                 plugin_id: row.get(2)?,
                 score: row.get(3)?,
+                price: serde_json::from_str(&price).map_err(|error| {
+                    rusqlite::Error::FromSqlConversionFailure(
+                        4,
+                        rusqlite::types::Type::Text,
+                        Box::new(error),
+                    )
+                })?,
+                sort_price: row.get(5)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

@@ -21,6 +21,7 @@ required on the data or MCP plane; the admin REST plane needs
 2. Pick a model name and call its surface:
    - chat: `POST /v1/chat/completions` (OpenAI Chat), `POST /v1/responses` (OpenAI
      Responses), `POST /v1/messages` (Anthropic Messages)
+   - images: `POST /v1/images/generations` (OpenAI Images shape → a catalog media entry)
    - embeddings: `POST /v1/embeddings`
    - audio: `POST /v1/audio/speech` (TTS), `POST /v1/audio/transcriptions` (STT, multipart)
    - decisions: `POST /v1/decisions`
@@ -28,13 +29,55 @@ required on the data or MCP plane; the admin REST plane needs
    The router picks the cheapest matching provider, fails over before the first response
    event, and returns every response with an `X-Request-Id` header.
 
+Request examples per chat wire format (`<model>` from `GET /v1/models`; `/v1/responses`
+takes `input` — a string or an array of input items — not `messages`; missing required
+fields are a local 400 `invalid_request`, e.g. a chat-shaped body sent to `/v1/responses`
+names `input` and suggests `/v1/chat/completions`, and `/v1/messages` needs `max_tokens`):
+
+```sh
+curl -sS http://127.0.0.1:8787/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<model>","messages":[{"role":"user","content":"Say hi"}],"max_tokens":16}'
+
+curl -sS http://127.0.0.1:8787/v1/responses \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<model>","input":"Say hi","max_output_tokens":16}'
+
+curl -sS http://127.0.0.1:8787/v1/messages \
+  -H 'Content-Type: application/json' \
+  -H 'anthropic-version: 2023-06-01' \
+  -d '{"model":"<model>","max_tokens":16,"messages":[{"role":"user","content":"Say hi"}]}'
+```
+
 ## Tools and media (MCP)
 
 Opaque tools and media entries are MCP tools, not `/v1/models` rows:
 - `search_tool` with `{"query": "..."}` (optional `limit`, 1..50) searches the catalog;
-  `results[].name` is the registered tool name.
+  `results[].name` is the registered tool name, and each result carries its effective
+  `price` (`{currency, rules}`) and `sort_price` (USD per canonical call) so you can pick
+  the cheapest entry (`admin_tools_search` returns the same fields).
 - `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
 - `tools/list` lists all catalog tools plus `search_tool` and the 19 `admin_*` tools.
+- **MCP Streamable HTTP header.** Every `POST /mcp` must send
+  `Accept: application/json, text/event-stream` (a `GET /mcp` stream needs
+  `Accept: text/event-stream`). With only `application/json` or no `Accept`, the server
+  returns HTTP 406 `Not Acceptable: Client must accept both application/json and
+  text/event-stream`. `curl` example:
+  `curl -sS http://127.0.0.1:8788/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{...}'`.
+- **Images endpoint.** `POST /v1/images/generations` with
+  `{"model": "<media entry, e.g. image_generate>", "prompt": "...", "n"?: 1, "size"?: "1024x1024", "response_format"?: "url"}`
+  maps onto the catalog media entry named by `model` (registered `mcp_name` or unique
+  declared name), returns `{"created", "data": [{"url"}]}`, and records an `image` request
+  with its `media` attempt row and cost. Only `response_format: "url"` is supported.
+- **fal media entries and prices** (static per-call estimates; also in `search_tool`):
+  `image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free,
+  `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575,
+  `background_remove` $0.000575.
+- **Media output on records.** Media invocations (`tools/call` on a media entry,
+  `/v1/images/generations`, media calls in the chat tool loop) store the returned URLs and
+  metadata (at most 8 items) as `media_output` on the request record; `admin_records_get`
+  returns it and the admin UI record detail previews images/video/audio. Prompts are not
+  stored.
 
 **Tool names.** A plugin entry's declared `manifest.name` (for example `hirebase_estimate`)
 is registered as a composite MCP name:
@@ -78,8 +121,9 @@ same JSON bodies and responses: `admin_plugins_list`, `admin_plugins_get`,
 `admin_aliases_remove`; `admin_models_list`, `admin_models_set_price`,
 `admin_models_reset_price`; `admin_tools_list`, `admin_tools_search`,
 `admin_tools_set_price`, `admin_tools_reset_price`; `admin_records_list`,
-`admin_records_get`. Lists are `{"items": [...]}`; errors are
-`{"error": {"code", "message", "details"?}}`.
+`admin_records_get`. Lists are `{"items": [...]}`; `SearchItem` carries `price` and
+`sort_price`; `Record` carries `media_output` (URLs/metadata of media outputs, `null`
+when none); errors are `{"error": {"code", "message", "details"?}}`.
 
 **Anything that can reach `/mcp` can call all `admin_*` tools** — it is the any-key plane,
 so treat `/mcp` as admin access; the bearer token only gates REST. Alias names are

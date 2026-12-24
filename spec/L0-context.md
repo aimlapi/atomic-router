@@ -39,8 +39,9 @@ flowchart LR
   OpenAI Responses, Anthropic Messages — exactly, via Switchyard), realtime (OpenAI Realtime —
   one client-facing protocol; Gemini Live and GPT-Live are adapted inside the module, D42/D44),
   decisions (Typesafe Decisions API), audio TTS/STT (OpenAI audio spec), embeddings (OpenAI
-  embeddings API), and `/v1/models` (D36). *An MCP server* — everything without a spec (media,
-  tools), `search_tool`, admin tools and skills. Standardized models are not MCP tools in v1
+  embeddings API), images (OpenAI Images shim over a media entry, D143), and `/v1/models`
+  (D36). *An MCP server* — everything without a spec (media, tools), `search_tool` (results
+  carry `price`/`sort_price`, D143), admin tools and skills. Standardized models are not MCP tools in v1
   (D74). The router is an MCP server with a small set of standardized APIs implemented first-class.
 - **Every model is listable (D36).** All canonical model names — LLMs, realtime, decisions,
   audio, embeddings — are served through a `/v1/models`-compatible listing (OpenAI shape, or

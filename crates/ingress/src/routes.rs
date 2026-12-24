@@ -24,6 +24,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/audio/speech"),
     ("POST", "/v1/audio/transcriptions"),
     ("POST", "/v1/decisions"),
+    ("POST", "/v1/images/generations"),
     ("GET", "/v1/models"),
     ("GET", "/v1/realtime"),
 ];
@@ -195,6 +196,7 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
                 error_message: Some(error.message.clone()),
                 tool_rounds: 0,
                 prompt_breakdown: None,
+                media_output: None,
                 attempts: Vec::new(),
             };
             state.telemetry.record(&draft);
@@ -226,6 +228,9 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         ("POST", "/v1/decisions") => {
             surfaces::handle(state, request_id, request, Surface::Decision).await
         }
+        ("POST", "/v1/images/generations") => {
+            crate::images::handle(state, request_id, request).await
+        }
         ("GET", "/v1/realtime") => realtime::handle(state, request_id, request).await,
         _ => errors::error_response(
             &RouterError::new(ErrorKind::NotFound, "not found"),
@@ -248,6 +253,7 @@ fn billable_route(method: &str, path: &str) -> Option<(RequestKind, WireFormat)>
             Some((RequestKind::AudioStt, WireFormat::OpenaiAudio))
         }
         ("POST", "/v1/decisions") => Some((RequestKind::Decision, WireFormat::Decisions)),
+        ("POST", "/v1/images/generations") => Some((RequestKind::Image, WireFormat::OpenaiImages)),
         ("GET", "/v1/realtime") => Some((RequestKind::Realtime, WireFormat::OpenaiRealtime)),
         _ => None,
     }

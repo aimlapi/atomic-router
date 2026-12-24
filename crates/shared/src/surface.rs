@@ -100,6 +100,7 @@ string_enum! {
         OpenaiAudio => "openai_audio",
         OpenaiEmbeddings => "openai_embeddings",
         Decisions => "decisions",
+        OpenaiImages => "openai_images",
         Mcp => "mcp",
     }
 }
@@ -149,6 +150,7 @@ string_enum! {
         AudioTts => "audio_tts",
         AudioStt => "audio_stt",
         Embedding => "embedding",
+        Image => "image",
         McpTool => "mcp_tool",
     }
 }
@@ -214,6 +216,8 @@ mod tests {
         assert_eq!(WireFormat::OpenaiChat.as_str(), "openai_chat");
         assert_eq!(SettingKind::Url.as_str(), "url");
         assert_eq!(RequestKind::McpTool.as_str(), "mcp_tool");
+        assert_eq!(RequestKind::Image.as_str(), "image");
+        assert_eq!(WireFormat::OpenaiImages.as_str(), "openai_images");
         assert_eq!(Surface::from(EntryKind::Media), Surface::Media);
     }
 

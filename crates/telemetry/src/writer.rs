@@ -58,6 +58,8 @@ pub struct RequestDraft {
     pub tool_rounds: i64,
     /// `Some` for chat records; `None` for every other kind (D140).
     pub prompt_breakdown: Option<PromptBreakdown>,
+    /// Media output URLs/metadata for media entry invocations (D143).
+    pub media_output: Option<serde_json::Value>,
     pub attempts: Vec<AttemptDraft>,
 }
 
@@ -133,6 +135,7 @@ pub fn build_record(draft: &RequestDraft) -> (RequestRow, Vec<AttemptRow>) {
             .prompt_breakdown
             .map(|breakdown| breakdown.merged_tools),
         prompt_tokens_client: draft.prompt_breakdown.map(|breakdown| breakdown.client),
+        media_output: draft.media_output.clone(),
     };
     (request, attempts)
 }
@@ -271,6 +274,7 @@ mod tests {
                 merged_tools: 0,
                 client: 10,
             }),
+            media_output: None,
             attempts: vec![
                 AttemptDraft {
                     kind: AttemptKind::Model,

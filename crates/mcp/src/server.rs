@@ -81,6 +81,7 @@ enum EntryOutcome {
         content: Vec<ContentBlock>,
         is_error: bool,
         usage: Option<Usage>,
+        media_output: Option<Value>,
     },
     Failed {
         error: RouterError,
@@ -138,12 +139,21 @@ impl McpServer {
         let outcome = self
             .invoke_entry(&entry, args, deadline_key, deadline_ms, total_deadline)
             .await;
-        let (content, is_error, status, http_status, error, usage) = match outcome {
+        let (content, is_error, status, http_status, error, usage, media_output) = match outcome {
             EntryOutcome::Done {
                 content,
                 is_error,
                 usage,
-            } => (content, is_error, AttemptStatus::Ok, None, None, usage),
+                media_output,
+            } => (
+                content,
+                is_error,
+                AttemptStatus::Ok,
+                None,
+                None,
+                usage,
+                media_output,
+            ),
             EntryOutcome::Failed {
                 error,
                 status,
@@ -156,6 +166,7 @@ impl McpServer {
                 http_status,
                 Some(error),
                 usage,
+                None,
             ),
         };
         let attempt = AttemptDraft {
@@ -189,6 +200,7 @@ impl McpServer {
             error_message: error.as_ref().map(|error| error.message.clone()),
             tool_rounds: 0,
             prompt_breakdown: None,
+            media_output,
             attempts: vec![attempt],
         };
         self.state.telemetry.record(&draft);
@@ -319,10 +331,16 @@ impl McpServer {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let usage = Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
+                let media_output = if entry.kind == EntryKind::Media {
+                    atomic_router_shared::media::media_output_json(&blocks)
+                } else {
+                    None
+                };
                 EntryOutcome::Done {
                     content,
                     is_error,
                     usage: Some(usage),
+                    media_output,
                 }
             }
             Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {

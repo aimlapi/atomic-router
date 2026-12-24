@@ -178,6 +178,7 @@ fn request_row(id: &str, started_at: i64) -> RequestRow {
         prompt_tokens_router: None,
         prompt_tokens_merged_tools: None,
         prompt_tokens_client: None,
+        media_output: None,
     }
 }
 

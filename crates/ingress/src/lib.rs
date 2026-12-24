@@ -3,6 +3,7 @@
 
 pub mod attempts;
 pub mod errors;
+pub mod images;
 pub mod models;
 pub mod realtime;
 pub mod routes;

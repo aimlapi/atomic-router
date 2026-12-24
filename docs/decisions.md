@@ -4798,3 +4798,129 @@ from the previous boundary until the writer commits.
 enforcement without waiting for the writer, matching ignores an Anthropic image block,
 pricing tie-break picks the routing-first plugin (`local:pa` rates), CSV ignores `limit=1`
 and emits CRLF, formula guard on `=oops, "quoted"`.
+
+---
+
+## D143 — Wire-format validation, media search prices, `/v1/images/generations`, media output persistence (issues #18, #17)
+
+*2026-12-24*
+
+**Decision.**
+
+- **Local required-field validation (issue #18).** `translation::decode_chat_request`
+  checks each chat wire format's obvious required fields before Switchyard decoding,
+  conservatively (presence/type only): `/v1/chat/completions` requires a non-empty
+  `messages` array; `/v1/responses` requires `input` as a non-empty string or non-empty
+  array — when `input` is missing and `messages` is present → 400 `invalid_request`
+  `` `input` is required for /v1/responses (did you mean /v1/chat/completions?) ``
+  (`details.field = "input"`); `/v1/messages` requires a non-empty `messages` array and
+  `max_tokens`. Unknown top-level fields still survive in `extensions` (D88, D103); valid
+  bodies decode unchanged. Translation tests cover `/v1/responses` with `input` as a string
+  and as an array.
+- **Prices in catalog search (issue #17).** `SearchItem`/`SearchRow` gain `price` (the
+  effective `Price`) and `sort_price`; the FTS query selects `entries.price` and
+  `entries.sort_price`; MCP `search_tool` results and admin `admin_tools_search` both
+  return `{name, description, plugin_id, score, price, sort_price}`; the admin UI search
+  result shows the sort price.
+- **`POST /v1/images/generations` (issue #17).** OpenAI Images request
+  `{"model","prompt","n"?,"size"?,"response_format"?}` mapped onto a catalog `media` entry
+  (`image_generate` on fal/aimlapi). `model` resolves like `tools/call` (D137: registered
+  `mcp_name`, else a unique declared entry name; one lazy refresh on a miss) and must be a
+  `media` entry; unknown → 404 `unknown_model`, a tool entry / ambiguity / bad field → 400
+  `invalid_request`. The entry's `input_schema` decides the mapping names: `prompt` →
+  `prompt`; `n` → `n` when the schema declares `n`, else `num_images` when it declares
+  `num_images`, else `n` (bounded by the property's schema `maximum` when present, else
+  10 for `n` / 4 for `num_images`); `size` (`<width>x<height>`, each 1..14142) →
+  `image_size: {width, height}`;
+  `response_format` only `"url"`. The entry runs on the media invoke path (`surface =
+  media`, `entry = manifest.name`, `media_ms`, opaque request/response envelopes, one
+  attempt row kind `media`, cost from the entry's effective price) and returns
+  `{"created": <unix seconds>, "data": [{"url": ...}]}`. Opaque `is_error` → 502
+  `provider_error` with the entry's code/message; no image URL → 502 `chain_exhausted`.
+  New `RequestKind::Image` (`"image"`) and `WireFormat::OpenaiImages` (`"openai_images"`);
+  the route is billable for the spend budget (D141).
+- **Media output on records (issue #17).** Migration `0003_media_output.sql` adds
+  `requests.media_output TEXT`: a JSON array of `{url, kind, content_type?, width?,
+  height?}` extracted by `shared::media` from opaque content blocks (JSON text
+  `images[].url`, `image`/`video`/`audio`.url, `data[].url`, `files[].url`; image blocks as
+  `data:` URIs), deduplicated, at most 8 items, URLs ≤ 2,048 chars for persistence. It is
+  written only when the invoked catalog entry is kind `media` (MCP `tools/call` on a media
+  entry, `/v1/images/generations`, media entries invoked by the chat tool loop; non-media
+  tool records stay `null`); `record_json` (`admin_records_get`/`admin_records_list`)
+  returns `media_output`, and the admin UI record detail previews images/video/audio and
+  links the URL. Prompts and other response content are still not stored; CSV columns are
+  unchanged (no `media_output`).
+- **Docs.** README: "Media and creative" (8 fal entries + prices, the images endpoint,
+  `media_output`), MCP `Accept: application/json, text/event-stream` requirement (missing →
+  HTTP 406 `Not Acceptable: Client must accept both application/json and text/event-stream`),
+  and one curl example per chat wire format; `skills/atomic-router/SKILL.md` the same;
+  `docs/keys-needed.md` fal row (`FAL_KEY`/`api_key`, header `Authorization: Key <key>`);
+  `spec/data-shapes.md` §1/§5/§6/§7/§8; `spec/L3-flows/llm-chat-request.md`,
+  `standardized-surfaces.md` and the new `media-images.md`; glossary; architecture.
+
+**Why.** A chat-shaped body sent to `/v1/responses` failed upstream with an opaque 400
+(`Input must have at least 1 token.`) and the endpoint had no request example (issue #18).
+Agents could not compare media prices over MCP, had no OpenAI-style images path, and the
+returned media URL was lost after the call (issue #17).
+
+**Cost.** A body missing a wire format's required field now gets a local 400 instead of
+the provider's error; `/v1/images/generations` supports only media entries and
+`response_format=url` (no `b64_json`, no fallback chain across entries); `media_output`
+keeps URLs/metadata, not bytes, and drops data URIs longer than 2,048 chars from records;
+records now store media URL metadata (privacy wording updated); the images route is a
+single-entry invoke, not a routing plan.
+
+**Refs.** `crates/translation/src/chat.rs`; `crates/store/src/{rows,catalog,records,db}.rs`;
+`crates/store/migrations/0003_media_output.sql`; `crates/catalog/src/{lib,search}.rs`;
+`crates/shared/src/{media,surface}.rs`; `crates/ingress/src/{images,routes,tool_loop,lib}.rs`;
+`crates/mcp/src/{server,tools}.rs`; `crates/control/src/{records,tools}.rs`;
+`crates/telemetry/src/writer.rs`; `ui/src/{lib/types.ts,pages/RecordDetail.tsx,pages/Tools.tsx}`;
+`README.md`; `skills/atomic-router/SKILL.md`; `docs/keys-needed.md`; `spec/data-shapes.md`;
+`spec/L3-flows/{llm-chat-request,standardized-surfaces,media-images}.md`;
+`spec/glossary.md`; `docs/architecture.md`.
+
+**Tests.** Translation unit tests `responses_input_accepts_string_and_array`,
+`chat_shaped_body_to_responses_is_local_invalid_request`,
+`required_fields_are_validated_for_chat_and_anthropic`; shared media extraction tests;
+ingress images unit tests; integration `p10_wire_media` (chat-shaped `/v1/responses`,
+`/v1/messages` `max_tokens`, images happy path, mapping payload, record `media_output`,
+admin record detail, validation/failure paths, chat tool-loop media entry records
+`media_output`); `p4_mcp_admin` (search prices, media record `media_output`, non-media tool
+stays `null`); `p0_boot` (v2 → v3 migration keeps rows and adds `media_output`).
+
+---
+
+## D144 — Dependabot hygiene: grouped bumps, Solid majors ignored, `ui/dist` rebuild workflow (issue #8)
+
+*2026-12-24*
+
+**Decision.**
+
+- **PR triage.** Merged `#2` (`typescript` 5.9.3 → 7.1.2) and `#4` (`syn` 2.0.119 → 3.0.10,
+  both green). Took `vite` 8.4.4 from `#5` on `main` together with the regenerated
+  `ui/dist` (Vite 8 builds and typechecks but changes asset hashes). Closed `#3`
+  (`solid-js` 2.0.6) and `#6` (`@solidjs/router` 2.0.1): independent majors cannot
+  satisfy the peer graph (`solid-js@2` needs `@solidjs/router@2` and vice versa).
+- **`.github/dependabot.yml`.** Group Cargo minor+patch (`cargo-minor-patch`) and npm `/ui`
+  minor+patch (`ui-minor-patch`) into one PR each; ignore semver-major for `solid-js` and
+  `@solidjs/router` until the Solid 2 migration is intentional.
+- **`.github/workflows/dependabot-dist.yml`.** On Dependabot PRs touching
+  `ui/package.json` or `ui/package-lock.json`, run `npm ci && npm run build && npm run
+  typecheck`, commit `ui/dist` to the PR branch when it changed, and re-dispatch `ci.yml`
+  on that branch (`gh workflow run ci.yml --ref <head_ref>`) because pushes made with
+  `GITHUB_TOKEN` do not trigger workflow runs.
+- **Contributor wording (issue #7 follow-up).** `CONTRIBUTING.md` says CI runs the Rust
+  sequence above and then the UI checks; `.github/PULL_REQUEST_TEMPLATE.md` states the
+  N/A convention (write N/A with a short reason when an item does not apply).
+
+**Why.** Open Dependabot PRs could not become green without manual follow-up, and the
+UI manifest bumps could not update the committed `ui/dist` themselves (issue #8); the
+contributor docs overstated what CI runs and the PR template had no N/A rule.
+
+**Cost.** Minor/patch UI bumps lose per-package PR granularity; the auto-rebuild workflow
+needs `contents: write` + `actions: write` for Dependabot PRs and one extra CI run when
+`ui/dist` changes; Solid 2 majors require a manual coordinated migration.
+
+**Refs.** `.github/dependabot.yml`; `.github/workflows/dependabot-dist.yml`;
+`.github/PULL_REQUEST_TEMPLATE.md`; `CONTRIBUTING.md`; `ui/package.json`;
+`ui/package-lock.json`; `ui/dist`.

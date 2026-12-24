@@ -469,6 +469,7 @@ impl Recorder {
             error_message,
             tool_rounds: 0,
             prompt_breakdown: None,
+            media_output: None,
             attempts: std::mem::take(&mut self.drafts),
         };
         self.state.telemetry.record(&draft);

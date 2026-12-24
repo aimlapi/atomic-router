@@ -94,8 +94,8 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client, media_output)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 &request.id,
                 request.started_at,
@@ -117,6 +117,11 @@ impl Db {
                 request.prompt_tokens_router,
                 request.prompt_tokens_merged_tools,
                 request.prompt_tokens_client,
+                request
+                    .media_output
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?,
             ],
         )?;
         for attempt in attempts {

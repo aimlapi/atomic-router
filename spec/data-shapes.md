@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D141). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D144). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -105,8 +105,8 @@ CREATE TABLE requests (
   id                TEXT PRIMARY KEY,   -- UUIDv7
   started_at        INTEGER NOT NULL,   -- unix ms
   finished_at       INTEGER NOT NULL,
-  kind              TEXT NOT NULL,      -- chat|realtime|decision|audio_tts|audio_stt|embedding|mcp_tool
-  wire_format       TEXT NOT NULL,      -- openai_chat|openai_responses|anthropic_messages|openai_realtime|openai_audio|openai_embeddings|decisions|mcp
+  kind              TEXT NOT NULL,      -- chat|realtime|decision|audio_tts|audio_stt|embedding|image|mcp_tool
+  wire_format       TEXT NOT NULL,      -- openai_chat|openai_responses|anthropic_messages|openai_realtime|openai_audio|openai_embeddings|decisions|openai_images|mcp
   model             TEXT,               -- requested name as sent (NULL for opaque tools)
   status            TEXT NOT NULL,      -- ok|error|cancelled
   http_status       INTEGER,
@@ -122,7 +122,9 @@ CREATE TABLE requests (
   -- 0002_prompt_breakdown.sql (D140): estimated prompt tokens, NULL for non-chat rows
   prompt_tokens_router        INTEGER,
   prompt_tokens_merged_tools  INTEGER,
-  prompt_tokens_client        INTEGER
+  prompt_tokens_client        INTEGER,
+  -- 0003_media_output.sql (D143): media output URLs/metadata JSON array, NULL when none
+  media_output                TEXT
 );
 CREATE INDEX requests_started_at ON requests(started_at);
 CREATE INDEX requests_model ON requests(model);
@@ -301,7 +303,8 @@ rounds and all three chat wire formats. Client-declared tools are never altered 
 same-name catalog entry.
 
 **Spend budget (D141).** With `[limits] budget_usd > 0`, every billable data-plane request
-(chat, embeddings, audio, decisions, realtime; not `/v1/models`, `/healthz`, `/readyz`)
+(chat, embeddings, audio, decisions, images, realtime; not `/v1/models`, `/healthz`,
+`/readyz`)
 first checks the sum of `requests.cost_usd` with `started_at >=` the start of the current
 `budget_period` window (`day`/`month`: UTC calendar boundary; `total`: since epoch). When
 `spent >= budget_usd`, `ingress` returns 429 `budget_exceeded` before any upstream call and
@@ -461,7 +464,7 @@ setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_fo
 
 Per-listener envelopes:
 
-- **OpenAI** (Chat, Responses, Embeddings, Audio, Realtime pre-upgrade rejects, `/v1/models`): `{"error":{"message":"…","type":"<code>","param":null,"code":"<code>"}}` (no `details` field, D114)
+- **OpenAI** (Chat, Responses, Embeddings, Audio, Images, Realtime pre-upgrade rejects, `/v1/models`): `{"error":{"message":"…","type":"<code>","param":null,"code":"<code>"}}` (no `details` field, D114)
 - **Anthropic Messages**: `{"type":"error","error":{"type":"<mapped>","message":"…"}}` —
   `400→invalid_request_error`, `401→authentication_error`, `403→permission_error`,
   `404→not_found_error`, `429→rate_limit_error`, everything else `api_error` (no `details` field, D114).
@@ -493,6 +496,7 @@ Listener `[listen] data`, default `127.0.0.1:8787`.
 | POST | `/v1/audio/speech` | audio_tts | OpenAI audio |
 | POST | `/v1/audio/transcriptions` | audio_stt | OpenAI audio, `multipart/form-data` |
 | POST | `/v1/decisions` | decision | Decisions API (below) |
+| POST | `/v1/images/generations` | media | OpenAI Images (record kind `image`, below) |
 | GET | `/v1/models` | listing | OpenAI shape; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value; header names case-insensitive); opt-in `?include=pricing,aliases` (D141) |
 | GET | `/v1/realtime?model=<name>` | realtime | OpenAI Realtime (WebSocket upgrade; 101 then JSON events) |
 | GET | `/healthz` | ops | `200 {"status":"ok"}`, no auth (D136) |
@@ -529,6 +533,35 @@ missing/empty `model` → 400 `invalid_request`; unknown model for surface `deci
 `{"answers":[{"question_id","type":"choice","choice","confidence","probabilities"}],"usage":{"input_tokens","output_tokens","cached_input_tokens","measures":{"requests":1}}}`
 — the normalized response with `schema` stripped. Unknown top-level request fields go to
 `extensions` (D88).
+
+**Local request validation (D143).** Chat bodies keep the transparent-pipe rule (unknown
+top-level fields survive in `extensions`), but each wire format's obvious required fields
+are checked locally in `decode_chat_request` before decoding: `/v1/chat/completions`
+requires a non-empty `messages` array; `/v1/responses` requires `input` (a non-empty string
+or non-empty array) — a chat-shaped body (`messages`, no `input`) → 400 `invalid_request`
+"`input` is required for /v1/responses (did you mean /v1/chat/completions?)"
+(`details.field = "input"`); `/v1/messages` requires a non-empty `messages` array and
+`max_tokens`. Missing, empty or wrong-type required fields → 400 `invalid_request` with
+`details.field` naming the field. Valid bodies decode as before.
+
+**`POST /v1/images/generations` wire (D143)** — OpenAI Images request
+`{"model","prompt","n"?,"size"?,"response_format"?}`. `model` resolves like `tools/call`
+(D137: registered `mcp_name`, else a unique declared entry name; one lazy refresh on a
+miss) and must be a catalog `media` entry, e.g. `image_generate`; tool entries, missing
+`model`/`prompt` and bad fields → 400 `invalid_request` (`details.field`), unknown name →
+404 `unknown_model`, ambiguous name → 400 `invalid_request` listing candidates. Mapping
+onto the entry's opaque arguments (the entry's input schema decides the names): `prompt` →
+`prompt`; `n` → `n` when the schema declares `n`, else `num_images` when it declares
+`num_images`, else `n` — bounded by the property's schema `maximum` when declared,
+otherwise 10 for `n` and 4 for `num_images`; `size` (`<width>x<height>`, 1..14142 each) →
+`image_size: {width, height}`; `response_format` only `"url"`. The entry runs on the media invoke path
+(`surface = media`, `entry = manifest.name`, `media_ms` deadline, opaque envelope, one
+attempt row kind `media`, cost from the entry's effective price) and returns
+`{"created": <unix seconds>, "data": [{"url": ...}]}`. An opaque `is_error` result → 502
+`provider_error` with the entry's code/message; a media result with no image URL → 502
+`chain_exhausted`; host failures map as on the other surfaces (last failure in the OpenAI
+envelope). The record has kind `image`, wire format `openai_images`, model = the requested
+`model`, `http_status` 200/error, and `media_output`.
 
 **`GET /v1/realtime` rejects before upgrade (D83)**, in the OpenAI envelope: missing/empty
 `model` → 400 `invalid_request`; unknown model → 404 `unknown_model`;
@@ -581,12 +614,15 @@ Model       { plugin_id, plugin_key, surface, declared_name, name, capabilities:
 ToolEntry   { plugin_id, plugin_key, kind: "tool"|"media", local_name, mcp_name, description,
               input_schema: object, output_schema: object|null, tags: [string],
               plugin_price: Price, price: Price, price_source, sort_price: number, refreshed_at }
-SearchItem  { name, description, plugin_id, score }            // name = registered mcp_name
+SearchItem  { name, description, plugin_id, score, price: Price, sort_price: number } // name = registered mcp_name; effective price (D143)
 Record      { id, started_at, finished_at, kind, wire_format, model: string|null,
               status: "ok"|"error"|"cancelled", http_status: number|null, latency_ms,
               tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code: string|null,
               error_message: string|null, attempts, tool_rounds,
-              prompt_breakdown: {router_prompt, merged_tools, client}|null }  // D140
+              prompt_breakdown: {router_prompt, merged_tools, client}|null,  // D140
+              media_output: [MediaOutput]|null }                              // D143
+MediaOutput { url, kind: "image"|"video"|"audio"|"file", content_type?: string,
+              width?: number, height?: number }   // D143: up to 8 items, url <= 2048 chars
 Attempt     { id, request_id, attempt_index, kind: "model"|"tool"|"media", plugin_id: string|null,
               provider_model: string|null, entry: string|null, status, http_status: number|null,
               latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd,
@@ -650,10 +686,12 @@ prefixed with `'`), header `id,started_at,finished_at,kind,wire_format,model,sta
 http_status,latency_ms,tokens_in,tokens_out,cached_tokens_in,cost_usd,error_code,
 error_message,attempts,tool_rounds,prompt_tokens_router,prompt_tokens_merged_tools,
 prompt_tokens_client`, `Content-Type: text/csv; charset=utf-8`, attachment disposition. CSV
-is REST only; the MCP `admin_records_list` returns JSON. Record
-`prompt_breakdown` (D140) is `null` when no estimate was stored (non-chat rows, or rows
-written before migration 0002); estimates are `ceil(serialized JSON chars / 4)`, not
-upstream tokenizer counts.
+is REST only; the MCP `admin_records_list` returns JSON (CSV columns are unchanged and do
+not include `media_output`). Record `prompt_breakdown` (D140) is `null` when no estimate
+was stored (non-chat rows, or rows written before migration 0002); estimates are
+`ceil(serialized JSON chars / 4)`, not upstream tokenizer counts. `media_output` (D143) is
+the JSON array described above for media invocations and `null` for every other record
+(including rows written before migration 0003).
 
 Fixed list orders (D109): `admin_plugins_list` by `plugin_key` ascending;
 `admin_settings_list` by `plugin_key`, then `name`; `admin_aliases_list` by `alias`;
@@ -698,7 +736,9 @@ required, D105) whose input schema is the flat union of the path/query/body fiel
 same JSON result and the `RouterError` mapping above.
 
 The `search_tool` MCP tool (not an admin op) is `{"query": string, "limit"?: 1..50}` → text
-content JSON `{"results":[{"name","description","plugin_id","score"}]}`. Query handling
+content JSON `{"results":[{"name","description","plugin_id","score","price","sort_price"}]}`
+(`price` and `sort_price` are the entry's effective price, D143; `admin_tools_search`
+returns the same fields per item). Query handling
 (D104): split `query` on whitespace, wrap each term as an FTS5 quoted phrase (double
 `"` inside a term), AND them; empty/whitespace query → `{"results":[]}`; `limit` default
 10, values outside 1..50 clamped. Ranked by `bm25(entries_fts)` ascending (lower is
@@ -736,7 +776,12 @@ no other installed entry has it).
   header is rejected. Missing or mismatched `Mcp-Method`/`Mcp-Name` → HTTP 400, JSON-RPC
   `-32020` (header mismatch); missing or malformed required `_meta` keys → HTTP 400,
   JSON-RPC `-32602` (`invalid params`). `initialize` is the legacy handshake and needs
-  neither headers nor `_meta`. `stateless_protocol_metadata_required` stays false, so a
+  neither headers nor `_meta`. **Streamable HTTP `Accept` header:** every `POST /mcp` must
+  send `Accept: application/json, text/event-stream` (both media types; a `GET /mcp` stream
+  needs `Accept: text/event-stream` while the MCP connection is open) — this is the
+  Streamable HTTP spec, enforced by `rmcp`; missing either media type → HTTP 406
+  `Not Acceptable: Client must accept both application/json and text/event-stream` (GET:
+  `Not Acceptable: Client must accept text/event-stream`). `stateless_protocol_metadata_required` stays false, so a
   request omitting the header is treated as the legacy lifecycle, as are the `2025-11-25`
   and older handshake flows (clients such as Freehand, Claude Code, hermes send their own
   headers and connect fine).
@@ -789,8 +834,8 @@ no other installed entry has it).
 ## 8. Request record shape (D68, D85, D105)
 
 One `requests` row per client operation that reaches a provider or runs a catalog tool:
-standardized API calls (chat, decision, audio, embedding; one row per realtime session) and
-MCP `tools/call` on a catalog entry. Failover attempts, tool-resolution model rounds, tool
+standardized API calls (chat, decision, audio, embedding, images; one row per realtime
+session) and MCP `tools/call` on a catalog entry. Failover attempts, tool-resolution model rounds, tool
 runs and one attempt row per attempted realtime target are `request_attempts` rows on the
 same request (D100). Request-level token and cost columns are the sum over its attempt
 rows; `attempts` is the number of attempt rows (D105).
@@ -800,7 +845,10 @@ allocates a UUIDv7 for every data-plane request (all routes, including `/v1/mode
 error responses) and `mcp` allocates one for every `tools/call`; the header is on that HTTP
 response (the 101 for realtime included). When a `requests` row is written its `id` equals
 the header; otherwise the header is a fresh UUIDv7 with no row. Admin REST responses and
-other MCP methods carry no `X-Request-Id`. No prompt or response content is stored;
+other MCP methods carry no `X-Request-Id`. No prompt or response content is stored —
+except the extracted media output URLs and metadata (`media_output`, §6) on records of
+media invocations: MCP `tools/call` on a media entry, `POST /v1/images/generations`, and
+media entries invoked by the chat tool loop (last media output wins across tool rounds);
 `error_message` is ≤ 512 chars and never contains a secret. Chat records also carry
 `prompt_breakdown` (D140): estimated tokens (`ceil(serialized JSON chars / 4)`) of the
 injected router system message (`router_prompt`), the catalog-added tool objects

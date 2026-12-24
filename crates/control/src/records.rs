@@ -48,6 +48,7 @@ fn record_json(row: &RequestRow) -> Value {
             "merged_tools": row.prompt_tokens_merged_tools.unwrap_or(0),
             "client": row.prompt_tokens_client.unwrap_or(0),
         })),
+        "media_output": row.media_output,
     })
 }
 

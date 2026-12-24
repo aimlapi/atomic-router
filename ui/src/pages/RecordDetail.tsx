@@ -101,6 +101,59 @@ export function RecordDetail() {
                     <Field label="Error code" mono>{record().error_code ?? '—'}</Field>
                     <Field label="Error message">{record().error_message ?? '—'}</Field>
                   </div>
+                  <Show when={record().media_output && (record().media_output ?? []).length > 0}>
+                    <div class="mt-6 border-t border-border pt-4">
+                      <div class="mb-2 text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                        Media output
+                      </div>
+                      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                        <For each={record().media_output ?? []}>
+                          {(item) => (
+                            <div class="overflow-hidden rounded-lg border border-border bg-muted/30">
+                              <Show when={item.kind === 'image'}>
+                                <a href={item.url} target="_blank" rel="noreferrer noopener">
+                                  <img
+                                    src={item.url}
+                                    alt="media output"
+                                    class="h-36 w-full bg-card object-contain"
+                                    loading="lazy"
+                                  />
+                                </a>
+                              </Show>
+                              <Show when={item.kind === 'video'}>
+                                <video src={item.url} controls class="h-36 w-full bg-card" />
+                              </Show>
+                              <Show when={item.kind === 'audio'}>
+                                <audio src={item.url} controls class="w-full p-2" />
+                              </Show>
+                              <div class="flex flex-col gap-1 p-2 text-xs">
+                                <div class="flex items-center gap-1.5">
+                                  <Badge color="gray">{item.kind}</Badge>
+                                  <Show when={item.width && item.height}>
+                                    <span class="text-[11px] text-muted-foreground">
+                                      {item.width}×{item.height}
+                                    </span>
+                                  </Show>
+                                  <Show when={item.content_type}>
+                                    <span class="text-[11px] text-muted-foreground">{item.content_type}</span>
+                                  </Show>
+                                </div>
+                                <a
+                                  href={item.url}
+                                  target="_blank"
+                                  rel="noreferrer noopener"
+                                  class="truncate font-mono text-[11px] text-brand hover:underline"
+                                  title={item.url}
+                                >
+                                  {item.url}
+                                </a>
+                              </div>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                  </Show>
                   <Show when={record().prompt_breakdown}>
                     {(breakdown) => (
                       <div class="mt-6 border-t border-border pt-4">

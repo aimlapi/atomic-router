@@ -6,16 +6,20 @@
 //! ascending, and `name` is the registered `mcp_name`.
 
 use atomic_router_shared::error::RouterError;
+use atomic_router_shared::price::Price;
 
 use crate::{Catalog, internal};
 
-/// One ranked `search_tool` result (data-shapes §6 `SearchItem`).
+/// One ranked `search_tool` result (data-shapes §6 `SearchItem`): includes the entry's
+/// effective `price` and `sort_price` so a caller can compare cost (D143).
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchItem {
     pub name: String,
     pub description: String,
     pub plugin_id: String,
     pub score: f64,
+    pub price: Price,
+    pub sort_price: f64,
 }
 
 impl Catalog {
@@ -33,6 +37,8 @@ impl Catalog {
                 description: row.description,
                 plugin_id: row.plugin_id,
                 score: row.score,
+                price: row.price,
+                sort_price: row.sort_price,
             })
             .collect())
     }

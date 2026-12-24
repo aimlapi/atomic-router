@@ -58,13 +58,13 @@ async fn p0_boot_first_run() {
     );
     assert_eq!(resolved.config_path, absent);
 
-    // The database exists at the configured path with user_version 2 (0002 prompt breakdown, D140).
+    // The database exists at the configured path with user_version 3 (0003 media_output, D143).
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     drop(conn);
 
     // admin.token: 64 hex chars, mode 0600, matches what the harness read.
@@ -278,7 +278,7 @@ fn p0_config_paths_bootstrap() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     // The existing --config file is not overwritten with the default.
     assert!(
         std::fs::read_to_string(&h.config_path)
@@ -288,18 +288,45 @@ fn p0_config_paths_bootstrap() {
 }
 
 #[test]
+fn p0_store_migration_0003_adds_media_output_preserving_rows() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("router.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("../../store/migrations/0001_init.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!(
+            "../../store/migrations/0002_prompt_breakdown.sql"
+        ))
+        .unwrap();
+        conn.pragma_update(None, "user_version", 2).unwrap();
+        conn.execute(
+            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, status, latency_ms)
+             VALUES ('old', 1, 2, 'chat', 'openai_chat', 'ok', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let db = Db::open(&path).expect("open");
+    assert_eq!(db.user_version().unwrap(), 3);
+    let old = db.get_record("old").unwrap().expect("pre-0003 row kept");
+    assert_eq!(old.media_output, None);
+    assert_eq!(old.prompt_tokens_router, None);
+}
+
+#[test]
 fn p0_store_migrations_cascade() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("router.sqlite3");
 
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 2);
+    assert_eq!(db.user_version().unwrap(), 3);
     drop(db);
     // Migrations are idempotent.
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.user_version().unwrap(), 2);
-    assert_eq!(db.migrate().unwrap(), 2);
-    assert_eq!(db.user_version().unwrap(), 2);
+    assert_eq!(db.user_version().unwrap(), 3);
+    assert_eq!(db.migrate().unwrap(), 3);
+    assert_eq!(db.user_version().unwrap(), 3);
 
     let demo = PluginRow {
         id: "local:demo".to_string(),
@@ -419,6 +446,7 @@ fn p0_store_migrations_cascade() {
         prompt_tokens_router: None,
         prompt_tokens_merged_tools: None,
         prompt_tokens_client: None,
+        media_output: None,
     };
     let attempt = AttemptRow {
         id: "att-1".to_string(),

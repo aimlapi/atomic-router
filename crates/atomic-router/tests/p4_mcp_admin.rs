@@ -253,6 +253,7 @@ fn record_json(row: &RequestRow) -> Value {
         "cached_tokens_in": row.cached_tokens_in, "cost_usd": row.cost_usd,
         "error_code": row.error_code, "error_message": row.error_message,
         "attempts": row.attempts, "tool_rounds": row.tool_rounds,
+        "media_output": row.media_output,
     })
 }
 
@@ -334,6 +335,7 @@ fn sample_request(
         prompt_tokens_router: None,
         prompt_tokens_merged_tools: None,
         prompt_tokens_client: None,
+        media_output: None,
     }
 }
 
@@ -881,6 +883,9 @@ async fn p4_search_tool_fts() {
     assert_eq!(results[0]["name"], echo_name);
     assert_eq!(results[0]["description"], "Echo the arguments back");
     assert_eq!(results[0]["plugin_id"], plugin_id);
+    assert_eq!(results[0]["price"]["currency"], "USD");
+    assert_eq!(results[0]["price"]["rules"][0]["measure"], "calls");
+    assert_eq!(results[0]["sort_price"], json!(0.01));
     assert!(results[0]["score"].is_number());
     assert!(
         results[0]["score"].as_f64().unwrap() <= 0.0,
@@ -951,6 +956,8 @@ async fn p4_search_tool_fts() {
     let (status, body) = admin_get(&h, "/tools/search?q=echo").await;
     assert_eq!(status, 200);
     assert_eq!(body["items"][0]["name"], echo_name);
+    assert_eq!(body["items"][0]["sort_price"], json!(0.01));
+    assert_eq!(body["items"][0]["price"]["currency"], "USD");
     let (status, body) = admin_get(&h, "/tools/search?q=object&limit=0").await;
     assert_eq!(status, 200);
     assert_eq!(body["items"].as_array().unwrap().len(), 1);
@@ -1718,6 +1725,10 @@ async fn p4_mcp_tool_call() {
     assert!(request["http_status"].is_null());
     assert_eq!(request["attempts"], 1);
     assert_eq!(request["tool_rounds"], 0);
+    assert!(
+        request["media_output"].is_null(),
+        "non-media tool records carry no media_output"
+    );
     assert!((request["cost_usd"].as_f64().unwrap() - 0.01).abs() < 1e-12);
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0]["kind"], "tool");
@@ -1736,7 +1747,10 @@ async fn p4_mcp_tool_call() {
         "media",
         json!({
             "schema": "atomic-router.opaque.response/v1",
-            "content": [{"type": "text", "text": "pic"}],
+            "content": [{"type": "text", "text": json!({
+                "images": [{"url": "https://v3b.fal.media/pic.jpg", "width": 64, "height": 32,
+                            "content_type": "image/jpeg"}]
+            }).to_string()}],
             "is_error": false,
             "usage": {"measures": {"calls": 1}}
         })
@@ -1750,14 +1764,26 @@ async fn p4_mcp_tool_call() {
         .to_str()
         .unwrap()
         .to_string();
-    assert_eq!(
-        media_response["result"]["content"][0],
-        json!({"type": "text", "text": "pic"})
+    assert!(
+        media_response["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("https://v3b.fal.media/pic.jpg")
     );
     let (media_request, media_attempts) = wait_for_record(&h, &media_id).await;
     assert_eq!(media_request["kind"], "mcp_tool");
     assert_eq!(media_attempts[0]["kind"], "media");
     assert_eq!(media_attempts[0]["entry"], "image");
+    assert_eq!(
+        media_request["media_output"],
+        json!([{
+            "url": "https://v3b.fal.media/pic.jpg",
+            "kind": "image",
+            "content_type": "image/jpeg",
+            "width": 64,
+            "height": 32
+        }])
+    );
 
     // Provider failure → CallToolResult isError:true with the router error JSON text.
     set_setting(&h, &plugin_id, "api_key", json!(null)).await;

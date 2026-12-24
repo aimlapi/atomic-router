@@ -9,6 +9,7 @@ install `settings` map) or in the process environment when calling an upstream d
 | Key | Why | Where to get it |
 | --- | --- | --- |
 | `HIREBASE_API_KEY` | Hirebase plugin (`crates/provider-hirebase`, D130): job search, neural search, salary benchmark, insights, companies, resume embed, usage summary | <https://app.hirebase.org/user/settings?section=api> — obtained (kept in the local dev vault, not in the repo); Free plan allowance in use |
+| `FAL_KEY` (plugin setting `api_key`) | fal plugin (`crates/provider-fal`, D126): 8 media entries — `image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free, `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575, `background_remove` $0.000575 per call (static estimates; see README "Media and creative") | <https://fal.ai/dashboard/keys> — obtained (kept privately, not in the repo); the plugin sends `Authorization: Key <api_key>` to `queue.fal.run` |
 
 ### Hirebase Free plan (single source of truth)
 

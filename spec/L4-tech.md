@@ -31,7 +31,7 @@ D95).
 | Decision models (`decision`) | Typesafe Decisions API: `model` + `state` + typed `questions` → `choice`, `confidence`, `probabilities` (D92) | `POST /v1/decisions` | standardized API |
 | Audio TTS / STT (`audio_tts`, `audio_stt`) | OpenAI audio spec (complete-only in v1, D85) | `POST /v1/audio/speech`, `/v1/audio/transcriptions` | standardized API |
 | Embeddings (`embedding`) | OpenAI embeddings API (a plugin's embedding model) | `POST /v1/embeddings` | standardized API (D36) |
-| Media (image, video, music/audio, OCR) (`media`) | none — **opaque** | MCP tools | `tools/call`: single in → single out (D66) |
+| Media (image, video, music/audio, OCR) (`media`) | none — **opaque**; images also have an OpenAI Images shim over a media entry (`image_generate`; D143) | MCP tools; `POST /v1/images/generations` | `tools/call`: single in → single out (D66); images shim: one media entry, `{created, data:[{url}]}` (D143) |
 | Tools (`tool`) | none — **opaque** | MCP tools | manifest + synchronous run (D30, D66) |
 | Models listing | OpenAI `/v1/models`; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value) | `GET /v1/models` | standardized API (D36, D76, D120) |
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 `bm25` in v1 (D70) | MCP tool | MCP |

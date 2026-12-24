@@ -91,6 +91,8 @@ export interface SearchItem {
   description: string;
   plugin_id: string;
   score: number;
+  price: Price;
+  sort_price: number;
 }
 
 export type RequestStatus = 'ok' | 'error' | 'cancelled';
@@ -99,6 +101,14 @@ export interface PromptBreakdown {
   router_prompt: number;
   merged_tools: number;
   client: number;
+}
+
+export interface MediaOutput {
+  url: string;
+  kind: string;
+  content_type?: string | null;
+  width?: number | null;
+  height?: number | null;
 }
 
 export interface RecordRow {
@@ -120,6 +130,7 @@ export interface RecordRow {
   attempts: number;
   tool_rounds: number;
   prompt_breakdown: PromptBreakdown | null;
+  media_output: MediaOutput[] | null;
 }
 
 export interface RecordCountGroup {

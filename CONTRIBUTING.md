@@ -28,8 +28,10 @@ conformance kit read `target/wasm32-wasip2/release/atomic_router_test_plugin.was
 
 ## Verification commands
 
-Run in this order. CI (`.github/workflows/ci.yml`) runs exactly this sequence on every push
-and pull request, and the `verify` check is required on `main`.
+Run in this order. CI (`.github/workflows/ci.yml`) runs the Rust sequence below, then the
+UI checks (`npm ci`, `npm run build`, `npm run typecheck` and the committed `ui/dist`
+freshness check), on every pull request and on pushes to `main`; the `verify` check is
+required on `main`.
 
 ```sh
 cargo fmt --check

@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D141. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D144. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -209,10 +209,14 @@ upgrade (D31, D59, D82). Aggregate memory ceiling 16 GiB.
 | Decision models | Typesafe Decisions API (`model` + `state` + typed `questions` → `choice`, `confidence`, `probabilities`) — a surface only, never a judge (D11, D17, D92) | `POST /v1/decisions` |
 | Audio (TTS / STT) | OpenAI audio spec | `POST /v1/audio/speech`, `/v1/audio/transcriptions` |
 | Embeddings | OpenAI embeddings API, served by provider modules that declare an `embedding` model (D36, D70) | `POST /v1/embeddings` |
+| Images | OpenAI Images shape mapped onto a catalog `media` entry (e.g. `image_generate`; D143) | `POST /v1/images/generations` |
 | Models | `/v1/models` listing of canonical model names (OpenAI shape; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header — presence, any value) (D36, D76, D120) | `GET /v1/models` |
 
-Amazon Bedrock Converse is a Switchyard format but not a client route in v1 (D76). Detail:
-[`spec/data-shapes.md`](../spec/data-shapes.md) §5.
+Amazon Bedrock Converse is a Switchyard format but not a client route in v1 (D76). Chat
+bodies validate the wire format's obvious required fields locally (`messages`; Responses
+`input` — a chat-shaped body sent to `/v1/responses` is a local 400 naming `input` and
+`/v1/chat/completions`; Anthropic `messages` + `max_tokens`, D143) while unknown top-level
+fields still travel in `extensions`. Detail: [`spec/data-shapes.md`](../spec/data-shapes.md) §5.
 
 ### 6.2 Opaque surfaces (no spec → MCP tools)
 
@@ -232,13 +236,16 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   3.17.0, any key (D15). Capabilities: tools (`listChanged: false` in v1), resources, the
   `io.modelcontextprotocol/skills` extension. The `Host` header is checked against the
   allowlist derived from `listen.mcp` + `[mcp] allowed_hosts` (loopback always; any IP
-  literal on a wildcard bind; logged at boot; others 403, D135).
+  literal on a wildcard bind; logged at boot; others 403, D135). Streamable HTTP requests
+  must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
+  `Not Acceptable: Client must accept both application/json and text/event-stream`).
 - **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 19 admin
   tools (any-key, D79). `tools/list` is sorted by name and paginated (100, opaque cursor).
   Standardized models are not MCP tools in v1 (D74).
 - **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (`bm25` over
-  `mcp_name`, name, description, tags, schema text), v1 only (D70, D104); semantic search
-  and the local embedding model are deferred (D70).
+  `mcp_name`, name, description, tags, schema text), v1 only (D70, D104); each result
+  carries the entry's effective `price` and `sort_price` (D143); semantic search and the
+  local embedding model are deferred (D70).
 - **Admin tools** — `admin_<resource>_<verb>`, every admin operation with its REST route
   from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79)
   — anything reaching `/mcp` can call all of them. `admin_settings_list {"reveal": true}`
@@ -332,6 +339,7 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 | LLM chat request (with attempt loop and tool resolution) | [`llm-chat-request.md`](../spec/L3-flows/llm-chat-request.md) |
 | Router-side tool resolution | [`tool-resolution.md`](../spec/L3-flows/tool-resolution.md) |
 | Standardized surfaces: decisions, audio, embeddings | [`standardized-surfaces.md`](../spec/L3-flows/standardized-surfaces.md) |
+| Images endpoint (`/v1/images/generations` → media entry) | [`media-images.md`](../spec/L3-flows/media-images.md) |
 | Realtime session | [`realtime-session.md`](../spec/L3-flows/realtime-session.md) |
 | Provider load, install, refresh | [`provider-load.md`](../spec/L3-flows/provider-load.md) |
 | Catalog discovery (models) | [`catalog-discovery.md`](../spec/L3-flows/catalog-discovery.md) |
@@ -360,10 +368,12 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   `[limits] rate_limit_rpm`, `[cors]`, D136); default contents
   in `config/default.toml`; unknown keys fail boot (D82). Managed directory layout and
   bootstrap order in [`spec/data-shapes.md`](../spec/data-shapes.md) §2.
-- **Request records** (D25, D68, D140, D141): `requests` + `request_attempts`; ids are
-  UUIDv7 (also `X-Request-Id`); no prompt or response content; 30-day retention by default.
-  Chat records carry the estimated `prompt_breakdown` (router instruction / merged tools /
-  client); budget rejections are 0-attempt 429 `budget_exceeded` error rows; admin records
+- **Request records** (D25, D68, D140, D141, D143): `requests` + `request_attempts`; ids
+  are UUIDv7 (also `X-Request-Id`); no prompt or response content — media invocations store
+  only their output URLs/metadata (`media_output`) for the record detail preview; 30-day
+  retention by default. Chat records carry the estimated `prompt_breakdown` (router
+  instruction / merged tools / client); `/v1/images/generations` records kind `image`,
+  wire format `openai_images`; budget rejections are 0-attempt 429 `budget_exceeded` error rows; admin records
   list adds filter-wide counts by model/alias/plugin, budget status and CSV export
   (`format=csv` or `Accept: text/csv`). A plugin instance is keyed by source id: a second
   install of the same key replaces its named settings (a new `api_key` replaces the old);
@@ -390,8 +400,9 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   committed `ui/dist`) and packed into the binary with `include_dir!` by
   `crates/admin-ui`. It covers all 19 operations: login, overview, plugins
   (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
-  (FTS search, prices), aliases, records (alias/plugin/model filters, counts, budget, CSV
-  export; detail shows attempts and the estimated prompt breakdown). `GET /` and client
+  (FTS search with prices, prices), aliases, records (alias/plugin/model filters, counts,
+  budget, CSV export; detail shows attempts, media output previews/links and the estimated
+  prompt breakdown). `GET /` and client
   routes return `index.html` (`no-cache`), `/assets/*` return hashed files (`immutable`),
   static files need no auth; the SPA calls the same REST API same-origin with
   `Authorization: Bearer <token>` from `<managed_dir>/admin.token`, stored in
@@ -496,7 +507,7 @@ Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0�
 doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
-fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141);
+fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
 `AGENTS.md` carries the commands that run.
 
 ## 16. Open questions

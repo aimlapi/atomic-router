@@ -126,6 +126,8 @@ impl Control {
                     "description": row.description,
                     "plugin_id": row.plugin_id,
                     "score": row.score,
+                    "price": row.price,
+                    "sort_price": row.sort_price,
                 })
             })
             .collect();
