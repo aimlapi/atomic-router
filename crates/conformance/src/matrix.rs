@@ -19,10 +19,12 @@ use atomic_router_translation::{
     opaque_request, parse_chat_event,
 };
 use axum::Router;
-use axum::extract::Path as AxumPath;
+use axum::extract::{Path as AxumPath, State};
+use axum::http::Method;
+use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
-use axum::response::IntoResponse;
-use axum::routing::{get, post};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{any, get, post};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -250,17 +252,7 @@ async fn run_plugin(wasm: &[u8]) -> Report {
         return report;
     };
 
-    let hosts: Vec<String> = descriptor
-        .get("hosts")
-        .and_then(Value::as_array)
-        .map(|hosts| {
-            hosts
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
+    let hosts = runtime_hosts(&descriptor);
     let kit_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, true);
     let error_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, false);
     let kit_host = ProviderHost::new(host_config(), Arc::new(StaticSettings(kit_snapshot)));
@@ -321,7 +313,7 @@ async fn run_plugin(wasm: &[u8]) -> Report {
         })
     });
 
-    // chat stream
+    // chat stream (skipped for tool-only / media-only plugins)
     let mut first_event_elapsed = None;
     let chat_result = match (&chat_model, &chat_request) {
         (Some(model), Some(request)) => {
@@ -336,61 +328,98 @@ async fn run_plugin(wasm: &[u8]) -> Report {
             )
             .await
         }
-        _ => Err("no chat model in descriptor".to_string()),
+        _ => Ok("skipped: no chat model in descriptor".to_string()),
     };
     report.push("chat_stream", chat_result);
 
-    // opaque tool call
-    let tool_result = match first_entry(&descriptor, "tool") {
-        Some((name, manifest)) => {
-            opaque_tool_check(&kit_host, wasm, &data_dir, &hosts, &name, &manifest).await
+    // opaque tool/media call (the first tool entry, else the first media entry)
+    let opaque_entry = first_opaque_entry(&descriptor);
+    let tool_result = match &opaque_entry {
+        Some((name, manifest, surface)) => {
+            opaque_tool_check(&kit_host, wasm, &data_dir, &hosts, *surface, name, manifest).await
         }
-        None => Err("no tool entry in descriptor".to_string()),
+        None => Ok("skipped: no tool or media entry in descriptor".to_string()),
     };
     report.push("opaque_tool_call", tool_result);
 
-    // error return (every required setting omitted from the snapshot)
+    // error return (every required non-url setting omitted from the snapshot)
     let error_result = match (&chat_model, &chat_request) {
         (Some(model), Some(request)) => {
             error_return_check(&error_host, wasm, &data_dir, &hosts, model, request).await
         }
-        _ => Err("no chat model in descriptor".to_string()),
+        _ => match &opaque_entry {
+            Some((name, _, surface)) => {
+                opaque_error_return_check(&error_host, wasm, &data_dir, &hosts, *surface, name)
+                    .await
+            }
+            None => Ok("skipped: no chat model or opaque entry in descriptor".to_string()),
+        },
     };
     report.push("error_return", error_result);
 
     // budgets
-    report.push(
-        "budgets",
+    let mut exceeded = Vec::new();
+    if describe_elapsed > Duration::from_millis(DESCRIBE_MS) {
+        exceeded.push("describe_ms");
+    }
+    if install_elapsed > Duration::from_millis(INSTALL_MS) {
+        exceeded.push("install_ms");
+    }
+    if let Some(first_event) = first_event_elapsed
+        && first_event > Duration::from_millis(FIRST_EVENT_MS)
+    {
+        exceeded.push("first_event_ms");
+    }
+    let budgets = if !exceeded.is_empty() {
+        Err(format!("exceeded: {}", exceeded.join(", ")))
+    } else {
         match first_event_elapsed {
-            Some(first_event) => {
-                let mut exceeded = Vec::new();
-                if describe_elapsed > Duration::from_millis(DESCRIBE_MS) {
-                    exceeded.push("describe_ms");
-                }
-                if install_elapsed > Duration::from_millis(INSTALL_MS) {
-                    exceeded.push("install_ms");
-                }
-                if first_event > Duration::from_millis(FIRST_EVENT_MS) {
-                    exceeded.push("first_event_ms");
-                }
-                if exceeded.is_empty() {
-                    Ok(format!(
-                        "describe={}ms/{DESCRIBE_MS}ms install={}ms/{INSTALL_MS}ms first_event={}ms/{FIRST_EVENT_MS}ms cpu_budget={CPU_BUDGET_MS}ms memory={MEMORY_MIB}MiB",
-                        describe_elapsed.as_millis(),
-                        install_elapsed.as_millis(),
-                        first_event.as_millis()
-                    ))
-                } else {
-                    Err(format!("exceeded: {}", exceeded.join(", ")))
-                }
-            }
-            None => Err("no chat first-event measurement".to_string()),
-        },
-    );
+            Some(first_event) => Ok(format!(
+                "describe={}ms/{DESCRIBE_MS}ms install={}ms/{INSTALL_MS}ms first_event={}ms/{FIRST_EVENT_MS}ms cpu_budget={CPU_BUDGET_MS}ms memory={MEMORY_MIB}MiB",
+                describe_elapsed.as_millis(),
+                install_elapsed.as_millis(),
+                first_event.as_millis()
+            )),
+            None => Ok(format!(
+                "describe={}ms/{DESCRIBE_MS}ms install={}ms/{INSTALL_MS}ms first_event=n/a (no chat model) cpu_budget={CPU_BUDGET_MS}ms memory={MEMORY_MIB}MiB",
+                describe_elapsed.as_millis(),
+                install_elapsed.as_millis()
+            )),
+        }
+    };
+    report.push("budgets", budgets);
 
     let _ = std::fs::remove_dir_all(&data_dir);
     server.abort();
     report
+}
+
+/// The loopback host of the in-process stub (`serve_stub`).
+const STUB_HOST: &str = "127.0.0.1";
+
+/// The runtime host allowlist for the kit's host calls: the descriptor's `hosts` plus
+/// `127.0.0.1` because every `url` setting (`base_url` included) is rewritten to the
+/// loopback stub, so network plugins must be allowed to reach it. The descriptor itself
+/// is not modified; `validate` still checks its declared hosts.
+fn runtime_hosts(descriptor: &Value) -> Vec<String> {
+    let mut hosts: Vec<String> = descriptor
+        .get("hosts")
+        .and_then(Value::as_array)
+        .map(|hosts| {
+            hosts
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if !hosts
+        .iter()
+        .any(|host| host.eq_ignore_ascii_case(STUB_HOST))
+    {
+        hosts.push(STUB_HOST.to_string());
+    }
+    hosts
 }
 
 /// First entry of `kind` in the descriptor: `(manifest.name, manifest)`.
@@ -406,6 +435,17 @@ fn first_entry(descriptor: &Value, kind: &str) -> Option<(String, Value)> {
                 .get("name")
                 .and_then(Value::as_str)
                 .map(|name| (name.to_string(), manifest.clone()))
+        })
+}
+
+/// First opaque entry: a `tool` entry when the plugin has one, else a `media` entry, with
+/// the invoke surface that kind uses.
+fn first_opaque_entry(descriptor: &Value) -> Option<(String, Value, Surface)> {
+    first_entry(descriptor, "tool")
+        .map(|(name, manifest)| (name, manifest, Surface::Tool))
+        .or_else(|| {
+            first_entry(descriptor, "media")
+                .map(|(name, manifest)| (name, manifest, Surface::Media))
         })
 }
 
@@ -819,13 +859,14 @@ async fn call_opaque(
     wasm: &[u8],
     data_dir: &Path,
     hosts: &[String],
+    surface: Surface,
     entry_name: &str,
     arguments: Value,
 ) -> Result<OpaqueProbe, String> {
     let request = opaque_request(arguments);
     let payload = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
     let invocation = HostInvocation {
-        surface: Surface::Tool,
+        surface,
         model: None,
         entry: Some(entry_name.to_string()),
         payload,
@@ -895,6 +936,7 @@ async fn opaque_tool_check(
     wasm: &[u8],
     data_dir: &Path,
     hosts: &[String],
+    surface: Surface,
     entry_name: &str,
     manifest: &Value,
 ) -> Result<String, String> {
@@ -902,7 +944,8 @@ async fn opaque_tool_check(
     let has_required = schema_has_required(&schema);
     let sample = sample_arguments(&schema);
     if has_required && let Some(sample) = sample {
-        let probe = call_opaque(host, wasm, data_dir, hosts, entry_name, json!({})).await?;
+        let probe =
+            call_opaque(host, wasm, data_dir, hosts, surface, entry_name, json!({})).await?;
         let invalid_verdict = match is_invalid_input_rejection(&probe) {
             Some(verdict) => verdict,
             None => match &probe {
@@ -921,7 +964,7 @@ async fn opaque_tool_check(
                 }
             },
         };
-        let probe = call_opaque(host, wasm, data_dir, hosts, entry_name, sample).await?;
+        let probe = call_opaque(host, wasm, data_dir, hosts, surface, entry_name, sample).await?;
         let (response, elapsed) = match probe {
             OpaqueProbe::Response { response, elapsed } => (response, elapsed),
             OpaqueProbe::ProviderError {
@@ -945,7 +988,7 @@ async fn opaque_tool_check(
             elapsed.as_millis()
         ));
     }
-    let probe = call_opaque(host, wasm, data_dir, hosts, entry_name, json!({})).await?;
+    let probe = call_opaque(host, wasm, data_dir, hosts, surface, entry_name, json!({})).await?;
     match probe {
         OpaqueProbe::Response { response, elapsed } => {
             let is_error = response.get("is_error").and_then(Value::as_bool) == Some(true);
@@ -999,6 +1042,50 @@ async fn opaque_tool_check(
                 ))
             }
         }
+    }
+}
+
+async fn opaque_error_return_check(
+    host: &ProviderHost,
+    wasm: &[u8],
+    data_dir: &Path,
+    hosts: &[String],
+    surface: Surface,
+    entry_name: &str,
+) -> Result<String, String> {
+    let payload =
+        serde_json::to_vec(&opaque_request(json!({}))).map_err(|error| error.to_string())?;
+    let invocation = HostInvocation {
+        surface,
+        model: None,
+        entry: Some(entry_name.to_string()),
+        payload,
+    };
+    let outcome = tokio::time::timeout(
+        Duration::from_millis(TOOL_RUN_MS + 1_000),
+        host.invoke(
+            PLUGIN_KEY,
+            wasm,
+            data_dir,
+            hosts,
+            &invocation,
+            Duration::from_millis(TOOL_RUN_MS),
+        ),
+    )
+    .await;
+    match outcome {
+        Ok(Err(HostError::Provider { status, code, .. })) => {
+            Ok(format!("provider-error {status} {code}"))
+        }
+        Ok(Ok(CallOutcome::Complete(bytes))) => {
+            opaque_response(&bytes).map_err(|error| format!("invalid complete result: {error}"))?;
+            Ok("valid complete result (no required settings)".to_string())
+        }
+        Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {
+            Err("opaque invoke returned a non-complete result".to_string())
+        }
+        Ok(Err(error)) => Err(error.to_string()),
+        Err(_) => Err(format!("error return exceeded {TOOL_RUN_MS} ms")),
     }
 }
 
@@ -1124,14 +1211,16 @@ fn check_fixtures() -> Result<String, String> {
 async fn serve_stub() -> Option<(String, tokio::task::JoinHandle<()>)> {
     let listener = TcpListener::bind("127.0.0.1:0").await.ok()?;
     let port = listener.local_addr().ok()?.port();
+    let base = format!("http://127.0.0.1:{port}/kit");
     let app = Router::new()
         .route("/kit/install", get(|| async { axum::Json(json!({})) }))
         .route("/kit/chat", post(chat_stub))
-        .route("/kit/{surface}", post(surface_stub));
+        .route("/kit/{*path}", any(path_stub))
+        .with_state(Arc::new(base.clone()));
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
-    Some((format!("http://127.0.0.1:{port}/kit"), handle))
+    Some((base, handle))
 }
 
 async fn chat_stub() -> impl IntoResponse {
@@ -1145,8 +1234,11 @@ async fn chat_stub() -> impl IntoResponse {
     ([(CONTENT_TYPE, "application/x-ndjson")], body)
 }
 
-async fn surface_stub(AxumPath(surface): AxumPath<String>) -> impl IntoResponse {
-    let body = match surface.as_str() {
+/// Responses for the test plugin's direct surface paths (`{base}/{surface}`). Network
+/// plugins append their upstream API paths under `{base}` (for example `/chat/completions`
+/// or `/v2/jobs/search`), handled by [`path_stub`].
+fn surface_stub(path: &str) -> Option<Value> {
+    let body = match path {
         "tool" | "media" => json!({
             "schema": "atomic-router.opaque.response/v1",
             "content": [{"type": "text", "text": "ok"}],
@@ -1174,9 +1266,150 @@ async fn surface_stub(AxumPath(surface): AxumPath<String>) -> impl IntoResponse 
             "text": "ok",
             "usage": {"input_tokens": 0, "output_tokens": 0, "cached_input_tokens": 0, "measures": {"seconds": 1}}
         }),
-        _ => json!({"error": {"code": "not_found", "message": "unknown surface"}}),
+        _ => return None,
     };
-    axum::Json(body)
+    Some(body)
+}
+
+/// Catch-all stub for upstream API paths: canned, contract-valid responses keyed by the
+/// path shape so network provider plugins answer from the stub and never reach a real
+/// upstream. Every `url` setting points at this server (`{base}`).
+async fn path_stub(
+    State(base): State<Arc<String>>,
+    method: Method,
+    AxumPath(path): AxumPath<String>,
+    body: axum::body::Bytes,
+) -> Response {
+    let path = path.trim_start_matches('/');
+    if let Some(body) = surface_stub(path) {
+        return axum::Json(body).into_response();
+    }
+    if path.ends_with("chat/completions") {
+        return if wants_stream(&body) {
+            (
+                [(CONTENT_TYPE, "text/event-stream")],
+                openai_chat_stream_stub(),
+            )
+                .into_response()
+        } else {
+            axum::Json(json!({
+                "id": "conformance",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "conformance",
+                "choices": [{
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "conformance"},
+                    "finish_reason": "stop"
+                }],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2}
+            }))
+            .into_response()
+        };
+    }
+    if path.ends_with("embeddings") {
+        return axum::Json(json!({
+            "object": "list",
+            "data": [{"object": "embedding", "index": 0, "embedding": [0.1, 0.2]}],
+            "model": "conformance",
+            "usage": {"prompt_tokens": 1, "total_tokens": 2}
+        }))
+        .into_response();
+    }
+    if path.ends_with("images/generations") || path.ends_with("images/edits") {
+        return axum::Json(json!({
+            "created": 0,
+            "data": [{"url": "https://stub.invalid/conformance.png"}],
+            "meta": {"usage": {"credits_used": 1, "usd_spent": 0.0008}}
+        }))
+        .into_response();
+    }
+    if path == "v1/tools" || path.starts_with("v1/tools/") {
+        // aimlapi Agent Tools: search/list, run (sync `completed`), run poll.
+        return axum::Json(json!({"status": "completed", "id": "conformance", "data": []}))
+            .into_response();
+    }
+    if path == "v1/run" || path.starts_with("v1/runs/") {
+        // monid run/poll: a run object (`runId` + `status`).
+        return axum::Json(json!({
+            "runId": "conformance",
+            "status": "COMPLETED",
+            "output": {}
+        }))
+        .into_response();
+    }
+    if path.starts_with("v1/") || path.starts_with("public/v1/") {
+        // monid simple reads (`/v1/discover/endpoints`, `/v1/wallet/balance`, ...).
+        return axum::Json(json!({})).into_response();
+    }
+    if path.starts_with("v2/video/generations") || path.starts_with("v2/generate/audio") {
+        // aimlapi video/audio jobs: a terminal job object.
+        return axum::Json(json!({
+            "id": "conformance",
+            "status": "completed",
+            "data": [],
+            "meta": {"usage": {"usd_spent": 0.0008}}
+        }))
+        .into_response();
+    }
+    if path.starts_with("v2/") {
+        // hirebase: estimate carries `cost`; list endpoints default to empty arrays.
+        let body = if path == "v2/jobs/estimate" {
+            json!({"cost": 0})
+        } else {
+            json!({"jobs": [], "companies": [], "data": []})
+        };
+        return axum::Json(body).into_response();
+    }
+    if path == "_fal/result" || path.contains("/requests/") && !path.ends_with("/status") {
+        return axum::Json(fal_output_stub()).into_response();
+    }
+    if path == "_fal/status"
+        || path.contains("/requests/") && path.ends_with("/status")
+        || method == Method::POST && path.contains('/')
+    {
+        // fal queue submit (`POST {base}/{owner}/{app}...`) and poll: completed immediately.
+        return axum::Json(fal_queue_completed(&base)).into_response();
+    }
+    (
+        StatusCode::NOT_FOUND,
+        axum::Json(json!({
+            "error": {"code": "not_found", "message": format!("stub has no route for {path:?}")}
+        })),
+    )
+        .into_response()
+}
+
+fn wants_stream(body: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(body)
+        .ok()
+        .and_then(|body| body.get("stream").and_then(Value::as_bool))
+        .unwrap_or(false)
+}
+
+/// OpenAI-style SSE stream for network chat plugins (openrouter, aimlapi): one content
+/// delta, a final chunk with `finish_reason` and usage, then `[DONE]`.
+fn openai_chat_stream_stub() -> String {
+    [
+        r#"data: {"id":"conformance","object":"chat.completion.chunk","created":0,"model":"conformance","choices":[{"index":0,"delta":{"role":"assistant","content":"conformance"},"finish_reason":null}]}"#,
+        r#"data: {"id":"conformance","object":"chat.completion.chunk","created":0,"model":"conformance","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"#,
+        "data: [DONE]",
+    ]
+    .join("\n\n")
+        + "\n\n"
+}
+
+fn fal_queue_completed(base: &str) -> Value {
+    json!({
+        "request_id": "conformance",
+        "status": "COMPLETED",
+        "status_url": format!("{base}/_fal/status"),
+        "response_url": format!("{base}/_fal/result"),
+    })
+}
+
+fn fal_output_stub() -> Value {
+    json!({"images": [{"url": "https://stub.invalid/conformance.png"}]})
 }
 
 #[cfg(test)]
@@ -1318,5 +1551,40 @@ mod tests {
             message: "boom".to_string(),
         });
         assert!(server_error.is_none());
+    }
+
+    #[test]
+    fn runtime_hosts_adds_the_stub_host_once() {
+        assert_eq!(
+            runtime_hosts(&json!({"hosts": ["api.hirebase.org"]})),
+            vec!["api.hirebase.org".to_string(), "127.0.0.1".to_string()]
+        );
+        assert_eq!(
+            runtime_hosts(&json!({"hosts": ["127.0.0.1"]})),
+            vec!["127.0.0.1".to_string()]
+        );
+        assert_eq!(runtime_hosts(&json!({})), vec!["127.0.0.1".to_string()]);
+    }
+
+    #[test]
+    fn first_opaque_entry_prefers_tool_then_media_with_its_surface() {
+        let descriptor = json!({
+            "entries": [
+                {"kind": "media", "manifest": {"name": "image_generate"}},
+                {"kind": "tool", "manifest": {"name": "tools_search"}}
+            ]
+        });
+        let (name, _, surface) = first_opaque_entry(&descriptor).expect("entry");
+        assert_eq!(name, "tools_search");
+        assert_eq!(surface, Surface::Tool);
+
+        let descriptor = json!({
+            "entries": [{"kind": "media", "manifest": {"name": "image_generate"}}]
+        });
+        let (name, _, surface) = first_opaque_entry(&descriptor).expect("entry");
+        assert_eq!(name, "image_generate");
+        assert_eq!(surface, Surface::Media);
+
+        assert!(first_opaque_entry(&json!({"entries": []})).is_none());
     }
 }

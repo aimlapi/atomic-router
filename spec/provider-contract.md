@@ -380,10 +380,11 @@ records `measures.calls` (plus `usd` when reported) on the attempt. The router d
 validate `arguments` against `input_schema`: reject missing or wrong fields in `invoke`
 with `provider-error{status: 400, code: "invalid_request", message: …}` or an
 `is_error: true` opaque response. A response whose `schema` is not
-`atomic-router.opaque.response/v1` is a protocol failure. The conformance kit (D138)
-derives a valid arguments object from the first tool entry's `input_schema` required
-fields and calls with it; when the schema has required fields it also calls with `{}` and
-reports `correctly rejected invalid input (...)` for a 400/422 `provider-error` or an
+`atomic-router.opaque.response/v1` is a protocol failure. The conformance kit (D138, D145)
+derives a valid arguments object from the first opaque entry's `input_schema` required
+fields — the first `tool` entry, else the first `media` entry, invoked on that entry's
+surface — and calls with it; when the schema has required fields it also calls with `{}`
+and reports `correctly rejected invalid input (...)` for a 400/422 `provider-error` or an
 `is_error: true` response, versus `FAIL opaque_tool_call` for a broken valid call.
 
 ### Registered tool names and skill URIs (D137)
