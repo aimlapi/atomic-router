@@ -91,6 +91,13 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     // System-prompt injection (D129): resolved against the bound MCP listener so `0.0.0.0`
     // and port 0 produce a usable endpoint URL.
     let system_prompt = resolved.config.system_prompt.effective_text(mcp_addr);
+    // Catalog tool merge mode (D140); config validation already restricted the value.
+    let tools_merge = resolved
+        .config
+        .tools
+        .merge
+        .parse::<atomic_router_translation::CatalogToolMode>()
+        .map_err(|error| anyhow::anyhow!(error))?;
 
     let limits = &resolved.config.limits;
     let timeouts = &resolved.config.timeouts;
@@ -105,6 +112,10 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let host = Arc::new(
         ProviderHost::new(host_config, settings_source).map_err(|error| anyhow::anyhow!(error))?,
     );
+    let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
+        db.clone(),
+        limits.telemetry_queue.max(1) as usize,
+    ));
     let control = Arc::new(atomic_router_control::Control::new(
         db.clone(),
         host.clone(),
@@ -113,10 +124,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         limits.max_plugin_bytes.max(1) as u64,
         limits.refresh_min_interval_ms.max(0) as u64,
         limits.body_limit_bytes.max(1) as usize,
-    ));
-    let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
-        db.clone(),
-        limits.telemetry_queue.max(1) as usize,
+        limits.budget_usd.max(0.0),
+        limits.budget_period.clone(),
+        telemetry.pending_spend_micros(),
     ));
     // Retention prune at boot and every 24 h (data-shapes §1, D68; dropped counter D89).
     let retention_days = resolved.config.telemetry.retention_days;
@@ -143,6 +153,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             tool_rounds: limits.tool_rounds.max(0) as usize,
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             system_prompt,
+            tools_merge,
+            budget_usd: limits.budget_usd.max(0.0),
+            budget_period: limits.budget_period.clone(),
             data_tokens: resolved.config.auth.data_tokens.clone(),
             allowed_origins: resolved.config.cors.allowed_origins.clone(),
             rate_limit_rpm: limits.rate_limit_rpm.max(0) as u64,

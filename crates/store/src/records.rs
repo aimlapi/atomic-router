@@ -10,11 +10,16 @@ use crate::{Db, Result};
 /// Filters for `admin_records_list` (data-shapes §6, D105).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RecordFilter {
-    /// Requested page size; clamped to 1..=500 in `list_records` (D105).
+    /// Requested row cap; clamped to 1..=10_000 in `list_records` (admin JSON clamps to
+    /// 500 in `control`; CSV uses up to 10_000, D142).
     pub limit: i64,
     /// Exclusive cursor `(started_at, id)` in `started_at DESC, id DESC` order.
     pub before: Option<(i64, String)>,
     pub model: Option<String>,
+    /// Records requested under this alias name (`requests.model = alias`).
+    pub alias: Option<String>,
+    /// Records with at least one attempt served by this `plugin_id`.
+    pub plugin: Option<String>,
     pub kind: Option<RequestKind>,
     pub status: Option<RequestStatus>,
 }
@@ -25,10 +30,62 @@ impl Default for RecordFilter {
             limit: 50,
             before: None,
             model: None,
+            alias: None,
+            plugin: None,
             kind: None,
             status: None,
         }
     }
+}
+
+/// One grouped count/cost row for `admin_records_list` (`counts.by_*`, D141).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordGroup {
+    /// Model name, alias, or plugin id (model may be `None` for opaque records).
+    pub key: Option<String>,
+    pub requests: i64,
+    pub cost_usd: f64,
+}
+
+/// Filter-wide totals and grouped counts for `admin_records_list` (D141).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct RecordCounts {
+    pub requests: i64,
+    pub tokens_in: i64,
+    pub tokens_out: i64,
+    pub cached_tokens_in: i64,
+    pub cost_usd: f64,
+    pub by_model: Vec<RecordGroup>,
+    pub by_alias: Vec<RecordGroup>,
+    pub by_plugin: Vec<RecordGroup>,
+}
+
+fn filter_where(filter: &RecordFilter, prefix: &str) -> (String, Vec<Value>) {
+    let mut sql = String::from("1 = 1");
+    let mut args: Vec<Value> = Vec::new();
+    if let Some(model) = &filter.model {
+        sql.push_str(&format!(" AND {prefix}model = ?"));
+        args.push(Value::Text(model.clone()));
+    }
+    if let Some(alias) = &filter.alias {
+        sql.push_str(&format!(" AND {prefix}model = ?"));
+        args.push(Value::Text(alias.clone()));
+    }
+    if let Some(plugin) = &filter.plugin {
+        sql.push_str(&format!(
+            " AND EXISTS (SELECT 1 FROM request_attempts a WHERE a.request_id = {prefix}id AND a.plugin_id = ?)"
+        ));
+        args.push(Value::Text(plugin.clone()));
+    }
+    if let Some(kind) = filter.kind {
+        sql.push_str(&format!(" AND {prefix}kind = ?"));
+        args.push(Value::Text(kind.as_str().to_string()));
+    }
+    if let Some(status) = filter.status {
+        sql.push_str(&format!(" AND {prefix}status = ?"));
+        args.push(Value::Text(status.as_str().to_string()));
+    }
+    (sql, args)
 }
 
 impl Db {
@@ -37,8 +94,8 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         tx.execute(
-            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 &request.id,
                 request.started_at,
@@ -57,6 +114,9 @@ impl Db {
                 request.error_message.as_deref(),
                 request.attempts,
                 request.tool_rounds,
+                request.prompt_tokens_router,
+                request.prompt_tokens_merged_tools,
+                request.prompt_tokens_client,
             ],
         )?;
         for attempt in attempts {
@@ -117,32 +177,95 @@ impl Db {
     /// Lists request records ordered `started_at DESC, id DESC`, exclusive cursor under
     /// that order (D105).
     pub fn list_records(&self, filter: &RecordFilter) -> Result<Vec<RequestRow>> {
-        let mut sql = format!("SELECT {} FROM requests WHERE 1 = 1", RequestRow::COLUMNS);
-        let mut args: Vec<Value> = Vec::new();
+        let (mut where_sql, mut args) = filter_where(filter, "requests.");
         if let Some((started_at, id)) = &filter.before {
-            sql.push_str(" AND (started_at < ? OR (started_at = ? AND id < ?))");
+            where_sql.push_str(" AND (started_at < ? OR (started_at = ? AND id < ?))");
             args.push(Value::Integer(*started_at));
             args.push(Value::Integer(*started_at));
             args.push(Value::Text(id.clone()));
         }
-        if let Some(model) = &filter.model {
-            sql.push_str(" AND model = ?");
-            args.push(Value::Text(model.clone()));
-        }
-        if let Some(kind) = filter.kind {
-            sql.push_str(" AND kind = ?");
-            args.push(Value::Text(kind.as_str().to_string()));
-        }
-        if let Some(status) = filter.status {
-            sql.push_str(" AND status = ?");
-            args.push(Value::Text(status.as_str().to_string()));
-        }
-        sql.push_str(" ORDER BY started_at DESC, id DESC LIMIT ?");
-        args.push(Value::Integer(filter.limit.clamp(1, 500)));
+        let sql = format!(
+            "SELECT {} FROM requests WHERE {where_sql} ORDER BY started_at DESC, id DESC LIMIT ?",
+            RequestRow::COLUMNS
+        );
+        args.push(Value::Integer(filter.limit.clamp(1, 10_000)));
         let conn = self.lock();
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(args), RequestRow::from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Filter-wide totals and grouped counts (`by_model`, `by_alias`, `by_plugin`),
+    /// ignoring `limit` and `before` (D141).
+    pub fn record_counts(&self, filter: &RecordFilter) -> Result<RecordCounts> {
+        let (where_sql, args) = filter_where(filter, "requests.");
+        let conn = self.lock();
+        let (requests, tokens_in, tokens_out, cached_tokens_in, cost_usd): (i64, i64, i64, i64, f64) =
+            conn.query_row(
+                &format!(
+                    "SELECT COUNT(*), COALESCE(SUM(tokens_in), 0), COALESCE(SUM(tokens_out), 0), COALESCE(SUM(cached_tokens_in), 0), COALESCE(SUM(cost_usd), 0.0) FROM requests WHERE {where_sql}"
+                ),
+                rusqlite::params_from_iter(args.clone()),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )?;
+        let by_model = conn
+            .prepare(&format!(
+                "SELECT model, COUNT(*), COALESCE(SUM(cost_usd), 0.0) FROM requests WHERE {where_sql} GROUP BY model ORDER BY model ASC"
+            ))?
+            .query_map(rusqlite::params_from_iter(args.clone()), |row| {
+                Ok(RecordGroup {
+                    key: row.get(0)?,
+                    requests: row.get(1)?,
+                    cost_usd: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let (alias_where, alias_args) = filter_where(filter, "r.");
+        let by_alias = conn
+            .prepare(&format!(
+                "SELECT r.model, COUNT(*), COALESCE(SUM(r.cost_usd), 0.0) FROM requests r JOIN aliases a ON a.alias = r.model WHERE {alias_where} GROUP BY r.model ORDER BY r.model ASC"
+            ))?
+            .query_map(rusqlite::params_from_iter(alias_args), |row| {
+                Ok(RecordGroup {
+                    key: row.get(0)?,
+                    requests: row.get(1)?,
+                    cost_usd: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let by_plugin = conn
+            .prepare(&format!(
+                "SELECT a.plugin_id, COUNT(DISTINCT a.request_id), COALESCE(SUM(a.cost_usd), 0.0) FROM request_attempts a WHERE a.plugin_id IS NOT NULL AND a.request_id IN (SELECT id FROM requests WHERE {where_sql}) GROUP BY a.plugin_id ORDER BY a.plugin_id ASC"
+            ))?
+            .query_map(rusqlite::params_from_iter(args), |row| {
+                Ok(RecordGroup {
+                    key: row.get(0)?,
+                    requests: row.get(1)?,
+                    cost_usd: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(RecordCounts {
+            requests,
+            tokens_in,
+            tokens_out,
+            cached_tokens_in,
+            cost_usd,
+            by_model,
+            by_alias,
+            by_plugin,
+        })
+    }
+
+    /// Sum of `requests.cost_usd` for records with `started_at >= since_ms` (budget check,
+    /// D141); `0.0` when none.
+    pub fn spent_since(&self, since_ms: i64) -> Result<f64> {
+        let conn = self.lock();
+        Ok(conn.query_row(
+            "SELECT COALESCE(SUM(cost_usd), 0.0) FROM requests WHERE started_at >= ?1",
+            params![since_ms],
+            |row| row.get(0),
+        )?)
     }
 
     /// Deletes requests with `started_at < cutoff_ms`; attempts cascade. Returns the number

@@ -11,7 +11,7 @@ import type {
   PluginDetail,
   Price,
   RecordDetail,
-  RecordRow,
+  RecordListResponse,
   SearchItem,
   Setting,
   ToolEntry,
@@ -152,8 +152,22 @@ export interface RecordFilter {
   limit?: number;
   before?: string;
   model?: string;
+  alias?: string;
+  plugin?: string;
   kind?: string;
   status?: string;
+}
+
+function recordQuery(filter: RecordFilter): Record<string, string | number | undefined> {
+  return {
+    limit: filter.limit,
+    before: filter.before,
+    model: filter.model,
+    alias: filter.alias,
+    plugin: filter.plugin,
+    kind: filter.kind,
+    status: filter.status,
+  };
 }
 
 export const adminApi = {
@@ -213,15 +227,46 @@ export const adminApi = {
   },
   records: {
     list: (filter: RecordFilter = {}) =>
-      request<Items<RecordRow>>('/records', {
-        query: {
-          limit: filter.limit,
-          before: filter.before,
-          model: filter.model,
-          kind: filter.kind,
-          status: filter.status,
-        },
+      request<RecordListResponse>('/records', {
+        query: recordQuery(filter),
       }),
     get: (id: string) => request<RecordDetail>(`/records/${enc(id)}`),
+    /** CSV export with the same filters (REST `?format=csv`, D141). */
+    exportCsv: async (filter: RecordFilter = {}): Promise<string> => {
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(recordQuery(filter))) {
+        if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
+      }
+      params.set('format', 'csv');
+      const headers: Record<string, string> = { Accept: 'text/csv' };
+      const current = token();
+      if (current) headers.Authorization = `Bearer ${current}`;
+      let response: Response;
+      try {
+        response = await fetch(`${BASE}/records?${params.toString()}`, { headers });
+      } catch (error) {
+        throw new ApiError(0, 'network_error', error instanceof Error ? error.message : 'network error');
+      }
+      if (!response.ok) {
+        const text = await response.text();
+        let code = `http_${response.status}`;
+        let message = text || response.statusText || 'export failed';
+        try {
+          const parsed = JSON.parse(text) as ErrorBody;
+          if (parsed.error) {
+            code = parsed.error.code ?? code;
+            message = parsed.error.message ?? message;
+          }
+        } catch {
+          /* not JSON */
+        }
+        if (response.status === 401) {
+          signOut();
+          onUnauthorized?.();
+        }
+        throw new ApiError(response.status, code, message);
+      }
+      return await response.text();
+    },
   },
 };

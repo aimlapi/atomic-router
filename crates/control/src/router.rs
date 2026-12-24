@@ -99,6 +99,10 @@ pub fn router(control: Arc<Control>) -> Router {
     routes
         .layer(from_fn_with_state(
             control.clone(),
+            crate::records::csv_middleware,
+        ))
+        .layer(from_fn_with_state(
+            control.clone(),
             crate::auth::require_bearer,
         ))
         .with_state(control)
@@ -196,7 +200,7 @@ fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-fn parse_query(query: &str) -> HashMap<String, String> {
+pub(crate) fn parse_query(query: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for pair in query.split('&') {
         if pair.is_empty() {

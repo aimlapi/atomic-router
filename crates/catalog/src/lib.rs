@@ -13,7 +13,7 @@ use std::sync::Arc;
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
 use atomic_router_shared::price::Price;
-use atomic_router_shared::surface::{EntryKind, Surface};
+use atomic_router_shared::surface::{EntryKind, PriceSource, Surface};
 use atomic_router_store::Db;
 use serde_json::Value;
 
@@ -34,12 +34,28 @@ pub struct ChainTarget {
     pub sort_price: f64,
 }
 
-/// One catalog entry to merge into a chat request's `tools` (D88).
+/// One catalog entry to merge into a chat request's `tools` (D88, D140).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolForMerge {
     pub mcp_name: String,
+    pub local_name: String,
     pub description: String,
     pub input_schema: Value,
+    pub tags: Vec<String>,
+}
+
+/// One standardized-surface model row as the public `/v1/models?include=pricing` listing
+/// needs it (D141).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PublicModel {
+    pub name: String,
+    pub surface: Surface,
+    pub declared_name: String,
+    pub plugin_id: String,
+    pub plugin_key: String,
+    pub price: Price,
+    pub price_source: PriceSource,
+    pub sort_price: f64,
 }
 
 /// One opaque entry resolved by its registered MCP name (D90 addressing).
@@ -175,9 +191,66 @@ impl Catalog {
             .into_iter()
             .map(|entry| ToolForMerge {
                 mcp_name: entry.mcp_name,
+                local_name: entry.local_name,
                 description: entry.description,
                 input_schema: entry.input_schema,
+                tags: entry.tags,
             })
+            .collect())
+    }
+
+    /// Standardized-surface model rows ordered by canonical name, then `sort_price`,
+    /// `plugin_id`, `declared_name` (the routing comparator, D91), then `surface`,
+    /// `plugin_key` — the first row per name is the cheapest fallback target
+    /// (`/v1/models?include=pricing`, D141, D142).
+    pub fn public_models(&self) -> Result<Vec<PublicModel>, RouterError> {
+        let plugin_ids: std::collections::HashMap<String, String> = self
+            .db
+            .list_plugins()
+            .map_err(internal)?
+            .into_iter()
+            .map(|plugin| (plugin.plugin_key, plugin.id))
+            .collect();
+        let mut rows: Vec<PublicModel> = self
+            .db
+            .list_models()
+            .map_err(internal)?
+            .into_iter()
+            .filter(|row| !matches!(row.surface, Surface::Tool | Surface::Media))
+            .map(|row| PublicModel {
+                plugin_id: plugin_ids
+                    .get(&row.plugin_key)
+                    .cloned()
+                    .unwrap_or_else(|| row.plugin_key.clone()),
+                name: row.name,
+                surface: row.surface,
+                declared_name: row.declared_name,
+                plugin_key: row.plugin_key,
+                price: row.price,
+                price_source: row.price_source,
+                sort_price: row.sort_price,
+            })
+            .collect();
+        rows.sort_by(|a, b| {
+            a.name
+                .cmp(&b.name)
+                .then_with(|| a.sort_price.total_cmp(&b.sort_price))
+                .then_with(|| a.plugin_id.cmp(&b.plugin_id))
+                .then_with(|| a.declared_name.cmp(&b.declared_name))
+                .then_with(|| a.surface.as_str().cmp(b.surface.as_str()))
+                .then_with(|| a.plugin_key.cmp(&b.plugin_key))
+        });
+        Ok(rows)
+    }
+
+    /// Every alias as `(alias, target)` ordered by `alias` ascending (D72, D141).
+    pub fn aliases(&self) -> Result<Vec<(String, String)>, RouterError> {
+        Ok(self
+            .db
+            .list_aliases()
+            .map_err(internal)?
+            .into_iter()
+            .map(|row| (row.alias, row.target))
             .collect())
     }
 

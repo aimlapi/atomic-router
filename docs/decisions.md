@@ -4571,3 +4571,230 @@ live truth if Hirebase changes plans.
 `crates/provider-hirebase/SKILL.md`; `docs/keys-needed.md`; `docs/vision.md`;
 `docs/architecture.md`; `spec/glossary.md`; `spec/L4-tech.md`;
 `spec/implementation-plan.md`; `README.md`.
+
+---
+
+## D140 — Catalog tool merge modes (`[tools] merge`) and record prompt breakdown (issue #12, supersedes D88's unconditional merge)
+
+*2026-12-24*
+
+**Decision.** The D88 catalog tool merge becomes configurable under a new boot-config section:
+
+```toml
+[tools]
+merge = "all"   # "all" (default, D88 behavior) | "matching" | "off"
+```
+
+- `all` (default, backward compatible): every catalog entry whose `mcp_name` is not already
+  client-declared is merged into the chat `tools` array, in `mcp_name` ascending order, no cap
+  (unchanged D88).
+- `matching`: only entries relevant to the request merge. An entry matches when one of its
+  keywords — any manifest `tag`, or a word of its plugin-local manifest `name`, at least 2
+  characters — equals a case-insensitive alphanumeric word of the client request text
+  (`messages` string values, including text blocks, tool-call arguments and tool results;
+  the injected router instruction and non-message fields such as `model` are excluded) or
+  that word plus a simple plural `s` (`image` matches `images`). Client-declared tools are
+  unchanged and still shadow a same-name catalog entry.
+- `off`: no catalog entry is added; a request with no client tools sends no `tools` field.
+
+The mode applies to all three chat wire formats and every tool-loop round (the merge runs
+once in `ingress::prepare` on the normalized request the rounds reuse); tool resolution
+stays on for names the model sees. Config validation rejects any value outside
+`all|matching|off` naming `tools.merge`.
+
+**Prompt breakdown.** Every chat request record now stores an estimated prompt-token
+breakdown (new SQLite migration `0002_prompt_breakdown.sql`: `requests.prompt_tokens_router`,
+`prompt_tokens_merged_tools`, `prompt_tokens_client`, all nullable for non-chat rows).
+`admin_records_get` and `admin_records_list` expose it as
+`prompt_breakdown: {router_prompt, merged_tools, client}` (null when not recorded):
+`router_prompt` = the injected first system message when `inject_system_prompt` actually
+inserted it (0 when disabled or already present), `merged_tools` = the catalog-added tool
+objects, `client` = the decoded normalized request before the router's additions (client
+messages and client-declared tools). Each value is `ceil(serialized JSON chars / 4)` — a
+size heuristic, **not** an upstream tokenizer count — so the sum approximates the prompt
+size attributable to each part. The admin UI record detail shows the three fields plus
+their total; CSV export includes the three raw columns.
+
+**Why.** Issue #12 measured the D88 merge as ~18.4 KB of JSON / ~5,441 prompt tokens on
+every chat request with fal installed (10 entries: 8 fal media + the test plugin's 2), 2,188
+prompt tokens with aimlapi+openrouter installed on a "Say hi" (`max_tokens: 16`), and 77
+prompt tokens with only openrouter installed (no entries) — overhead proportional to the
+installed catalog, invisible in records. `all` stays the default so no existing install
+changes silently; `matching` and `off` let an operator trade tool discoverability for
+overhead; the breakdown attributes `tokens_in` to router vs client material.
+
+**Cost.** `matching` can miss an entry whose tags/name do not appear in the request text
+(e.g. a vague request); operators can keep `all` or widen plugin tags. The breakdown adds
+three nullable columns and three integers per chat record; estimates can differ from the
+upstream tokenizer by a factor of roughly ±20%.
+
+**Refs.** Issue #12; D88, D129; `spec/data-shapes.md` §§1, 2, 6, 8, 9;
+`spec/L3-flows/llm-chat-request.md`; `spec/L3-flows/tool-resolution.md`;
+`spec/glossary.md`; `docs/architecture.md`; `README.md`; `config/default.toml`;
+`crates/config/src/schema.rs`; `crates/translation/src/{tools,prompt}.rs`;
+`crates/catalog/src/lib.rs`; `crates/ingress/src/tool_loop.rs`;
+`crates/store/migrations/0002_prompt_breakdown.sql`; `crates/store/src/{rows,records}.rs`;
+`crates/telemetry/src/writer.rs`; `crates/control/src/records.rs`; `ui/src/pages/RecordDetail.tsx`.
+
+**Tests.** Config unit tests (`tools.merge` default/all/matching/off/bad value/type);
+translation unit tests (off adds none and keeps client tools, matching selects name/tag words
+with plurals, request text excludes non-message fields, token estimate);
+`crates/atomic-router/tests/p9_cost_prompt.rs` (merge=off "Say hi" sends no `tools` field
+and a small payload with `prompt_breakdown.merged_tools = 0`; matching selects image/echo
+by tag and plural, shadows same-name client tools; default `all` still merges both entries
+and reports a positive breakdown; record detail and list expose the fields).
+
+---
+
+## D141 — Spend budget, `/v1/models` pricing and aliases, record filters/counts/CSV, multi-key semantics (issue #15)
+
+*2026-12-24*
+
+**Decision.**
+
+- **Spend cap.** `[limits] budget_usd = 0.0` (0 = unlimited) and `[limits] budget_period =
+  "month"` (`"day"` | `"month"` in UTC calendar boundaries, or `"total"` over all retained
+  records) cap data-plane spend. Before dispatching any billable data-plane route (chat,
+  embeddings, audio, decisions, realtime; never `/v1/models`, `/healthz`, `/readyz`),
+  `ingress` sums `requests.cost_usd` with `started_at >= window_start` (SQLite
+  `SUM`). When `spent >= budget_usd` it returns HTTP 429 with the new closed error kind
+  `budget_exceeded` (code/type `budget_exceeded`, status 429; Anthropic envelope maps 429
+  to `rate_limit_error`; decisions envelope `budget_exceeded`) before any upstream call, and
+  records the rejection as an error request row (`http_status = 429`, `error_code =
+  budget_exceeded`, 0 attempts). Checked against recorded completed spend, so concurrent
+  in-flight requests can overshoot by at most their cost. The admin records list response
+  carries `budget: {budget_usd, period, spent_usd, remaining_usd|null}` and `/metrics`
+  exposes `atomic_router_budget_usd`, `atomic_router_budget_spent_usd` and (when a cap is
+  set) `atomic_router_budget_remaining_usd` labelled `budget_period`. Budget 0 leaves the
+  old unlimited behavior. Configuration validation rejects negative/non-finite
+  `budget_usd` and periods outside `day|month|total`.
+- **`/v1/models` includes.** `GET /v1/models?include=pricing,aliases` (comma-separated,
+  order free; URL-encoded comma works) keeps the default shape untouched and adds:
+  - `pricing` (with `pricing`): the effective price of the cheapest standardized-surface
+    fallback target for the canonical name (`sort_price`, then `plugin_key`, `surface`,
+    `declared_name`): `{currency, input_per_million, output_per_million,
+    cached_input_per_million, rules, source: "plugin"|"operator", surface}`; absent token
+    rules are `null`, `rules` carries the full effective rate rules.
+  - `aliases` (with `aliases`): the sorted alias names whose target is that canonical name
+    (`[]` when none). Both OpenAI and Anthropic shapes get the fields. Unknown `include`
+    values → 400 `invalid_request` (`details.field = "include"`).
+- **Records filters, counts, CSV.** `admin_records_list` accepts `alias?` (records whose
+  requested `model` equals the alias name) and `plugin?` (records with at least one attempt
+  whose `plugin_id` equals the value) next to `model/kind/status/limit/before`. Its JSON
+  response becomes `{items, counts, budget}`: `counts` summarizes all rows matching the
+  filters (ignoring `limit`/`before`): `{requests, tokens_in, tokens_out, cached_tokens_in,
+  cost_usd, by_model[{model, requests, cost_usd}], by_alias[{alias, requests,
+  cost_usd}] (only models that are alias keys), by_plugin[{plugin_id, requests,
+  cost_usd}] (distinct requests and summed attempt cost per plugin)}`. REST
+  `GET /api/v1/admin/records?format=csv` (or `Accept: text/csv`; `format=json` overrides
+  Accept) returns the same filtered/paginated rows as RFC 4180 CSV with header `id,
+  started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms,
+  tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts,
+  tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client`,
+  `Content-Type: text/csv; charset=utf-8` and an attachment disposition; bad `format` → 400
+  `invalid_request` (`details.field = "format"`). CSV is REST only (the MCP
+  `admin_records_list` stays JSON); the admin UI adds Alias/Plugin filters, an Export CSV
+  button and budget/counts display.
+- **Multi-key / key replacement semantics (documented, no multi-key implementation).** A
+  plugin instance is keyed by source identity: `github:<org>/<repo>:<asset>` or
+  `local:<wasm-file-stem>`. Installing the same key again updates the module/catalog in
+  place (data directory and previous settings are kept) and the install `settings` map
+  overwrites only the named settings — a second `api_key` replaces the first; there is no
+  per-key rotation or per-request key selection. Two keys for one provider work by
+  installing the same wasm under two distinct local file names (`local:<stem-a>` and
+  `local:<stem-b>`): two plugin instances, two model/entry rows; same-name models join the
+  price-sorted fallback chain, and `request_attempts.plugin_id` shows which instance (and
+  key) served each call.
+
+**Why.** Issue #15 (cost-focused persona): `/v1/models` had `pricing: null` for every model
+while prices lived only behind the admin token; aliases were invisible; there was no cap
+("could spend $1000 in an hour"), no per-model/alias/plugin counts or CSV export, and a
+second key silently replaced the first. `/v1/models?include=pricing` keeps public clients
+price-aware without changing the default shape asserted by existing tests; `include` layering
+keeps `/v1/models` shape-stable. The budget cap reuses `requests.cost_usd` (already computed
+by telemetry) and returns a dedicated error kind so clients can distinguish a cap from a
+provider 429; budget `total` matches the retention window (older records pruned by
+`retention_days` no longer count).
+
+**Cost.** Budget queries add one indexed `SUM` per billable request (`requests_started_at`
+index). Counts add aggregate queries per records list (`GROUP BY model`, alias join, plugin
+subquery over attempts). `/v1/models?include=pricing` reads all model rows and recomputes the
+cheapest target per name per request (small catalog). Rejections are recorded as extra 0-
+attempt error rows.
+
+**Refs.** Issue #15; D16, D62, D63, D67, D72, D88, D140; `spec/data-shapes.md` §§1, 2, 3, 4,
+5, 6, 8, 9; `spec/glossary.md`; `docs/architecture.md`; `README.md`;
+`docs/self-hosting.md`; `crates/shared/src/{error,budget}.rs`;
+`crates/config/src/schema.rs`; `crates/store/src/records.rs`;
+`crates/telemetry/src/{writer,prune}.rs`; `crates/ingress/src/{routes,models,lib}.rs`;
+`crates/catalog/src/lib.rs`; `crates/control/src/{records,ops,router,lib}.rs`;
+`crates/atomic-router/src/lib.rs`; `ui/src/**`.
+
+**Tests.** Shared budget unit tests (period parsing, UTC day/month/leap-year/pre-epoch
+boundaries, total); config unit tests (budget defaults, integer/float, negative/NaN, period
+validation); `/v1/models` include parsing and per-million unit tests; integration
+`crates/atomic-router/tests/p9_cost_prompt.rs` (spend cap: first call 200, second 429
+`budget_exceeded` with no upstream call and a recorded 0-attempt 429 record, Anthropic mapped
+envelope, `/v1/models` unblocked, admin budget status + `/metrics` gauges, budget 0
+unlimited; `/v1/models` pricing input/output per million, null absent rules, aliases list,
+combined include in Anthropic shape, default shape unchanged, bad include 400; records
+alias/plugin filters, counts totals/groups, CSV via format and Accept, CSV escaping, format
+override/validation, CSV bearer auth). Existing `/v1/models` and records tests still pass
+unchanged.
+
+---
+
+## D142 — EGM review fixes for D140/D141: pending-spend budget accounting, unpaginated CSV, semantic matching text, pricing tie-break
+
+*2026-12-24*
+
+**Decision.** Follow-up fixes from the EGM review of D140/D141, no scope change:
+
+- **Budget race.** `Telemetry` tracks the micro-USD cost of records queued for the async
+  writer but not yet committed (`pending_micros`, added in `record()`, released after the
+  writer's `insert_request` or on a dropped queue; `pending_cost_usd()` /
+  `pending_spend_micros()`). `ingress`'s budget check adds it to `spent_since`, and
+  `control::budget_status` (`/metrics`, records `budget`) adds the shared counter, so a
+  sequential request cannot slip past the cap while the writer is behind. Pending spend is
+  added to the current window's persisted sum (a record queued across a day/month boundary
+  counts in the new window); concurrent in-flight requests remain unreserved.
+- **CSV export is not page-truncated.** REST CSV ignores `limit`/`before` pagination and
+  exports every matching row, capped at 10,000 (ordered `started_at DESC, id DESC`); the
+  store's `list_records` clamp becomes 1..=10_000 (the JSON admin list still clamps to
+  500). UI Export CSV sends no page limit. CSV uses CRLF row endings (RFC 4180) and prefixes
+  a field starting with `=`, `+`, `-` or `@` with `'` (formula-injection guard on
+  provider-controlled `error_message`).
+- **`matching` haystack is semantic.** `request_text` collects only message text
+  (`content`, `text`, `result`, `name`) and tool-call `arguments`/`input` strings; structural
+  keys (`role`, `type`, `id`, `tool_call_id`, `media_type`, URLs) are skipped, so an
+  Anthropic/OpenAI image content block no longer matches an `image`-tagged entry by itself.
+- **Pricing target matches routing's comparator.** `Catalog::public_models` carries
+  `plugin_id` and orders `sort_price`, `plugin_id`, `declared_name` (then `surface`,
+  `plugin_key`), matching `routing.plan`'s tie-break; the cheapest standardized-surface
+  target across surfaces remains the advertised row, now documented.
+- **Docs.** `spec/data-shapes.md` validation list, `/v1/models` include shapes, list-wrapper
+  exception and CSV semantics; README/architecture measured-overhead wording ("fal + test
+  plugin, 10 entries"); implementation-plan dependency note; flow notes.
+
+**Why.** EGM review findings: [P1] budget race against the async telemetry writer (and a
+timing-dependent budget test); [P2] CSV silently truncated to one page; [P3] structural
+strings in the matching haystack; [P3] pricing tie-break diverging from routing; doc gaps
+and CSV formula/CRLF nits.
+
+**Cost.** One atomic counter per record and compare-exchange on writer release; CSV cap
+bounds export memory; semantic text extraction is slightly narrower (URLs/media types no
+longer trigger matches); pending spend can over-count the current window by queued records
+from the previous boundary until the writer commits.
+
+**Refs.** D140, D141; `crates/telemetry/src/writer.rs`; `crates/ingress/src/routes.rs`;
+`crates/control/src/{ops,lib,records}.rs`; `crates/store/src/records.rs`;
+`crates/translation/src/prompt.rs`; `crates/catalog/src/lib.rs`;
+`crates/atomic-router/src/lib.rs`; `ui/src/pages/Records.tsx`; `spec/data-shapes.md`;
+`spec/L3-flows/{catalog-discovery,admin-ui,mcp-admin}.md`; `README.md`;
+`docs/architecture.md`; `docs/vision.md`; `spec/implementation-plan.md`.
+
+**Tests.** Telemetry unit test `cost_micros_handles_edges`; translation unit test
+`request_text_skips_structural_strings_and_keeps_tool_arguments`; integration p9: budget
+enforcement without waiting for the writer, matching ignores an Anthropic image block,
+pricing tie-break picks the routing-first plugin (`local:pa` rates), CSV ignores `limit=1`
+and emits CRLF, formula guard on `=oops, "quoted"`.

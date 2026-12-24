@@ -20,11 +20,12 @@ plugin — no fork, no release, no glue service.
 
 | You need | atomic-router gives you |
 | --- | --- |
-| **Inference** | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, translated by Switchyard — plus `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/realtime` (WebSocket) and `/v1/models`. Same-name models form a price-sorted fallback chain. |
+| **Inference** | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, translated by Switchyard — plus `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/realtime` (WebSocket) and `/v1/models` (`?include=pricing,aliases` adds effective input/output prices and alias names). Same-name models form a price-sorted fallback chain. |
 | **MCP tools** | Streamable HTTP MCP at `http://127.0.0.1:8788/mcp`: opaque tools and media entries appear as MCP tools, `search_tool` discovers them over SQLite FTS5, the 19 `admin_*` tools manage the router, and skills ride the MCP Skills extension. |
-| **Models** | Chat, embedding, decision, audio, realtime and media models travel with plugins; every model and tool has operator-editable prices, cost computation and request records. |
+| **Models** | Chat, embedding, decision, audio, realtime and media models travel with plugins; every model and tool has operator-editable prices, cost computation and request records (list/enable `?include=pricing`). |
 | **Skills** | Agent Skills (`SKILL.md`) served to agents: bundled `atomic-router` and `add-a-plugin`, plus plugin-bundled skills such as `jobs` (Hirebase) and `monid`. |
-| **Prompt injection** | Every chat request gets a short router instruction prepended as the first system message — it names the MCP endpoint and `search_tool`, and is configurable or disableable under `[system_prompt]` in `config.toml` (D129). |
+| **Prompt injection** | Every chat request gets a short router instruction prepended as the first system message — it names the MCP endpoint and `search_tool`, and is configurable or disableable under `[system_prompt]` in `config.toml` (D129). Every catalog entry is merged into chat `tools` by default (`[tools] merge = "all"`); `matching` merges only entries whose name/tag words match the request, `off` adds none (D140). Measured overhead: ~18.4 KB JSON / ~5,441 prompt tokens with fal + the test plugin installed (10 entries: 8 fal + 2 test), 2,188 with aimlapi+openrouter, 77 with openrouter alone (no entries). |
+| **Cost visibility & controls** | `[limits] budget_usd` + `budget_period` (`day`/`month`/`total`, 0 = unlimited) returns 429 `budget_exceeded` before upstream spend; `/metrics` and `admin_records_list` expose remaining budget; records filter by model, alias, plugin, kind and status, return counts grouped by model/alias/plugin and export CSV (`?format=csv` or `Accept: text/csv`); record detail shows the estimated prompt breakdown (router instruction / merged tools / client) (D140, D141). |
 | **Admin UI + API** | An embedded SolidJS + Tailwind v4 SPA on `http://127.0.0.1:8789/` with all 19 admin operations as pages, the same operations as REST `/api/v1/admin` and MCP `admin_*` tools, and an MCP admin plane. |
 
 Three loopback listeners, one SQLite database, one Wasmtime host. Data and MCP accept any
@@ -35,8 +36,17 @@ key or none; only the admin REST API needs the bearer token from
 the admin bearer on the request or `[mcp] reveal_secrets = true`. The state files
 (`router.sqlite3`, `-wal`, `-shm`, `admin.token`) are mode 0600. Every listener answers
 `/healthz` and `/readyz`; the admin listener serves `/metrics`. Opt-in data-plane
-`[auth] data_tokens`, `[limits] rate_limit_rpm`, `[cors] allowed_origins` and `[mcp]
-allowed_hosts` are in `config.toml`; see [`docs/self-hosting.md`](./docs/self-hosting.md).
+`[auth] data_tokens`, `[limits] rate_limit_rpm`, `[limits] budget_usd`/`budget_period`,
+`[tools] merge`, `[cors] allowed_origins` and `[mcp] allowed_hosts` are in `config.toml`; see
+[`docs/self-hosting.md`](./docs/self-hosting.md).
+
+Aliases are routing metadata: `GET /v1/models` lists canonical names only unless
+`?include=aliases` is passed (`aliases: [...]` per model). `GET /v1/models?include=pricing`
+adds each model's effective input/output price per million tokens. A plugin instance is
+keyed by its source id — reinstalling the same key with a new `api_key` replaces the old
+key (settings not named in the install map are kept); two keys for one provider need two
+local `.wasm` copies with distinct file names, whose same-name models join the fallback
+chain and whose `plugin_id` appears on every attempt record (D141).
 
 ## Quickstart
 
@@ -152,7 +162,7 @@ Start here: [`docs/vision.md`](./docs/vision.md) · [`docs/architecture.md`](./d
 [`spec/provider-contract.md`](./spec/provider-contract.md) ·
 [`spec/data-shapes.md`](./spec/data-shapes.md) ·
 [`spec/security.md`](./spec/security.md) ·
-[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D139).
+[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D141).
 
 ## Write your own plugin
 

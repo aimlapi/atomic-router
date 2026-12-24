@@ -29,9 +29,11 @@ v1 posture, with what is accepted explicitly.
   `/readyz` requires `Authorization: Bearer <token>` or `x-api-key: <token>` matching an
   entry (constant-time), else 401 `unauthorized`; optional `[limits] rate_limit_rpm` caps
   requests per minute per presented token (`"anonymous"` when auth is off) → 429 with code
-  `overloaded` (`details.limit = "rate_limit_rpm"`); optional `[cors] allowed_origins`
-  enables CORS headers and a 204 `OPTIONS` preflight. Defaults: any key, unlimited, no CORS
-  headers, `OPTIONS` 405 (D136).
+  `overloaded` (`details.limit = "rate_limit_rpm"`); optional `[limits] budget_usd` per
+  `budget_period` returns 429 `budget_exceeded` on billable routes once recorded spend
+  reaches the cap (D141); optional `[cors] allowed_origins` enables CORS headers and a 204
+  `OPTIONS` preflight. Defaults: any key, unlimited, no cap, no CORS headers, `OPTIONS` 405
+  (D136, D141).
 - **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 19 admin
   tools — the admin token protects the REST admin listener only, not the MCP admin tools
   (D79); a local process that can reach the MCP plane can already run tools and spend.

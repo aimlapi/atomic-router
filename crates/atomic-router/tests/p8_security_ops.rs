@@ -506,6 +506,9 @@ async fn p8_health_ready_and_metrics() {
         error_message: None,
         attempts: 1,
         tool_rounds: 0,
+        prompt_tokens_router: None,
+        prompt_tokens_merged_tools: None,
+        prompt_tokens_client: None,
     };
     let attempt = AttemptRow {
         id: "019a0000-0000-7000-8000-000000000002".to_string(),

@@ -188,6 +188,7 @@ impl McpServer {
             error_code: error.as_ref().map(|error| error.code.clone()),
             error_message: error.as_ref().map(|error| error.message.clone()),
             tool_rounds: 0,
+            prompt_breakdown: None,
             attempts: vec![attempt],
         };
         self.state.telemetry.record(&draft);

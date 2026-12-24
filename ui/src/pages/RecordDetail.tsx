@@ -101,6 +101,36 @@ export function RecordDetail() {
                     <Field label="Error code" mono>{record().error_code ?? '—'}</Field>
                     <Field label="Error message">{record().error_message ?? '—'}</Field>
                   </div>
+                  <Show when={record().prompt_breakdown}>
+                    {(breakdown) => (
+                      <div class="mt-6 border-t border-border pt-4">
+                        <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+                          <span class="text-xs font-medium tracking-wide text-muted-foreground uppercase">
+                            Prompt breakdown (estimated tokens)
+                          </span>
+                          <span class="text-[11px] text-muted-foreground">
+                            serialized JSON chars / 4 — estimates, not upstream tokenizer counts (D140)
+                          </span>
+                        </div>
+                        <div class="grid grid-cols-2 gap-x-8 gap-y-2 sm:grid-cols-4">
+                          <Field label="Router prompt">
+                            <span class="tabular-nums">{breakdown().router_prompt}</span>
+                          </Field>
+                          <Field label="Merged tools">
+                            <span class="tabular-nums">{breakdown().merged_tools}</span>
+                          </Field>
+                          <Field label="Client payload">
+                            <span class="tabular-nums">{breakdown().client}</span>
+                          </Field>
+                          <Field label="Total estimate">
+                            <span class="tabular-nums">
+                              {breakdown().router_prompt + breakdown().merged_tools + breakdown().client}
+                            </span>
+                          </Field>
+                        </div>
+                      </div>
+                    )}
+                  </Show>
                 </CardContent>
               </Card>
 

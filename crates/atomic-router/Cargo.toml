@@ -16,6 +16,7 @@ atomic-router-provider-host = { path = "../provider-host" }
 atomic-router-shared = { path = "../shared" }
 atomic-router-store = { path = "../store" }
 atomic-router-telemetry = { path = "../telemetry" }
+atomic-router-translation = { path = "../translation" }
 axum = { workspace = true }
 clap = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
@@ -25,7 +26,6 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 
 [dev-dependencies]
-atomic-router-translation = { path = "../translation" }
 futures-util = { workspace = true, features = ["std"] }
 tokio-tungstenite = { workspace = true }
 serde_json = { workspace = true }

@@ -33,6 +33,15 @@ pub struct AttemptDraft {
     pub started_at: i64,
 }
 
+/// Estimated prompt-token breakdown for chat records (D140): serialized-JSON length / 4
+/// of the injected router instruction, the catalog-added tools, and the client payload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PromptBreakdown {
+    pub router_prompt: i64,
+    pub merged_tools: i64,
+    pub client: i64,
+}
+
 /// One request record before aggregation.
 #[derive(Debug, Clone)]
 pub struct RequestDraft {
@@ -47,6 +56,8 @@ pub struct RequestDraft {
     pub error_code: Option<String>,
     pub error_message: Option<String>,
     pub tool_rounds: i64,
+    /// `Some` for chat records; `None` for every other kind (D140).
+    pub prompt_breakdown: Option<PromptBreakdown>,
     pub attempts: Vec<AttemptDraft>,
 }
 
@@ -115,6 +126,13 @@ pub fn build_record(draft: &RequestDraft) -> (RequestRow, Vec<AttemptRow>) {
         error_message: draft.error_message.as_deref().map(truncate_message),
         attempts: attempts.len() as i64,
         tool_rounds: draft.tool_rounds,
+        prompt_tokens_router: draft
+            .prompt_breakdown
+            .map(|breakdown| breakdown.router_prompt),
+        prompt_tokens_merged_tools: draft
+            .prompt_breakdown
+            .map(|breakdown| breakdown.merged_tools),
+        prompt_tokens_client: draft.prompt_breakdown.map(|breakdown| breakdown.client),
     };
     (request, attempts)
 }
@@ -124,14 +142,40 @@ pub fn build_record(draft: &RequestDraft) -> (RequestRow, Vec<AttemptRow>) {
 pub struct Telemetry {
     tx: mpsc::Sender<(RequestRow, Vec<AttemptRow>)>,
     dropped: Arc<AtomicU64>,
+    /// Cost in micro-USD of records queued for the writer but not yet committed (D142):
+    /// budget checks add it to the persisted spend so a sequential request cannot race
+    /// the async writer.
+    pending_micros: Arc<AtomicU64>,
+}
+
+/// USD → micro-USD (rounded, clamped, non-finite/negative = 0).
+fn cost_micros(cost_usd: f64) -> u64 {
+    if !cost_usd.is_finite() || cost_usd <= 0.0 {
+        return 0;
+    }
+    (cost_usd * 1_000_000.0).round().min(u64::MAX as f64) as u64
+}
+
+fn release_pending(pending: &AtomicU64, micros: u64) {
+    let mut current = pending.load(Ordering::SeqCst);
+    loop {
+        let next = current.saturating_sub(micros);
+        match pending.compare_exchange_weak(current, next, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => return,
+            Err(actual) => current = actual,
+        }
+    }
 }
 
 impl Telemetry {
     /// Starts the writer task for `db` with a bounded queue of `queue_capacity` records.
     pub fn start(db: Arc<Db>, queue_capacity: usize) -> Self {
         let (tx, mut rx) = mpsc::channel::<(RequestRow, Vec<AttemptRow>)>(queue_capacity.max(1));
+        let pending_micros = Arc::new(AtomicU64::new(0));
+        let writer_pending = Arc::clone(&pending_micros);
         tokio::spawn(async move {
             while let Some((request, attempts)) = rx.recv().await {
+                let micros = cost_micros(request.cost_usd);
                 if let Err(error) = db.insert_request(&request, &attempts) {
                     tracing::warn!(
                         request_id = %request.id,
@@ -139,20 +183,25 @@ impl Telemetry {
                         "telemetry write failed"
                     );
                 }
+                release_pending(&writer_pending, micros);
             }
         });
         Self {
             tx,
             dropped: Arc::new(AtomicU64::new(0)),
+            pending_micros,
         }
     }
 
     /// Hands one record to the writer without blocking; returns false when dropped.
     pub fn record(&self, draft: &RequestDraft) -> bool {
         let record = build_record(draft);
+        let micros = cost_micros(record.0.cost_usd);
+        self.pending_micros.fetch_add(micros, Ordering::SeqCst);
         match self.tx.try_send(record) {
             Ok(()) => true,
             Err(_) => {
+                release_pending(&self.pending_micros, micros);
                 let dropped = self.dropped.fetch_add(1, Ordering::SeqCst) + 1;
                 tracing::warn!("telemetry drop: queue full dropped={dropped}");
                 false
@@ -163,6 +212,17 @@ impl Telemetry {
     /// Total records dropped since start.
     pub fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::SeqCst)
+    }
+
+    /// Cost in USD of records queued for the writer but not yet persisted (D142); budget
+    /// checks add it to `spent_since` so sequential requests see spend immediately.
+    pub fn pending_cost_usd(&self) -> f64 {
+        self.pending_micros.load(Ordering::SeqCst) as f64 / 1_000_000.0
+    }
+
+    /// Shared micro-USD pending-spend counter (for `control`'s budget admin surface).
+    pub fn pending_spend_micros(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.pending_micros)
     }
 }
 
@@ -206,6 +266,11 @@ mod tests {
             error_code: None,
             error_message: None,
             tool_rounds: 0,
+            prompt_breakdown: Some(PromptBreakdown {
+                router_prompt: 120,
+                merged_tools: 0,
+                client: 10,
+            }),
             attempts: vec![
                 AttemptDraft {
                     kind: AttemptKind::Model,
@@ -243,12 +308,28 @@ mod tests {
         assert_eq!(request.tokens_out, 5);
         assert!((request.cost_usd - 0.02).abs() < 1e-12);
         assert_eq!(request.latency_ms, 50);
+        assert_eq!(request.prompt_tokens_router, Some(120));
+        assert_eq!(request.prompt_tokens_merged_tools, Some(0));
+        assert_eq!(request.prompt_tokens_client, Some(10));
         assert_eq!(attempts.len(), 2);
         assert_eq!(attempts[0].attempt_index, 0);
         assert_eq!(attempts[0].http_status, Some(500));
         assert_eq!(attempts[1].attempt_index, 1);
         assert!(attempts[1].id != attempts[0].id);
         assert_eq!(attempts[0].usage, Some(serde_json::json!({"measures": {}})));
+    }
+
+    #[test]
+    fn cost_micros_handles_edges() {
+        assert_eq!(cost_micros(0.0), 0);
+        assert_eq!(cost_micros(-1.0), 0);
+        assert_eq!(cost_micros(f64::NAN), 0);
+        assert_eq!(cost_micros(0.003), 3000);
+        let pending = AtomicU64::new(5000);
+        release_pending(&pending, 7000);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+        release_pending(&pending, 1);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
     }
 
     #[test]

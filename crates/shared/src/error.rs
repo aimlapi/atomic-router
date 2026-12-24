@@ -23,6 +23,7 @@ pub enum ErrorKind {
     InvalidSkill,
     InstallFailed,
     Overloaded,
+    BudgetExceeded,
     ChainExhausted,
     Timeout,
     WasmTrap,
@@ -33,7 +34,7 @@ pub enum ErrorKind {
 
 impl ErrorKind {
     /// Every kind, in the order of the data-shapes table.
-    pub const ALL: [ErrorKind; 19] = [
+    pub const ALL: [ErrorKind; 20] = [
         ErrorKind::InvalidRequest,
         ErrorKind::PayloadTooLarge,
         ErrorKind::UnsupportedMediaType,
@@ -47,6 +48,7 @@ impl ErrorKind {
         ErrorKind::InvalidSkill,
         ErrorKind::InstallFailed,
         ErrorKind::Overloaded,
+        ErrorKind::BudgetExceeded,
         ErrorKind::ChainExhausted,
         ErrorKind::Timeout,
         ErrorKind::WasmTrap,
@@ -71,6 +73,7 @@ impl ErrorKind {
             ErrorKind::InvalidSkill => "invalid_skill",
             ErrorKind::InstallFailed => "install_failed",
             ErrorKind::Overloaded => "overloaded",
+            ErrorKind::BudgetExceeded => "budget_exceeded",
             ErrorKind::ChainExhausted => "chain_exhausted",
             ErrorKind::Timeout => "timeout",
             ErrorKind::WasmTrap => "wasm_trap",
@@ -98,6 +101,7 @@ impl ErrorKind {
             ErrorKind::Internal | ErrorKind::ProviderError => 500,
             ErrorKind::InstallFailed | ErrorKind::ChainExhausted | ErrorKind::WasmTrap => 502,
             ErrorKind::Overloaded => 503,
+            ErrorKind::BudgetExceeded => 429,
             ErrorKind::Timeout => 504,
         }
     }

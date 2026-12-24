@@ -4,8 +4,10 @@
 
 use std::sync::Arc;
 
+use atomic_router_shared::budget::{BudgetPeriod, window_start_ms};
 use atomic_router_shared::error::{ErrorKind, RouterError};
-use atomic_router_shared::surface::{Surface, WireFormat};
+use atomic_router_shared::surface::{RequestKind, RequestStatus, Surface, WireFormat};
+use atomic_router_telemetry::RequestDraft;
 use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{Method, StatusCode, header};
@@ -138,6 +140,67 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
             &request_id,
         ));
     }
+    // Spend cap (D141): `[limits] budget_usd > 0` rejects billable data-plane requests
+    // whose period spend has reached the cap, before any upstream invocation. `/v1/models`
+    // and ops routes are never blocked. The rejection is recorded as an error record.
+    if let Some((kind, wire_format)) = billable_route(method.as_str(), path.as_str())
+        && state.config.budget_usd > 0.0
+    {
+        let period = state
+            .config
+            .budget_period
+            .parse::<BudgetPeriod>()
+            .unwrap_or(BudgetPeriod::Month);
+        let since = window_start_ms(period, crate::now_ms());
+        let persisted = match state.catalog.db().spent_since(since) {
+            Ok(spent) => spent,
+            Err(error) => {
+                return cors(errors::error_response(
+                    &RouterError::new(ErrorKind::Internal, format!("store: {error}")),
+                    &request_id,
+                ));
+            }
+        };
+        // Queued-but-unwritten telemetry spend counts immediately (D142), so a sequential
+        // request cannot slip past the cap while the async writer is behind.
+        let spent = persisted + state.telemetry.pending_cost_usd();
+        if spent >= state.config.budget_usd {
+            let remaining = (state.config.budget_usd - spent).max(0.0);
+            let error = RouterError::new(
+                ErrorKind::BudgetExceeded,
+                format!(
+                    "spend budget exceeded: ${spent:.6} spent of ${:.6} for period {} (remaining ${remaining:.6})",
+                    state.config.budget_usd,
+                    period.as_str()
+                ),
+            )
+            .with_details(serde_json::json!({
+                "limit": "budget_usd",
+                "budget_usd": state.config.budget_usd,
+                "spent_usd": spent,
+                "remaining_usd": remaining,
+                "period": period.as_str(),
+            }));
+            let now = crate::now_ms();
+            let draft = RequestDraft {
+                id: request_id.clone(),
+                started_at: now,
+                finished_at: now,
+                kind,
+                wire_format,
+                model: None,
+                status: RequestStatus::Error,
+                http_status: Some(429),
+                error_code: Some(error.code.clone()),
+                error_message: Some(error.message.clone()),
+                tool_rounds: 0,
+                prompt_breakdown: None,
+                attempts: Vec::new(),
+            };
+            state.telemetry.record(&draft);
+            return cors(wire_error_response(wire_format, &error, &request_id));
+        }
+    }
     let response = match (method.as_str(), path.as_str()) {
         ("POST", "/v1/chat/completions") => {
             tool_loop::handle(state, request_id, request, WireFormat::OpenaiChat).await
@@ -148,7 +211,9 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         ("POST", "/v1/messages") => {
             tool_loop::handle(state, request_id, request, WireFormat::AnthropicMessages).await
         }
-        ("GET", "/v1/models") => models::handle(state, request_id, request.headers()),
+        ("GET", "/v1/models") => {
+            models::handle(state, request_id, request.headers(), request.uri().query())
+        }
         ("POST", "/v1/embeddings") => {
             surfaces::handle(state, request_id, request, Surface::Embedding).await
         }
@@ -168,6 +233,24 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         ),
     };
     cors(response)
+}
+
+/// Billable data-plane routes that carry a request kind and wire format (D141);
+/// `/v1/models` and ops routes are `None`.
+fn billable_route(method: &str, path: &str) -> Option<(RequestKind, WireFormat)> {
+    match (method, path) {
+        ("POST", "/v1/chat/completions") => Some((RequestKind::Chat, WireFormat::OpenaiChat)),
+        ("POST", "/v1/responses") => Some((RequestKind::Chat, WireFormat::OpenaiResponses)),
+        ("POST", "/v1/messages") => Some((RequestKind::Chat, WireFormat::AnthropicMessages)),
+        ("POST", "/v1/embeddings") => Some((RequestKind::Embedding, WireFormat::OpenaiEmbeddings)),
+        ("POST", "/v1/audio/speech") => Some((RequestKind::AudioTts, WireFormat::OpenaiAudio)),
+        ("POST", "/v1/audio/transcriptions") => {
+            Some((RequestKind::AudioStt, WireFormat::OpenaiAudio))
+        }
+        ("POST", "/v1/decisions") => Some((RequestKind::Decision, WireFormat::Decisions)),
+        ("GET", "/v1/realtime") => Some((RequestKind::Realtime, WireFormat::OpenaiRealtime)),
+        _ => None,
+    }
 }
 
 /// An error response rendered in the route's wire-format envelope (data-shapes §4):

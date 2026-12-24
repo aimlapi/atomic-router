@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::schema::{Config, ConfigError, DEFAULT_CONFIG, parse_toml};
 
 /// A loaded boot config with its resolved absolute paths.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedConfig {
     pub config: Config,
     pub config_path: PathBuf,

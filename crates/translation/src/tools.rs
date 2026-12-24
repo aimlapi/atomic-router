@@ -2,6 +2,8 @@
 //! normalized conversation helpers for the tool-resolution loop (D61, D90).
 
 use std::collections::{BTreeMap, HashSet};
+use std::fmt;
+use std::str::FromStr;
 
 use serde_json::{Map, Value, json};
 
@@ -9,16 +11,99 @@ use serde_json::{Map, Value, json};
 #[derive(Debug, Clone, PartialEq)]
 pub struct CatalogTool {
     pub mcp_name: String,
+    pub local_name: String,
     pub description: String,
     pub input_schema: Value,
+    pub tags: Vec<String>,
 }
 
-/// Merges catalog entries into a normalized chat request's `tools` (D88): every entry
-/// whose `mcp_name` is not already among the client-declared tools, in `mcp_name`
-/// ascending order, as `{name, description, parameters}`; the client's own tools are
-/// never altered; no cap in v1.
-pub fn merge_catalog_tools(request: &mut Value, catalog: &[CatalogTool]) {
-    let mut sorted: Vec<&CatalogTool> = catalog.iter().collect();
+/// The `[tools] merge` mode (D140, D88): `all` merges every catalog entry, `matching`
+/// only entries whose name or tags match request words, `off` adds none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogToolMode {
+    All,
+    Matching,
+    Off,
+}
+
+impl CatalogToolMode {
+    pub const ALL: [CatalogToolMode; 3] = [
+        CatalogToolMode::All,
+        CatalogToolMode::Matching,
+        CatalogToolMode::Off,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CatalogToolMode::All => "all",
+            CatalogToolMode::Matching => "matching",
+            CatalogToolMode::Off => "off",
+        }
+    }
+}
+
+impl fmt::Display for CatalogToolMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for CatalogToolMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|mode| mode.as_str() == value)
+            .ok_or_else(|| format!("unknown tools merge mode: {value:?}"))
+    }
+}
+
+fn words(text: &str) -> HashSet<String> {
+    text.split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+/// `matching` rule (D140): an entry matches when one of its keywords — any tag, or a word
+/// of its plugin-local manifest name, at least 2 characters — equals a word of the client
+/// request text (case-insensitive) or that word plus a simple plural `s`.
+pub fn tool_matches_request(tool: &CatalogTool, request_text: &str) -> bool {
+    let request_words = words(request_text);
+    let keywords = tool
+        .tags
+        .iter()
+        .flat_map(|tag| words(tag).into_iter().collect::<Vec<_>>())
+        .chain(words(&tool.local_name))
+        .filter(|keyword| keyword.len() >= 2);
+    keywords.into_iter().any(|keyword| {
+        if request_words.contains(&keyword) {
+            return true;
+        }
+        let plural = format!("{keyword}s");
+        request_words.contains(&plural)
+    })
+}
+
+/// Merges catalog entries into a normalized chat request's `tools` under `mode` (D88,
+/// D140): every selected entry whose `mcp_name` is not already among the client-declared
+/// tools, in `mcp_name` ascending order, as `{name, description, parameters}`; the
+/// client's own tools are never altered; returns the number of catalog entries added.
+pub fn merge_catalog_tools_with_mode(
+    request: &mut Value,
+    catalog: &[CatalogTool],
+    mode: CatalogToolMode,
+    request_text: &str,
+) -> usize {
+    if mode == CatalogToolMode::Off {
+        return 0;
+    }
+    let mut sorted: Vec<&CatalogTool> = catalog
+        .iter()
+        .filter(|tool| mode == CatalogToolMode::All || tool_matches_request(tool, request_text))
+        .collect();
     sorted.sort_by(|a, b| a.mcp_name.cmp(&b.mcp_name));
     let mut tools: Vec<Value> = request
         .get("tools")
@@ -30,6 +115,7 @@ pub fn merge_catalog_tools(request: &mut Value, catalog: &[CatalogTool]) {
         .filter_map(|tool| tool.get("name").and_then(Value::as_str))
         .map(str::to_string)
         .collect();
+    let mut added = 0;
     for entry in sorted {
         if existing.contains(&entry.mcp_name) {
             continue;
@@ -39,10 +125,17 @@ pub fn merge_catalog_tools(request: &mut Value, catalog: &[CatalogTool]) {
             "description": entry.description,
             "parameters": entry.input_schema,
         }));
+        added += 1;
     }
     if !tools.is_empty() {
         request["tools"] = Value::Array(tools);
     }
+    added
+}
+
+/// Merges every catalog entry into a normalized chat request's `tools` (D88; mode `all`).
+pub fn merge_catalog_tools(request: &mut Value, catalog: &[CatalogTool]) {
+    merge_catalog_tools_with_mode(request, catalog, CatalogToolMode::All, "");
 }
 
 /// Serializes a parsed tool-call arguments value back to the normalized string form.
@@ -302,8 +395,10 @@ mod tests {
     fn tool(name: &str) -> CatalogTool {
         CatalogTool {
             mcp_name: name.to_string(),
+            local_name: name.to_string(),
             description: format!("does {name}"),
             input_schema: json!({"type": "object"}),
+            tags: vec![name.to_string()],
         }
     }
 
@@ -326,6 +421,95 @@ mod tests {
         let mut request = json!({"schema": "atomic-router.chat.request/v1"});
         merge_catalog_tools(&mut request, &[tool("only")]);
         assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn mode_off_adds_no_tools_and_keeps_client_tools() {
+        let mut request = json!({
+            "tools": [{"name": "client", "description": "mine", "parameters": {"type": "object"}}]
+        });
+        let added = merge_catalog_tools_with_mode(
+            &mut request,
+            &[tool("echo")],
+            CatalogToolMode::Off,
+            "please echo image",
+        );
+        assert_eq!(added, 0);
+        assert_eq!(request["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(request["tools"][0]["name"], "client");
+        let mut empty = json!({"schema": "atomic-router.chat.request/v1"});
+        merge_catalog_tools_with_mode(&mut empty, &[tool("echo")], CatalogToolMode::Off, "echo");
+        assert!(empty.get("tools").is_none());
+    }
+
+    #[test]
+    fn mode_matching_selects_name_and_tag_words_with_plurals() {
+        let catalog = vec![
+            CatalogTool {
+                mcp_name: "local_fal__image_generate".to_string(),
+                local_name: "image_generate".to_string(),
+                description: "Generate images".to_string(),
+                input_schema: json!({"type": "object"}),
+                tags: vec!["image".to_string(), "media".to_string()],
+            },
+            CatalogTool {
+                mcp_name: "local_fal__video_generate".to_string(),
+                local_name: "video_generate".to_string(),
+                description: "Generate videos".to_string(),
+                input_schema: json!({"type": "object"}),
+                tags: vec!["video".to_string(), "media".to_string()],
+            },
+            CatalogTool {
+                mcp_name: "local_demo__echo".to_string(),
+                local_name: "echo".to_string(),
+                description: "Echo".to_string(),
+                input_schema: json!({"type": "object"}),
+                tags: vec!["echo".to_string(), "test".to_string()],
+            },
+        ];
+        // "Say hi" matches nothing.
+        let mut say_hi = json!({"messages": []});
+        assert_eq!(
+            merge_catalog_tools_with_mode(
+                &mut say_hi,
+                &catalog,
+                CatalogToolMode::Matching,
+                "say hi"
+            ),
+            0
+        );
+        assert!(say_hi.get("tools").is_none());
+        // Plural "images" matches the image tag; "media" would match both, so the request
+        // must avoid it here.
+        let mut image = json!({"messages": []});
+        assert_eq!(
+            merge_catalog_tools_with_mode(
+                &mut image,
+                &catalog,
+                CatalogToolMode::Matching,
+                "make images of a cat"
+            ),
+            1
+        );
+        let names: Vec<&str> = image["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["local_fal__image_generate"]);
+        // Local-name word matches ("echo").
+        let mut echo = json!({"messages": []});
+        assert_eq!(
+            merge_catalog_tools_with_mode(
+                &mut echo,
+                &catalog,
+                CatalogToolMode::Matching,
+                "echo this back"
+            ),
+            1
+        );
+        assert_eq!(echo["tools"][0]["name"], "local_demo__echo");
     }
 
     #[test]

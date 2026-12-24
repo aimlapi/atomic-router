@@ -58,13 +58,13 @@ async fn p0_boot_first_run() {
     );
     assert_eq!(resolved.config_path, absent);
 
-    // The database exists at the configured path with user_version 1.
+    // The database exists at the configured path with user_version 2 (0002 prompt breakdown, D140).
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     drop(conn);
 
     // admin.token: 64 hex chars, mode 0600, matches what the harness read.
@@ -278,7 +278,7 @@ fn p0_config_paths_bootstrap() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 1);
+    assert_eq!(version, 2);
     // The existing --config file is not overwritten with the default.
     assert!(
         std::fs::read_to_string(&h.config_path)
@@ -293,13 +293,13 @@ fn p0_store_migrations_cascade() {
     let path = dir.path().join("router.sqlite3");
 
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 1);
+    assert_eq!(db.user_version().unwrap(), 2);
     drop(db);
     // Migrations are idempotent.
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.user_version().unwrap(), 1);
-    assert_eq!(db.migrate().unwrap(), 1);
-    assert_eq!(db.user_version().unwrap(), 1);
+    assert_eq!(db.user_version().unwrap(), 2);
+    assert_eq!(db.migrate().unwrap(), 2);
+    assert_eq!(db.user_version().unwrap(), 2);
 
     let demo = PluginRow {
         id: "local:demo".to_string(),
@@ -416,6 +416,9 @@ fn p0_store_migrations_cascade() {
         error_message: None,
         attempts: 1,
         tool_rounds: 0,
+        prompt_tokens_router: None,
+        prompt_tokens_merged_tools: None,
+        prompt_tokens_client: None,
     };
     let attempt = AttemptRow {
         id: "att-1".to_string(),

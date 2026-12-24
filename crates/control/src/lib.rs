@@ -14,6 +14,7 @@ pub mod tools;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use atomic_router_provider_host::{DescribeResult, HostError, ProviderHost};
@@ -92,11 +93,18 @@ pub struct Control {
     pub refresh_min_interval_ms: u64,
     /// Request body cap for admin REST POST/PUT (`limits.body_limit_bytes`, D115).
     pub body_limit_bytes: usize,
+    /// Spend cap in USD for `budget_period` (`0.0` = unlimited, D141).
+    pub budget_usd: f64,
+    /// Budget window: `day`, `month` or `total` (D141).
+    pub budget_period: String,
+    /// Micro-USD spend queued in the telemetry writer, not yet persisted (D142).
+    pub pending_spend_micros: Arc<AtomicU64>,
     /// Serializes plugin lifecycle mutations (install / update / remove / refresh).
     pub lifecycle: tokio::sync::Mutex<()>,
 }
 
 impl Control {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         db: Arc<Db>,
         host: Arc<ProviderHost>,
@@ -105,6 +113,9 @@ impl Control {
         max_plugin_bytes: u64,
         refresh_min_interval_ms: u64,
         body_limit_bytes: usize,
+        budget_usd: f64,
+        budget_period: String,
+        pending_spend_micros: Arc<AtomicU64>,
     ) -> Self {
         Self {
             db,
@@ -114,6 +125,9 @@ impl Control {
             max_plugin_bytes,
             refresh_min_interval_ms,
             body_limit_bytes,
+            budget_usd,
+            budget_period,
+            pending_spend_micros,
             lifecycle: tokio::sync::Mutex::new(()),
         }
     }

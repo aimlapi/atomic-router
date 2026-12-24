@@ -59,11 +59,16 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
   first (plugin rate rules, operator-editable); fail over before the response starts;
   aliases fix misnamed models.
-- **A transparent pipe (D16, D60, D88, D103, D129).** No policy validation, no rewriting;
-  the provider's answer — success or error — is what the client gets, in its wire format;
-  unknown top-level fields survive in `extensions`; the request additions are merging
-  catalog entries into a chat request's `tools` (D88) and the configured system-prompt
-  instruction (D129).
+- **A transparent pipe (D16, D60, D88, D103, D129, D140).** No policy validation, no
+  rewriting; the provider's answer — success or error — is what the client gets, in its
+  wire format; unknown top-level fields survive in `extensions`; the request additions are
+  merging catalog entries into a chat request's `tools` (D88; configurable via `[tools]
+  merge = "all"|"matching"|"off"` and measured per record in `prompt_breakdown`, D140) and
+  the configured system-prompt instruction (D129).
+- **Cost is visible and bounded (D141).** `/v1/models?include=pricing,aliases` publishes
+  effective prices and aliases; records filter/count by model, alias and plugin and export
+  CSV (all matching rows, up to 10,000); `[limits] budget_usd` caps spend with 429
+  `budget_exceeded` before upstream.
 - **Zero-setup clients, one live store (D15, D20, D24).** The router owns the provider keys
   its modules declare; any client key is accepted; every model and tool is discoverable.
   State and settings live in one SQLite database (changing a value hot-swaps); a small TOML

@@ -95,6 +95,12 @@ export interface SearchItem {
 
 export type RequestStatus = 'ok' | 'error' | 'cancelled';
 
+export interface PromptBreakdown {
+  router_prompt: number;
+  merged_tools: number;
+  client: number;
+}
+
 export interface RecordRow {
   id: string;
   started_at: number;
@@ -113,6 +119,36 @@ export interface RecordRow {
   error_message: string | null;
   attempts: number;
   tool_rounds: number;
+  prompt_breakdown: PromptBreakdown | null;
+}
+
+export interface RecordCountGroup {
+  requests: number;
+  cost_usd: number;
+}
+
+export interface RecordCounts {
+  requests: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens_in: number;
+  cost_usd: number;
+  by_model: (RecordCountGroup & { model: string | null })[];
+  by_alias: (RecordCountGroup & { alias: string | null })[];
+  by_plugin: (RecordCountGroup & { plugin_id: string | null })[];
+}
+
+export interface BudgetStatus {
+  budget_usd: number;
+  period: string;
+  spent_usd: number;
+  remaining_usd: number | null;
+}
+
+export interface RecordListResponse {
+  items: RecordRow[];
+  counts: RecordCounts;
+  budget: BudgetStatus;
 }
 
 export interface Attempt {

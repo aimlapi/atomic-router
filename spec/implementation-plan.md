@@ -5,7 +5,7 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139)); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141)); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -216,7 +216,7 @@ consistent):
 - **P3**: the handler lives in `crates/ingress/src/tool_loop.rs`; the old P2
   `crates/ingress/src/chat.rs` was left uncompiled (`pub mod chat` removed) and was deleted
   from the tree as dead code (D116); `crates/translation/src/errors.rs` was reused without
-  edits; `crates/atomic-router/Cargo.toml` gained `atomic-router-translation` as a dev-dependency.
+  edits; `crates/atomic-router/Cargo.toml` gained `atomic-router-translation` as a dev-dependency (also a normal dependency since D140).
 - **P5**: `crates/test-plugin/src/lib.rs` fixed the realtime relay (two latent bugs, wasm
   rebuilt); `crates/ingress/src/routes.rs` sets `DefaultBodyLimit::max(body_limit_bytes)`;
   `crates/provider-host/src/invoke.rs` exposes helpers `pub(crate)`; dev-deps `futures-util`,

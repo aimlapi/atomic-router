@@ -37,6 +37,11 @@ cpu_budget_ms           = 5000
 memory_mib              = 256
 refresh_min_interval_ms = 10000
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
+budget_usd              = 0.0 # 0 = unlimited; spend cap in USD per budget_period (D141)
+budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (all retained records) (D141)
+
+[tools]                    # catalog entry merge into chat `tools` (D88, D140)
+merge = "all"              # "all" (default) | "matching" (entries whose name/tags match request words) | "off"
 
 [telemetry]
 retention_days = 30        # 0 = keep forever

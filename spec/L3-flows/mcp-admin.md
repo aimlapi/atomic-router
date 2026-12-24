@@ -44,7 +44,10 @@ sequenceDiagram
   reveal_secrets = true`; otherwise it is masked like `reveal=false` (D135). Every admin op
   logs one INFO `admin op` line (`op`, `surface`, `ok`, `error_code`, D136).
 - Shapes, path keys, list wrapper (`{"items":[...]}`), flat MCP arguments and error
-  `details`: `data-shapes.md` §6 (D93). A `RouterError` over REST is the admin envelope with
+  `details`: `data-shapes.md` §6 (D93). `admin_records_list` adds filter-wide counts
+  (`by_model`, `by_alias`, `by_plugin`) and budget status to its JSON response, accepts
+  `alias?`/`plugin?` filters, and its REST route also exports CSV (`?format=csv` or
+  `Accept: text/csv`; all matching rows up to 10,000, pagination ignored; D141, D142). A `RouterError` over REST is the admin envelope with
   its HTTP status; over MCP it is `CallToolResult{isError:true}` with the same error JSON
   text (D81). Lifecycle failures: `invalid_descriptor`, `invalid_skill`, `install_failed`,
   `conflict` 409; an admin refresh whose describe traps/times out returns the `Plugin` with

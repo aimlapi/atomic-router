@@ -9,7 +9,10 @@ use rusqlite::Connection;
 
 use crate::Result;
 
-const MIGRATIONS: &[(u32, &str)] = &[(1, include_str!("../migrations/0001_init.sql"))];
+const MIGRATIONS: &[(u32, &str)] = &[
+    (1, include_str!("../migrations/0001_init.sql")),
+    (2, include_str!("../migrations/0002_prompt_breakdown.sql")),
+];
 
 /// Mode of the database and its sidecar files (`-wal`, `-shm`) (D135).
 pub const STATE_FILE_MODE: u32 = 0o600;

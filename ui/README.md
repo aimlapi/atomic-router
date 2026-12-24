@@ -37,8 +37,8 @@ Every page is wired to the real REST API (19 admin ops, `spec/data-shapes.md` §
 | Tools & media | `/tools` | `admin_tools_list/search/set_price/reset_price` |
 | Settings | `/settings` | `admin_settings_list/set` (masked secrets; REST `reveal=true` returns plaintext — the UI talks to REST with the bearer) |
 | Aliases | `/aliases` | `admin_aliases_list/set/remove` |
-| Records | `/records` | `admin_records_list` (kind/status/model/limit, `before` cursor) |
-| Record detail | `/records/:id` | `admin_records_get` (request + attempts) |
+| Records | `/records` | `admin_records_list` (kind/status/model/alias/plugin/limit, `before` cursor; counts, budget, CSV export) |
+| Record detail | `/records/:id` | `admin_records_get` (request + prompt breakdown + attempts) |
 
 ## Auth
 

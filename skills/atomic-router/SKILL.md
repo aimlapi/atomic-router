@@ -15,7 +15,9 @@ required on the data or MCP plane; the admin REST plane needs
 
 1. `GET /v1/models` lists the canonical model names of every standardized surface
    (chat, realtime, decision, audio, embedding) — OpenAI shape, or Anthropic shape when
-   `anthropic-version` or `x-api-key` is present.
+   `anthropic-version` or `x-api-key` is present. Add `?include=pricing,aliases` for each
+   model's effective input/output price per million tokens (cheapest target) and the alias
+   names that route to it; aliases are otherwise invisible in `/v1/models`.
 2. Pick a model name and call its surface:
    - chat: `POST /v1/chat/completions` (OpenAI Chat), `POST /v1/responses` (OpenAI
      Responses), `POST /v1/messages` (Anthropic Messages)
@@ -97,5 +99,8 @@ unset). `reveal=true` returns the plaintext value only:
 one INFO `admin op` line; rotate the admin token with `atomic-router rotate-admin-token`
 (the old token stops working immediately). Optional `[auth] data_tokens`,
 `[limits] rate_limit_rpm` and `[cors] allowed_origins` harden the data plane and
-`[mcp] allowed_hosts` widens the MCP `Host` allowlist for LAN hostnames (IP literals work
+`[limits] budget_usd`/`budget_period` caps spend (429 `budget_exceeded` before upstream;
+`admin_records_list` returns the remaining budget and counts by model/alias/plugin; REST
+`/api/v1/admin/records?format=csv` exports records) and `[mcp] allowed_hosts` widens the
+MCP `Host` allowlist for LAN hostnames (IP literals work
 on a `0.0.0.0` bind out of the box).

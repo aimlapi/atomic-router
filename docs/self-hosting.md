@@ -129,6 +129,11 @@ data_tokens = ["<long-random-token>"]   # Bearer or x-api-key required on the da
 
 [limits]
 rate_limit_rpm = 120                    # per presented token, fixed 60 s window
+budget_usd = 50.0                       # spend cap in USD per budget_period (0 = unlimited)
+budget_period = "month"                 # "day" | "month" (UTC) | "total" (retained records)
+
+[tools]
+merge = "matching"                      # catalog tool merge: "all" (default) | "matching" | "off"
 
 [cors]
 allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port]; browser clients only
@@ -138,9 +143,11 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
   Forward the client `Host` header for `/mcp` and list that hostname in `[mcp]
   allowed_hosts`, or rewrite `Host` to `127.0.0.1:8788` (allowed by loopback).
 - `/healthz`, `/readyz` (all listeners) and `/metrics` (admin listener) need no token and
-  return only status/aggregate counters. Scrape `/metrics` on the admin listener; do not
-  publish it on an untrusted network unless the aggregate request/cost counts are fine to
-  share.
+  return only status/aggregate counters (`atomic_router_budget_*` gauges included). Scrape
+  `/metrics` on the admin listener; do not publish it on an untrusted network unless the
+  aggregate request/cost counts are fine to share. A 429 `budget_exceeded` on the data
+  plane means `[limits] budget_usd` is reached; `GET /api/v1/admin/records` carries the
+  current `budget` object (`spent_usd`, `remaining_usd`).
 - Audit: every admin op logs one INFO `admin op` line (REST and MCP) on stderr; request
   records stay in SQLite (retention `[telemetry] retention_days`).
 

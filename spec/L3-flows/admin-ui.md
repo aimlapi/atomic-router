@@ -41,6 +41,10 @@ sequenceDiagram
 - The SPA keeps the token in `localStorage` (`atomic-router.admin-token`) and sends
   `Authorization: Bearer <token>` on every API call; any 401 clears it and returns to
   Login. Same-origin fetch — no CORS.
+- Records (`ui/src/pages/Records.tsx`) filters by kind/status/model/alias/plugin, shows the
+  filter-wide counts and remaining budget from `admin_records_list`, and exports CSV with
+  the same filters (REST `?format=csv`, all matching rows; D141, D142); record detail shows the estimated
+  `prompt_breakdown` (D140).
 - The SPA source is `ui/` (SolidJS + Vite + TypeScript + Tailwind v4, tokens/kit ported
   from aimlapi-front); `npm run build` writes the committed `ui/dist`, embedded into the
   binary by `crates/admin-ui` with `include_dir!` (D131).

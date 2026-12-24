@@ -11,7 +11,7 @@ flowchart LR
     translation["translation<br/>Switchyard codecs<br/>wire format ↔ normalized JSON<br/>error mapping · extensions"]
     provider_host["provider_host<br/>Wasmtime · generic invoke<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
     catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index"]
-    control["control<br/>19 admin ops (REST + MCP macro)<br/>admin bearer token · audit log · ops metrics"]
+    control["control<br/>19 admin ops (REST + MCP macro)<br/>admin bearer token · audit log · ops metrics<br/>records counts/CSV · budget status"]
     admin_ui["admin_ui<br/>embedded SolidJS SPA (ui/dist)<br/>/api ↔ SPA dispatch · /healthz /readyz /metrics"]
     config["config<br/>boot settings file (read once)"]
     store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations")]
@@ -57,14 +57,15 @@ flowchart LR
 6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
    `control` (operator configuration), `telemetry` (append-only, async) and `catalog`
    (derived rows and the FTS index); boot provisioning calls `control`.
-7. **The router is transparent** (D16, D60, D88, D103, D129): no policy validation, no rewriting;
-   it parses only what routing and translation need (`model`, the surface's fields, tool
-   calls when resolving), preserves unknown **top-level** client fields in `extensions` and
-   re-emits them on the response to that request (the response always encodes into the
-   client's wire format; nested unknowns are dropped), merges catalog entries into a chat
-   request's `tools` (D88), prepends the configured system-prompt instruction as the first
-   system message (D129), and returns the provider's error or success translated into the
-   client's wire format.
+7. **The router is transparent** (D16, D60, D88, D103, D129, D140): no policy validation,
+   no rewriting; it parses only what routing and translation need (`model`, the surface's
+   fields, tool calls when resolving), preserves unknown **top-level** client fields in
+   `extensions` and re-emits them on the response to that request (the response always
+   encodes into the client's wire format; nested unknowns are dropped), merges catalog
+   entries into a chat request's `tools` per `[tools] merge` (D88, D140), prepends the
+   configured system-prompt instruction as the first system message (D129), enforces the
+   opt-in spend cap before upstream (D141), and returns the provider's error or success
+   translated into the client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
    and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
    Standardized models are not MCP tools in v1 (D74).
@@ -78,16 +79,16 @@ flowchart LR
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, system-prompt injection (D129), the attempt loop and commit point (D56), the tool-resolution loop (D61) and catalog tool merge (D88), error encoding (D67), `/healthz`/`/readyz`, opt-in tokens/rate limit/CORS (D136) | provider calls directly, policy, business logic |
+| `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, system-prompt injection (D129), the attempt loop and commit point (D56), the tool-resolution loop (D61) and configurable catalog tool merge (D88, D140), spend-budget enforcement and `/v1/models` pricing/aliases (D141), error encoding (D67), `/healthz`/`/readyz`, opt-in tokens/rate limit/CORS (D136) | provider calls directly, policy, business logic |
 | `mcp` | the MCP server (revision 2026-07-28, Streamable HTTP): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47), the `Host` allowlist (D135), the MCP reveal gate (D135), `/healthz`/`/readyz` (D136) | bytes, wire formats, translation |
 | `routing` | `plan(surface, model_name)` → aliases applied, ordered target chain by `sort_price` (D62, D72, D91) | bytes, wire formats, attempt outcomes, I/O |
-| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `inject_system_prompt` (D129); `extensions` (D60, D88, D103) | network, policy, wasm |
+| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes/matching and prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
-| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness) (D136); recomputes `sort_price` on price edits (D86) | the data path |
+| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); records filters/counts/CSV and budget expose (D141); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness, budget gauges) (D136, D141); recomputes `sort_price` on price edits (D86) | the data path |
 | `admin_ui` | the embedded admin SPA (`ui/dist`, `include_dir!`, D131), the admin-listener dispatch `/api/v1/admin/*` → `control`, everything else → the SPA with its cache headers (D132), and the unauthenticated `/healthz`, `/readyz`, `/metrics` routes (D136) | API logic, data |
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
-| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits, retention, refresh interval, system-prompt injection (D129), `[mcp]` allowlist/reveal (D135), `[auth]`/`[cors]`/rate limit (D136) | owning runtime state |
+| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits (incl. rate limit and spend budget, D136/D141), `[tools] merge` (D140), retention, refresh interval, system-prompt injection (D129), `[mcp]` allowlist/reveal (D135), `[auth]`/`[cors]` (D136) | owning runtime state |
 | `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55); state files mode 0600 (D135); aggregate metrics query (D136) | business logic |
 
 Shipped provider modules (`crates/provider-aimlapi`, `crates/provider-openrouter`,

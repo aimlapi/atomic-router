@@ -269,10 +269,15 @@ pub struct RequestRow {
     pub error_message: Option<String>,
     pub attempts: i64,
     pub tool_rounds: i64,
+    /// Estimated prompt-token breakdown (D140): injected router instruction, catalog-added
+    /// tools, client payload. `None` for non-chat records.
+    pub prompt_tokens_router: Option<i64>,
+    pub prompt_tokens_merged_tools: Option<i64>,
+    pub prompt_tokens_client: Option<i64>,
 }
 
 impl RequestRow {
-    pub const COLUMNS: &'static str = "id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds";
+    pub const COLUMNS: &'static str = "id, started_at, finished_at, kind, wire_format, model, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code, error_message, attempts, tool_rounds, prompt_tokens_router, prompt_tokens_merged_tools, prompt_tokens_client";
 
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let kind: String = row.get(3)?;
@@ -296,6 +301,9 @@ impl RequestRow {
             error_message: row.get(14)?,
             attempts: row.get(15)?,
             tool_rounds: row.get(16)?,
+            prompt_tokens_router: row.get(17)?,
+            prompt_tokens_merged_tools: row.get(18)?,
+            prompt_tokens_client: row.get(19)?,
         })
     }
 }

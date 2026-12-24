@@ -13,15 +13,18 @@ early ADRs (which are append-only).
 | **Wire format** | An API shape a client speaks natively: `openai_chat`, `openai_responses`, `anthropic_messages` (chat); `openai_realtime`; `openai_audio`; `openai_embeddings`; `decisions`; `mcp`. Bedrock Converse is supported by Switchyard but not routed in v1 (D76). |
 | **Normalized model** | The router-owned JSON request/event/response schema that `translation` decodes a wire format into and encodes back from (`spec/provider-contract.md`). Switchyard's Rust types stay inside `translation` (D75). |
 | **System-prompt injection** | The configured router instruction (`[system_prompt]`, `inject_system_prompt`, D129) that `ingress` prepends as the first `role: system` message of every normalized chat request; idempotent, chat only. |
+| **Catalog tool merge** | Adding catalog entries as chat `tools` (`merge_catalog_tools_with_mode`, D88, D140): `[tools] merge = "all"` (default), `"matching"` (entry tag or plugin-local-name word matches a client message word) or `"off"` (none). |
+| **Prompt breakdown** | The estimated token split stored on chat request records (`prompt_tokens_router`, `prompt_tokens_merged_tools`, `prompt_tokens_client`; `ceil(serialized JSON chars / 4)`, D140) — estimates, not upstream tokenizer counts. |
+| **Spend budget** | `[limits] budget_usd` per `budget_period` (`day`/`month` UTC or `total`, 0 = unlimited; D141); enforced in `ingress` before upstream, exceeding it → 429 `budget_exceeded`. |
 | **Descriptor** | What a module returns from `describe()`: models, entries, skills, settings, hosts (D57). |
 | **Manifest** | An opaque entry's MCP tool definition fragment: `name` (plugin-local), `description`, `input_schema`, `output_schema?`, `tags`, `price`. Its **registered MCP name** is the composite tool name (D64). |
 | **Model name** (canonical) | The bare name clients ask for (`claude-sonnet-5.5`), after aliases; `/v1/models` lists these (D14, D72). |
 | **Declared name** | The model name a plugin puts in its descriptor, before aliases. |
-| **Alias** | A single-step rename `alias → target` applied before catalog lookup (D72). |
+| **Alias** | A single-step rename `alias → target` applied before catalog lookup (D72); routing metadata, listed in `/v1/models` only with `?include=aliases` (D141). |
 | **Fallback chain** | The price-sorted list of targets that serve one canonical model name for a surface (`routing.plan(surface, model_name)`, D18, D56, D62, D91). |
 | **Target** | One element of a chain: `(plugin_id, plugin_key, surface, declared_name, sort_price)` (D91). |
 | **Commit point** | The first response event written to the client; before it, failures fail over; after it, they are in-protocol errors (D56). |
-| **Request record** | One `requests` row per client operation that reaches a provider or runs a catalog tool, with `request_attempts` rows per attempt (D68). |
+| **Request record** | One `requests` row per client operation that reaches a provider or runs a catalog tool, with `request_attempts` rows per attempt (D68); chat rows carry the prompt breakdown, budget rejections are 0-attempt 429 `budget_exceeded` rows (D140, D141). |
 | **Request id** | `requests.id`, UUIDv7, also the `X-Request-Id` response header (D54, D68). |
 | **Setting** | A value a module declares (`string`, `secret`, `bool`, `number`, `url`) and reads with the host `get-setting` call; secret settings are API keys (D73). |
 | **Managed directory** | `~/.atomic-router` — config, database, admin token, plugin modules, plugin data dirs, reserved `models/` (empty in v1) (D71). |

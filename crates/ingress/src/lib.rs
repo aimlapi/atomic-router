@@ -17,6 +17,7 @@ use std::sync::atomic::AtomicUsize;
 use atomic_router_catalog::Catalog;
 use atomic_router_provider_host::ProviderHost;
 use atomic_router_telemetry::Telemetry;
+use atomic_router_translation::CatalogToolMode;
 
 /// Timeouts and limits the data plane needs (data-shapes §2).
 #[derive(Debug, Clone)]
@@ -37,6 +38,12 @@ pub struct IngressConfig {
     pub refresh_min_interval_ms: u64,
     /// The effective system-prompt injection text, `None` = disabled (D129).
     pub system_prompt: Option<String>,
+    /// `[tools] merge` catalog-tool mode (D140).
+    pub tools_merge: CatalogToolMode,
+    /// `[limits] budget_usd` (0.0 = unlimited, D141).
+    pub budget_usd: f64,
+    /// `[limits] budget_period` (day | month | total, D141).
+    pub budget_period: String,
     /// `[auth] data_tokens` (empty = any key, D15; D136).
     pub data_tokens: Vec<String>,
     /// `[cors] allowed_origins` (empty = no CORS headers, D136).

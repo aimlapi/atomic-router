@@ -42,7 +42,7 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub listen: ListenConfig,
@@ -51,6 +51,7 @@ pub struct Config {
     pub plugins: PluginsConfig,
     pub timeouts: TimeoutsConfig,
     pub limits: LimitsConfig,
+    pub tools: ToolsConfig,
     pub telemetry: TelemetryConfig,
     pub system_prompt: SystemPromptConfig,
     pub mcp: McpConfig,
@@ -166,7 +167,7 @@ impl Default for TimeoutsConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LimitsConfig {
     pub max_instances: i64,
@@ -180,6 +181,10 @@ pub struct LimitsConfig {
     pub refresh_min_interval_ms: i64,
     /// Data-plane requests per minute per token (`0` = unlimited, D136).
     pub rate_limit_rpm: i64,
+    /// Spend cap in USD for `budget_period` (`0.0` = unlimited, D141).
+    pub budget_usd: f64,
+    /// Budget window: `day` (UTC), `month` (UTC) or `total` (all retained records).
+    pub budget_period: String,
 }
 
 impl Default for LimitsConfig {
@@ -195,6 +200,23 @@ impl Default for LimitsConfig {
             memory_mib: 256,
             refresh_min_interval_ms: 10000,
             rate_limit_rpm: 0,
+            budget_usd: 0.0,
+            budget_period: "month".to_string(),
+        }
+    }
+}
+
+/// Catalog tool merge into chat `tools` (D140): `all` (default, D88), `matching` or `off`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ToolsConfig {
+    pub merge: String,
+}
+
+impl Default for ToolsConfig {
+    fn default() -> Self {
+        Self {
+            merge: "all".to_string(),
         }
     }
 }
@@ -335,8 +357,11 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "memory_mib",
             "refresh_min_interval_ms",
             "rate_limit_rpm",
+            "budget_usd",
+            "budget_period",
         ],
     ),
+    ("tools", &["merge"]),
     ("telemetry", &["retention_days"]),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
     ("mcp", &["reveal_secrets", "allowed_hosts"]),
@@ -382,6 +407,7 @@ fn check_unknown_keys(text: &str) -> Result<(), ConfigError> {
 enum Expected {
     String,
     Integer,
+    Number,
     Bool,
     StringArray,
 }
@@ -391,6 +417,9 @@ impl Expected {
         match self {
             Expected::String => matches!(value, toml::Value::String(_)),
             Expected::Integer => matches!(value, toml::Value::Integer(_)),
+            Expected::Number => {
+                matches!(value, toml::Value::Integer(_) | toml::Value::Float(_))
+            }
             Expected::Bool => matches!(value, toml::Value::Boolean(_)),
             Expected::StringArray => match value {
                 toml::Value::Array(items) => items
@@ -405,6 +434,7 @@ impl Expected {
         match self {
             Expected::String => "a string",
             Expected::Integer => "an integer",
+            Expected::Number => "a number",
             Expected::Bool => "a boolean",
             Expected::StringArray => "an array of strings",
         }
@@ -413,7 +443,9 @@ impl Expected {
 
 fn expected_type(key: &str) -> Expected {
     match key {
-        "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" => Expected::String,
+        "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" | "merge"
+        | "budget_period" => Expected::String,
+        "budget_usd" => Expected::Number,
         "enabled" | "reveal_secrets" => Expected::Bool,
         "default" | "allowed_hosts" | "data_tokens" | "allowed_origins" => Expected::StringArray,
         _ => Expected::Integer,
@@ -472,6 +504,30 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::new(
             "limits.rate_limit_rpm",
             format!("must be >= 0, got {}", limits.rate_limit_rpm),
+        ));
+    }
+    if !limits.budget_usd.is_finite() || limits.budget_usd < 0.0 {
+        return Err(ConfigError::new(
+            "limits.budget_usd",
+            format!("must be a finite number >= 0, got {}", limits.budget_usd),
+        ));
+    }
+    if !matches!(limits.budget_period.as_str(), "day" | "month" | "total") {
+        return Err(ConfigError::new(
+            "limits.budget_period",
+            format!(
+                "must be \"day\", \"month\" or \"total\", got {:?}",
+                limits.budget_period
+            ),
+        ));
+    }
+    if !matches!(config.tools.merge.as_str(), "all" | "matching" | "off") {
+        return Err(ConfigError::new(
+            "tools.merge",
+            format!(
+                "must be \"all\", \"matching\" or \"off\", got {:?}",
+                config.tools.merge
+            ),
         ));
     }
 
@@ -928,5 +984,39 @@ mod tests {
         assert!(!valid_plugin_id("github:org/repo:asset"));
         assert!(!valid_plugin_id("relative/plugin.wasm"));
         assert!(!valid_plugin_id("local:demo"));
+    }
+
+    #[test]
+    fn tools_merge_defaults_and_values() {
+        let config = Config::default();
+        assert_eq!(config.tools.merge, "all");
+        for value in ["all", "matching", "off"] {
+            let parsed = parse_toml(&format!("[tools]\nmerge = \"{value}\"\n")).unwrap();
+            assert_eq!(parsed.tools.merge, value);
+        }
+        let err = parse_toml("[tools]\nmerge = \"auto\"\n").unwrap_err();
+        assert!(err.to_string().contains("tools.merge"), "{err}");
+        let err = parse_toml("[tools]\nmerge = true\n").unwrap_err();
+        assert!(err.to_string().contains("tools.merge"), "{err}");
+    }
+
+    #[test]
+    fn budget_defaults_and_values() {
+        let config = Config::default();
+        assert_eq!(config.limits.budget_usd, 0.0);
+        assert_eq!(config.limits.budget_period, "month");
+        let parsed = parse_toml("[limits]\nbudget_usd = 10\nbudget_period = \"day\"\n").unwrap();
+        assert_eq!(parsed.limits.budget_usd, 10.0);
+        assert_eq!(parsed.limits.budget_period, "day");
+        let parsed = parse_toml("[limits]\nbudget_usd = 2.5\n").unwrap();
+        assert_eq!(parsed.limits.budget_usd, 2.5);
+        let err = parse_toml("[limits]\nbudget_usd = -1.0\n").unwrap_err();
+        assert!(err.to_string().contains("limits.budget_usd"), "{err}");
+        let err = parse_toml("[limits]\nbudget_usd = nan\n").unwrap_err();
+        assert!(err.to_string().contains("limits.budget_usd"), "{err}");
+        let err = parse_toml("[limits]\nbudget_period = \"week\"\n").unwrap_err();
+        assert!(err.to_string().contains("limits.budget_period"), "{err}");
+        let err = parse_toml("[limits]\nbudget_usd = \"ten\"\n").unwrap_err();
+        assert!(err.to_string().contains("limits.budget_usd"), "{err}");
     }
 }

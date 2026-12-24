@@ -175,6 +175,9 @@ fn request_row(id: &str, started_at: i64) -> RequestRow {
         error_message: None,
         attempts: 1,
         tool_rounds: 0,
+        prompt_tokens_router: None,
+        prompt_tokens_merged_tools: None,
+        prompt_tokens_client: None,
     }
 }
 
@@ -436,6 +439,9 @@ async fn p6_boot_default_plugin() {
         64 * 1024 * 1024,
         10_000,
         10 * 1024 * 1024,
+        0.0,
+        "month".to_string(),
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
     );
 
     let fail_id = "github:org/fail:v1:test-plugin.wasm";
