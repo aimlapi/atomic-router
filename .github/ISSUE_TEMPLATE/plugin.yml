@@ -1,0 +1,65 @@
+name: Plugin request
+description: Request a provider plugin, or propose one you want to build.
+title: "[plugin]: "
+labels: ["plugin"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every provider is a wasm plugin implementing `atomic-router:provider@0.1.0` — see [`skills/add-a-plugin/SKILL.md`](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md) and [`spec/provider-contract.md`](https://github.com/aimlapi/atomic-router/blob/main/spec/provider-contract.md).
+  - type: input
+    id: name
+    attributes:
+      label: Plugin / provider name
+      placeholder: e.g. anthropic, gemini, elevenlabs, exa
+    validations:
+      required: true
+  - type: checkboxes
+    id: surfaces
+    attributes:
+      label: Surfaces it should expose
+      options:
+        - label: chat (OpenAI / Responses / Anthropic wire formats via the router)
+        - label: embedding
+        - label: decision
+        - label: audio_tts / audio_stt
+        - label: realtime
+        - label: tool entries (MCP tools)
+        - label: media entries (image, video, audio, OCR)
+        - label: bundled skill(s)
+  - type: input
+    id: api
+    attributes:
+      label: Upstream API
+      description: Base URL and link to the API docs.
+      placeholder: https://api.example.com/v1 — https://docs.example.com/api
+    validations:
+      required: true
+  - type: textarea
+    id: auth
+    attributes:
+      label: Auth and settings
+      description: Which keys / settings does the plugin need? Do not paste real secrets.
+    validations:
+      required: true
+  - type: input
+    id: hosts
+    attributes:
+      label: Outbound hosts
+      description: Exact hostnames (or `host:port`) the plugin must be allowed to reach.
+      placeholder: api.example.com, ws.example.com
+  - type: input
+    id: existing
+    attributes:
+      label: Existing implementation or docs
+      description: Link to your repo, an OpenAPI spec, or an existing plugin if you have one.
+  - type: dropdown
+    id: willing
+    attributes:
+      label: Willing to help?
+      options:
+        - I can implement it
+        - I can help test it
+        - Just requesting
+    validations:
+      required: true

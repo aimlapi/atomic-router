@@ -1,0 +1,46 @@
+name: Feature request
+description: Propose a new capability or behaviour for atomic-router.
+title: "[feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What should atomic-router do? Which surface does it belong to — standardized API, MCP tool, plugin, admin operation, skill?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve it, and why they fall short.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - data plane (chat / responses / messages / embeddings / audio / decisions / realtime)
+        - MCP (tools, search_tool, skills, admin tools)
+        - admin REST API / admin UI
+        - provider plugin
+        - wasm host / provider contract / SDK
+        - routing, translation, catalog or telemetry
+        - docs, spec or build
+        - other
+    validations:
+      required: true
+  - type: checkboxes
+    id: scope
+    attributes:
+      label: Scope
+      options:
+        - label: This probably needs an ADR and/or a spec change
+        - label: I can open a PR for this

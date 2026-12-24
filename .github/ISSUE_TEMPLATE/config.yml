@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions & ideas — GitHub Discussions
+    url: https://github.com/aimlapi/atomic-router/discussions
+    about: Ask usage questions, propose ideas, or show what you built with atomic-router.
+  - name: Security report
+    url: https://github.com/aimlapi/atomic-router/security/advisories/new
+    about: Report a vulnerability privately — please do not open a public issue.
+  - name: Read the docs first
+    url: https://github.com/aimlapi/atomic-router#readme
+    about: Quickstart, plugin list, architecture pointers and llms.txt.

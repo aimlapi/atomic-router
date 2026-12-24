@@ -1,0 +1,106 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  EXCLUDES: >-
+    --exclude atomic-router-provider-sdk
+    --exclude atomic-router-test-plugin
+    --exclude atomic-router-provider-aimlapi
+    --exclude atomic-router-provider-openrouter
+    --exclude atomic-router-provider-fal
+    --exclude atomic-router-provider-monid
+    --exclude atomic-router-provider-hirebase
+
+jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/dotnet \
+            /usr/local/lib/android /usr/local/share/boost /usr/share/swift || true
+          df -h /
+
+      - name: Install Rust toolchain and wasm target
+        run: |
+          rustup show
+          rustup target add wasm32-wasip2
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: rustfmt
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --workspace $EXCLUDES -- -D warnings
+
+      - name: cargo check
+        run: cargo check --workspace --all-targets $EXCLUDES
+
+      - name: Build wasm plugins
+        run: |
+          cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+
+      - name: Provider unit tests (host target)
+        run: |
+          cargo test -p atomic-router-provider-openrouter --lib
+          cargo test -p atomic-router-provider-fal --lib
+          cargo test -p atomic-router-provider-monid --lib
+          cargo test -p atomic-router-provider-hirebase --lib
+
+      - name: Workspace tests
+        run: cargo test --workspace $EXCLUDES
+
+      - name: Conformance kit
+        run: cargo test -p atomic-router-conformance
+
+      - name: Admin UI — Node setup
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Admin UI — build and typecheck
+        working-directory: ui
+        run: |
+          npm ci
+          npm run build
+          npm run typecheck
+
+      - name: Admin UI — committed ui/dist is current
+        run: |
+          if [ -n "$(git status --porcelain -- ui/dist)" ]; then
+            git status --porcelain -- ui/dist
+            git diff --stat -- ui/dist
+            echo "::error::ui/dist is stale — run (cd ui && npm ci && npm run build && npm run typecheck) and commit ui/dist"
+            exit 1
+          fi
