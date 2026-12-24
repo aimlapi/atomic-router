@@ -1,13 +1,14 @@
 //! Hirebase provider module (`hirebase`) for atomic-router (D130).
 //!
-//! A job-market data provider at `https://api.hirebase.org` (auth `x-api-key`): fifteen
-//! opaque `tool` entries — `hirebase_estimate`, `hirebase_search_jobs`,
+//! A job-market data provider at `https://api.hirebase.org` (auth `x-api-key`): sixteen
+//! opaque `tool` entries — `hirebase_estimate`, `hirebase_usage`, `hirebase_search_jobs`,
 //! `hirebase_neural_search`, `hirebase_get_job`, `hirebase_lookup_jobs`,
 //! `hirebase_insights`, `hirebase_salary_benchmark`, `hirebase_task_status`,
 //! `hirebase_search_companies`, `hirebase_get_company`, `hirebase_company_jobs`,
-//! `hirebase_embed_resume`, `hirebase_job_categories`, `hirebase_industries` — plus the
-//! bundled `jobs` skill (the Jobs API workflow, superseding D128's Monid/OpenRouter
-//! plugin). No models. `describe()` is static (D119).
+//! `hirebase_embed_resume`, `hirebase_job_categories`, `hirebase_industries`,
+//! `hirebase_contacts` — plus the bundled `hirebase` skill (the tool reference; the
+//! job-hunt workflow lives in the `jobs` combo plugin, D151). No models. `describe()` is
+//! static (D119).
 //!
 //! Prices follow the aimlapi/monid opaque pattern (`calls` 0 + `usd` 1.0 per 1.0 →
 //! `sort_price` 0); every tool reports `measures.usd` from Hirebase's published per-unit
@@ -70,7 +71,7 @@ fn skill_description() -> String {
 
 fn skill() -> Skill {
     Skill {
-        name: "jobs".to_string(),
+        name: "hirebase".to_string(),
         description: skill_description(),
         files: vec![SkillFile {
             path: "SKILL.md".to_string(),
@@ -360,7 +361,7 @@ mod tests {
         use atomic_router_provider_sdk::exports::atomic_router::provider::provider::Guest;
         let descriptor = descriptor();
         assert_eq!(descriptor.catalog_ttl_s, 0);
-        assert_eq!(descriptor.entries.len(), 15);
+        assert_eq!(descriptor.entries.len(), 16);
         let report = crate::Component::sync().expect("hirebase sync is a no-op ok");
         assert!(report.message.is_none());
     }
@@ -371,7 +372,7 @@ mod tests {
         assert_eq!(descriptor.contract, CONTRACT);
         assert!(descriptor.models.is_empty());
         assert_eq!(descriptor.hosts, vec!["api.hirebase.org".to_string()]);
-        assert_eq!(descriptor.entries.len(), 15);
+        assert_eq!(descriptor.entries.len(), 16);
         assert!(
             descriptor
                 .entries
@@ -393,7 +394,7 @@ mod tests {
 
         assert_eq!(descriptor.skills.len(), 1);
         let skill = &descriptor.skills[0];
-        assert_eq!(skill.name, "jobs");
+        assert_eq!(skill.name, "hirebase");
         assert!(!skill.description.is_empty());
         assert_eq!(skill.files.len(), 1);
         assert_eq!(skill.files[0].path, "SKILL.md");
@@ -407,7 +408,7 @@ mod tests {
                 .expect("frontmatter description")
         );
         assert!(skill_frontmatter_valid_mirror(&skill.files[0].contents));
-        assert!(skill.files[0].contents.starts_with("---\nname: jobs\n"));
+        assert!(skill.files[0].contents.starts_with("---\nname: hirebase\n"));
         assert!(skill.files[0].contents.contains("hirebase_estimate"));
         assert!(skill.files[0].contents.contains("hirebase_search_jobs"));
         assert!(skill.files[0].contents.contains("hirebase_neural_search"));
@@ -416,6 +417,7 @@ mod tests {
                 .contents
                 .contains("hirebase_salary_benchmark")
         );
+        assert!(skill.files[0].contents.contains("hirebase_contacts"));
         assert!(skill.files[0].contents.len() <= 128 * 1024);
     }
 
@@ -497,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn jobs_skill_names_and_fields_match_the_provider_schemas() {
+    fn hirebase_skill_names_and_fields_match_the_provider_schemas() {
         let descriptor = descriptor();
         let entries = &descriptor.entries;
         let names: std::collections::BTreeSet<&str> = entries
@@ -552,6 +554,15 @@ mod tests {
             "code",
             "status",
             "message",
+            "salary_benchmark",
+            "contacts_extraction",
+            "enrich_contact",
+            "export_job_data",
+            "export_expired_jobs",
+            "hm_runs_used_up",
+            "hm_addon_required",
+            "payment_failed",
+            "unauthorized",
         ];
         let skill = &descriptor.skills[0].files[0].contents;
         let mut rest = skill.as_str();
@@ -601,13 +612,13 @@ mod tests {
             "save",
             "docs/keys-needed.md",
         ] {
-            assert!(skill.contains(needle), "jobs skill missing {needle}");
+            assert!(skill.contains(needle), "hirebase skill missing {needle}");
         }
         // Stale short field names from the old skill are gone from backticked output fields.
         for stale in ["`title`", "`company`"] {
             assert!(
                 !skill.contains(stale),
-                "jobs skill still backticks stale {stale}"
+                "hirebase skill still backticks stale {stale}"
             );
         }
     }

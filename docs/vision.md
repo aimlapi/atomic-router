@@ -161,8 +161,9 @@ The same picture, as the best-effort system-context layer:
 - **An agent reads a skill.** The MCP `instructions` told it the router's own skills exist;
   it loads one with `skills/get` and `resources/read` (D41, D47).
 - **A plugin is a whole workflow, not just a provider.** `provider-hirebase` bundles the
-  `jobs` skill with fifteen `hirebase_*` tools — the universal toolbelt: the agent reads
-  `skill://<owner>/jobs/SKILL.md`, interviews the user into a profile, writes a truthful
+  `hirebase` skill with sixteen `hirebase_*` tools and the `provider-jobs` combo ships the
+  `jobs` skill over it plus Atomic Mail and Jev — the universal toolbelt: the agent reads
+  `skill://jobs/SKILL.md`, interviews the user into a profile, writes a truthful
   resume, sizes and searches Hirebase's live job index (lexical filters and neural
   matching), checks salary benchmarks and market insights, looks up companies, and
   assembles the application package for the user to submit (D130).

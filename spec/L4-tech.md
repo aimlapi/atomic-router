@@ -53,7 +53,7 @@ the full 1,500-endpoint catalog as dynamic `media` entries plus the 8 curated on
 `fal_schema` on the fal Queue API; hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 — eight static `tool`
 entries plus the 5,202-endpoint dynamic catalog and a bundled `monid` skill on
 `https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
-fifteen static `tool` entries and the bundled `hirebase` skill on
+sixteen static `tool` entries (`hirebase_contacts`, D172) and the bundled `hirebase` skill on
 `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail` (D149 — the
 hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
 `https://mcp.atomicmail.ai/mcp`), `provider-jev` (D150 — TypeSafe System One decision

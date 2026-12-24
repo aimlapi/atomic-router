@@ -131,7 +131,7 @@ model or tool on an existing surface needs no new plugin version. Eight ship in 
 | openrouter | `crates/provider-openrouter` | chat, embedding; dynamic 489 chat + 43 embedding models with pricing |
 | fal | `crates/provider-fal` | media; the whole 1,500-endpoint catalog (curated endpoints skipped) + the 8 curated entries + `fal_schema` |
 | monid | `crates/provider-monid` | tools; 8 static + 5,202-endpoint dynamic catalog + `monid` skill |
-| hirebase | `crates/provider-hirebase` | tools (15 static) + `hirebase` skill |
+| hirebase | `crates/provider-hirebase` | tools (16 static) + `hirebase` skill |
 | atomic-mail | `crates/provider-atomic-mail` | the hosted Atomic Mail MCP's 14 `mail_*` tools (dynamic) + `atomic-mail` skill |
 | jev | `crates/provider-jev` | decision (TypeSafe System One: `noul`/`choice`/`score`/`box`), dynamic models |
 | jobs | `crates/provider-jobs` | six `jobs_*` workflow tools + `jobs` skill; depends on `hirebase`, `atomic-mail`, `jev` |

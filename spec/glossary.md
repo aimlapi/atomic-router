@@ -41,7 +41,7 @@ early ADRs (which are append-only).
 | **SEP-2640** | The MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read` on `skill://…` URIs (D41). |
 | **Hook (`install`)** | The module export called once after install, before the plugin is active (D48, D57, D77). |
 | **GPT-Live** | The realtime family (formerly *Grok Live* in D26/D38) adapted by a module into OpenAI Realtime (D42, D44, D54). |
-| **Hirebase plugin** | The `hirebase` tool provider module (`crates/provider-hirebase`, D130): fifteen `hirebase_*` opaque tools over Hirebase (`https://api.hirebase.org`) plus the bundled `hirebase` skill (renamed from `jobs` in D151). |
+| **Hirebase plugin** | The `hirebase` tool provider module (`crates/provider-hirebase`, D130): sixteen `hirebase_*` opaque tools over Hirebase (`https://api.hirebase.org`, including `hirebase_contacts` for the Hiring Manager API, D172) plus the bundled `hirebase` skill (renamed from `jobs` in D151). |
 | **Jobs API** | The job-hunt workflow: the bundled `jobs` skill shipped by the `jobs` combo plugin (D151) chaining `jobs_*` tools — interview → profile → resume → estimate → search → match → contacts → send. Supersedes the `jobs` provider module of D128 and the Hirebase workflow skill of D130. Not a standard surface, not a provider name. |
 | **Dynamic catalog** | A plugin's exposed models/entries/pricing taken from the provider's live list: `sync()` writes a JSON snapshot under `/data`, `describe()` returns it, `catalog_ttl_s > 0` declares the TTL (D147). The default for new plugins. |
 | **Catalog snapshot** | The plugin-owned `/data` file a `sync()` writes atomically and `describe()` reads; never read by the host (D147). |
