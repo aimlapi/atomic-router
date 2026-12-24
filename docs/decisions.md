@@ -6641,3 +6641,43 @@ repair; `catalog::ingest` cycle unit test; `shared::validate` cycle unit test.
 **Tests.** `crates/atomic-router/tests/p12_dependencies.rs` (8 tests);
 `cargo test -p atomic-router-conformance`; conformance CLI on the dep-caller fixture with
 `--dep` and on the plain test-plugin (skipped).
+
+---
+
+## D174 — Admin UI dependency and sync views (Stream 7 of D147/D148)
+
+*2026-12-24*
+
+**Decision.** The admin SPA (`ui/src`, committed `ui/dist`) reads the D147/D148 plugin
+fields without new admin ops.
+
+- **Client types and API.** `Plugin` gains `dependencies`, `missing_dependencies`,
+  `catalog_ttl_s`, `synced_at`, `sync_error`. `adminApi.plugins.remove(id, force?)` sends
+  `DELETE /plugins/{id}?force=true` only when `force` is true; `errorDependents(error)`
+  extracts `details.dependents` from a 409 remove-guard envelope.
+- **Plugins list.** Dependency ids render as installed (green) / missing (amber) badges
+  under the plugin name (`DependencyBadges`). A Catalog column shows a `static` badge or a
+  `dynamic` badge with human TTL (`formatTtl`), last sync relative time (full timestamp in
+  the tooltip) or `never synced`, and a truncated `sync_error` with an alert icon. The
+  refresh button tooltip states static vs dynamic (dynamic runs `sync()` and may take a
+  while); the refresh toast reports a returned `sync_error`.
+- **Plugin detail.** The record card adds Dependencies (badges), Catalog (dynamic + TTL in
+  seconds), Last sync and Sync error rows; a warning banner shows `sync_error`; the refresh
+  tooltip matches the list and a dynamic sync failure toasts `Sync failed: …`.
+- **Remove dialog (`RemovePluginDialog`, shared by list and detail).** Dependents are
+  computed client-side from the installed plugin list using the same key-form rule as
+  `shared::validate::dependency_plugin_key` (a pinned GitHub id → its key form, `local:` →
+  itself) and listed with a `force = true` checkbox that unlocks the destructive action
+  (the button stays disabled while dependents are listed and force is unchecked). A 409
+  `details.dependents` response updates the list, shows the error envelope and keeps the
+  dialog open.
+- **Tests.** `p7_admin_ui.rs` adds a committed-bundle content check (dependency badges,
+  dynamic-catalog metadata, force remove present in `ui/dist`) and an admin JSON check of
+  the five fields on install/list/get.
+
+**Refs.** D131, D147, D148; `ui/src/lib/{types,api,format,status}.ts`;
+`ui/src/components/{DependencyBadges,RemovePluginDialog}.tsx`;
+`ui/src/pages/{Plugins,PluginDetail}.tsx`; `crates/atomic-router/tests/p7_admin_ui.rs`.
+
+**Tests.** `cd ui && npm ci && npm run build && npm run typecheck`;
+`cargo test -p atomic-router --test p7_admin_ui` (5 tests).

@@ -1,7 +1,8 @@
 import { A, useNavigate, useParams } from '@solidjs/router';
 import { For, Show, createResource, createSignal } from 'solid-js';
-import { ConfirmDialog } from '../components/ConfirmDialog';
+import { DependencyBadges } from '../components/DependencyBadges';
 import { PageHeader } from '../components/PageHeader';
+import { RemovePluginDialog } from '../components/RemovePluginDialog';
 import { SettingEditorDialog } from '../components/SettingEditor';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
@@ -12,12 +13,12 @@ import { Spinner } from '../components/ui/Spinner';
 import { EmptyState, ErrorState } from '../components/ui/States';
 import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
 import { Tabs } from '../components/ui/Tabs';
-import { adminApi, errorMessage } from '../lib/api';
-import { formatPrice, formatRelative, formatTimestamp, prettyJson } from '../lib/format';
+import { adminApi, errorDependents, errorMessage } from '../lib/api';
+import { formatPrice, formatRelative, formatTimestamp, formatTtl, prettyJson } from '../lib/format';
 import { surfaceColor } from '../lib/status';
 import { toast } from '../lib/toast';
 import type { Setting } from '../lib/types';
-import { pluginStatusColor } from '../lib/status';
+import { pluginDependents, pluginStatusColor, refreshTooltip } from '../lib/status';
 
 function InfoRow(props: { label: string; children: any; mono?: boolean; title?: string }) {
   return (
@@ -37,6 +38,8 @@ export function PluginDetail() {
   const [tab, setTab] = createSignal('models');
   const [busy, setBusy] = createSignal(false);
   const [removeOpen, setRemoveOpen] = createSignal(false);
+  const [removeDependents, setRemoveDependents] = createSignal<string[]>([]);
+  const [removeError, setRemoveError] = createSignal<Error | null>(null);
   const [editing, setEditing] = createSignal<Setting | null>(null);
   const [editorOpen, setEditorOpen] = createSignal(false);
 
@@ -58,6 +61,7 @@ export function PluginDetail() {
     try {
       const updated = await adminApi.plugins.refresh(id);
       if (updated.status === 'error') toast.info(`Describe failed: ${updated.status_error ?? 'error'}`);
+      else if (updated.sync_error) toast.error(`Sync failed: ${updated.sync_error}`);
       else toast.success('Plugin refreshed');
       await refetch();
     } catch (err) {
@@ -68,19 +72,35 @@ export function PluginDetail() {
     }
   };
 
-  const remove = async () => {
+  const openRemove = async () => {
+    const plugin = data()?.plugin;
+    if (!plugin) return;
+    setRemoveError(null);
+    try {
+      const list = (await adminApi.plugins.list()).items;
+      setRemoveDependents(pluginDependents(plugin, list));
+    } catch {
+      setRemoveDependents([]);
+    }
+    setRemoveOpen(true);
+  };
+
+  const remove = async (force: boolean) => {
     const id = pluginId();
     if (!id) return;
     setBusy(true);
+    setRemoveError(null);
     try {
-      await adminApi.plugins.remove(id);
+      await adminApi.plugins.remove(id, force);
       toast.success('Plugin removed');
       navigate('/plugins');
     } catch (err) {
-      toast.error(errorMessage(err));
+      const dependents = errorDependents(err);
+      if (dependents.length > 0) setRemoveDependents(dependents);
+      else toast.error(errorMessage(err));
+      setRemoveError(err instanceof Error ? err : new Error(errorMessage(err)));
     } finally {
       setBusy(false);
-      setRemoveOpen(false);
     }
   };
 
@@ -127,11 +147,17 @@ export function PluginDetail() {
                 description={plugin().plugin_key}
                 actions={
                   <>
-                    <Button variant="outline" size="sm" loading={busy()} onClick={() => void refresh()}>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      loading={busy()}
+                      onClick={() => void refresh()}
+                      title={refreshTooltip(plugin())}
+                    >
                       <Icon name="refresh" />
                       Refresh
                     </Button>
-                    <Button variant="danger" size="sm" onClick={() => setRemoveOpen(true)}>
+                    <Button variant="danger" size="sm" onClick={() => void openRemove()}>
                       <Icon name="trash" />
                       Remove
                     </Button>
@@ -149,6 +175,16 @@ export function PluginDetail() {
                 </div>
               </Show>
 
+              <Show when={plugin().sync_error}>
+                <div class="mb-4 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+                  <Icon name="alert" class="mt-0.5 size-4 text-warning" />
+                  <div>
+                    <div class="font-semibold text-warning">Sync error</div>
+                    <div class="mt-0.5 break-words text-foreground">{plugin().sync_error}</div>
+                  </div>
+                </div>
+              </Show>
+
               <Card class="mb-6">
                 <CardHeader>
                   <CardTitle>Plugin record</CardTitle>
@@ -161,6 +197,17 @@ export function PluginDetail() {
                       <InfoRow label="Source ref" mono>{plugin().source_ref}</InfoRow>
                       <InfoRow label="Version">{plugin().version ?? '— (local)'}</InfoRow>
                       <InfoRow label="Contract" mono>{plugin().contract || '—'}</InfoRow>
+                      <InfoRow label="Dependencies">
+                        <Show
+                          when={plugin().dependencies.length > 0}
+                          fallback={<span class="text-muted-foreground">none</span>}
+                        >
+                          <DependencyBadges
+                            dependencies={plugin().dependencies}
+                            missing={plugin().missing_dependencies}
+                          />
+                        </Show>
+                      </InfoRow>
                     </div>
                     <div>
                       <InfoRow label="SHA-256" mono>
@@ -184,6 +231,30 @@ export function PluginDetail() {
                       </InfoRow>
                       <InfoRow label="Described">
                         {plugin().described_at ? formatTimestamp(plugin().described_at) : '—'}
+                      </InfoRow>
+                      <InfoRow label="Catalog">
+                        <Show when={plugin().catalog_ttl_s > 0} fallback={<span class="text-muted-foreground">static (no sync)</span>}>
+                          <Badge color="blue">dynamic</Badge>{' '}
+                          <span class="text-muted-foreground">
+                            TTL {formatTtl(plugin().catalog_ttl_s)} ({plugin().catalog_ttl_s} s)
+                          </span>
+                        </Show>
+                      </InfoRow>
+                      <InfoRow label="Last sync">
+                        <Show when={plugin().catalog_ttl_s > 0} fallback={<span class="text-muted-foreground">—</span>}>
+                          <Show when={plugin().synced_at} fallback={<span class="text-muted-foreground">never</span>}>
+                            {formatTimestamp(plugin().synced_at)}{' '}
+                            <span class="text-muted-foreground">({formatRelative(plugin().synced_at)})</span>
+                          </Show>
+                        </Show>
+                      </InfoRow>
+                      <InfoRow label="Sync error">
+                        <Show
+                          when={plugin().sync_error}
+                          fallback={<span class="text-muted-foreground">none</span>}
+                        >
+                          <span class="break-words text-destructive">{plugin().sync_error}</span>
+                        </Show>
                       </InfoRow>
                     </div>
                   </div>
@@ -431,15 +502,18 @@ export function PluginDetail() {
                 }}
               />
 
-              <ConfirmDialog
+              <RemovePluginDialog
                 open={removeOpen()}
-                title="Remove plugin"
-                message={`Remove ${plugin().slug}? Its models, tools, skills, settings and data dir are deleted.`}
-                confirmLabel="Remove"
-                destructive
+                plugin={plugin()}
+                dependents={removeDependents()}
                 busy={busy()}
-                onConfirm={() => void remove()}
-                onClose={() => setRemoveOpen(false)}
+                error={removeError()}
+                onConfirm={(force) => void remove(force)}
+                onClose={() => {
+                  setRemoveOpen(false);
+                  setRemoveDependents([]);
+                  setRemoveError(null);
+                }}
               />
             </>
           );
