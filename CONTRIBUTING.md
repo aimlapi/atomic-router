@@ -104,9 +104,11 @@ A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.
 2. Implement `describe` (must work with no settings and no network; `contract` exactly
    `atomic-router:provider@0.1.0`), `install` if needed, and the generic `invoke`. Declare
    models, tool/media entries, skills, settings, prices and the exact outbound `hosts`.
-3. Add the crate to `[workspace] members` in the root `Cargo.toml` and to the allowed
-   internal dependency list in `crates/atomic-router/tests/workspace_deps.rs` (it pins the
-   member count and each crate's internal dependencies).
+3. Add the crate to `[workspace] members` in the root `Cargo.toml`. Add an `ALLOWED` row in
+   `crates/atomic-router/tests/workspace_deps.rs` and update the member-count assertion there;
+   the test pins every workspace crate and its internal dependencies. Keep the workspace
+   layout, dependency table and member counts in `spec/implementation-plan.md` (and the
+   count in `README.md`) in sync.
 4. Build the component and run the conformance kit:
 
    ```sh
@@ -114,11 +116,17 @@ A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.
    cargo run -p atomic-router-conformance -- target/wasm32-wasip2/release/atomic_router_provider_<name>.wasm
    ```
 
-5. Add the crate's wasm build (and any host-target unit-test line) to the verification
-   sequence in [`AGENTS.md`](./AGENTS.md), [`spec/implementation-plan.md`](./spec/implementation-plan.md)
-   and `.github/workflows/ci.yml`; list the plugin in the README plugins table; record keys
-   in [`docs/keys-needed.md`](./docs/keys-needed.md); append an ADR.
-6. Test it live: boot the router, install the `.wasm` via `POST /api/v1/admin/plugins`, and
+5. Integrate the crate into verification and releases. Add the crate to every `--exclude`
+   list for host workspace commands (including this file) and to `EXCLUDES` in
+   `.github/workflows/ci.yml`; add its wasm build to the verification sequences in this file,
+   [`AGENTS.md`](./AGENTS.md), [`spec/implementation-plan.md`](./spec/implementation-plan.md)
+   and `.github/workflows/ci.yml`; add any host-target unit-test line to those sequences and
+   CI. Add the wasm build and artifact path to `.github/workflows/release.yml` so releases
+   ship it.
+6. Update the README plugins table, record new keys in
+   [`docs/keys-needed.md`](./docs/keys-needed.md), and append an ADR to
+   [`docs/decisions.md`](./docs/decisions.md).
+7. Test it live: boot the router, install the `.wasm` via `POST /api/v1/admin/plugins`, and
    exercise its surfaces (see the README quickstart).
 
 ## UI changes
