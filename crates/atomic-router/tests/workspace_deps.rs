@@ -87,7 +87,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
         &["atomic-router-provider-sdk"],
     ),
     (
-        "atomic-router-provider-jobs",
+        "atomic-router-provider-hirebase",
         &["atomic-router-provider-sdk"],
     ),
 ];

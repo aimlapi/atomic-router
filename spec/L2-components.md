@@ -88,7 +88,7 @@ flowchart LR
 | `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55) | business logic |
 
 Shipped provider modules (`crates/provider-aimlapi`, `crates/provider-openrouter`,
-`crates/provider-fal`, `crates/provider-monid`, `crates/provider-jobs`) are wasm components
+`crates/provider-fal`, `crates/provider-monid`, `crates/provider-hirebase`) are wasm components
 outside the binary;
 every call reaches them through `provider_host`'s generic `invoke`, and they hold no other
 edge.

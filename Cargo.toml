@@ -21,7 +21,7 @@ members = [
   "crates/provider-openrouter",
   "crates/provider-fal",
   "crates/provider-monid",
-  "crates/provider-jobs",
+  "crates/provider-hirebase",
 ]
 
 [workspace.package]

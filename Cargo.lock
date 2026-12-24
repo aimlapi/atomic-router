@@ -263,6 +263,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-router-provider-hirebase"
+version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-sdk",
+ "base64 0.23.1",
+ "serde_json",
+]
+
+[[package]]
 name = "atomic-router-provider-host"
 version = "0.1.0"
 dependencies = [
@@ -275,14 +284,6 @@ dependencies = [
  "tracing",
  "wasmtime",
  "wasmtime-wasi",
-]
-
-[[package]]
-name = "atomic-router-provider-jobs"
-version = "0.1.0"
-dependencies = [
- "atomic-router-provider-sdk",
- "serde_json",
 ]
 
 [[package]]

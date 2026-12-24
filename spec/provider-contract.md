@@ -2,8 +2,8 @@
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
 versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
-D105, D108, D109, D118, D119, D123, D124, D127, D128, D129; provider module notes: aimlapi D117/D121,
-OpenRouter D125, fal D126, Monid D127, Jobs D128; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`). The normative file is `wit/provider.wit` (the
+D105, D108, D109, D118, D119, D123, D124, D127, D128, D129, D130; provider module notes: aimlapi D117/D121,
+OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`). The normative file is `wit/provider.wit` (the
 block below is that file verbatim).
 
 ## The WIT world

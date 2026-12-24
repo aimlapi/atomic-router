@@ -2196,6 +2196,7 @@ per superseded/amended clause:
 | D93 `admin_plugins_install` body `{"source"}` | D107 (optional `settings` map, written pre-hook) |
 | D98 test doubles (per-test `upstream_url`, plugin-wide `behavior`, fixture recipe) | D107 (install settings, chat-only `behavior` + response queue, feature-built fixture) |
 | D99 `install_ms` bound on the GitHub fetch and refresh validation outcome | D109 (`install_ms` shared with the hook; refresh describe trap/timeout → 200 `Plugin` `status = error`) |
+| D128 Jobs API plugin (`crates/provider-jobs`, seven `jobs_*` tools) | D130 (plugin removed; the Jobs API is the `jobs` skill on the Hirebase tools) |
 
 **Why.** Review #3 M-19/M-20: later ADRs changed earlier rules without naming them, so a
 reader following a D56/D57/D59/D77 citation saw the superseded rule as current, and D70's
@@ -3896,3 +3897,226 @@ name D129; header citation/range drift (`data-shapes.md`, `provider-contract.md`
 `architecture.md`, `L2-components.md`); `valid_http_url` now rejects host-less authorities
 (`http://:8788/mcp`, `http://?x`, `http://@/mcp`, bad ports/IPv6); a custom `text` is
 inserted verbatim (trim only for the blank/prefix check); trailing whitespace removed.
+
+---
+
+## D130 — Hirebase tool provider module + the `jobs` skill (supersedes D128)
+
+*2026-12-24*
+
+**Decision.** Replace the D128 Jobs API plugin with a Hirebase plugin and keep the Jobs API
+as a bundled `jobs` skill on top of its tools.
+
+- **Remove `crates/provider-jobs`** (workspace member 21, package
+  `atomic-router-provider-jobs`, seven `jobs_*` tools, Monid + OpenRouter, D128) and every
+  workspace/docs mention of it; D128 stays in the ADR log (append-only). The old plugin's
+  design (Monid job data, OpenRouter chat steps, a package-assembly `jobs_submit`) is
+  superseded: the Jobs API workflow is now the `jobs` skill served with the Hirebase tools.
+- **Add `crates/provider-hirebase`** (workspace member 21, package
+  `atomic-router-provider-hirebase`, `cdylib`, `wasm32-wasip2`, plain cargo like D112;
+  built wasm `target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm`). It
+  wraps the Hirebase job-market data API at `https://api.hirebase.org` (auth header
+  `x-api-key`).
+- **Surfaces**: fourteen opaque `tool` entries only (kind `tool`, `surface = tool` through
+  the existing opaque envelope); no models, no chat/embedding/decision/media surface
+  (`invoke` on any other surface → `provider_error{400, unsupported_surface}`).
+  `describe()` is static (D119): no Hirebase call at describe, install or request-setup
+  time. Every entry has a real `input_schema` **and** `output_schema` (JSON objects),
+  tags `["hirebase", …, "tools"]`, and the aimlapi/monid price rules
+  `[{"measure":"calls","rate":0,"per":1},{"measure":"usd","rate":1,"per":1}]`
+  (`sort_price` 0; real spend is `measures.usd`).
+
+| entry | upstream call (relative to `base_url`) | `measures.usd` |
+| --- | --- | --- |
+| `hirebase_estimate` | `POST /v2/jobs/estimate` | 0 (free; returns `{cost}` — jobs a search would bill; `limit: 0` = total matches) |
+| `hirebase_search_jobs` | `POST /v2/jobs/search` | jobs returned × 0.005 |
+| `hirebase_neural_search` | `POST /v2/jobs/neural-search` (`vector` required: `query` / `job_ids` / `artifact_id` / `vectors` / `score_threshold`; `lexical` filters default `{}`) | jobs returned × 0.005 |
+| `hirebase_get_job` | `GET /v2/jobs/{job_id}` (`return_markdown_description?`) | 0.005 (1 job) |
+| `hirebase_lookup_jobs` | `POST /v2/jobs/lookup` (`urls` 1–100, each ≤ 2,048 chars) | jobs found (`jobs` array) × 0.005; `not_found` is free |
+| `hirebase_insights` | `POST /v2/jobs/insights` (search filters + `top_companies_limit` 1–50) | 0.01 (1 insights call; uses no jobs allowance) |
+| `hirebase_salary_benchmark` | `POST /v2/jobs/salary-benchmark` (`public_url` or `job_title`; `days_ago` 1–365; `wait_ms` 0–40000, default 30000, stripped from the body) then polls `GET /v2/tasks/{id}` | 0.25 (0 when the task is `failed`/`canceled` — Hirebase refunds failed benchmarks) |
+| `hirebase_task_status` | `GET /v2/tasks/{task_id}` | 0 (free read; `is_error` when `state` is `failed`/`canceled`) |
+| `hirebase_search_companies` | `POST /v2/hirebase/companies/search` | companies returned × 0.01 |
+| `hirebase_get_company` | `GET /v2/hirebase/companies/{company_slug}` | 0.01 (1 company) |
+| `hirebase_company_jobs` | `GET /v2/hirebase/companies/{company_slug}/jobs` (`page`, `limit`, `sort_by`, `sort_order`, `job_board`, `job_category`) | jobs returned × 0.005 |
+| `hirebase_embed_resume` | `POST /v2/resumes/embed` (multipart `file`; args `text` or `file_base64` + `filename`/`mime_type`, 5 MB max, MIME inferred from the filename; `text` sent as `text/plain`) | 0.002 |
+| `hirebase_job_categories` | `GET /v2/jobs/data/categories` | 0 |
+| `hirebase_industries` | `GET /v2/jobs/data/industries`, or `GET /v2/jobs/data/subindustries?industry=…` when `industry` is given | 0 |
+
+- **Schemas source.** Hirebase OpenAPI 2.0.0 (`https://www.hirebase.org/docs/openapi.json`)
+  plus the endpoint Markdown pages under `https://www.hirebase.org/docs/api-reference/…`
+  and the guides (`authentication`, `quickstart`, `guides/search-jobs`,
+  `guides/choosing-the-right-api`, `billing/usage-headers`, `errors`), fetched
+  2026-12-24. Tool arguments mirror the upstream JSON bodies; path/query parameters are
+  surfaced as arguments (`job_id`, `task_id`, `company_slug`, …). The schemas carry the
+  documented fields, enums and limits (`limit` 1–100, `top_companies_limit` 1–50,
+  `days_ago` 1–365, `urls` maxItems 100, `window` limits) and the documented response
+  fields (`SearchJobsResponse`, `JobDetailResponse`-shaped job object, `Task`, company
+  responses, embedding result, reference lists) with `additionalProperties: true` where
+  the upstream is open. Local validation returns 400 `invalid_request`; unknown filters
+  still reach Hirebase and return its 422.
+- **Settings / hosts**: `api_key` (secret, required, no default; sent as `x-api-key`),
+  `base_url` (url, default `https://api.hirebase.org`). **Hosts**: `["api.hirebase.org"]`.
+  `install()` validates present settings only: absent `api_key` tolerated with a WARN
+  (D87); present empty `api_key` or non-http(s) `base_url` → `provider_error{400,
+  invalid_setting}`. `invoke` with no `api_key` → 400 `missing_setting`. JSON POSTs carry
+  `x-api-key`, `accept: application/json`, `content-type: application/json`; the multipart
+  resume embed carries `multipart/form-data; boundary=…` (a fixed boundary, no `host-api`
+  call in the builder). The key is never logged or returned.
+- **Errors**: Hirebase uses FastAPI-style bodies `{detail: string}` (422: `{detail: [
+  {loc, msg, …}]}`) plus response headers `X-Billing-Code` (`auth_required`,
+  `feature_missing`, `limit_exceeded`, `insufficient_balance`, `spend_limit_reached`,
+  `overage_cap_reached`, `free_estimate_limit`) and body `code` (`hm_addon_required`,
+  `payment_failed`, `job_not_found`, …). Mapping to `provider_error{status, code,
+  message}`: `status` = HTTP status; `code` = `X-Billing-Code` header (case-insensitive),
+  else body `code`/`error`, else a status default (`400 bad_request`, `401 unauthorized`,
+  `402 payment_required`, `403 forbidden`, `404 not_found`, `422 validation_error`,
+  `429 rate_limited`, 5xx `upstream_error`); `message` = `detail` string, or a 422
+  `detail` array formatted `loc: msg` joined with `; `, else body `message`, else the
+  trimmed body text, else `Hirebase returned HTTP <status>` (500-char cap). A 2xx body
+  that is not JSON → 502 `upstream_error`; a host `http-fetch` failure → 504 `timeout`
+  when timeout-shaped, else 502 `upstream_error`. No retries. 401 with
+  `X-Billing-Code: auth_required` keeps code `auth_required` (live: `limit_exceeded` and
+  `not_found` were observed through MCP `isError` results).
+- **Pricing / usage rule.** `measures.calls = 1` on every call and `measures.usd` from
+  Hirebase's published per-unit prices (rounded to 6 decimals): jobs $0.005 each (count of
+  `jobs` returned for search / neural / lookup / company jobs; 1 for `get_job`), companies $0.01 each (count of `companies` returned; 1 for
+  `get_company`), insights $0.01 per request, salary benchmark $0.25 per accepted submit
+  (0 when the task failed/canceled within the poll budget), resume embed $0.002, and
+  exactly 0 for `estimate`, `task_status`, `job_categories`, `industries` (free
+  endpoints). `measures.usd` is **list price**: the router records list-price cost even
+  when the account's one-time Free allowance (1,000 jobs / 100 companies / 25 insights /
+  5 salary benchmarks; 0 resume embeds) covered the call. A salary benchmark still
+  pending after `wait_ms` reports 0.25 (billed on submit; a later failure is refunded
+  upstream but not reflected in the recorded usage).
+- **Dropped endpoints (and why).** `GET /v2/jobs/expired-jobs`: a sync feed for keeping a
+  local mirror fresh; billed 0 on paid plans but 1 job per id on Free (10 ids per call by
+  default) — plan-dependent, not reportable accurately in `measures.usd`, not used by the
+  job-hunt skill. `POST /v2/jobs/contacts` (Hiring Manager): async task with 5 lifetime
+  free lookups then paid add-on billing ($0.30/run + $0.05/email + $0.40/phone, settled
+  on task finish); no accurate fixed price and the free-plan path is feature-gated.
+  Resume upload/parse two-step (`POST /v2/resumes/upload/` → `POST /v2/resumes/{id}/parse`):
+  replaced by the stateless one-call `hirebase_embed_resume` (parsed resume + 768-dim
+  embedding). Balance/usage, exports, historical, webhooks, signals, tech-stack, company
+  lists and coverage endpoints: out of scope for the job-hunt workflow. `hirebase_embed_resume`
+  is implemented and unit-tested but could not be live-tested for success on the Free key
+  (0 included resume embeds, $0 balance → live 429 `limit_exceeded`, no charge).
+- **Bundled `jobs` skill**: one skill `jobs` (`crates/provider-hirebase/SKILL.md`, 7,970
+  bytes; frontmatter `name: jobs` + description), served at
+  `skill://<owner>/jobs/SKILL.md`. Flow: interview the user yourself (one question at a
+  time) → `profile.md`; truthful resume (`resume.md`, never invent facts, optional
+  `hirebase_embed_resume`); `hirebase_estimate` first (free) → `hirebase_search_jobs` /
+  `hirebase_neural_search` with small limits → shortlist details (`hirebase_get_job`,
+  `hirebase_lookup_jobs`, `hirebase_insights`); optional `hirebase_salary_benchmark` +
+  `hirebase_task_status`; score/tailor per job; assemble the application package (resume
+  + cover letter + answers + `application_link`) and hand off submission with explicit
+  user consent — there is no submission channel yet, so the skill says so and tells the
+  agent to execute the apply URL with its browser/email tool or give the user the
+  package. Cost rules: estimate first; announce calls that spend the job allowance; keep
+  limits small; 429 quota vs rate-limit handling; never submit without consent. The keys
+  still needed for real submission are tracked in `docs/keys-needed.md`.
+- **Tests / wiring**: 24 provider-crate unit tests — descriptor validity/limits (14 tool
+  entries, 2 settings, hosts, skill frontmatter), entry lookup, real input/output schemas
+  and required fields/limits, `calls 0` + `usd 1.0/1.0` price rules and `sort_price` 0,
+  settings validation, request headers, search/estimate/insights bodies and validation,
+  neural vector validation and `lexical` default, `get_job` URL encoding and Markdown
+  query, lookup URL validation, salary benchmark body/`wait_ms` stripping/poll constants,
+  task/company/reference requests, multipart resume body (text, base64, MIME inference),
+  error mapping (detail string, 422 detail array, `X-Billing-Code`, body `code`, status
+  fallbacks, non-JSON), success outcomes and `measures.usd` per endpoint, task state
+  classification, opaque envelope validation, USD rounding, multipart layout, `checkout_url`
+  in error messages, salary poll-error outcome, salary benchmark `anyOf`, 5 MB text limit.
+  Workspace
+  wiring: root `Cargo.toml` member 21; `workspace_deps.rs` allowlist + count 21;
+  `AGENTS.md`, `README.md` (plugins table + Hirebase section + `docs/keys-needed.md`),
+  `spec/implementation-plan.md` verification commands (build + `cargo test -p
+  atomic-router-provider-hirebase --lib` + excludes); `docs/vision.md`,
+  `docs/architecture.md`, `spec/provider-contract.md`, `spec/data-shapes.md`,
+  `spec/L2-components.md`, `spec/L4-tech.md`, `spec/glossary.md` updated; new
+  `docs/keys-needed.md`.
+- **Live smoke** (temp config `/tmp/ar-hirebase-smoke`, ports 49420/49421/49422, debug
+  router, local install, Free plan allowance): plugin
+  `local:atomic_router_provider_hirebase` (`slug local_atomic_router_provider_hirebase`)
+  `active`, contract `atomic-router:provider@0.1.0`, hosts `["api.hirebase.org"]`; admin
+  `/tools` listed all 14 `tool` entries with `sort_price` 0, output schema object and
+  `calls 0.0` + `usd` rules; MCP `tools/list` exposed all 14
+  `local_atomic_router_provider_hirebase__hirebase_*` tools; `skills/list`, `skills/get`
+  and `resources/read` served `skill://local_atomic_router_provider_hirebase/jobs/SKILL.md`
+  (7,656 bytes / 7,607 chars at smoke time; the EGM-trimmed final file is 7,970 bytes /
+  7,919 chars, digest `sha256:03925f82…`) containing the tool names. Through MCP `tools/call` (all `isError:false` unless noted; record ids):
+  `hirebase_job_categories` 0.71 s, 39 categories, `usd 0`
+  (`01a2a565-95f2-704e-b6ca-74386cb6e5ba`); `hirebase_industries` 0.51 s, 25 industries
+  (`01a2a565-98b2-70ba-bdc0-5d3187d0a4d7`) and with `industry: "Tech, Software & IT
+  Services"` 20 subindustries (`01a2a565-9ab5-72c1-a49d-4cd214601c89`), `usd 0`;
+  `hirebase_estimate` `limit: 0` → `cost 8685` (`01a2a565-9ca2-7307-9156-ad1836d961ff`) and
+  `limit: 3` → `cost 3` (`01a2a565-9f7c-756c-b4cb-1bcca14bbaf8`), `usd 0`;
+  `hirebase_search_jobs` `job_titles:["Software Engineer"]`, `location_types:["Remote"]`,
+  `limit: 3` 0.93 s → 3 jobs (G2i), `total_count 8685`, `usd 0.015`
+  (`01a2a565-bf76-76c2-b6e2-63a30d9d4c02`); `hirebase_get_job` on the first `_id` with
+  `return_markdown_description` 0.77 s → 2,208-char `description_markdown`, `usd 0.005`
+  (`01a2a565-dd4e-7486-ad14-7fe892905361`); `hirebase_neural_search`
+  `vector.query:"senior backend engineer … Python and Kubernetes, remote"` + Remote,
+  `limit: 2` 2.14 s → 2 jobs, `usd 0.01` (`01a2a565-e051-7514-bb30-36a79cd7dea6`);
+  `hirebase_lookup_jobs` with that job's `application_link` 0.60 s → 1 job, 1 match, 0
+  not_found, `usd 0.005` (`01a2a565-e8b3-779f-a7ee-75895b47f7e2`); `hirebase_insights`
+  Software Engineer + Remote, `top_companies_limit: 5` 1.67 s → headline total 8685,
+  sample 500, median salary $165,000 USD, 100 % remote, top company Jobgether,
+  `usd 0.01` (`01a2a566-0500-7073-8af6-f72982053f02`); `hirebase_salary_benchmark`
+  `job_title:"Senior Software Engineer"`, US, `days_ago: 90` 17.23 s (polled to
+  `finished`, task `42f19b64-2959-4495-b405-63bf1f6a728b`) → market count 646, p50
+  $156,000 USD, confidence high, `usd 0.25` (`01a2a566-0b83-70c9-99bd-3b6f7e2954e0`);
+  `hirebase_task_status` on that task 0.69 s → `finished` with result, `usd 0`
+  (`01a2a566-6a0a-741c-94e8-1db614f70b97`); `hirebase_search_companies`
+  `company_name:"G2i"`, `limit: 1` 0.75 s → 1 company (`g2i-inc`, total 3), `usd 0.01`
+  (`01a2a566-6cb5-7513-a4c3-d91638ba41d7`); `hirebase_get_company` `g2i-inc` 0.84 s →
+  profile, 0 jobs sample, `usd 0.01` (`01a2a566-6fa0-7454-ab30-063bba21becf`);
+  `hirebase_company_jobs` `g2i-inc` `limit: 2` → 0 jobs, `usd 0`
+  (`01a2a566-72ea-7255-910b-7700c13359b0`) and `g2i-ai` `limit: 2` 0.78 s → 2 jobs
+  (`total_count 23`), `usd 0.01` (`01a2a566-93ed-749f-b15f-ba9d6036d754`);
+  `hirebase_embed_resume` `text` 0.56 s → `isError:true` `{code:"limit_exceeded",
+  message:"… included usage of 0 …"}` (Free includes 0 resume embeds; no charge)
+  (`01a2a566-96f7-71c7-81cf-6cde5c2d08b1`); `hirebase_get_job` unknown `_id` 0.80 s →
+  `isError:true` `{code:"not_found"}` (`01a2a566-9925-77a2-8063-fd1477b638be`).
+  Records: 18 rows (16 ok, 2 error), `cost_usd` sum $0.325 = 9 jobs ($0.045) + 2
+  companies ($0.02) + 1 insights ($0.01) + 1 salary benchmark ($0.25); every attempt
+  usage is `{"measures":{"calls":1.0,"usd":…}}` matching the rule. Hirebase
+  balance/usage after: jobs 9/1000 (991 left), companies 2/100 (98), salary benchmarks
+  1/5 (4), insights 1/25 (24), resumes 0/0, balance $0 — the $0.325 is list price covered
+  by the Free allowance, no balance charged. Router stopped; `/tmp/ar-hirebase-smoke`
+  removed after the run. **Final-build re-check after the EGM fixes** (rebuilt wasm
+  reinstalled in a fresh temp router, free calls only): `skills/list` + `resources/read`
+  served the final 7,970-byte / 7,919-char `SKILL.md` (digest
+  `sha256:03925f82…`), `hirebase_estimate` returned `{cost: 8688}`, and
+  `hirebase_salary_benchmark` without `public_url`/`job_title` returned `invalid_request`.
+- **EGM**: one fresh-context reviewer found 4×P2 + 5×P3, all fixed: (P2) the skill named
+  `_id`/`id` instead of the argument names `job_id`/`task_id`; (P2) the embed output
+  description and skill told the agent to pass the flat 768-number embedding as
+  `vector.vectors` (which requires a list of vectors) → both now say
+  `vector.vectors: [<embedding>]`; (P2) the skill claimed tool results carry
+  `usage.measures.usd` (MCP returns the opaque content only) → reworded to estimate the
+  spend from counts; (P2) a salary-benchmark poll failure after an accepted submit lost
+  the $0.25 usage and task id → poll errors now return an `is_error` outcome with the
+  last task, `task_id`, error and `usd 0.25`; (P3) the skill's skip condition named only
+  `insufficient_balance` (the live Free answer was `limit_exceeded`); (P3)
+  `checkout_url` was dropped from provider errors → appended to the message when present;
+  (P3) the D96 supersession index gained the D128→D130 row; (P3) the 5 MB resume limit
+  was not enforced for `text`; (P3) the salary benchmark input schema lacked `anyOf`
+  (`public_url` | `job_title`). 24 unit tests.
+
+**Why.** The user asked for Hirebase (live job data from employer career pages and ATSs)
+instead of the Monid/OpenRouter Jobs API plugin: one provider module with real schemas,
+real per-unit pricing and a bundled `jobs` skill that teaches the whole workflow —
+interview → resume → estimate → search → match → salary/insights → tailor → application
+package — without a second LLM upstream.
+
+**Cost.** Prices are list price in `measures.usd` (Free allowance use is not discounted
+in records); resume embed needs a paid balance (0 on Free); salary benchmark is $0.25
+per call (5 included on Free) and a still-pending benchmark reports $0.25 until it is
+known to have failed; expired-jobs and hiring-manager contacts are not exposed; no
+submission channel — the skill hands the package off with consent (keys in
+`docs/keys-needed.md`).
+
+**Refs.** D48, D57, D62, D65, D66, D87, D90, D95, D119, D127, D128; `spec/provider-contract.md`;
+`spec/data-shapes.md`; `spec/L2-components.md`; `spec/L4-tech.md`; `spec/implementation-plan.md`;
+`spec/glossary.md`; `crates/provider-hirebase/src/{lib,tools}.rs`; `crates/provider-hirebase/SKILL.md`;
+`docs/keys-needed.md`.
