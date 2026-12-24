@@ -9,7 +9,9 @@ install `settings` map) or in the process environment when calling an upstream d
 | Key | Why | Where to get it |
 | --- | --- | --- |
 | `HIREBASE_API_KEY` | Hirebase plugin (`crates/provider-hirebase`, D130): job search, neural search, salary benchmark, insights, companies, resume embed, usage summary | <https://app.hirebase.org/user/settings?section=api> — obtained (kept in the local dev vault, not in the repo); Free plan allowance in use |
-| `FAL_KEY` (plugin setting `api_key`) | fal plugin (`crates/provider-fal`, D126): 8 media entries — `image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free, `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575, `background_remove` $0.000575 per call (static estimates; see README "Media and creative") | <https://fal.ai/dashboard/keys> — obtained (kept privately, not in the repo); the plugin sends `Authorization: Key <api_key>` to `queue.fal.run` |
+| `FAL_KEY` / `FALAI_API_KEY` (plugin setting `api_key`) | fal plugin (`crates/provider-fal`, D126, D147): the full 1,500-endpoint dynamic catalog + 8 curated media entries — `image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free, `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575, `background_remove` $0.000575 per call (static estimates; dynamic entries have unknown price) | <https://fal.ai/dashboard/keys> — obtained (kept privately, not in the repo); the plugin sends `Authorization: Key <api_key>` to `queue.fal.run`; listing `api.fal.ai/v1/models` works unauthenticated |
+| `ATOMIC_MAIL_API_KEY` (plugin setting `api_key` on `atomic-mail`) | Atomic Mail plugin (`crates/provider-atomic-mail`, D149): the hosted MCP's 14 `mail_*` tools (`read_inbox`, `send_email`, …) at `https://mcp.atomicmail.ai/mcp`, `Authorization: Bearer <inbox-api-key>`; free inbox 100 msgs/day, 50 recipients/message, 1 MB attachment, 100 MB storage; the mailbox may be a custom-domain key. The send channel for `jobs_send_resume` | Atomic Mail dashboard/agents — obtained (kept in the local dev vault as `ATOMIC_MAIL_API_KEY`, never in the repo); verified live 2026-12-24 (`initialize` 2025-06-18, stateless JSON, `tools/list` = 14 tools) |
+| `JEV_API_KEY` (plugin setting `api_key` on `jev`) | Jev / TypeSafe System One plugin (`crates/provider-jev`, D150): decision calls (`noul`/`choice`/`score`/`box`) on `https://api.typesafe.ai`; input $0.042/Mtok list ($0.021 intro through 2026-12-31), output free; 64k context/request | TypeSafe console — obtained (kept in the local dev vault as `JEV_API_KEY`, never in the repo); `GET /v1/models` returns `jev-latest`, `jev-preview`; versioned ids `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0` |
 
 ### Hirebase Free plan (single source of truth)
 
@@ -32,10 +34,11 @@ and `hirebase_industries` spend no allowance. The `jobs` skill
 (`crates/provider-hirebase/SKILL.md`) and the plugin tool descriptions use these numbers;
 `hirebase_usage` is the live truth for the account.
 
-## Needed for real application submission
+## Application submission
 
-The `jobs` skill assembles and shows the application package; there is no in-router
-submission channel yet. To actually send an application, obtain one of:
+The `jobs` combo plugin sends a resume with `jobs_send_resume` through the Atomic Mail
+dependency (setting `api_key` on the `atomic-mail` plugin; `confirm: true` required after
+the user sees the preview). The alternatives below are optional backups:
 
 | Key / capability | Why | Where to get it |
 | --- | --- | --- |

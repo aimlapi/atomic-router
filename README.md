@@ -11,10 +11,26 @@ everything an agent needs. It speaks the wire formats agents already use, expose
 as MCP tools, keeps your keys and usage records local, and extends by dropping in a wasm
 plugin — no fork, no release, no glue service.
 
-> **Status:** implemented (P0–P6) — a 22-crate workspace shipping the `atomic-router`
+> **Status:** implemented (P0–P6) + contract 0.2.0 design (D147–D153) — a 26-crate workspace shipping the `atomic-router`
 > binary, wasm provider host and guest SDK, Switchyard translation, routing, catalog,
 > ingress, MCP server, admin REST/MCP API, embedded admin UI and conformance kit
 > ([`spec/implementation-plan.md`](./spec/implementation-plan.md)).
+
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh
+```
+
+The installer detects Linux x86_64 or macOS (x86_64/arm64), downloads the release binary
+and `SHA256SUMS`, verifies the checksum and installs to `$HOME/.local/bin` (override
+`ATOMIC_ROUTER_INSTALL_DIR` or `ATOMIC_ROUTER_VERSION`; private forks set
+`ATOMIC_ROUTER_GITHUB_TOKEN`). Then run `atomic-router`: first boot writes
+`~/.atomic-router/config.toml`, `admin.token` and `router.sqlite3` and installs the eight
+shipped plugins from their GitHub ids (`[plugins] default`). Build from source in the
+quickstart below; user guides ship as bundled skills (read them over MCP:
+`skill://router/atomic-router/SKILL.md`, `skill://router/atomic-router-plugins/SKILL.md`,
+`skill://router/atomic-router-security/SKILL.md`).
 
 ## What is in the box
 
@@ -23,8 +39,8 @@ plugin — no fork, no release, no glue service.
 | **Inference** | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, translated by Switchyard — plus `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/images/generations` (OpenAI Images → catalog media entry), `/v1/realtime` (WebSocket) and `/v1/models` (`?include=pricing,aliases` adds effective input/output prices and alias names). Same-name models form a price-sorted fallback chain. |
 | **MCP tools** | Streamable HTTP MCP at `http://127.0.0.1:8788/mcp`: opaque tools and media entries appear as MCP tools, `search_tool` discovers them over SQLite FTS5 with their `price` and `sort_price`, the 19 `admin_*` tools manage the router, and skills ride the MCP Skills extension. |
 | **Models** | Chat, embedding, decision, audio, realtime and media models travel with plugins; every model and tool has operator-editable prices, cost computation and request records (list/enable `?include=pricing`). |
-| **Skills** | Agent Skills (`SKILL.md`) served to agents: bundled `atomic-router` and `add-a-plugin`, plus plugin-bundled skills such as `jobs` (Hirebase) and `monid`. |
-| **Prompt injection** | Every chat request gets a short router instruction prepended as the first system message — it names the MCP endpoint and `search_tool`, and is configurable or disableable under `[system_prompt]` in `config.toml` (D129). Every catalog entry is merged into chat `tools` by default (`[tools] merge = "all"`); `matching` merges only entries whose name/tag words match the request, `off` adds none (D140). Measured overhead: ~18.4 KB JSON / ~5,441 prompt tokens with fal + the test plugin installed (10 entries: 8 fal + 2 test), 2,188 with aimlapi+openrouter, 77 with openrouter alone (no entries). |
+| **Skills** | Agent Skills (`SKILL.md`) served to agents: four bundled router skills (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`; ≤ 40 KiB, offline), plus plugin-bundled skills (`jobs`, `hirebase`, `monid`, `atomic-mail`). |
+| **Prompt injection** | Every chat request gets a short router instruction prepended as the first system message — it names the MCP endpoint, the bundled skills and `search_tool`, and is configurable or disableable under `[system_prompt]` in `config.toml` (D129). `[tools] merge = "matching"` (default since D147) merges only entries whose name/tag words match the request and caps the merge at `merge_max = 64` entries; `all` merges every entry (also capped), `off` adds none (D140, D147). Under the old uncapped `all`, 10 entries measured ~18.4 KB JSON / ~5,441 prompt tokens; with dynamic catalogs (monid 5,202 entries) the cap keeps the merge to tens of KB and `prompt_breakdown.merged_tools` reports it. |
 | **Cost visibility & controls** | `[limits] budget_usd` + `budget_period` (`day`/`month`/`total`, 0 = unlimited) returns 429 `budget_exceeded` before upstream spend; `/metrics` and `admin_records_list` expose remaining budget; records filter by model, alias, plugin, kind and status, return counts grouped by model/alias/plugin and export CSV (`?format=csv` or `Accept: text/csv`); record detail shows the estimated prompt breakdown (router instruction / merged tools / client) (D140, D141). |
 | **Admin UI + API** | An embedded SolidJS + Tailwind v4 SPA on `http://127.0.0.1:8789/` with all 19 admin operations as pages, the same operations as REST `/api/v1/admin` and MCP `admin_*` tools, and an MCP admin plane. |
 
@@ -49,6 +65,9 @@ local `.wasm` copies with distinct file names, whose same-name models join the f
 chain and whose `plugin_id` appears on every attempt record (D141).
 
 ## Quickstart
+
+Fast path: run the one-liner `install.sh` above, start `atomic-router`, and set plugin keys
+with `admin_settings_set` or the admin UI. Building from source:
 
 Prerequisites: [Rust via rustup](https://rustup.rs) — the repo pins `1.100.1` in
 [`rust-toolchain.toml`](./rust-toolchain.toml) — and the wasm target.
@@ -88,8 +107,8 @@ Point an agent at the router — nothing router-specific is required of it:
   text/event-stream` (a `GET /mcp` stream needs `Accept: text/event-stream`).
 - **Admin UI**: open `http://127.0.0.1:8789/` and paste the token from
   `~/.atomic-router/admin.token`.
-- **Skills**: `skills/list` on the MCP plane lists `atomic-router`, `add-a-plugin` and any
-  plugin-bundled skills.
+- **Skills**: `skills/list` on the MCP plane lists the four router-bundled skills and any
+  plugin-bundled skills (`jobs`, `hirebase`, `monid`, `atomic-mail`).
 
 Ports and paths live in `~/.atomic-router/config.toml` (defaults in
 [`config/default.toml`](./config/default.toml)); pass `--config <path>` to use another boot
@@ -100,35 +119,46 @@ the old token immediately; systemd/Dockerfile/backup examples are in
 ## Plugins
 
 Every provider is one sandboxed WebAssembly component typed by the WIT contract
-`atomic-router:provider@0.1.0` ([`wit/provider.wit`](./wit/provider.wit)). A plugin carries
-its connector, models, tools, media entries, skills, prices, settings and outbound host
-allowlist. Five ship in this repo:
+`atomic-router:provider@0.2.0` ([`wit/provider.wit`](./wit/provider.wit)). A plugin carries
+its connector, models, tools, media entries, skills, prices, settings, declared dependencies
+and outbound host allowlist. **Catalogs are dynamic by default** (D147): a plugin's `sync()`
+pulls the provider's live list into a `/data` snapshot and `describe()` exposes it, so a new
+model or tool on an existing surface needs no new plugin version. Eight ship in this repo:
 
-| Plugin | Crate | Surfaces |
+| Plugin | Crate | Surfaces / catalog |
 | --- | --- | --- |
-| aimlapi | `crates/provider-aimlapi` | chat, embedding, decision, audio, realtime, tools/media |
-| openrouter | `crates/provider-openrouter` | chat, embedding |
-| fal | `crates/provider-fal` | media (8 entries) |
-| monid | `crates/provider-monid` | tools (8 entries) + `monid` skill |
-| hirebase | `crates/provider-hirebase` | tools (15 entries) + `jobs` skill |
+| aimlapi | `crates/provider-aimlapi` | chat, embedding, decision, audio, realtime, tools/media; dynamic models (793 ids / 1,511 rows) + 979 Agent Tools |
+| openrouter | `crates/provider-openrouter` | chat, embedding; dynamic 489-model catalog with pricing |
+| fal | `crates/provider-fal` | media; the whole 1,500-endpoint catalog + the 8 curated entries + `fal_schema` |
+| monid | `crates/provider-monid` | tools; 8 static + 5,202-endpoint dynamic catalog + `monid` skill |
+| hirebase | `crates/provider-hirebase` | tools (15 static) + `hirebase` skill |
+| atomic-mail | `crates/provider-atomic-mail` | the hosted Atomic Mail MCP's 14 `mail_*` tools (dynamic) + `atomic-mail` skill |
+| jev | `crates/provider-jev` | decision (TypeSafe System One: `noul`/`choice`/`score`/`box`), dynamic models |
+| jobs | `crates/provider-jobs` | six `jobs_*` workflow tools + `jobs` skill; depends on `hirebase`, `atomic-mail`, `jev` |
 
-Install a plugin from a local `.wasm` file (`/abs/path/module.wasm`) or a GitHub release
-asset (`github:org/repo:tag:asset`), then read or edit its settings with
-`admin_settings_set` or the install `settings` map. Secrets stay in the local SQLite
-database and are masked in admin responses. Keys and credentials each workflow needs are
-tracked in [`docs/keys-needed.md`](./docs/keys-needed.md).
+Plugins compose: a plugin lists other plugins in `descriptor.dependencies` and calls their
+entries or models through the host `call-plugin` import (D148); a **combo plugin** like
+`jobs` owns the workflow while its dependencies keep their own settings and keys. Install a
+plugin from a local `.wasm` file (`/abs/path/module.wasm`, for developing your own) or a
+GitHub release asset (`github:org/repo:tag:asset`); the default config installs the eight
+shipped plugins by GitHub id at boot. Read or edit settings with `admin_settings_set` or
+the install `settings` map; secrets stay in the local SQLite database and are masked in
+admin responses. Keys and credentials each workflow needs are tracked in
+[`docs/keys-needed.md`](./docs/keys-needed.md).
 
-The Hirebase plugin wraps `https://api.hirebase.org` (15 `hirebase_*` tools) and bundles the
-`jobs` skill: interview → profile → truthful resume → estimate → search → details →
-salary/insights → tailor → application package. The Monid plugin exposes 8 `monid_*` tools
-and its `monid` skill. Another plugin is a dropped-in `.wasm`, not a PR to this repo.
+The `jobs` combo chains Hirebase job data, Atomic Mail and Jev: interview → profile →
+anti-slop resume → estimate → search → match → contacts → confirmed send. Another plugin is
+a dropped-in `.wasm`, not a PR to this repo.
 
 ## Media and creative
 
-The fal plugin (`crates/provider-fal`, D126) is media-only: eight `media` entries invoked
-through MCP `tools/call` (or `POST /v1/images/generations` for images), each with a static
-per-call price estimate (the effective `price` and `sort_price` are in `search_tool`,
-`admin_tools_search` and the admin UI Tools page; operator overrides work like any entry):
+The fal plugin (`crates/provider-fal`, D126, D147) is media-only: the eight curated `media`
+entries below (invoked through MCP `tools/call`, or `POST /v1/images/generations` for
+images) with static per-call price estimates, plus the full 1,500-endpoint catalog synced
+from `api.fal.ai/v1/models` as `fal_<endpoint>` media entries with unknown price
+(`rules: []`) and a `fal_schema` helper for per-endpoint input schemas. The effective
+`price` and `sort_price` are in `search_tool`, `admin_tools_search` and the admin UI Tools
+page; operator overrides work like any entry:
 
 | fal entry | What it does | Estimate / call |
 | --- | --- | --- |
@@ -237,9 +267,11 @@ Start here: [`docs/vision.md`](./docs/vision.md) · [`docs/architecture.md`](./d
 ## Write your own plugin
 
 A plugin is a wasm component that implements one WIT world: `describe`, an optional
-one-time `install` hook, and one generic `invoke` covering every surface. Its descriptor
-declares models, tools, media entries, skills, settings and the exact hosts it may reach;
-HTTP and WebSocket calls go through host calls checked against that allowlist.
+one-time `install` hook, `sync` (the dynamic-catalog pull; dynamic by default — persist a
+JSON snapshot in `/data` and return it from `describe`), and one generic `invoke` covering
+every surface. Its descriptor declares models, tools, media entries, skills, settings,
+dependencies (other plugins callable through `call-plugin`) and the exact hosts it may
+reach; HTTP and WebSocket calls go through host calls checked against that allowlist.
 
 In Rust, depend on `atomic-router-provider-sdk` (it re-exports the bindings), implement the
 guest trait and export the component — see [`crates/provider-openrouter`](./crates/provider-openrouter)
@@ -261,8 +293,9 @@ skill [`skills/add-a-plugin/SKILL.md`](./skills/add-a-plugin/SKILL.md); the cont
 - [`AGENTS.md`](./AGENTS.md) — always-on rules for coding agents in this repo:
   non-negotiables, map of the docs, the exact verification sequence.
 - [`llms.txt`](./llms.txt) — a compact, LLM-friendly index of every document here.
-- [`skills/`](./skills/) — the `atomic-router` and `add-a-plugin` skills the router also
-  serves over MCP (`skill://router/<name>/SKILL.md`). `skills/list` shows canonical
+- [`skills/`](./skills/) — the four router-bundled skills (`atomic-router`,
+  `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`) the router also serves
+  over MCP (`skill://router/<name>/SKILL.md`). `skills/list` shows canonical
   `skill://<owner>/<skill>/SKILL.md` URIs; `skill://<skill>/SKILL.md` also resolves when one
   owner has that skill, and `tools/call` accepts the registered `mcp_name` or an
   unambiguous declared tool name (D137).

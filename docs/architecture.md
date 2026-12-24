@@ -95,7 +95,7 @@ Invariants — the boundaries that must not leak:
    calls when resolving), preserves unknown **top-level** client fields in `extensions`
    and re-emits them on the response to that request (the response always encodes into the
    client's wire format; nested unknowns are dropped), merges catalog entries into a chat
-   request's `tools` (D88; `[tools] merge = "all"|"matching"|"off"`, D140), prepends the configured system-prompt instruction as the first
+   request's `tools` (D88; `[tools] merge = "matching"|"all"|"off"` and `merge_max`, D140, D147), prepends the configured system-prompt instruction as the first
    system message (D129), enforces the opt-in spend cap (D141), and returns the provider's
   error or success translated into the client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
@@ -121,10 +121,10 @@ Full contract: [`spec/provider-contract.md`](../spec/provider-contract.md) (D57,
 ### 5.1 The boundary
 
 A module is a WebAssembly component typed by the WIT world `provider-world` in package
-`atomic-router:provider@0.1.0` (`wit/provider.wit`, D111). It exports **`describe()`**,
-**`install()`** and **`invoke(call)`** (an `async func`) and imports `host-api`
-(`get-setting`, `http-fetch`, `ws-connect`, `log`, `now-ms`) plus WASI clocks, random and
-filesystem (D85). `invocation` is `{surface, model?, entry?, payload, inbound?}`: `payload`
+`atomic-router:provider@0.2.0` (`wit/provider.wit`, D111, D147, D148). It exports
+**`describe()`**, **`install()`**, **`sync()`** and **`invoke(call)`** (an `async func`) and
+imports `host-api` (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`,
+`now-ms`) plus WASI clocks, random and filesystem (D85). `invocation` is `{surface, model?, entry?, payload, inbound?}`: `payload`
 is a UTF-8 JSON envelope and `inbound` is the optional host-created client→module
 `stream<list<u8>>` (realtime only, `none` for other surfaces). `invoke` returns `call-result`
 — `complete(list<u8>)`, `%stream(stream<list<u8>>)` or `session(session-handle)` with
@@ -134,9 +134,9 @@ is a UTF-8 JSON envelope and `inbound` is the optional host-created client→mod
 is none; for an opaque entry `surface = entry.kind` (`tool` | `media`), `entry =
 manifest.name` (plugin-local, never the `mcp_name`), `model` is none, and the payload is the
 full `atomic-router.opaque.request/v1` envelope including `schema`. The host accepts only
-components typed by `atomic-router:provider@0.1.0` exactly whose `describe().contract`
-equals `"atomic-router:provider@0.1.0"` (D84); another version is persisted as a plugin
-record `status = 'incompatible'` and skipped.
+components typed by `atomic-router:provider@0.2.0` exactly whose `describe().contract`
+equals `"atomic-router:provider@0.2.0"` (D84, D147); another version is persisted as a
+plugin record `status = 'incompatible'` and skipped.
 
 ### 5.2 What a module declares
 
@@ -144,11 +144,16 @@ record `status = 'incompatible'` and skipped.
 the closed set `streaming|tools|vision|reasoning|audio_in|audio_out`, price), **entries**
 (kind `tool` | `media`; manifest `name`, `description`, `input_schema`, `output_schema?`,
 `tags`, `price`), **skills** (`name`, `description`, files), **settings** (`name`, `kind`,
-`required`, `default?`, `description?`) and **hosts** (outbound allowlist). `catalog` is
-built from these declarations. **Models are static** (D119): they come from `describe()`
-only — v1 never calls a provider's `/v1/models`, and an account allowlist is not consulted
-at ingestion; a declared model the key cannot use surfaces as the upstream error on the
-request and its record, and operator aliases rename names.
+`required`, `default?`, `description?`), **hosts** (outbound allowlist),
+**dependencies** (≤ 16 plugin ids, D148) and **catalog_ttl_s** (seconds; 0 = static, D147).
+`catalog` is built from these declarations. **Catalogs are dynamic by default** (D147,
+supersedes D119's static models): `describe()` returns the static descriptor plus the
+plugin's last persisted `/data` snapshot; `sync()` pulls the provider's live list and
+rewrites the snapshot atomically; `catalog_ttl_s > 0` makes the host call `sync()` after
+install, on `admin_plugins_refresh` and from a background loop when the TTL expires. An
+account allowlist is still not consulted at ingestion — a declared model the key cannot
+use surfaces as the upstream error on the request and its record; operator aliases rename
+names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`shared::validate`).
 
 ### 5.3 Installing, updating, refreshing
 
@@ -156,15 +161,20 @@ request and its record, and operator aliases rename names.
   release asset, a compiled `.wasm` component (D31); or a local `.wasm` file → `local:<stem>`
   (D40, D77). Key `github:<org>/<repo>:<asset>` / `local:<stem>`; one installed version per
   key (D39).
-- **Install = fetch + validate + describe + copy + record + hook.** Validate the component
-  type, call `describe()`, validate the descriptor (`invalid_descriptor` / `invalid_skill`
-  roll back; wrong contract persists `status = 'incompatible'`, D84), copy to
-  `plugins/<slug>/module.wasm`, write record (`active`, `described_at`), settings
-  descriptors and catalog rows in one transaction, call `install()` once (it sees the install
-  request's `settings` values if given, else declared defaults on a fresh install, D87,
-  D107); a failing hook rolls the install back (D48, D77). Each
-  plugin gets a private data directory `plugins/<slug>/data/`, the only WASI preopen
-  (`/data`).
+- **Install = fetch + validate + resolve dependencies + describe + copy + record + hook +
+  sync.** Validate the component type, call `describe()`, validate the descriptor
+  (`invalid_descriptor` / `invalid_skill` roll back; wrong contract persists
+  `status = 'incompatible'`, D84), resolve and install missing dependencies first (D148:
+  recursive, per-plugin atomic; a dependency failure rolls the dependent back with
+  `install_failed` `stage = "dependency"`), copy to `plugins/<slug>/module.wasm`, write
+  record (`active`, `described_at`, `dependencies`, `catalog_ttl_s`), settings descriptors
+  and catalog rows in one transaction, call `install()` once (it sees the install request's
+  `settings` values if given, else declared defaults on a fresh install, D87, D107), then
+  for `catalog_ttl_s > 0` call `sync()` (budget `sync_ms`) and re-describe; sync failure
+  keeps the pre-sync catalog, sets `sync_error` and leaves the plugin active; a failing
+  hook rolls the install back (D48, D77). Each plugin gets a private data directory
+  `plugins/<slug>/data/`, the only WASI preopen (`/data`); dynamic plugins keep their JSON
+  catalog snapshot there.
 - **Update** = reinstall under the same key with a new tag: replace record/module, keep the
   data directory, child rows, setting values and operator price edits (D80); rollback is
   reinstalling the old tag, and a failing `install()` hook on update restores the previous
@@ -174,14 +184,19 @@ request and its record, and operator aliases rename names.
   sha256_hex(raw)[..8]` where `raw` is the normalized name before truncation. Truncation may
   drop `__`; collisions are caught by the `mcp_name` UNIQUE key (`conflict` 409). Router-owned
   names (`search_tool`, `admin_*`) are reserved.
-- **Refresh is on demand only** (D49, D77, D86, D99): install/reinstall,
-  `admin_plugins_refresh`, or lazily on a model or tool lookup miss (once per plugin whose
-  `described_at` is older than `refresh_min_interval_ms = 10000`, single flight, retry
-  once; `tools/list` and `search_tool` never refresh). Failure — trap, timeout or
-  validation — sets `status = 'error'` with `status_error` and keeps the last good catalog
-  and `described_at`; an admin refresh returns 200 `Plugin` with `status = 'error'` on a
-  describe trap/timeout, and 400 `invalid_descriptor` / `invalid_skill` (409 `conflict`) on
-  validation failure (D99, D108, D109).
+- **Refresh** (D49, D77, D86, D99, D147): install/reinstall, `admin_plugins_refresh` (which
+  also `sync()`s a dynamic plugin), the background `catalog_sync_loop` when a
+  `catalog_ttl_s` expires (every `catalog_check_interval_s = 60`, single flight), or
+  lazily on a model or tool lookup miss (once per plugin whose `described_at` is older than
+  `refresh_min_interval_ms = 10000`, single flight, retry once; `tools/list` and
+  `search_tool` never refresh, and lazy refresh reads the snapshot only). Describe failure
+  — trap, timeout or validation — sets `status = 'error'` with `status_error` and keeps
+  the last good catalog and `described_at`; an admin refresh returns 200 `Plugin` with
+  `status = 'error'` on a describe trap/timeout, and 400 `invalid_descriptor` /
+  `invalid_skill` (409 `conflict`) on validation failure (D99, D108, D109). A `sync()`
+  failure keeps the snapshot and `status = active` and sets `sync_error`.
+- **Remove** is guarded (D148): 409 `conflict` with `details.dependents` when installed
+  plugins declare the dependency, unless `force=true`.
 
 ### 5.4 Sandbox
 
@@ -189,7 +204,12 @@ Default-deny WASI: clocks, random and one filesystem preopen `/data` → the plu
 directory (world includes `wasi:clocks`, `wasi:random`, `wasi:filesystem`, D85); no env, no
 stdio, no sockets. Outbound HTTP and WebSocket only through the host calls (`http-fetch`,
 `ws-connect`), the target host matching the descriptor's `hosts` allowlist (no port =
-any port on that host; with port = exact). Every `describe()`, `install()` and `invoke()`
+any port on that host; with port = exact). A plugin may call only its declared
+dependencies through `call-plugin` (D148): the host checks the declared id, the
+dependency's installed state and catalog entry/model, runs the nested invoke in the
+dependency's own sandbox (settings, hosts, `/data`, budgets) with the dependency's surface
+deadline capped by the outer deadline, a depth limit of 8, and records a nested attempt on
+the caller's request. Every `describe()`, `install()` and `invoke()`
 runs with `cpu_budget_ms = 5000` on Wasmtime epochs (structured abort) and `memory_mib =
 256` per instance, bounded by `describe_ms` / `install_ms` (one install operation incl. the GitHub fetch, D109) / the surface deadline (D82).
 `max_instances = 64` is the global cap on concurrently executing instances across plugins;
@@ -225,10 +245,16 @@ each is an opaque entry routed **synchronously, single request in → single res
 (D66); the provider module encapsulates every multi-step exchange (uploads, ids, polls)
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
-(D30, D64). A whole workflow can be one plugin: `provider-hirebase` (D130) bundles
-fifteen `hirebase_*` tools over Hirebase's live job index and a `jobs` skill that chains
-them (interview → profile → resume → estimate → search → details → salary/insights →
-tailor → application package) — the Jobs API workflow (D130, superseding the removed D128 plugin).
+(D30, D64). Catalogs are dynamic by default (D147): a plugin's `sync()` pulls the
+provider's live list (fal 1,500 endpoints, aimlapi 793 ids + 979 Agent Tools, openrouter
+489 models, monid 5,202 endpoints, Atomic Mail's 14 MCP tools, Jev's models) into a `/data`
+snapshot that `describe()` returns. Plugins compose: `provider-hirebase` (D130) bundles
+fifteen `hirebase_*` tools over Hirebase's live job index; `provider-atomic-mail` (D149)
+wraps the hosted Atomic Mail MCP; `provider-jev` (D150) serves TypeSafe System One on the
+decision surface; the `provider-jobs` combo (D151) depends on those three and exposes the
+`jobs_*` workflow tools plus the `jobs` skill (interview → profile → resume → estimate →
+search → match → contacts → send) — the Jobs API workflow (D151, superseding D130's skill
+and the removed D128 plugin).
 
 ### 6.3 The MCP server (Streamable HTTP, D32, D75)
 
@@ -258,22 +284,24 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   `skill://<skill>/SKILL.md` when one owner has the skill, D137), and `skills/list` /
   `skills/get` return rmcp 3.17's `Skill {uri, frontmatter{name,description}, resources}`
   shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
-  `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65). The
+  four skills ≤ 40 KiB (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
+  `add-a-plugin`, D153); plugins bundle theirs in the descriptor (`jobs` on the jobs combo,
+  `hirebase`, `monid`, `atomic-mail`, D65, D151). The
   `instructions` field points agents at the router's skills (D47). `tools/call` resolves a
   registered `mcp_name` first and an unambiguous declared plugin-local tool name second;
   errors list candidates (D137).
 - **System-prompt injection** (D129): with `[system_prompt] enabled` (the default),
   `ingress` prepends a short router instruction as the first system message of every chat
   request — the MCP endpoint (derived from the bound `[listen].mcp` listener, wildcard
-  hosts mapped to loopback, port 0 to its bound port), the `atomic-router` skill and
-  `search_tool`; `text` and `mcp_url` override it, `enabled = false` disables it. It is
+  hosts mapped to loopback, port 0 to its bound port), the bundled skills and `search_tool`; `text` and `mcp_url` override it, `enabled = false` disables it. It is
   idempotent (prefix check on the first system message), present once in every tool-loop
   round, and absent from decisions, embeddings, audio and realtime.
 - **Catalog tool merge modes** (D88, D140): every chat request merges catalog entries into
   its normalized `tools` as `{name, description, parameters}` unless client-declared (same
-  name shadows), in `mcp_name` order. `[tools] merge = "all"` (default) merges all entries;
-  `matching` only entries whose tag or plugin-local-name words appear in client message text
-  (case-insensitive words; simple plural `s`); `off` adds none. The response record stores
+  name shadows), in `mcp_name` order, capped at `[tools] merge_max = 64` (0 = uncapped).
+  `[tools] merge = "matching"` (default since D147) merges only entries whose tag or
+  plugin-local-name words appear in client message text (case-insensitive words; simple
+  plural `s`); `all` merges all entries; `off` adds none. The response record stores
   an estimated prompt breakdown (`router_prompt`, `merged_tools`, `client`;
   `ceil(serialized JSON chars / 4)`, not tokenizer counts) exposed on record detail/list
   and in CSV. Measured: ~5,441 prompt tokens with fal + test plugin installed (10 entries), 2,188 with
@@ -299,16 +327,18 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Failover** (D22, D56): the chain is ordered once per round; `ingress` walks it, failing
   over at once on any error or timeout **before the commit point** (first response event
   written to the client); no retries; after the commit point errors are in-protocol (D67).
-- **Prices** (D53, D62): rate rules over usage measures (`input_tokens`, `output_tokens`,
+- **Prices** (D53, D62, D147): rate rules over usage measures (`input_tokens`, `output_tokens`,
   `cached_input_tokens`, custom `measures`), written from the descriptor, editable by the
   operator (`price_source = 'operator'` survives refresh), reset to the plugin default on
-  demand; `telemetry` computes the cost. `GET /v1/models?include=pricing` publishes
+  demand; `telemetry` computes the cost. An empty rule list means price unknown (cost 0
+  unless `measures.usd`, sorts last). `GET /v1/models?include=pricing` publishes
   effective per-million-token prices of the cheapest target (D141); aliases are routing
   metadata, listed only with `?include=aliases` or in the admin API.
-- **Tool resolution is always on** for chat (D35, D61, D88, D90, D140): `ingress` merges
-  catalog entries into the chat request's `tools` according to `[tools] merge` (`all` =
-  every entry whose `mcp_name` is not already client-declared, in `mcp_name` order, no cap;
-  `matching` = keywords in request text; `off` = none); every tool call in a round that resolves to
+- **Tool resolution is always on** for chat (D35, D61, D88, D90, D140, D147): `ingress`
+  merges catalog entries into the chat request's `tools` according to `[tools] merge`
+  (`matching` default = keywords in request text; `all` = every entry whose `mcp_name` is
+  not already client-declared; `off` = none), capped at `[tools] merge_max = 64` entries
+  after filtering in `mcp_name` order (0 = uncapped); every tool call in a round that resolves to
   the catalog (and is not shadowed by a client-declared tool) is run by the router via
   `invoke(surface = entry.kind, entry = manifest.name, payload = full opaque envelope, D90)`
   and fed back, at most 5 rounds; if any call is left for the client the whole round's tool
@@ -350,8 +380,10 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 
 ## 9. State and configuration
 
-- **One SQLite database holds everything** (D20, D24, D55): plugins, settings, models,
-  entries, skills, aliases, requests, request_attempts, the FTS index. DDL:
+- **One SQLite database holds everything** (D20, D24, D55): plugins (incl. `dependencies`,
+  `catalog_ttl_s`, `synced_at`, `sync_error` since migration 0004, D147/D148), settings,
+  models, entries, skills, aliases, requests, request_attempts, the FTS index. Plugin
+  catalog snapshots live in `plugins/<slug>/data/` files, not SQLite. DDL:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §1. Only `store` touches it (D55).
 - **Settings are dynamic** (D24, D73): a module declares the values it needs; the operator
   sets them in the database (`admin_settings_set`); a change hot-swaps without a restart.
@@ -361,15 +393,17 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
   file (D24, D71).
 - **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
   <path>` override, read once at start: listen addresses, database path, managed directory,
-  default plugins, timeouts, limits (incl. spend budget `[limits] budget_usd`/
-  `budget_period`, D141), catalog tool merge (`[tools] merge`, D140), telemetry retention,
+  default plugins, timeouts (incl. `sync_ms`, D147), limits (incl. spend budget
+  `[limits] budget_usd`/`budget_period`, D141, and `catalog_check_interval_s`, D147),
+  catalog tool merge (`[tools] merge` default `matching`, `merge_max`, D147), telemetry retention,
   refresh interval, system-prompt injection (`[system_prompt]`, D129), MCP Host allowlist
   and reveal gate (`[mcp]`, D135), opt-in data-plane tokens, rate limit and CORS (`[auth]`,
   `[limits] rate_limit_rpm`, `[cors]`, D136); default contents
   in `config/default.toml`; unknown keys fail boot (D82). Managed directory layout and
   bootstrap order in [`spec/data-shapes.md`](../spec/data-shapes.md) §2.
-- **Request records** (D25, D68, D140, D141, D143): `requests` + `request_attempts`; ids
-  are UUIDv7 (also `X-Request-Id`); no prompt or response content — media invocations store
+- **Request records** (D25, D68, D140, D141, D143, D148): `requests` +
+  `request_attempts` (nested `call-plugin` calls add attempt rows on the same request with
+  the dependency's plugin id and cost); ids are UUIDv7 (also `X-Request-Id`); no prompt or response content — media invocations store
   only their output URLs/metadata (`media_output`) for the record detail preview; 30-day
   retention by default. Chat records carry the estimated `prompt_breakdown` (router
   instruction / merged tools / client); `/v1/images/generations` records kind `image`,
@@ -395,6 +429,9 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Parity by construction** (D37, D63, D93): the 19 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
+  `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at` and
+  `sync_error`; `admin_plugins_install` resolves dependencies; `admin_plugins_remove` is
+  409 `details.dependents` unless `force=true` (D147, D148).
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
   committed `ui/dist`) and packed into the binary with `include_dir!` by
@@ -441,12 +478,12 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 | Risk / limit | What it means | Mitigation or acceptance |
 | --- | --- | --- |
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
-| **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.1.0` (D57, D84) |
-| **Unsigned third-party plugins** | A plugin can be malicious | Sandbox, allowlist, budgets, settings scoped to the plugin; sha256 recorded, no signature — trust the pinned tag (D69, spec/security.md) |
+| **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.2.0` (D57, D84, D147) |
+| **Unsigned third-party plugins** | A plugin can be malicious; a combo can call its dependencies | Sandbox, allowlist, budgets, settings scoped to the plugin; `call-plugin` limited to declared dependencies, validated entries/models, depth 8; sha256 recorded, no signature — trust the pinned tag (D69, D148, spec/security.md) |
 | **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`/rate limit/CORS (D136) |
-| **Local single-user scale** | One developer's machine: hundreds of plugins, thousands of entries, one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`) (D70, D82, D100) |
+| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid 5,202), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` + `merge_max = 64` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` finds one entry (D70, D82, D100, D147) |
 | **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
-| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt by default (~5,441 prompt tokens with 10 fal+test entries) | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68); `[tools] merge = "matching"|"off"` cuts the merge overhead (D140); record `prompt_breakdown` attributes it |
+| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 64 cap by default since D147; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge (D140, D147); record `prompt_breakdown` attributes it |
 | **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
 | **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
 | **First-run network** | Default plugins and GitHub installs need the network; boot continues on failure | Boot warns and skips; retry next boot or `admin_plugins_install` (D77) |

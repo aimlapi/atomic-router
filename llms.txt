@@ -14,7 +14,7 @@ The links below are the repository files; read in this order.
 - [CONTRIBUTING.md](https://github.com/aimlapi/atomic-router/blob/main/CONTRIBUTING.md): dev setup, change flow, adding a provider plugin, branches/commits/PRs.
 - [docs/vision.md](https://github.com/aimlapi/atomic-router/blob/main/docs/vision.md): why atomic-router exists, the problem, the target picture.
 - [docs/architecture.md](https://github.com/aimlapi/atomic-router/blob/main/docs/architecture.md): the consolidated architecture — components, invariants, surfaces, routing, administration.
-- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D144, append-only.
+- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D153, append-only.
 - [docs/keys-needed.md](https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md): API keys and credentials the plugin workflows need.
 - [docs/self-hosting.md](https://github.com/aimlapi/atomic-router/blob/main/docs/self-hosting.md): systemd unit, Dockerfile, backups, admin token rotation, metrics, token auth and CORS examples.
 
@@ -31,13 +31,15 @@ The links below are the repository files; read in this order.
 - [spec/security.md](https://github.com/aimlapi/atomic-router/blob/main/spec/security.md): threat model and security posture.
 - [spec/implementation-plan.md](https://github.com/aimlapi/atomic-router/blob/main/spec/implementation-plan.md): workspace layout, phases P0–P6, test plan, verification commands.
 - [spec/glossary.md](https://github.com/aimlapi/atomic-router/blob/main/spec/glossary.md): the code's names.
-- [spec/open-questions.md](https://github.com/aimlapi/atomic-router/blob/main/spec/open-questions.md): gap ledger (Q1–Q80 answered; new gaps get the next number).
+- [spec/open-questions.md](https://github.com/aimlapi/atomic-router/blob/main/spec/open-questions.md): gap ledger (Q1–Q87 answered; new gaps get the next number).
 
 ## Code and contracts
 
-- [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.1.0` every plugin implements.
+- [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.2.0` every plugin implements.
 - [skills/atomic-router/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router/SKILL.md): agent skill for using a running router — surfaces, MCP tools, skills, admin.
-- [skills/add-a-plugin/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): agent skill for writing and installing a provider plugin.
+- [skills/atomic-router-plugins/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-plugins/SKILL.md): operator skill — GitHub ids, default plugins, dynamic catalogs, dependencies, local dev.
+- [skills/atomic-router-security/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-security/SKILL.md): caveats, risks, what leaves the machine, confirmation rules.
+- [skills/add-a-plugin/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): agent skill for writing and installing a provider plugin (contract 0.2.0, dynamic catalogs, dependencies).
 - [config/default.toml](https://github.com/aimlapi/atomic-router/blob/main/config/default.toml): default boot config (listeners, timeouts, limits, `[system_prompt]`, `[mcp]`, `[auth]`, `[cors]`).
 - [ui/README.md](https://github.com/aimlapi/atomic-router/blob/main/ui/README.md): admin SPA source, pages, auth, build.
 - [crates/provider-sdk/src/lib.rs](https://github.com/aimlapi/atomic-router/blob/main/crates/provider-sdk/src/lib.rs): guest SDK for Rust plugins.

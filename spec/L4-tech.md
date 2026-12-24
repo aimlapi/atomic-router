@@ -46,15 +46,20 @@ Standardized models are not exposed as MCP tools in v1 (D74). Server: `atomic-ro
 capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, and the
 `instructions` field.
 
-Shipped provider modules: `provider-aimlapi` (D117, D121 — all surfaces plus opaque
-entries), `provider-openrouter` (D125 — chat, embedding), `provider-fal` (D126 — eight
-`media` entries on the fal Queue API, `https://queue.fal.run`), `provider-monid` (D127 —
-eight `tool` entries and a bundled `monid` skill on the Monid API, `https://api.monid.ai`;
-run cost as `measures.usd`) and `provider-hirebase` (D130 — fifteen `tool` entries and
-the bundled `jobs` skill, the Jobs API workflow: Hirebase job search, neural search,
-lookup, companies, salary benchmark, insights and resume embed on
-`https://api.hirebase.org`; cost as `measures.usd`; supersedes the removed D128
-Monid/OpenRouter Jobs API plugin).
+Shipped provider modules: `provider-aimlapi` (D117, D121, D147 — all surfaces plus opaque
+entries; dynamic models + Agent Tools), `provider-openrouter` (D125, D147 — chat,
+embedding; dynamic 489-model catalog), `provider-fal` (D126, D147 — the full 1,500-endpoint
+catalog as dynamic `media` entries plus the 8 curated ones and `fal_schema` on the fal
+Queue API, `https://queue.fal.run`), `provider-monid` (D127, D147 — eight static `tool`
+entries plus the 5,202-endpoint dynamic catalog and a bundled `monid` skill on
+`https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
+fifteen static `tool` entries and the bundled `hirebase` skill on
+`https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail` (D149 — the
+hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
+`https://mcp.atomicmail.ai/mcp`), `provider-jev` (D150 — TypeSafe System One decision
+models on `https://api.typesafe.ai`) and the `provider-jobs` combo (D151 — six `jobs_*`
+tools and the `jobs` skill over the `hirebase`, `atomic-mail` and `jev` dependencies;
+supersedes the removed D128 plugin and D130's `jobs` skill).
 
 ## Shapes (index)
 
@@ -97,7 +102,7 @@ D45, D71, D82).
 | Database | `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
 | Wasm host | `wasmtime` 52.0.0 + `wasmtime-wasi` 52.0.0 (WASI 0.3 async) | decided (D3, D75) |
 | Wasm tooling | `wit-bindgen` 0.64.1; guest builds with `cargo build --release --target wasm32-wasip2` (rustc's `wasm-component-ld`); `cargo-component` 0.21.1 pinned but cannot decode `wit-bindgen` 0.64.1's world | decided (D3, D75, D112) |
-| Wasm boundary | WIT `atomic-router:provider@0.1.0`; JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58, D84, D85, D90, D95, D100, D105) |
+| Wasm boundary | WIT `atomic-router:provider@0.2.0` (`sync`, `dependencies`, `catalog-ttl-s`, `call-plugin`); JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58, D84, D85, D90, D95, D100, D105, D147, D148) |
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 | decided (D75, D106) |

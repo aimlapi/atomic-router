@@ -48,29 +48,39 @@ Full flow: `.agents/skills/change/SKILL.md`.
 
 ## Commands
 
-The seven guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
-`atomic-router-provider-aimlapi`, `atomic-router-provider-openrouter`,
-`atomic-router-provider-fal`, `atomic-router-provider-monid`,
-`atomic-router-provider-hirebase`) ship wasm32-wasip2 components, so the host workspace
+The eleven guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
+`atomic-router-test-dep-plugin`, `atomic-router-provider-aimlapi`,
+`atomic-router-provider-openrouter`, `atomic-router-provider-fal`,
+`atomic-router-provider-monid`, `atomic-router-provider-hirebase`,
+`atomic-router-provider-atomic-mail`, `atomic-router-provider-jev`,
+`atomic-router-provider-jobs`) ship wasm32-wasip2 components, so the host workspace
 commands exclude them (they still compile and run unit tests on the host target; the
-OpenRouter, fal, Monid and Hirebase crates' unit-test lines are in the sequence below).
+OpenRouter, fal, Monid, Hirebase, Atomic Mail, Jev and Jobs crates' unit-test lines are in
+the sequence below).
 Run in this order (`spec/implementation-plan.md` "Verification commands"):
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase -- -D warnings
-cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
 cargo test -p atomic-router-provider-openrouter --lib
 cargo test -p atomic-router-provider-fal --lib
 cargo test -p atomic-router-provider-monid --lib
 cargo test -p atomic-router-provider-hirebase --lib
-cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase
+cargo test -p atomic-router-provider-atomic-mail --lib
+cargo test -p atomic-router-provider-jev --lib
+cargo test -p atomic-router-provider-jobs --lib
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo test -p atomic-router-conformance
 ```
 
@@ -87,7 +97,12 @@ atomic-router-provider-aimlapi` produces
 `cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid` produces
 `target/wasm32-wasip2/release/atomic_router_provider_monid.wasm`;
 `cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase` produces
-`target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm`.
+`target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm`;
+`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail` produces
+`atomic_router_provider_atomic_mail.wasm`; `-p atomic-router-provider-jev` produces
+`atomic_router_provider_jev.wasm`; `-p atomic-router-provider-jobs` produces
+`atomic_router_provider_jobs.wasm`; `-p atomic-router-test-dep-plugin` produces
+`atomic_router_test_dep_plugin.wasm` (the conformance dependency fixture).
 `cargo test -p atomic-router-provider-openrouter --lib` runs the OpenRouter provider's unit
 tests, `cargo test -p atomic-router-provider-fal --lib` the fal provider's unit tests,
 `cargo test -p atomic-router-provider-monid --lib` the Monid provider's unit tests and

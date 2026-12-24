@@ -36,3 +36,15 @@ sequenceDiagram
   that canonical name (`[]` when none). Without `include`, the default shape is unchanged and
   aliases are not listed (aliases are routing metadata, visible in `admin_aliases_list`).
 - A spend-budget rejection (429 `budget_exceeded`, D141) never blocks `/v1/models`.
+
+
+## Dynamic catalogs (D147)
+
+- `/v1/models`, `tools/list` and `search_tool` read catalog rows as before; the rows come
+  from the plugin's `describe()`, which returns the last `/data` snapshot (D147). A
+  `sync()` after install, on `admin_plugins_refresh`, or from the background
+  `catalog_sync_loop` when `catalog_ttl_s` expires re-describes and replaces the plugin's
+  rows, so new models/tools appear and removed ones disappear without a new plugin
+  version. `tools/list` stays 100/page; agents pick one tool via `search_tool`.
+- Prices may be unknown (`rules: []`): `?include=pricing` shows `null` token rates,
+  `sort_price` is the sentinel 1e30.

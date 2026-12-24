@@ -62,13 +62,15 @@ default instruction and `mcp_url` overrides the endpoint inferred from the bound
 `[listen].mcp` listener. Decisions, embeddings, audio and realtime have no system prompt
 and are not injected.
 
-## Catalog tool merge modes and prompt breakdown (D88, D140)
+## Catalog tool merge modes and prompt breakdown (D88, D140, D147)
 
-`[tools] merge` decides what the merge adds to the normalized `tools`: `all` (default)
-every catalog entry not already client-declared; `matching` only entries whose manifest tags
-or plugin-local-name words (≥ 2 chars) equal a case-insensitive alphanumeric word of the
-client message text (excluding the injected instruction) or that word plus a plural `s`;
-`off` nothing (no `tools` field when the client sent none). The merge runs once in
+`[tools] merge` decides what the merge adds to the normalized `tools`: `matching`
+(default) only entries whose manifest tags or plugin-local-name words (≥ 2 chars) equal a
+case-insensitive alphanumeric word of the client message text (excluding the injected
+instruction) or that word plus a plural `s`; `all` every catalog entry not already
+client-declared; `off` nothing (no `tools` field when the client sent none). After
+filtering, at most `[tools] merge_max = 64` entries are merged (first in `mcp_name` order;
+0 = uncapped), so thousand-entry dynamic catalogs stay bounded. The merge runs once in
 `prepare`, shared by every tool-loop round and all three chat wire formats. Each chat
 request record stores the estimated `prompt_breakdown` (`router_prompt` = injected system
 message, `merged_tools` = catalog-added tools, `client` = decoded request before router

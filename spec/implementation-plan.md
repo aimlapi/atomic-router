@@ -5,16 +5,17 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141)); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
 
 Cargo workspace at the repo root. Packages are named `atomic-router-<name>`; directories are
 `crates/<name>` (so `crates/test-plugin` is package `atomic-router-test-plugin`).
-Workspace members: the 22 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
+Workspace members: the 26 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
 `provider-openrouter` (D125), `provider-fal` (D126), `provider-monid` (D127),
-`provider-hirebase` (D130) and `admin-ui` (D131);
+`provider-hirebase` (D130), `admin-ui` (D131), `provider-atomic-mail` (D149),
+`provider-jev` (D150), `provider-jobs` (D151) and `test-dep-plugin` (D148);
 resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed.
 
 | crate dir | package | owns | component |
@@ -40,6 +41,10 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-fal` | `atomic-router-provider-fal` | fal.ai wasm provider module (`fal`): eight `media` entries on the fal Queue API (`image_generate`, `image_edit`, `video_generate`, `video_get`, `audio_tts`, `audio_stt`, `upscale`, `background_remove`), static per-call price estimates, settings (`api_key`, `base_url`, `start_timeout_s`, `poll_ms`), host `queue.fal.run` | provider module |
 | `crates/provider-monid` | `atomic-router-provider-monid` | Monid wasm tool-provider module (`monid`): eight `tool` entries (`monid_discover`, `monid_inspect`, `monid_run`, `monid_run_get`, `monid_run_stop`, `monid_balance`, `monid_catalog`, `monid_whoami`) on the Monid API, bundled `monid` skill, run cost as `measures.usd`, settings (`api_key`, `base_url`, `max_cost_usd`, `tag`), host `api.monid.ai` | provider module |
 | `crates/provider-hirebase` | `atomic-router-provider-hirebase` | Hirebase wasm tool-provider module (`hirebase`): fifteen `tool` entries (`hirebase_estimate`, `hirebase_usage`, `hirebase_search_jobs`, `hirebase_neural_search`, `hirebase_get_job`, `hirebase_lookup_jobs`, `hirebase_insights`, `hirebase_salary_benchmark`, `hirebase_task_status`, `hirebase_search_companies`, `hirebase_get_company`, `hirebase_company_jobs`, `hirebase_embed_resume`, `hirebase_job_categories`, `hirebase_industries`) on the Hirebase API (`https://api.hirebase.org`), bundled `jobs` skill (the Jobs API workflow), cost as `measures.usd`, settings (`api_key`, `base_url`), host `api.hirebase.org` | provider module |
+| `crates/provider-atomic-mail` | `atomic-router-provider-atomic-mail` | Atomic Mail wasm tool-provider module (`atomic-mail`): the hosted MCP server's 14 tools as dynamic `mail_*` entries over `http-fetch` JSON-RPC (JSON and SSE), bundled `atomic-mail` skill, settings (`api_key`, `base_url`), host `mcp.atomicmail.ai` (D149) | provider module |
+| `crates/provider-jev` | `atomic-router-provider-jev` | TypeSafe Jev wasm decision-provider module (`jev`): `POST /v1/systemone` + `GET /v1/models`, `noul`/`choice`/`score`/`box` decision envelope, dynamic model sync, settings (`api_key`, `base_url`), host `api.typesafe.ai` (D150) | provider module |
+| `crates/provider-jobs` | `atomic-router-provider-jobs` | jobs combo wasm provider module (`jobs`): six `jobs_*` workflow tools and the bundled `jobs` skill over the `hirebase`, `atomic-mail` and `jev` dependencies via `call-plugin` (D151) | combo provider module |
+| `crates/test-dep-plugin` | `atomic-router-test-dep-plugin` | tiny wasm dependency fixture (`dep_echo`) used by `test-plugin`'s `dep-caller` feature and the conformance kit (D148) | test double |
 | `crates/admin-ui` | `atomic-router-admin-ui` | the embedded admin SPA (`include_dir!` of committed `ui/dist`, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with cache headers (D132) | `admin_ui` |
 
 ### File manifest (repository-relative, exact)
@@ -148,6 +153,18 @@ crates/provider-monid/Cargo.toml  crates/provider-monid/src/lib.rs
 crates/provider-monid/src/opaque.rs  crates/provider-monid/SKILL.md
 crates/provider-hirebase/Cargo.toml  crates/provider-hirebase/src/lib.rs
 crates/provider-hirebase/src/tools.rs  crates/provider-hirebase/SKILL.md
+crates/provider-atomic-mail/Cargo.toml  crates/provider-atomic-mail/src/lib.rs
+crates/provider-atomic-mail/src/mcp.rs  crates/provider-atomic-mail/src/catalog.rs  crates/provider-atomic-mail/SKILL.md
+crates/provider-jev/Cargo.toml  crates/provider-jev/src/lib.rs  crates/provider-jev/src/decision.rs
+crates/provider-jev/src/catalog.rs
+crates/provider-jobs/Cargo.toml  crates/provider-jobs/src/lib.rs  crates/provider-jobs/src/profile.rs
+crates/provider-jobs/src/resume.rs  crates/provider-jobs/src/tools.rs  crates/provider-jobs/SKILL.md
+crates/test-dep-plugin/Cargo.toml  crates/test-dep-plugin/src/lib.rs
+crates/store/migrations/0004_dynamic_catalogs_dependencies.sql
+crates/atomic-router/tests/p11_dynamic_catalogs.rs  crates/atomic-router/tests/p12_dependencies.rs
+crates/atomic-router/tests/p13_distribution.rs
+skills/atomic-router-plugins/SKILL.md  skills/atomic-router-security/SKILL.md
+install.sh
 
 crates/admin-ui/Cargo.toml  crates/admin-ui/src/lib.rs  crates/admin-ui/build.rs
 ui/package.json  ui/package-lock.json  ui/vite.config.ts  ui/tsconfig.json  ui/index.html
@@ -179,11 +196,15 @@ No edge outside this table (enforced by `crates/atomic-router/tests/workspace_de
 | `provider-sdk` | — |
 | `conformance` | `shared`, `provider-host`, `translation` |
 | `test-plugin` | `provider-sdk` |
+| `test-dep-plugin` | `provider-sdk` |
 | `provider-aimlapi` | `provider-sdk` |
 | `provider-openrouter` | `provider-sdk` |
 | `provider-fal` | `provider-sdk` |
 | `provider-monid` | `provider-sdk` |
 | `provider-hirebase` | `provider-sdk` |
+| `provider-atomic-mail` | `provider-sdk` |
+| `provider-jev` | `provider-sdk` |
+| `provider-jobs` | `provider-sdk` |
 | `admin-ui` | `control` |
 | `atomic-router` | every workspace crate except `conformance`, `test-plugin` |
 
@@ -496,50 +517,79 @@ CI runner can exceed the defaults.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 
+**D147–D153** `p11_dynamic_catalogs` (test-plugin dynamic fixture: static before sync,
+snapshot entries after, install/admin-refresh/background TTL sync, sync failure keeps the
+snapshot and sets `sync_error`, missing settings no-op; caps 8192/8192/16 MiB; merge
+default `matching`, `merge_max` cap and `merged_tools`; empty price rules null pricing);
+`p12_dependencies` (closure over the loopback GitHub stub: pinned id, same-repo key → same
+tag, `/releases/latest` redirect, already installed, missing local dep, dependency failure
+`stage = dependency`; `call-plugin` success/undeclared/unavailable/unknown entry/depth/
+timeout/provider-error; nested attempts on one request; remove 409 `details.dependents`
+and `force`; boot transitive default install; conformance `dependencies` + `call_plugin`);
+`p13_distribution` (default config = 8 GitHub ids; `ATOMIC_ROUTER_GITHUB_TOKEN` sent to
+the stub and 404 message; `install.sh` fixture checksum/OS-arch/version/install-dir;
+`--version`; bundled skills 4 + ≤ 40 KiB; `jobs` install pulls its three dependencies and
+its first opaque call passes the conformance kit).
+
 ## Verification commands
 
 Run in this order (the full order holds from C1):
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase -- -D warnings
-cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase
-cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin   # P1+ → target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi   # C1 → target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter   # D125 → target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal   # D126 → target/wasm32-wasip2/release/atomic_router_provider_fal.wasm
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid   # D127 → target/wasm32-wasip2/release/atomic_router_provider_monid.wasm
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase   # D130 → target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm
-cargo test -p atomic-router-provider-openrouter --lib   # D125 provider unit tests (host target)
-cargo test -p atomic-router-provider-fal --lib   # D126 provider unit tests (host target)
-cargo test -p atomic-router-provider-monid --lib   # D127 provider unit tests (host target)
-cargo test -p atomic-router-provider-hirebase --lib   # D130 provider unit tests (host target)
-cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
+cargo test -p atomic-router-provider-openrouter --lib
+cargo test -p atomic-router-provider-fal --lib
+cargo test -p atomic-router-provider-monid --lib
+cargo test -p atomic-router-provider-hirebase --lib
+cargo test -p atomic-router-provider-atomic-mail --lib
+cargo test -p atomic-router-provider-jev --lib
+cargo test -p atomic-router-provider-jobs --lib
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo test -p atomic-router-conformance
 ```
 
 `rust-toolchain.toml` pins channel `1.100.1` with `components = ["rustfmt", "clippy"]`.
-The seven guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
-`atomic-router-provider-aimlapi`, `atomic-router-provider-openrouter`,
-`atomic-router-provider-fal`, `atomic-router-provider-monid`, `atomic-router-provider-hirebase`)
-ship wasm32-wasip2 components built by the six wasm build steps; steps 2, 3 and the workspace test exclude
-them (step 1 formats all sources), though they compile and run unit tests on the host
-target: `cargo test -p atomic-router-provider-openrouter --lib` runs the OpenRouter
-provider unit tests, `cargo test -p atomic-router-provider-fal --lib` the fal provider unit
-tests, `cargo test -p atomic-router-provider-monid --lib` the Monid provider unit tests and
-`cargo test -p atomic-router-provider-hirebase --lib` the Hirebase provider unit tests. Per phase: **P0** runs
-steps 1–3 and the workspace test (p0 tests only); **P1–P6** run the test-plugin build
-before the workspace test (integration tests and the kit read the built wasm); **P6** runs
-the six P0–P6 steps (the workspace test already includes the conformance test; the last
-step runs the kit on its own); **C1** adds the aimlapi build as step 5 and builds
-`atomic-router-provider-aimlapi` with its own line; D125 adds the OpenRouter build and the
-`cargo test -p atomic-router-provider-openrouter --lib` line; D126 adds the fal build and
-the `cargo test -p atomic-router-provider-fal --lib` line; D127 adds the Monid build and the
-`cargo test -p atomic-router-provider-monid --lib` line; D128 added a Jobs API plugin (later removed by
-D130); D130 adds the Hirebase build and the `cargo test -p atomic-router-provider-hirebase --lib` line.
-The admin UI (D131, D132) adds no step to this sequence: `ui/dist` is committed and embedded
-by `crates/admin-ui` at compile time, so Rust builds and tests need no Node; rebuild the SPA
-only when `ui/src` changes with `cd ui && npm ci && npm run build` (plus
-`npm run typecheck`) and commit `ui/dist` with the source (`ui/README.md`). P1 also builds and commits
-`crates/conformance/fixtures/wasm/incompatible.wasm` with the `incompatible` recipe above.
+The eleven guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
+`atomic-router-test-dep-plugin`, `atomic-router-provider-aimlapi`,
+`atomic-router-provider-openrouter`, `atomic-router-provider-fal`,
+`atomic-router-provider-monid`, `atomic-router-provider-hirebase`,
+`atomic-router-provider-atomic-mail`, `atomic-router-provider-jev`,
+`atomic-router-provider-jobs`) ship wasm32-wasip2 components built by the ten wasm build
+steps; the clippy, check and workspace test lines exclude them (step 1 formats all
+sources), though they compile and run unit tests on the host target: `cargo test -p
+atomic-router-provider-openrouter --lib` runs the OpenRouter provider unit tests,
+`cargo test -p atomic-router-provider-fal --lib` the fal provider unit tests,
+`cargo test -p atomic-router-provider-monid --lib` the Monid provider unit tests,
+`cargo test -p atomic-router-provider-hirebase --lib` the Hirebase provider unit tests,
+`cargo test -p atomic-router-provider-atomic-mail --lib` the Atomic Mail provider unit
+tests, `cargo test -p atomic-router-provider-jev --lib` the Jev provider unit tests and
+`cargo test -p atomic-router-provider-jobs --lib` the Jobs combo provider unit tests.
+`test-dep-plugin` is built before the workspace tests because the conformance kit's
+dependency fixture reads it; the network-plugin conformance test maps the `jobs` plugin's
+three dependencies to their local builds (D148). Per phase: **P0** runs steps 1–3 and the
+workspace test (p0 tests only); **P1–P6** run the test-plugin build before the workspace
+test (integration tests and the kit read the built wasm); **P6** runs the six P0–P6 steps
+(the workspace test already includes the conformance test; the last step runs the kit on
+its own); **C1** adds the aimlapi build as step 5; D125 adds the OpenRouter build and its
+host-test line; D126 the fal build and line; D127 the Monid build and line; D130 the
+Hirebase build and line; D149–D151 add the atomic-mail, jev and jobs builds and their host
+unit-test lines (D147 adds the config/contract 0.2.0 host tests, D152 the distribution
+tests). The admin UI (D131, D132) adds no step to this sequence: `ui/dist` is committed and
+embedded by `crates/admin-ui` at compile time, so Rust builds and tests need no Node;
+rebuild the SPA only when `ui/src` changes with `cd ui && npm ci && npm run build` (plus
+`npm run typecheck`) and commit `ui/dist` with the source (`ui/README.md`). P1 also builds
+and commits `crates/conformance/fixtures/wasm/incompatible.wasm` with the `incompatible`
+recipe above (rebuilt for contract 0.2.0 in D147).
 `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the integration tests.

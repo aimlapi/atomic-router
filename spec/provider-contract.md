@@ -3,15 +3,16 @@
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
 versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
 D105, D108, D109, D118, D119, D123, D124, D127, D128, D129, D130, D137, D138, D139; provider module notes: aimlapi D117/D121,
-OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`). The normative file is `wit/provider.wit` (the
-block below is that file verbatim).
+OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`); contract 0.2.0 in D147 (dynamic catalogs: `sync`, `catalog_ttl_s`, `dependencies`) and D148 (`call-plugin`); provider module notes: atomic-mail D149, jev D150, jobs combo D151. The normative file is `wit/provider.wit` (the block below is that file verbatim).
 
 ## The WIT world
 
 ```wit
-package atomic-router:provider@0.1.0;
+package atomic-router:provider@0.2.0;
 
 interface host-api {
+  use types.{surface, provider-error, call-result};
+
   enum log-level { trace, debug, info, warn, error }
 
   record http-request {
@@ -35,9 +36,18 @@ interface host-api {
     close: func();
   }
 
+  record plugin-call {
+    plugin: string,
+    surface: surface,
+    model: option<string>,
+    entry: option<string>,
+    payload: list<u8>,
+  }
+
   get-setting: func(name: string) -> option<string>;
   http-fetch: func(request: http-request) -> result<http-response, string>;
   ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
+  call-plugin: async func(call: plugin-call) -> result<call-result, provider-error>;
   log: func(level: log-level, message: string);
   now-ms: func() -> u64;
 }
@@ -85,9 +95,12 @@ interface types {
     skills: list<skill>,
     settings: list<setting>,
     hosts: list<string>,
+    dependencies: list<string>,
+    catalog-ttl-s: u32,
   }
 
   record install-report { message: option<string> }
+  record sync-report { message: option<string> }
   record provider-error { status: u16, code: string, message: string }
 
   record invocation {
@@ -108,9 +121,10 @@ interface types {
 }
 
 interface provider {
-  use types.{descriptor, provider-error, install-report, invocation, call-result};
+  use types.{descriptor, provider-error, install-report, sync-report, invocation, call-result};
   describe: func() -> result<descriptor, provider-error>;
   install: func() -> result<install-report, provider-error>;
+  sync: func() -> result<sync-report, provider-error>;
   invoke: async func(call: invocation) -> result<call-result, provider-error>;
 }
 
@@ -123,15 +137,16 @@ world provider-world {
 }
 ```
 
-- **File layout and WIT spelling** (D111): `wit/provider.wit` is the world; the three WASI
-  0.3.0 packages it includes are copied on disk as `wit/deps/clocks.wit`,
+- **File layout and WIT spelling** (D111, D147, D148): `wit/provider.wit` is the world; the
+  three WASI 0.3.0 packages it includes are copied on disk as `wit/deps/clocks.wit`,
   `wit/deps/random.wit`, `wit/deps/filesystem.wit` (required for `include
   wasi:*@0.3.0`). The interface is `provider` and the world is `provider-world` (a world and
-  an interface of the same name collide in one package; the exported interface stays
-  `atomic-router:provider/provider@0.1.0`). WIT keywords are escaped: setting-kind cases
-  `%string`/`%bool` and call-result case `%stream`. `invoke` is an `async func` (with
-  `wit-bindgen` 0.64 only a WIT-async export gets a task context for `spawn_local`).
-  `describe` and `install` stay synchronous.
+  an interface of the same name collide in one package; the exported interface is
+  `atomic-router:provider/provider@0.2.0`). WIT keywords are escaped: setting-kind cases
+  `%string`/`%bool` and call-result case `%stream`. `invoke` and `call-plugin` are
+  `async func`s (with `wit-bindgen` 0.64 only a WIT-async export gets a task context for
+  `spawn_local`). `describe`, `install` and `sync` stay synchronous. `host-api` uses
+  `types.{surface, provider-error, call-result}` for `plugin-call` / `call-plugin`.
 - **Realtime streams** (D111): the host creates the client→module stream and passes it as
   `invocation.inbound: option<stream<list<u8>>>`; `session-handle` carries `outbound` only
   (`wasmtime` 52 lifts guest-returned streams as host-readable only, so a host-written
@@ -147,34 +162,44 @@ world provider-world {
 
 ## Versioning and capabilities
 
-- **Contract version** (D84): one exact predicate — the host instantiates only components
-  typed by the WIT package `atomic-router:provider@0.1.0` (the component-type check is
-  authoritative) **and** whose `describe().contract` equals `"atomic-router:provider@0.1.0"`
-  exactly. "0.1.x" is not accepted. A wrong-contract install copies the module to `plugins/<slug>/module.wasm` and persists a
-  plugin record with `status = 'incompatible'` (contract `""` when the type check failed,
-  else the returned string; `hosts = '[]'`, `described_at = 0`, D105), no catalog rows, no
-  data dir, hook not run; the admin install returns that record. A breaking change bumps both to `0.2.0` (D57).
+- **Contract version** (D84, D147): one exact predicate — the host instantiates only
+  components typed by the WIT package `atomic-router:provider@0.2.0` (the component-type
+  check is authoritative) **and** whose `describe().contract` equals
+  `"atomic-router:provider@0.2.0"` exactly. "0.2.x" is not accepted. A wrong-contract
+  install copies the module to `plugins/<slug>/module.wasm` and persists a plugin record
+  with `status = 'incompatible'` (contract `""` when the type check failed, else the
+  returned string; `hosts = '[]'`, `dependencies = '[]'`, `catalog_ttl_s = 0`,
+  `described_at = 0`, D105), no catalog rows, no data dir, hook not run; the admin install
+  returns that record. 0.2.0 is the breaking bump from 0.1.0: descriptor `dependencies` +
+  `catalog-ttl-s`, the `sync` export and the `call-plugin` import (D147, D148).
 - **Capabilities** (closed set, per model): `streaming`, `tools` (function calling),
   `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`. Exposed
   in `admin_models_list` and the descriptor view (D86).
-- **Descriptor models are static (D119).** Models come from `describe()` only: v1 never
-  calls a provider's `/v1/models` at `describe()`, install or request time, and an
-  account's model allowlist is not consulted when the descriptor is ingested. A key's
-  allowlist may be narrower than the descriptor — a declared model the key cannot use is
-  still listed in `/v1/models` and surfaces as the upstream error (e.g. 403
-  `model_not_allowed`) on the request and its record. Operator `aliases`
-  (`data-shapes.md` §6) rename canonical names to declared names; they do not hide a
-  declared model.
-- `describe()` must work with no settings set (no network required); `install()` may read
-  settings and call the network and must tolerate `none` for every setting (D87); `invoke()`
-  is the only call that serves traffic. All three run with `cpu_budget_ms = 5000`,
-  `memory_mib = 256` and their own deadline: `describe_ms`, `install_ms` (one install
-  operation incl. the GitHub fetch, D82, D109); `invoke`
-  deadlines are in `spec/data-shapes.md` §2.
-- Host calls are scoped to the calling plugin: settings are that plugin's own; HTTP and WS
-  URLs must have a host listed in `hosts` — an entry without a port matches that host on
-  any port, an entry with `host:port` matches only that port; schemes `http`/`https`/`ws`/
-  `wss`; anything else fails the call with a string error.
+- **Dynamic catalogs (D147; supersedes D119's static models).** A plugin's exposed
+  resource list (models, entries, pricing) is dynamic by default:
+  - `describe()` returns the plugin's **static descriptor** (settings, hosts, skills,
+    `dependencies`, `catalog_ttl_s`, static models/entries) **plus the last persisted
+    catalog snapshot** in its own `/data` directory. It never needs network and must work
+    with no settings set; a missing or malformed snapshot yields the static descriptor,
+    never an error.
+  - The snapshot is plugin-owned, format plugin-private, **JSON** (one file with a schema
+    version), written atomically (temp file + rename in `/data`). The host never reads it.
+  - `sync()` fetches the provider's live list(s), writes the snapshot and returns
+    `ok(sync-report)`; with a required setting unset it returns `ok` without network and
+    leaves the snapshot unchanged. It runs under the `sync_ms` timeout and the standard
+    CPU/memory budget. A sync failure, trap or timeout keeps the previous snapshot, records
+    `plugins.sync_error`, and never fails `describe()`.
+  - `catalog_ttl_s` (seconds, 0 = static, `0..=2_592_000`) declares the snapshot TTL. The
+    host calls `sync()` (then `describe()` and re-ingests): after a successful `install()`
+    hook when the TTL is non-zero; on `admin_plugins_refresh`; and from the background
+    `catalog_sync_loop` when `now - synced_at >= catalog_ttl_s * 1000` (single flight,
+    every `catalog_check_interval_s`). A sync failure never changes `status`; `synced_at`
+    and `sync_error` are stored on the plugin row. Lazy lookup-miss refresh and boot
+    describe only read the snapshot. Setting fields belong to the host; see
+    `data-shapes.md` §2 for the config keys.
+  - Removed remote entries disappear on the next ingest (replacement semantics D109);
+    operator price edits on surviving rows stay; aliases to gone models stay and resolve
+    `unknown_model`; the FTS index is rebuilt in the same transaction.
 - **`ws-handle.recv` is `async func` (D124):** the host awaits the socket asynchronously
   through the generated `HostWsHandleWithStore` trait; a sync WIT `recv` returning a host
   `Future` blocks the whole store event loop (wasmtime `block_on`) until the socket yields,
@@ -191,6 +216,44 @@ world provider-world {
 - A `provider-error` returned by `invoke` is mapped by the listener to the client's error
   envelope (D67); `status` is the upstream HTTP status idea (e.g. 429, 500), `code` a short
   machine string, `message` human text. `invoke` failures map per D81 (last-failure-wins).
+
+## Plugin dependencies and `call-plugin` (D148)
+
+- **`descriptor.dependencies: list<string>`** (static, ≤ 16, unique): each entry is
+  `github:<org>/<repo>:<tag>:<asset>` (pinned plugin id), `github:<org>/<repo>:<asset>`
+  (plugin key; resolved at install time — same repo as the dependent → the dependent's
+  tag, else the repository's latest release tag via the `/releases/latest` redirect), or
+  `local:<stem>` (must already be installed). A dependency on the plugin's own key and
+  cycles across the installed graph are rejected (`invalid_descriptor`); a missing
+  `local:<stem>` dependency at install is `invalid_request` `details.field =
+  "dependencies"`. Already-installed keys satisfy any dependency on the key (one installed
+  version per key). Dependencies install first in topological order, each its own atomic
+  install; a dependency failure leaves earlier-installed dependencies installed and fails
+  the dependent with `install_failed` (`details.stage = "dependency"`,
+  `details.dependency`). `[plugins] default` resolves transitively.
+- **`call-plugin(call: plugin-call) -> result<call-result, provider-error>`** (async host
+  import): `plugin` is a declared dependency's id string or its plugin key; `payload` is
+  the same normalized request envelope the router would send to the dependency's own
+  `invoke` (`atomic-router.<surface>.request/v1`), and the result is the same normalized
+  response envelope or stream. Supported surfaces: `tool`, `media`, `decision`, `chat`,
+  `embedding`, `audio_tts`, `audio_stt` (`400 unsupported_surface` for `realtime`). The
+  host resolves the dependency as installed and not `incompatible`
+  (`502 dependency_unavailable`), checks the entry (`manifest.name`, matching kind) or
+  model against the dependency's catalog (`404 unknown_entry` / `unknown_model`), enforces
+  a recursion depth limit of 8 (`502 dependency_depth`), and runs the nested `invoke` in
+  the dependency's own sandbox (its settings, hosts, `/data`, CPU/memory budget and
+  surface deadline, capped by the remaining outer deadline). The dependency's
+  `provider-error` propagates verbatim; host timeouts map to `{504, "timeout"}`.
+  Undeclared dependencies → `400 dependency_not_declared`.
+- **Settings and attribution.** A dependency keeps its own settings; the caller cannot read
+  them. Each nested call appends a `request_attempts` row to the caller's request
+  (`plugin_id` = dependency, `entry`/`provider_model` = dependency-local, its usage and
+  cost, `attempt_index` in occurrence order); `requests.*` sums and the budget include it
+  (`data-shapes.md` §8).
+- **Uninstall guard and admin views.** Removing a plugin with installed dependents is 409
+  `conflict` with `details.dependents` unless `force=true`; `Plugin` carries
+  `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`
+  (`data-shapes.md` §6).
 
 ## Payload envelopes
 
@@ -209,7 +272,7 @@ rate / per over the effective price rules (no subtraction).
 | surface | must report |
 | --- | --- |
 | chat, embedding | `input_tokens`, `output_tokens`, `cached_input_tokens` (0 when none) |
-| decision | `measures.requests` = 1 |
+| decision | `measures.requests` = 1 (token fields may also be reported, D150) |
 | audio_tts, audio_stt | `measures.seconds` |
 | tool, media | `measures.calls` = 1 |
 | realtime | host-measured session seconds (D83, D100); the module reports no usage block |
@@ -309,12 +372,44 @@ does not emit it (a module-emitted `start` is ignored) (D108).
 
 ### decision (`surface = decision`)
 
-- Request `atomic-router.decision.request/v1`:
-  `{"schema":"atomic-router.decision.request/v1","state":<any JSON>,"questions":[{"id":"q1","prompt":"…","options":[{"value":"a","description":"…"}]}],"extensions":{…}?}`
+- Request `atomic-router.decision.request/v1` (D150 extends D11/D17/D92 additively):
+
+```json
+{ "schema": "atomic-router.decision.request/v1",
+  "state": "<any JSON>",
+  "questions": [
+    { "id": "q1", "prompt": "…", "options": [{ "value": "a", "description": "…" }] },
+    { "id": "q2", "type": "noul", "prompt": "Is this spam?", "criteria": { "true": "…", "false": "…" } },
+    { "id": "q3", "type": "score", "prompt": "How urgent?", "criteria": ["Can wait", "This week", "Today"] },
+    { "id": "q4", "type": "box", "prompt": "Locate the logo" }
+  ],
+  "assets": { "<placeholder>": { "mime": "image/png", "data_base64": "…" } },
+  "extensions": { "…": "…" } }
+```
+
+  `type` defaults to `choice` when omitted (the pre-D150 shape is unchanged). `criteria` is
+  optional `{true?, false?}` for `noul`, an ordered 1–10 array for `score`; `choice` keeps
+  `options`; `box` takes no extra field and uses `assets` (placeholders inside `state`,
+  `prompt` or criteria strings). `assets` and `extensions` are optional and omitted when
+  empty.
 - Response `atomic-router.decision.response/v1`:
-  `{"schema":"atomic-router.decision.response/v1","answers":[{"question_id":"q1","type":"choice","choice":"a","confidence":0.0,"probabilities":{"a":0.0}}],"usage":{…}}`
-  (System One shape: `choice`, `confidence` 0–1, `probabilities`; D11, D17.) The client wire
-  request/response (with `model`, without `schema`) is in `spec/data-shapes.md` §5 (D92).
+
+```json
+{ "schema": "atomic-router.decision.response/v1",
+  "answers": [
+    { "question_id": "q1", "type": "choice", "choice": "a", "confidence": 0.0, "probabilities": { "a": 0.0 } },
+    { "question_id": "q2", "type": "noul", "noul": 0.98 },
+    { "question_id": "q3", "type": "score", "score": 1.7, "confidence": 0.9, "legend": { "0": "…" }, "probabilities": { "0": 0.1 } },
+    { "question_id": "q4", "type": "box", "box": { "top": 0.2, "bottom": 0.66, "left": 0.19, "right": 0.68 }, "confidence": 0.9 }
+  ],
+  "usage": { "…": "…" } }
+```
+
+  `choice` is the System One shape (D11, D17); `noul` is the 0–1 probability; `score`
+  carries the expected score, confidence, legend and level probabilities; `box` carries
+  normalized edge fractions. The client wire request/response (with `model`, without
+  `schema`, `assets` a top-level field) is in `spec/data-shapes.md` §5 (D92). Decision
+  `usage` must report `measures.requests = 1`; token fields may also be reported (D150).
 
 ### embedding (`surface = embedding`)
 
@@ -405,7 +500,7 @@ names, unknown → `-32602` with the closest names. Skill URIs are
 has that skill — ambiguous lists candidate canonical URIs, unknown suggests available
 URIs.
 
-## Install hook (D48, D57, D77, D87)
+## Install hook and `sync()` (D48, D57, D77, D87, D147)
 
 `install()` is called once after the module is copied to
 `<managed_dir>/plugins/<slug>/module.wasm` and the plugin record, settings descriptors
@@ -425,13 +520,23 @@ returns `install_failed`. Reinstalling runs `install` again; the existing
 the previous catalog rows; child rows, setting values, data dir and operator prices stay;
 the operation returns `install_failed` (stage `install`) (D99).
 
+After a successful `install()` hook, a plugin with `catalog_ttl_s > 0` gets `sync()` called
+(budget `sync_ms`) and, if it returns ok, `describe()` again with the catalog re-ingested
+(`synced_at = now`, `sync_error = null`); with required settings unset `sync()` is a no-op.
+A sync failure or timeout keeps the pre-sync catalog, sets `sync_error`, and leaves the
+plugin `active` (install still succeeds). `admin_plugins_refresh` mirrors this (describe →
+sync → describe) and the background `catalog_sync_loop` does it when the TTL expires
+(`data-shapes.md` §2). Dependencies (D148) are resolved before the pre-hook catalog write;
+a dependency failure rolls the dependent back with `install_failed` (`stage =
+"dependency"`).
+
 ## Descriptor JSON view
 
 The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
 
 ```json
 {
-  "contract": "atomic-router:provider@0.1.0",
+  "contract": "atomic-router:provider@0.2.0",
   "models": [{ "declared_name": "claude-sonnet-5.5", "surface": "chat",
                "capabilities": ["streaming", "tools"],
                "price": { "currency": "USD", "rules": [{ "measure": "input_tokens", "rate": 3.0, "per": 1000000 }] } }],
@@ -441,13 +546,18 @@ The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
                               "price": { "currency": "USD", "rules": [{ "measure": "calls", "rate": 0.01, "per": 1 }] } } } ],
   "skills": [{ "name": "my-skill", "description": "…", "files": [{ "path": "SKILL.md", "contents": "…" }] }],
   "settings": [{ "name": "api_key", "kind": "secret", "required": true, "default": null, "description": "…" }],
-  "hosts": ["api.example.com"]
+  "hosts": ["api.example.com"],
+  "dependencies": ["github:aimlapi/atomic-router:atomic_router_provider_hirebase.wasm"],
+  "catalog_ttl_s": 86400
 }
 ```
 
 `input_schema` / `output_schema` are JSON **objects** here (parsed from the WIT string;
 D85); `catalog` stores serialized JSON text, and `mcp` parses it into the object
-`inputSchema`. `skill-file.contents` is a UTF-8 string.
+`inputSchema`. `skill-file.contents` is a UTF-8 string. `dependencies` and `catalog_ttl_s`
+are stored on the plugin row (D147, D148) and returned by the admin descriptor view; the
+admin `Plugin` view also carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`,
+`synced_at` and `sync_error` (`data-shapes.md` §6).
 
 ## Validation at install and refresh (D84, D99, D108)
 
@@ -465,10 +575,12 @@ describe trap/timeout → `install_failed` (stage `describe`) for a GitHub sourc
 
 | item | rule |
 | --- | --- |
-| counts | ≤ 256 models, ≤ 1024 entries, ≤ 64 settings, ≤ 64 hosts |
+| counts | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts; serialized descriptor JSON ≤ 16 MiB (`MAX_DESCRIPTOR_BYTES`); ≤ 16 dependencies (D147, D148) |
+| dependencies | each string is `github:<org>/<repo>:<tag>:<asset>`, `github:<org>/<repo>:<asset>` or `local:<stem>`; unique; not the plugin's own key; no cycle across the installed graph (`invalid_descriptor`); a missing `local:<stem>` at install is `invalid_request` |
+| catalog_ttl_s | `0..=2_592_000` seconds (0 = static) |
 | model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set |
 | entry | `kind` in `tool\|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; normalized `mcp_name`s unique across all entries of the descriptor (D105); `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
-| price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0` |
+| price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0`; empty `rules: []` is valid and means unknown/unavailable price (D147) |
 | setting | name non-empty and unique; kind in the closed set; `default`, if present, validates as its kind |
 | skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter; ≤ 16 skills per descriptor; ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |
 | host | `hostname[:port]`; ASCII `[a-z0-9.-]` hostname, no scheme, path or wildcard; port 1–65535; unique; a bare host and a `host:port` entry for the same hostname may not both appear (a bare host matches every port); two distinct `host:port` entries for one hostname are allowed |
