@@ -30,7 +30,7 @@ and `SHA256SUMS`, verifies the checksum and installs to `$HOME/.local/bin` (over
 shipped plugins from their GitHub ids (`[plugins] default`). Build from source in the
 quickstart below; user guides ship as bundled skills (read them over MCP:
 `skill://router/atomic-router/SKILL.md`, `skill://router/atomic-router-plugins/SKILL.md`,
-`skill://router/atomic-router-security/SKILL.md`).
+`skill://router/atomic-router-security/SKILL.md`, `skill://router/add-a-plugin/SKILL.md`).
 
 ## What is in the box
 
