@@ -58,6 +58,22 @@ pub fn run_config(home: &Path, config_path: &Path) -> Output {
     }
 }
 
+/// How long a spawned test waits for the readiness line and other boot/plugin-install
+/// waits. A boot that installs or repairs a dependency compiles a wasm (D146: ~13 s on a
+/// cold CI runner), so the default is 60 s; override with
+/// `ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS` for an even slower runner.
+pub fn ready_timeout() -> Duration {
+    match std::env::var("ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS") {
+        Ok(value) => match value.trim().parse::<u64>() {
+            Ok(ms) if ms > 0 => Duration::from_millis(ms),
+            _ => panic!(
+                "ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS must be a positive integer, got {value:?}"
+            ),
+        },
+        Err(_) => Duration::from_millis(60_000),
+    }
+}
+
 /// Parses `… listening data=<addr> mcp=<addr> admin=<addr>`; returns the three addresses.
 pub fn parse_readiness(line: &str) -> Option<(String, String, String)> {
     let start = line.find("listening ")?;
@@ -139,7 +155,7 @@ impl Harness {
     }
 
     /// Spawns the binary with `--config <config_path>` and waits for the readiness line
-    /// (10 s timeout), parsing the three bound addresses.
+    /// ([`ready_timeout`], 60 s by default), parsing the three bound addresses.
     pub fn spawn(
         home: TempDir,
         managed_dir: PathBuf,
@@ -187,14 +203,15 @@ impl Harness {
             }
         });
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let timeout = ready_timeout();
+        let deadline = Instant::now() + timeout;
         let addresses = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!(
-                    "timed out waiting for the readiness line; stderr:\n{}",
+                    "timed out after {timeout:?} waiting for the readiness line \u{2014} set ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS to adjust; stderr:\n{}",
                     self_lines(&stderr_lines)
                 );
             }

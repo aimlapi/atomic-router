@@ -171,7 +171,7 @@ async fn wait_for_tools<F>(h: &Harness, predicate: F) -> Vec<String>
 where
     F: Fn(&[String]) -> bool,
 {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let names = tool_local_names(h).await;
         if predicate(&names) {

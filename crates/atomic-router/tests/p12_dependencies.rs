@@ -466,7 +466,9 @@ async fn latest_record(h: &Harness) -> Value {
 }
 
 async fn wait_for_plugin(h: &Harness, plugin_key: &str) -> Value {
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    // Boot and install resolve (and may compile) dependencies; use the harness readiness
+    // budget so a slow runner is not cut off.
+    let deadline = std::time::Instant::now() + harness::ready_timeout();
     loop {
         if let Some(plugin) = find_plugin(h, plugin_key).await {
             return plugin;
