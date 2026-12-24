@@ -27,12 +27,20 @@ per-meter `used` / `included` / `remaining`; the published Free-plan included us
 | salary benchmarks | `m_salary_benchmarks` | 5 |
 | resume embeds | `m_resume_embeds` | 0 (needs a pay-as-you-go balance) |
 
+Hiring Manager API (`hirebase_contacts`, used by `jobs_get_contacts`): 5 free lookups
+(`hiring_manager_free_lookups` in `hirebase_usage`), then included plan runs or $0.30
+per run that finds at least one contact; work-email reveal $0.05 and phone reveal $0.40
+per item found; nothing is charged when nothing is found (settled when the task finishes;
+the `enrich_contact` reveal endpoint needs the Hiring Manager add-on — 403 `feature_missing`
+on Free, 402 `hm_addon_required` on paid plans without it).
+
 Free accounts can call `hirebase_estimate` 20 times per 24h (then `429`
 `X-Billing-Code: free_estimate_limit`); paid plans have no daily estimate limit.
 `hirebase_estimate`, `hirebase_usage`, `hirebase_task_status`, `hirebase_job_categories`
-and `hirebase_industries` spend no allowance. The `jobs` skill
-(`crates/provider-hirebase/SKILL.md`) and the plugin tool descriptions use these numbers;
-`hirebase_usage` is the live truth for the account.
+and `hirebase_industries` spend no allowance. The `hirebase` skill
+(`crates/provider-hirebase/SKILL.md`), the `jobs` skill (`skills/jobs/SKILL.md`) and the
+plugin tool descriptions use these numbers; `hirebase_usage` is the live truth for the
+account.
 
 ## Application submission
 

@@ -6641,3 +6641,183 @@ repair; `catalog::ingest` cycle unit test; `shared::validate` cycle unit test.
 **Tests.** `crates/atomic-router/tests/p12_dependencies.rs` (8 tests);
 `cargo test -p atomic-router-conformance`; conformance CLI on the dep-caller fixture with
 `--dep` and on the plain test-plugin (skipped).
+
+---
+
+## D171 — `provider-jobs` implementation: six workflow tools, `/data` state, confirmation, duplicate guard and dependency attribution (Stream 6 of D151)
+
+*2026-12-24*
+
+**Decision.** `crates/provider-jobs` implements the D151 combo plugin as a contract-0.2.0
+guest with no settings, no hosts, `catalog_ttl_s = 0`, static catalog, and the three D151
+dependencies (`hirebase`, `atomic-mail`, `jev` key-form GitHub ids). The bundled `jobs`
+skill lives at `skills/jobs/SKILL.md` (matching `skills/atomic-mail/SKILL.md`);
+`spec/implementation-plan.md`'s manifest line is corrected to that path. All six tools are
+`kind = tool` with price `{"calls": 0.0}`, use `atomic-router.opaque.request/v1` /
+`.response/v1` with `usage.measures.calls = 1`, and every external action is a declared
+`call-plugin` call:
+- `jobs_profile`: `/data/profile.json` skeleton + fixed 15-field missing list (10 top
+  fields, `preferences` as 5 subfields) with templated `next_question`; `set` validates
+  known fields/types (400 `invalid_request`) and shallow-merges top-level fields (one
+  extra level for `preferences`); `ingest` requires `consent_upload:true` (else opaque
+  `is_error:true` privacy prompt), validates PDF/DOCX/text mime and the 5 MB decoded
+  limit, calls `hirebase_embed_resume`, maps the parsed resume to profile-shaped
+  suggestions in `/data/profile_suggestions.json`, returns `{parsed, applied:false}`;
+  `set` with `apply:true` merges those suggestions (plus an optional corrective `patch`)
+  and clears them; `reset` removes profile/suggestions.
+- `jobs_create_resume`: deterministic `brief` (profile, target, 5 required sections,
+  anti-slop rules/banned phrases); `validate` emits `missing_heading` (name/contact,
+  summary, experience, skills, education), `banned_phrase`, `first_person`,
+  `long_bullet` (>220 chars), `missing_marker`, `missing_dates`, `no_metric`; `save`
+  refuses while warnings remain (`is_error:true`, nothing written), otherwise writes
+  `/data/resume.md` and `/data/resumes/<job_id>.md` atomically (safe `[A-Za-z0-9._-]`
+  `job_id`); `embed:true` needs `consent_upload:true`, calls `hirebase_embed_resume`,
+  writes `/data/resume_embedding.json`; `get` returns the saved text.
+- `jobs_find_companies`: maps `filters` to Hirebase arguments (`locations` →
+  `geo_locations`, `work_arrangement` → `location_types`, `seniority` → `experience`
+  canonical Entry/Junior/Mid/Senior/Executive, `industry`, `job_category`, `salary_min` →
+  `salary.min`, `days_ago`); `estimate:true` calls free `hirebase_estimate`; otherwise
+  `hirebase_neural_search` with `query`, the saved resume embedding (`vectors`) or
+  resume/profile summary (`query`), or `hirebase_search_jobs` for filters only; groups
+  `open_roles` by company sorted by `job_count` desc then name; optional
+  `include_company_profiles` calls `hirebase_search_companies` (limit 1) per company.
+- `jobs_get_contacts`: resolves `company`/`company_slug` to one open job with
+  `hirebase_search_jobs` (limit 1, $0.005) when `job_id` is absent; maps `roles` to
+  `relationships` or `functions`; submits `hirebase_contacts` and polls
+  `hirebase_task_status` with 1 s → 3 s backoff inside `wait_ms` (0–55 s, default 30 s);
+  returns `{pending:true, task_id}` when not terminal and resumes with `task_id`;
+  `enrich:true` submits one `hirebase_contacts` `linkedin_url` reveal per top contact
+  that has a `linkedin_url` and persists pending reveal groups in
+  `/data/contacts_tasks.json` so a later `task_id` call merges the reveals. Failed tasks
+  return `is_error:true` with `{error_code, error, retryable}`; costs stay 0 at submit
+  (settled by Hirebase when the task finishes) and the `costs.note` states the pricing.
+- `jobs_match`: loads `/data/resume.md` or `resume`; takes `jobs` objects and/or fetches
+  `job_ids` with `hirebase_get_job`; dedupes, caps at 8 jobs; builds one
+  `atomic-router.decision.request/v1` with state `{resume, jobs:[{id,title,company,
+  description,requirements}]}` (requirements from `requirements`, `requirements_summary`
+  or up to 4 `skills`), one `score` question `fit_<job_id>` with criteria `no fit`…
+  `excellent` and up to 4 `noul` `must_<job_id>_<n>` questions with true/false criteria;
+  ranks by score desc then confidence desc then input order.
+- `jobs_send_resume`: builds the exact preview (recipient validation, ≤ 50 recipients,
+  1 MB attachment, resume attachment from `/data/resume.md` or explicit base64, SHA-256
+  `resume_hash`); without `confirm:true` returns `is_error:true` with the preview and
+  "show this to the user and call again with confirm:true" and sends nothing; with
+  `confirm:true` checks `/data/applications.jsonl` for the same
+  `(job_id|company, to, resume_hash)` within 24 h (`resend:true` bypasses), calls
+  `mail_send_email`, appends `{job_id?, company?, to, subject, resume_hash, filename,
+  sent_at, result}` atomically, and returns `{sent, to, subject, message_id?, result}`.
+
+Costs are reported as `{total_usd, items:[{plugin, entry, usd}]}` (Jev estimated from
+input tokens at $0.042/Mtok, rounded to 9 decimals; Hirebase from `measures.usd`; Atomic
+Mail 0) and the router records the real nested attempts on the same request.
+
+**Why.** The design's deterministic-tools / agent-writes-prose split needs the plugin to
+own state, validation, composition and attribution; a generic `Deps` trait over
+`call-plugin`/clock/sleep keeps every handler unit-testable without a wasm host (25 tests
+with a stub dependency).
+
+**Refs.** D148, D149, D150, D151; `crates/provider-jobs/*`; `skills/jobs/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jobs --lib` (25 tests: profile
+merge/validate/missing/next_question/ingest/apply, resume anti-slop checks, find_companies
+filter mapping/grouping/costs, contacts polling/pending/resume/enrich/failure, match
+envelope/ranking, send preview/confirm/duplicate/resend, atomic `/data` writes,
+descriptor/skill).
+
+---
+
+## D172 — Live Hirebase contacts contract: `hirebase_contacts` tool (`/v2/jobs/contacts`, `/v2/contacts/reveal`) and the `hirebase` skill rename (Stream 6 of D151, risk 3)
+
+*2026-12-24*
+
+**Decision.** The live Hirebase API does **not** dispatch contacts through
+`hirebase_insights` + `task_type`: `POST /v2/jobs/insights` rejects `task_type` with 422
+`extra_forbidden` (verified live 2026-12-24), and the docs define the Hiring Manager API
+at `POST /v2/jobs/contacts` with required `job_id` (plus optional `functions`,
+`relationships`, `exclude`, `reveal_email`, `reveal_phone`) returning a
+`contacts_extraction` task, and Reveal Contact at `POST /v2/contacts/reveal` with
+required `linkedin_url` (plus `name`, `reveal_email` default true, `reveal_phone`)
+returning an `enrich_contact` task. Per D151 risk 3, `provider-hirebase` gains a
+sixteenth tool **`hirebase_contacts`** (input validates the union of both shapes, routes
+`job_id` → `/v2/jobs/contacts` and `linkedin_url` → `/v2/contacts/reveal`; submits post
+`measures.usd = 0.0` because pricing settles when the task finishes; output is the task
+object with `id`/`type`/`state`). `jobs_get_contacts` calls `hirebase_contacts` and
+polls `hirebase_task_status`; `enrich:true` calls `hirebase_contacts` with
+`linkedin_url` + `reveal_email:true` per top contact (an `enrich_contact` task), not a
+non-existent `enrich_contact` endpoint on insights. Live pricing (docs, confirmed by the
+Free account's `hiring_manager_free_lookups` counter): Free accounts get **5 free
+lookups**; paid plans use included Hiring Manager runs then **$0.30** per run that finds
+at least one contact; work-email reveal **$0.05** each and phone reveal **$0.40** each
+when found; no contact found or failed task costs nothing. The D151 "$0.01 insights call"
+assumption is superseded. The same decision also renames the Hirebase bundled skill
+`jobs` → `hirebase` (`crates/provider-hirebase/SKILL.md` trimmed to the sixteen tools,
+meters/costs and privacy/error rules; the job-hunt workflow now lives only in the combo's
+`jobs` skill) and updates the descriptor/entry/skill tests and docs to 16 tools.
+
+**Why.** Keys and hosts stay in the Hirebase dependency (the combo has none), and the
+live endpoint/task-type split matches Hirebase's published API; keeping one tool with two
+documented modes avoids two near-duplicate catalog entries for the same Hiring Manager
+meter.
+
+**Refs.** D130, D151, D171; `crates/provider-hirebase/src/{lib,tools}.rs`;
+`crates/provider-hirebase/SKILL.md`; `docs/keys-needed.md`; `spec/glossary.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-hirebase --lib` (29 tests, including
+`contacts_request_routes_job_and_reveal_modes`: both modes, defaults, validation errors);
+`cargo test -p atomic-router-provider-jobs --lib` contacts tests.
+
+---
+
+## D173 — `provider-jobs` live smoke record (Stream 6 of D151)
+
+*2026-12-24*
+
+**Result.** Live smoke on a temporary router instance (fresh temp managed dir/database,
+ephemeral loopback ports, `plugins.default = []`, `catalog_check_interval_s = 0`,
+`ATOMIC_ROUTER_GITHUB_BASE_URL` pointing at a loopback GitHub stub that redirects
+`/aimlapi/atomic-router/releases/latest` to `v0.1.0` and serves the locally built wasms).
+Installing `atomic_router_provider_jobs.wasm` as a local wasm resolved its three key-form
+GitHub dependencies transitively as `github:aimlapi/atomic-router:v0.1.0:*` (all
+`active`, `missing_dependencies = []`). Keys were set per dependency plugin and
+`atomic-mail`/`jev` refreshed (mail 14 entries, jev includes `jev-latest`):
+
+- `jobs_profile {"action":"get"}` → `is_error:false`, empty skeleton, 15 missing fields,
+  `next_question` "What is your full name?" (free).
+- `jobs_find_companies {"estimate":true,"filters":{"work_arrangement":"Remote",
+  "locations":[{"country":"Germany"}]},"limit":5}` → `estimate = {would_bill:5,
+  usd:0.025, matching_jobs:null}`, `costs.total_usd = 0.0` (free `hirebase_estimate`).
+- `jobs_create_resume {"action":"save", ...}` → valid synthetic resume saved to
+  `/data/resume.md` + `/data/resumes/smoke-job.md` (free).
+- `jobs_send_resume` without `confirm` → `is_error:true` preview `{to:
+  "test-agent@atomicmail.ai", subject:"atomic-router provider-jobs smoke test",
+  attachment:{filename:"resume.md",bytes:333}, resume_hash:d16c6d5c…}`; with
+  `confirm:true` → `{"status":"sent","message_id":"M3a9f81ec6a76842b7f1df2f0","to":
+  ["test-agent@atomicmail.ai"]}`, `costs.total_usd = 0.0` (1 Atomic Mail message, free);
+  a second identical call returned `is_error:true` `duplicate:true` with the previous
+  send and sent nothing.
+- `jobs_match` (one job object `smoke-job` + resume, model `jev-latest`) → one Jev
+  decision call: `fit_smoke-job` score 1.84 (confidence 0.82), `must_smoke-job_1` Rust
+  0.64, `must_smoke-job_2` Distributed systems 0.08; usage 615 input / 62 output tokens;
+  record `cost_usd = 0.00002583` (< $0.001).
+- `jobs_find_companies {"query":"rust backend engineer","limit":1}` → 1 job
+  (`6b291b8a382dd767c3aef3c9`, Crossing Hurdles, Backend Developer), `cost_usd = 0.005`.
+- `jobs_get_contacts {"job_id":"6b291b8a382dd767c3aef3c9","wait_ms":50000}` →
+  `hirebase_contacts` task `610ada9d-24b5-4727-bed0-388014266601` (contacts_extraction)
+  finished with 3 contacts (Founder/hiring_manager, two recruiters; LinkedIn URLs,
+  relationship, function, reason); cached re-submit returned in 2.9 s; 1 of the 5 Free
+  Hiring Manager lookups used (`free_lookups_left = 4`), `cost_usd = 0.0` (the D151
+  `$0.01` insights charge did not apply; see D172). Nested attempts were recorded on the
+  same request (e.g. `jobs_get_contacts` attempt 0 + `hirebase_contacts`/`hirebase_task_status`
+  attempts 1..n).
+- Live spend: Hirebase 1 job **$0.005** (jobs meter 26→27/1,000), Jev 615 input tokens
+  **$0.00002583**, Atomic Mail self-send **$0.00** (1 of 100/day), Hiring Manager
+  **$0.00** (1 of 5 free lookups); total **$0.00502583**. A first pass with unrefreshed
+  `atomic-mail`/`jev` produced `unknown_entry` and `unknown_model` errors and no charge.
+
+**Refs.** D148, D151, D171, D172; `crates/provider-jobs/*`;
+`crates/provider-hirebase/*`; `skills/jobs/SKILL.md`.
+
+**Tests.** Conformance on the jobs wasm with the three `--dep` local wasm mappings:
+`golden_fixtures`, `describe` (1054 ms), `contract`, `descriptor`, `sync`, `install`,
+`opaque_tool_call: entry=jobs_profile` (7 ms), `error_return`, `dependencies` (3 resolved),
+`call_plugin`, `budgets` all pass.
