@@ -1433,6 +1433,33 @@ async fn path_stub(
         }))
         .into_response();
     }
+    if path == "v1/models" {
+        // fal model listing (only reached by a keyed sync; the kit's sync is keyless).
+        return axum::Json(json!({
+            "models": [{
+                "endpoint_id": "kit/model",
+                "metadata": {
+                    "display_name": "Kit Model",
+                    "description": "Conformance stub endpoint",
+                    "model_url": "https://stub.invalid/kit/model"
+                }
+            }],
+            "has_more": false
+        }))
+        .into_response();
+    }
+    if path == "api/models" {
+        // fal.ai pricing prose pages.
+        return axum::Json(json!({"items": [], "pages": 1, "page": 1, "size": 40, "total": 0}))
+            .into_response();
+    }
+    if path == "api/openapi/queue/openapi.json" {
+        // fal OpenAPI schema helper (`fal_schema`).
+        return axum::Json(
+            json!({"openapi": "3.1.0", "info": {"title": "conformance"}, "paths": {}}),
+        )
+        .into_response();
+    }
     if path.starts_with("v1/") || path.starts_with("public/v1/") {
         // monid simple reads (`/v1/discover/endpoints`, `/v1/wallet/balance`, ...).
         return axum::Json(json!({})).into_response();

@@ -48,9 +48,9 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 
 Shipped provider modules: `provider-aimlapi` (D117, D121, D147 — all surfaces plus opaque
 entries; dynamic models + Agent Tools), `provider-openrouter` (D125, D147 — chat,
-embedding; dynamic 489-model catalog), `provider-fal` (D126, D147 — the full 1,500-endpoint
-catalog as dynamic `media` entries plus the 8 curated ones and `fal_schema` on the fal
-Queue API, `https://queue.fal.run`), `provider-monid` (D127, D147 — eight static `tool`
+embedding; dynamic 489 chat + 43 embedding models, D156), `provider-fal` (D126, D147, D157 —
+the full 1,500-endpoint catalog as dynamic `media` entries plus the 8 curated ones and
+`fal_schema` on the fal Queue API; hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 — eight static `tool`
 entries plus the 5,202-endpoint dynamic catalog and a bundled `monid` skill on
 `https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
 fifteen static `tool` entries and the bundled `hirebase` skill on

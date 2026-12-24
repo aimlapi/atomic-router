@@ -12,14 +12,30 @@
 mod opaque;
 mod schemas;
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
 use atomic_router_provider_sdk::atomic_router::provider::types::*;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 struct Component;
 
 const CONTRACT: &str = "atomic-router:provider@0.2.0";
 const DEFAULT_BASE_URL: &str = "https://queue.fal.run";
+const CATALOG_TTL_S: u32 = 86400;
+const SNAPSHOT_PATH: &str = "/data/catalog.json";
+const SNAPSHOT_SCHEMA_VERSION: u64 = 1;
+const MAX_ENTRIES: usize = 8192;
+const DEFAULT_API_BASE_URL: &str = "https://api.fal.ai";
+const DEFAULT_FAL_BASE_URL: &str = "https://fal.ai";
+const FAL_MODELS_PAGE_LIMIT: usize = 100;
+const MAX_SYNC_PAGES: usize = 500;
+const MAX_PRICING_PAGES: usize = 200;
+const MAX_DESCRIPTION_CHARS: usize = 2400;
+const MAX_DYNAMIC_TAGS: usize = 16;
+const GENERIC_MEDIA_INPUT_SCHEMA: &str = r###"{"type":"object","properties":{},"additionalProperties":true,"description":"Generic fal media endpoint input; call fal_schema with endpoint_id to read the endpoint JSON Schema."}"###;
+const FAL_SCHEMA_INPUT_SCHEMA: &str = r###"{"type":"object","properties":{"endpoint_id":{"type":"string","description":"fal endpoint id, e.g. fal-ai/flux/schnell"}},"required":["endpoint_id"],"additionalProperties":true}"###;
 const OPAQUE_REQUEST_SCHEMA: &str = "atomic-router.opaque.request/v1";
 const OPAQUE_RESPONSE_SCHEMA: &str = "atomic-router.opaque.response/v1";
 const DEFAULT_START_TIMEOUT_S: f64 = 30.0;
@@ -62,7 +78,7 @@ fn descriptor() -> Descriptor {
     Descriptor {
         contract: CONTRACT.to_string(),
         models: vec![],
-        entries: opaque::entries(),
+        entries: describe_entries(),
         skills: vec![],
         settings: vec![
             setting(
@@ -93,11 +109,587 @@ fn descriptor() -> Descriptor {
                 Some("1000"),
                 "Queue status poll interval in milliseconds (50-10000; backs off x1.5 to max(poll_ms, 2000) ms)",
             ),
+            setting(
+                "api_base_url",
+                SettingKind::Url,
+                false,
+                Some(DEFAULT_API_BASE_URL),
+                "fal model listing API base URL (sync)",
+            ),
+            setting(
+                "fal_base_url",
+                SettingKind::Url,
+                false,
+                Some(DEFAULT_FAL_BASE_URL),
+                "fal.ai pricing and OpenAPI base URL (sync, fal_schema)",
+            ),
         ],
-        hosts: vec!["queue.fal.run".to_string()],
+        hosts: vec![
+            "queue.fal.run".to_string(),
+            "api.fal.ai".to_string(),
+            "fal.ai".to_string(),
+        ],
         dependencies: vec![],
-        catalog_ttl_s: 0,
+        catalog_ttl_s: CATALOG_TTL_S,
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DynamicEntry {
+    name: String,
+    endpoint_id: String,
+    description: String,
+    tags: Vec<String>,
+}
+
+fn slug(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut last_underscore = false;
+    for c in raw.chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() || c == '-' {
+            out.push(c);
+            last_underscore = false;
+        } else if c == '_' || !last_underscore {
+            if !out.is_empty() {
+                out.push('_');
+            }
+            last_underscore = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+fn dynamic_entry_name(endpoint_id: &str) -> String {
+    format!("fal_{}", slug(endpoint_id))
+}
+
+fn fal_schema_entry() -> Entry {
+    Entry {
+        kind: EntryKind::Tool,
+        manifest: Manifest {
+            name: "fal_schema".to_string(),
+            description: "Fetch the fal Queue OpenAPI schema (JSON Schema for an endpoint's input and output) for a fal endpoint id such as fal-ai/flux/schnell; call before invoking a dynamic fal_* media entry.".to_string(),
+            input_schema: FAL_SCHEMA_INPUT_SCHEMA.to_string(),
+            output_schema: None,
+            tags: vec!["fal".to_string(), "schema".to_string(), "openapi".to_string()],
+            price: price_rules(&[("calls", 0.0, 1.0)]),
+        },
+    }
+}
+
+fn dynamic_entry_to_descriptor(entry: &DynamicEntry) -> Entry {
+    Entry {
+        kind: EntryKind::Media,
+        manifest: Manifest {
+            name: entry.name.clone(),
+            description: entry.description.clone(),
+            input_schema: GENERIC_MEDIA_INPUT_SCHEMA.to_string(),
+            output_schema: None,
+            tags: entry.tags.clone(),
+            price: price_rules(&[]),
+        },
+    }
+}
+
+fn entries_with_dynamic(dynamic: Option<Vec<DynamicEntry>>) -> Vec<Entry> {
+    let mut entries = opaque::entries();
+    entries.push(fal_schema_entry());
+    if let Some(dynamic) = dynamic {
+        let mut seen: BTreeSet<String> = entries
+            .iter()
+            .map(|entry| entry.manifest.name.clone())
+            .collect();
+        for entry in dynamic {
+            if seen.insert(entry.name.clone()) {
+                entries.push(dynamic_entry_to_descriptor(&entry));
+            }
+        }
+    }
+    entries
+}
+
+fn describe_entries() -> Vec<Entry> {
+    entries_with_dynamic(load_snapshot(Path::new(SNAPSHOT_PATH)))
+}
+
+fn snapshot_value(entries: &[DynamicEntry]) -> Value {
+    json!({
+        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "entries": entries.iter().map(|entry| json!({
+            "name": entry.name,
+            "endpoint_id": entry.endpoint_id,
+            "description": entry.description,
+            "tags": entry.tags,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn parse_snapshot(value: &Value) -> Option<Vec<DynamicEntry>> {
+    if value.get("schema_version").and_then(Value::as_u64) != Some(SNAPSHOT_SCHEMA_VERSION) {
+        return None;
+    }
+    let items = value.get("entries")?.as_array()?;
+    let mut seen = BTreeSet::new();
+    let mut entries = Vec::new();
+    for item in items {
+        let Some(name) = item
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty() && name.chars().count() <= 128)
+        else {
+            continue;
+        };
+        let Some(endpoint_id) = item
+            .get("endpoint_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        else {
+            continue;
+        };
+        let description = item
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .unwrap_or(name);
+        let tags = item
+            .get("tags")
+            .and_then(Value::as_array)
+            .map(|tags| {
+                tags.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .take(MAX_DYNAMIC_TAGS)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if !seen.insert(name.to_string()) {
+            continue;
+        }
+        entries.push(DynamicEntry {
+            name: name.to_string(),
+            endpoint_id: endpoint_id.to_string(),
+            description: description.to_string(),
+            tags,
+        });
+    }
+    Some(entries)
+}
+
+fn load_snapshot(path: &Path) -> Option<Vec<DynamicEntry>> {
+    let contents = std::fs::read_to_string(path).ok()?;
+    let value: Value = serde_json::from_str(&contents).ok()?;
+    parse_snapshot(&value)
+}
+
+fn save_snapshot(path: &Path, entries: &[DynamicEntry]) -> Result<(), ProviderError> {
+    let bytes = serde_json::to_vec(&snapshot_value(entries))
+        .map_err(|error| provider_error(500, "internal", format!("serialize snapshot: {error}")))?;
+    let tmp = format!("{}.tmp", path.display());
+    std::fs::write(&tmp, &bytes)
+        .map_err(|error| provider_error(500, "io_error", format!("write {tmp}: {error}")))?;
+    std::fs::rename(&tmp, path)
+        .map_err(|error| provider_error(500, "io_error", format!("rename {tmp}: {error}")))?;
+    Ok(())
+}
+
+/// Maps one `api.fal.ai/v1/models` endpoint to a dynamic media entry (generic schema,
+/// empty price rules) with the optional pricing prose appended to the description.
+fn map_endpoint(endpoint: &Value, pricing: Option<&str>) -> Option<DynamicEntry> {
+    let endpoint_id = endpoint
+        .get("endpoint_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())?;
+    let slug = slug(endpoint_id);
+    if slug.is_empty() {
+        return None;
+    }
+    let metadata = endpoint.get("metadata").and_then(Value::as_object);
+    let display_name = metadata
+        .and_then(|metadata| metadata.get("display_name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let description = metadata
+        .and_then(|metadata| metadata.get("description"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    let model_url = metadata
+        .and_then(|metadata| metadata.get("model_url"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|url| !url.is_empty());
+    let mut text = String::new();
+    if let Some(display_name) = display_name {
+        text.push_str(display_name);
+        if description.is_some() {
+            text.push_str(" — ");
+        }
+    }
+    if let Some(description) = description {
+        text.push_str(description);
+    }
+    if text.is_empty() {
+        text.push_str(endpoint_id);
+    }
+    if let Some(model_url) = model_url {
+        text.push_str(&format!(
+            " (fal endpoint {endpoint_id}; model_url: {model_url})"
+        ));
+    } else {
+        text.push_str(&format!(" (fal endpoint {endpoint_id})"));
+    }
+    if let Some(pricing) = pricing.map(str::trim).filter(|text| !text.is_empty()) {
+        text.push_str(" Pricing: ");
+        text.push_str(&pricing.replace(['\n', '\r', '\t'], " "));
+    }
+    let description = truncate(&text, MAX_DESCRIPTION_CHARS);
+
+    let mut tags = vec!["fal".to_string(), "media".to_string()];
+    let mut push_tag = |tag: &str| {
+        let tag = tag.trim();
+        if !tag.is_empty() && tags.len() < MAX_DYNAMIC_TAGS && !tags.iter().any(|t| t == tag) {
+            tags.push(tag.to_string());
+        }
+    };
+    if let Some(category) = metadata
+        .and_then(|metadata| metadata.get("category"))
+        .and_then(Value::as_str)
+    {
+        push_tag(category);
+    }
+    if let Some(metadata_tags) = metadata
+        .and_then(|metadata| metadata.get("tags"))
+        .and_then(Value::as_array)
+    {
+        for tag in metadata_tags.iter().filter_map(Value::as_str) {
+            push_tag(tag);
+        }
+    }
+    Some(DynamicEntry {
+        name: dynamic_entry_name(endpoint_id),
+        endpoint_id: endpoint_id.to_string(),
+        description,
+        tags,
+    })
+}
+
+pub(crate) fn dynamic_endpoint_for_entry(name: &str) -> Option<String> {
+    load_snapshot(Path::new(SNAPSHOT_PATH))?
+        .into_iter()
+        .find(|entry| entry.name == name)
+        .map(|entry| entry.endpoint_id)
+}
+
+fn should_sync_with(api_key: Option<&str>) -> Option<String> {
+    api_key
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(str::to_string)
+}
+
+fn fetch_models_page(
+    cursor: Option<&str>,
+    api_key: &str,
+    api_base: &str,
+) -> Result<Value, ProviderError> {
+    let mut url = format!("{api_base}/v1/models?limit={FAL_MODELS_PAGE_LIMIT}");
+    if let Some(cursor) = cursor {
+        url.push_str("&cursor=");
+        url.push_str(&percent_encode(cursor));
+    }
+    let request = host_api::HttpRequest {
+        method: "GET".to_string(),
+        url,
+        headers: vec![
+            ("authorization".to_string(), format!("Key {api_key}")),
+            ("accept".to_string(), "application/json".to_string()),
+        ],
+        body: None,
+    };
+    let response = fetch(request)?;
+    if !(200..300).contains(&response.status) {
+        return Err(upstream_http_error(response.status, &response.body));
+    }
+    parse_json_body(&response.body)
+}
+
+fn fetch_all_endpoints(api_key: &str, api_base: &str) -> Result<Vec<Value>, ProviderError> {
+    let mut endpoints = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut seen_cursors = BTreeSet::new();
+    for _ in 0..MAX_SYNC_PAGES {
+        let value = fetch_models_page(cursor.as_deref(), api_key, api_base)?;
+        let Some(models) = value.get("models").and_then(Value::as_array) else {
+            return Err(provider_error(
+                502,
+                "upstream_error",
+                "fal models response has no models array",
+            ));
+        };
+        endpoints.extend(models.iter().cloned());
+        let has_more = value
+            .get("has_more")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if !has_more {
+            return Ok(endpoints);
+        }
+        let next = value
+            .get("next_cursor")
+            .and_then(|cursor| match cursor {
+                Value::String(text) => Some(text.clone()),
+                Value::Number(number) => Some(number.to_string()),
+                _ => None,
+            })
+            .filter(|cursor| !cursor.is_empty())
+            .ok_or_else(|| {
+                provider_error(
+                    502,
+                    "upstream_error",
+                    "fal models response has has_more but no next_cursor",
+                )
+            })?;
+        if !seen_cursors.insert(next.clone()) {
+            return Err(provider_error(
+                502,
+                "upstream_error",
+                "fal models pagination cursor repeated",
+            ));
+        }
+        cursor = Some(next);
+    }
+    Err(provider_error(
+        502,
+        "upstream_error",
+        "fal models pagination exceeded page limit",
+    ))
+}
+
+/// Best-effort fetch of `fal.ai/api/models` pricing prose (37 pages of 40) keyed by
+/// endpoint id; failures are logged and leave the affected entries without prose.
+fn fetch_pricing_prose(needed: &BTreeSet<String>, fal_base: &str) -> BTreeMap<String, String> {
+    let mut pricing = BTreeMap::new();
+    let mut page = 1u64;
+    while page <= MAX_PRICING_PAGES as u64 {
+        let url = format!("{fal_base}/api/models?page={page}");
+        let request = host_api::HttpRequest {
+            method: "GET".to_string(),
+            url,
+            headers: vec![("accept".to_string(), "application/json".to_string())],
+            body: None,
+        };
+        let response = match fetch(request) {
+            Ok(response) => response,
+            Err(error) => {
+                host_api::log(
+                    host_api::LogLevel::Warn,
+                    &format!("fal: pricing prose fetch failed: {}", error.message),
+                );
+                break;
+            }
+        };
+        if response.status != 200 {
+            host_api::log(
+                host_api::LogLevel::Warn,
+                &format!(
+                    "fal: pricing prose page {page} returned HTTP {}",
+                    response.status
+                ),
+            );
+            break;
+        }
+        let value = match parse_json_body(&response.body) {
+            Ok(value) => value,
+            Err(error) => {
+                host_api::log(
+                    host_api::LogLevel::Warn,
+                    &format!(
+                        "fal: pricing prose page {page} invalid JSON: {}",
+                        error.message
+                    ),
+                );
+                break;
+            }
+        };
+        let Some(items) = value.get("items").and_then(Value::as_array) else {
+            break;
+        };
+        for item in items {
+            let Some(id) = item.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if !needed.contains(id) {
+                continue;
+            }
+            let prose = item
+                .get("pricingInfoOverride")
+                .and_then(Value::as_str)
+                .or_else(|| item.get("billingMessage").and_then(Value::as_str))
+                .map(str::trim)
+                .filter(|text| !text.is_empty());
+            if let Some(prose) = prose {
+                pricing.insert(id.to_string(), prose.to_string());
+            }
+        }
+        let pages = value.get("pages").and_then(Value::as_u64).unwrap_or(page);
+        if page >= pages || items.is_empty() {
+            break;
+        }
+        page += 1;
+    }
+    pricing
+}
+
+fn select_dynamic_endpoints(endpoints: &[Value], max_dynamic: usize) -> Vec<&Value> {
+    let curated: BTreeSet<&str> = opaque::endpoint_ids().collect();
+    let mut seen = BTreeSet::new();
+    let mut selected = Vec::new();
+    for endpoint in endpoints {
+        let Some(id) = endpoint
+            .get("endpoint_id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+        else {
+            continue;
+        };
+        if id.is_empty() || curated.contains(id) {
+            continue;
+        }
+        if seen.insert(id.to_string()) {
+            selected.push(endpoint);
+        }
+        if selected.len() >= max_dynamic {
+            break;
+        }
+    }
+    selected
+}
+
+/// `sync()`: fetch all `api.fal.ai/v1/models` cursor pages, merge `fal.ai/api/models`
+/// pricing prose when available, skip the curated endpoint ids, and write the snapshot
+/// atomically. A missing required `api_key` is a no-op (D147); authenticated listing
+/// avoids the provider's unauthenticated rate limit.
+fn sync_catalog() -> Result<SyncReport, ProviderError> {
+    let Some(api_key) = should_sync_with(setting_nonempty("api_key").as_deref()) else {
+        return Ok(SyncReport { message: None });
+    };
+    let api_base = setting_base_url("api_base_url", DEFAULT_API_BASE_URL);
+    let fal_base = setting_base_url("fal_base_url", DEFAULT_FAL_BASE_URL);
+    let endpoints = fetch_all_endpoints(&api_key, &api_base)?;
+    let static_entries = opaque::entries().len() + 1;
+    let max_dynamic = MAX_ENTRIES.saturating_sub(static_entries);
+    let selected = select_dynamic_endpoints(&endpoints, max_dynamic);
+    let needed: BTreeSet<String> = selected
+        .iter()
+        .filter_map(|endpoint| {
+            endpoint
+                .get("endpoint_id")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        })
+        .collect();
+    if selected.is_empty() {
+        return Err(provider_error(
+            502,
+            "upstream_error",
+            "fal returned no endpoints",
+        ));
+    }
+    let pricing = fetch_pricing_prose(&needed, &fal_base);
+    let mut seen_names = BTreeSet::new();
+    let mut entries = Vec::with_capacity(selected.len());
+    for endpoint in &selected {
+        let Some(id) = endpoint.get("endpoint_id").and_then(Value::as_str) else {
+            continue;
+        };
+        if let Some(entry) = map_endpoint(endpoint, pricing.get(id).map(String::as_str))
+            && seen_names.insert(entry.name.clone())
+        {
+            entries.push(entry);
+        }
+    }
+    if entries.is_empty() {
+        return Err(provider_error(
+            502,
+            "upstream_error",
+            "fal returned no valid endpoints",
+        ));
+    }
+    save_snapshot(Path::new(SNAPSHOT_PATH), &entries)?;
+    Ok(SyncReport {
+        message: Some(format!(
+            "synced {} endpoints ({} with pricing prose)",
+            entries.len(),
+            pricing.len()
+        )),
+    })
+}
+
+fn fal_schema_call(call: &Invocation) -> Result<CallResult, ProviderError> {
+    let entry = call.entry.as_deref().unwrap_or("");
+    if entry != "fal_schema" {
+        return Err(provider_error(
+            400,
+            "invalid_request",
+            format!("unknown tool entry `{entry}`"),
+        ));
+    }
+    let request = parse_envelope(&call.payload, OPAQUE_REQUEST_SCHEMA, "tool")?;
+    let args = match request.get("arguments") {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(object)) => object.clone(),
+        Some(_) => {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                "opaque payload arguments must be a JSON object",
+            ));
+        }
+    };
+    let endpoint_id = args
+        .get("endpoint_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            provider_error(400, "invalid_request", "fal_schema requires `endpoint_id`")
+        })?;
+    let fal_base = setting_base_url("fal_base_url", DEFAULT_FAL_BASE_URL);
+    let url = format!(
+        "{fal_base}/api/openapi/queue/openapi.json?endpoint_id={}",
+        percent_encode(endpoint_id)
+    );
+    let response = fetch(host_api::HttpRequest {
+        method: "GET".to_string(),
+        url,
+        headers: vec![("accept".to_string(), "application/json".to_string())],
+        body: None,
+    })?;
+    if !(200..300).contains(&response.status) {
+        return Err(upstream_http_error(response.status, &response.body));
+    }
+    let _: Value = parse_json_body(&response.body)?;
+    let text = String::from_utf8_lossy(&response.body).to_string();
+    let out = json!({
+        "schema": OPAQUE_RESPONSE_SCHEMA,
+        "content": [{"type": "text", "text": text}],
+        "is_error": false,
+        "usage": {"measures": {"calls": 1}},
+    });
+    let bytes = serde_json::to_vec(&out)
+        .map_err(|error| provider_error(500, "internal", format!("serialize response: {error}")))?;
+    Ok(CallResult::Complete(bytes))
 }
 
 fn provider_error(status: u16, code: &str, message: impl Into<String>) -> ProviderError {
@@ -112,6 +704,27 @@ fn setting_nonempty(name: &str) -> Option<String> {
     host_api::get_setting(name)
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
+}
+
+fn setting_base_url(name: &str, default: &str) -> String {
+    setting_nonempty(name)
+        .unwrap_or_else(|| default.to_string())
+        .trim_end_matches('/')
+        .to_string()
+}
+
+fn validate_optional_url(name: &str, value: Option<&str>) -> Result<(), ProviderError> {
+    if let Some(value) = value {
+        let trimmed = value.trim();
+        if trimmed.is_empty() || !valid_http_url(trimmed) {
+            return Err(provider_error(
+                400,
+                "invalid_setting",
+                format!("{name} must be an http(s) URL"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn valid_http_url(value: &str) -> bool {
@@ -491,12 +1104,16 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
         let base_url = host_api::get_setting("base_url");
         let start_timeout_s = host_api::get_setting("start_timeout_s");
         let poll_ms = host_api::get_setting("poll_ms");
+        let api_base_url = host_api::get_setting("api_base_url");
+        let fal_base_url = host_api::get_setting("fal_base_url");
         validate_settings(
             api_key.as_deref(),
             base_url.as_deref(),
             start_timeout_s.as_deref(),
             poll_ms.as_deref(),
         )?;
+        validate_optional_url("api_base_url", api_base_url.as_deref())?;
+        validate_optional_url("fal_base_url", fal_base_url.as_deref())?;
         if api_key.is_none() {
             host_api::log(
                 host_api::LogLevel::Warn,
@@ -507,17 +1124,18 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
     }
 
     fn sync() -> Result<SyncReport, ProviderError> {
-        Ok(SyncReport { message: None })
+        sync_catalog()
     }
 
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
         match call.surface {
+            Surface::Tool => return fal_schema_call(&call),
             Surface::Media => {}
             _ => {
                 return Err(provider_error(
                     400,
                     "unsupported_surface",
-                    "fal supports media entries only",
+                    "fal supports media entries and the fal_schema tool",
                 ));
             }
         }
@@ -560,8 +1178,25 @@ mod tests {
         assert_eq!(descriptor.contract, CONTRACT);
         assert!(descriptor.models.is_empty());
         assert!(descriptor.skills.is_empty());
-        assert_eq!(descriptor.hosts, vec!["queue.fal.run".to_string()]);
-        assert_eq!(descriptor.settings.len(), 4);
+        assert_eq!(
+            descriptor.hosts,
+            vec![
+                "queue.fal.run".to_string(),
+                "api.fal.ai".to_string(),
+                "fal.ai".to_string()
+            ]
+        );
+        assert!(descriptor.dependencies.is_empty());
+        assert_eq!(descriptor.catalog_ttl_s, CATALOG_TTL_S);
+        assert_eq!(CATALOG_TTL_S, 86400);
+        assert_eq!(descriptor.entries.len(), 9);
+        let schema_entry = descriptor
+            .entries
+            .iter()
+            .find(|entry| entry.manifest.name == "fal_schema")
+            .expect("fal_schema entry");
+        assert_eq!(schema_entry.kind, EntryKind::Tool);
+        assert_eq!(descriptor.settings.len(), 6);
         assert_eq!(descriptor.settings[0].name, "api_key");
         assert_eq!(descriptor.settings[0].kind, SettingKind::Secret);
         assert!(descriptor.settings[0].required);
@@ -581,6 +1216,20 @@ mod tests {
         assert_eq!(descriptor.settings[3].kind, SettingKind::Number);
         assert!(!descriptor.settings[3].required);
         assert_eq!(descriptor.settings[3].default.as_deref(), Some("1000"));
+        assert_eq!(descriptor.settings[4].name, "api_base_url");
+        assert_eq!(descriptor.settings[4].kind, SettingKind::Url);
+        assert!(!descriptor.settings[4].required);
+        assert_eq!(
+            descriptor.settings[4].default.as_deref(),
+            Some(DEFAULT_API_BASE_URL)
+        );
+        assert_eq!(descriptor.settings[5].name, "fal_base_url");
+        assert_eq!(descriptor.settings[5].kind, SettingKind::Url);
+        assert!(!descriptor.settings[5].required);
+        assert_eq!(
+            descriptor.settings[5].default.as_deref(),
+            Some(DEFAULT_FAL_BASE_URL)
+        );
     }
 
     #[test]
@@ -718,5 +1367,260 @@ mod tests {
                 .code,
             "invalid_setting"
         );
+    }
+    fn temp_snapshot(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "atomic-router-fal-test-{}-{name}.json",
+            std::process::id()
+        ))
+    }
+
+    fn sample_endpoint(endpoint_id: &str) -> Value {
+        json!({
+            "endpoint_id": endpoint_id,
+            "metadata": {
+                "display_name": "Nano Banana 3 Edit",
+                "category": "image-to-image",
+                "description": "Edit images with text instructions.",
+                "tags": ["image editing", "image to image"],
+                "model_url": format!("https://fal.run/{endpoint_id}")
+            }
+        })
+    }
+
+    #[test]
+    fn snapshot_round_trips_dynamic_entries() {
+        let path = temp_snapshot("round-trip");
+        let _ = std::fs::remove_file(&path);
+        assert!(load_snapshot(&path).is_none(), "absent snapshot");
+
+        let entries = vec![DynamicEntry {
+            name: "fal_google_nano-banana-3_edit".to_string(),
+            endpoint_id: "google/nano-banana-3/edit".to_string(),
+            description: "Nano Banana 3 Edit — Edit images. Pricing: $0.15".to_string(),
+            tags: vec![
+                "fal".to_string(),
+                "media".to_string(),
+                "image-to-image".to_string(),
+            ],
+        }];
+        save_snapshot(&path, &entries).expect("save");
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        assert_eq!(raw["schema_version"], 1);
+        assert_eq!(raw["entries"].as_array().expect("entries").len(), 1);
+        assert_eq!(
+            raw["entries"][0]["endpoint_id"],
+            "google/nano-banana-3/edit"
+        );
+        let loaded = load_snapshot(&path).expect("valid snapshot");
+        assert_eq!(loaded, entries);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn maps_endpoint_with_generic_schema_empty_price_and_pricing_prose() {
+        let endpoint = sample_endpoint("google/nano-banana-3/edit");
+        let entry = map_endpoint(
+            &endpoint,
+            Some("Pricing per output image is **$0.15**.\nExtra line"),
+        )
+        .expect("entry");
+        assert_eq!(entry.name, "fal_google_nano-banana-3_edit");
+        assert_eq!(entry.endpoint_id, "google/nano-banana-3/edit");
+        assert!(entry.description.contains("Nano Banana 3 Edit"));
+        assert!(
+            entry
+                .description
+                .contains("Edit images with text instructions.")
+        );
+        assert!(
+            entry
+                .description
+                .contains("model_url: https://fal.run/google/nano-banana-3/edit")
+        );
+        assert!(
+            entry
+                .description
+                .contains("Pricing: Pricing per output image is **$0.15**.")
+        );
+        assert!(!entry.description.contains('\n'));
+        assert_eq!(entry.tags[0], "fal");
+        assert_eq!(entry.tags[1], "media");
+        assert!(entry.tags.contains(&"image-to-image".to_string()));
+        assert!(entry.tags.contains(&"image editing".to_string()));
+
+        let descriptor_entry = dynamic_entry_to_descriptor(&entry);
+        assert_eq!(descriptor_entry.kind, EntryKind::Media);
+        assert_eq!(
+            descriptor_entry.manifest.input_schema,
+            GENERIC_MEDIA_INPUT_SCHEMA
+        );
+        assert!(descriptor_entry.manifest.output_schema.is_none());
+        assert_eq!(descriptor_entry.manifest.price.currency, "USD");
+        assert!(descriptor_entry.manifest.price.rules.is_empty());
+
+        // Long descriptions are bounded; empty metadata still yields a description.
+        let minimal = json!({"endpoint_id": "acme/model", "metadata": {}});
+        let entry = map_endpoint(&minimal, None).expect("minimal");
+        assert_eq!(entry.name, "fal_acme_model");
+        assert!(entry.description.contains("acme/model"));
+        let long = json!({
+            "endpoint_id": "acme/long",
+            "metadata": {"description": "x".repeat(5000)}
+        });
+        let entry = map_endpoint(&long, None).expect("long");
+        assert!(entry.description.chars().count() <= MAX_DESCRIPTION_CHARS + 1);
+    }
+
+    #[test]
+    fn skips_curated_endpoint_ids_and_dedupes() {
+        let endpoints = vec![
+            sample_endpoint("fal-ai/flux/schnell"),
+            sample_endpoint("google/nano-banana-3/edit"),
+            sample_endpoint("google/nano-banana-3/edit"),
+            sample_endpoint("fal-ai/pixverse/v6/text-to-video"),
+            sample_endpoint("acme/other"),
+        ];
+        let selected = select_dynamic_endpoints(&endpoints, 100);
+        let ids: Vec<&str> = selected
+            .iter()
+            .filter_map(|endpoint| endpoint["endpoint_id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["google/nano-banana-3/edit", "acme/other"]);
+        let capped = select_dynamic_endpoints(&endpoints, 1);
+        assert_eq!(capped.len(), 1);
+        for curated in opaque::endpoint_ids() {
+            assert!(
+                selected
+                    .iter()
+                    .all(|endpoint| endpoint["endpoint_id"] != curated)
+            );
+        }
+    }
+
+    #[test]
+    fn missing_or_malformed_snapshot_falls_back_to_static_entries() {
+        let path = temp_snapshot("fallback");
+        let _ = std::fs::remove_file(&path);
+        assert!(load_snapshot(&path).is_none());
+        let static_entries = entries_with_dynamic(None);
+        assert_eq!(static_entries.len(), 9);
+        let curated_names: Vec<&str> = opaque::ENTRY_NAMES.to_vec();
+        for name in curated_names {
+            assert!(
+                static_entries
+                    .iter()
+                    .any(|entry| entry.manifest.name == name)
+            );
+        }
+        assert!(
+            static_entries
+                .iter()
+                .any(|entry| entry.manifest.name == "fal_schema")
+        );
+
+        for (name, contents) in [
+            ("bad-json", "not json"),
+            ("wrong-version", r#"{"schema_version":2,"entries":[]}"#),
+            ("missing-entries", r#"{"schema_version":1}"#),
+            ("bad-entries", r#"{"schema_version":1,"entries":{}}"#),
+        ] {
+            let bad = temp_snapshot(name);
+            std::fs::write(&bad, contents).expect("write");
+            assert!(load_snapshot(&bad).is_none(), "{name}");
+            let _ = std::fs::remove_file(&bad);
+        }
+        let bad_entry = temp_snapshot("bad-entry");
+        std::fs::write(
+            &bad_entry,
+            r#"{"schema_version":1,"entries":[{"name":"","endpoint_id":"x"},{"name":"fal_x","endpoint_id":"x","description":"d","tags":["fal"]}]}"#,
+        )
+        .expect("write");
+        let loaded = load_snapshot(&bad_entry).expect("valid with skipped entry");
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].name, "fal_x");
+        let _ = std::fs::remove_file(&bad_entry);
+
+        // A valid snapshot extends the static entries with dynamic media entries.
+        let dynamic = vec![DynamicEntry {
+            name: "fal_acme_only".to_string(),
+            endpoint_id: "acme/only".to_string(),
+            description: "Only".to_string(),
+            tags: vec!["fal".to_string(), "media".to_string()],
+        }];
+        let entries = entries_with_dynamic(Some(dynamic));
+        assert_eq!(entries.len(), 10);
+        let dynamic_entry = entries
+            .iter()
+            .find(|entry| entry.manifest.name == "fal_acme_only")
+            .expect("dynamic entry");
+        assert_eq!(dynamic_entry.kind, EntryKind::Media);
+        assert!(dynamic_entry.manifest.price.rules.is_empty());
+        assert_eq!(
+            dynamic_entry.manifest.input_schema,
+            GENERIC_MEDIA_INPUT_SCHEMA
+        );
+    }
+
+    #[test]
+    fn catalog_entries_stay_within_caps() {
+        let endpoints: Vec<Value> = (0..1500)
+            .map(|index| sample_endpoint(&format!("acme/model-{index}")))
+            .collect();
+        let max_dynamic = MAX_ENTRIES - (opaque::entries().len() + 1);
+        let selected = select_dynamic_endpoints(&endpoints, max_dynamic);
+        assert_eq!(selected.len(), 1500);
+        let dynamic: Vec<DynamicEntry> = selected
+            .iter()
+            .filter_map(|endpoint| map_endpoint(endpoint, None))
+            .collect();
+        let descriptor_entries = entries_with_dynamic(Some(dynamic));
+        assert_eq!(descriptor_entries.len(), 1509);
+        assert!(descriptor_entries.len() <= 8192);
+
+        let many: Vec<Value> = (0..9000)
+            .map(|index| sample_endpoint(&format!("acme/many-{index}")))
+            .collect();
+        let selected = select_dynamic_endpoints(&many, max_dynamic);
+        assert_eq!(selected.len(), max_dynamic);
+        let dynamic: Vec<DynamicEntry> = selected
+            .iter()
+            .filter_map(|endpoint| map_endpoint(endpoint, None))
+            .collect();
+        let descriptor_entries = entries_with_dynamic(Some(dynamic));
+        assert_eq!(descriptor_entries.len(), 8192);
+        assert!(descriptor_entries.len() <= 8192);
+
+        let descriptor = descriptor();
+        assert!(descriptor.models.len() <= 8192);
+        assert!(descriptor.entries.len() <= 8192);
+        assert!(descriptor.settings.len() <= 64);
+        assert!(descriptor.hosts.len() <= 64);
+        assert!(descriptor.skills.len() <= 16);
+        assert!(descriptor.dependencies.len() <= 16);
+        assert!(descriptor.catalog_ttl_s <= 2_592_000);
+    }
+
+    #[test]
+    fn validates_optional_catalog_base_urls() {
+        assert!(validate_optional_url("api_base_url", None).is_ok());
+        assert!(validate_optional_url("api_base_url", Some("https://api.fal.ai")).is_ok());
+        assert!(validate_optional_url("fal_base_url", Some("http://127.0.0.1:8080")).is_ok());
+        for bad in ["", "  ", "ftp://x", "https://", "not a url"] {
+            assert_eq!(
+                validate_optional_url("fal_base_url", Some(bad))
+                    .expect_err("bad url")
+                    .code,
+                "invalid_setting"
+            );
+        }
+    }
+
+    #[test]
+    fn sync_noop_without_key() {
+        assert_eq!(should_sync_with(None), None);
+        assert_eq!(should_sync_with(Some("  ")), None);
+        assert_eq!(should_sync_with(Some(" key ")), Some("key".to_string()));
     }
 }
