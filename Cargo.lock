@@ -217,7 +217,7 @@ name = "atomic-router-control-macros"
 version = "0.1.0"
 dependencies = [
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
