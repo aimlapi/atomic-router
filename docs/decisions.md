@@ -6041,3 +6041,104 @@ sha tool; unsupported platform + WSL hint; unwritable install dir naming
 **Tests.** `shellcheck install.sh`; `cargo test -p atomic-router --test p13_distribution`;
 the `workflow_dispatch` dry run lists the 13 release files; the tag acceptance run
 happens in the final integration stream.
+
+---
+
+## D165 — `provider-atomic-mail` MCP client, snapshot and invoke details (Stream 4 of D149)
+
+*2026-12-24*
+
+**Decision.** Details left open by D149, fixed during implementation of
+`crates/provider-atomic-mail`.
+
+- **Client seam and request sequence.** The MCP JSON-RPC 2.0 client is a `Transport` trait
+  with one production impl over `host-api.http-fetch` and a scripted mock in unit tests;
+  every RPC is a stateless `POST` with `authorization: Bearer <api_key>`,
+  `content-type: application/json`, `accept: application/json, text/event-stream` (no
+  `mcp-session-id`). A sequence numbers its JSON-RPC `id`s from 1: `initialize` (params
+  `protocolVersion` `2025-06-18`, `capabilities: {}`, `clientInfo` name
+  `atomic-router-provider-atomic-mail` + crate version) is `id = 1`; `tools/list` pages
+  and `tools/call` continue from 2. Response parsing selects by `content-type`:
+  `application/json` (one JSON-RPC object, or a batch array holding the matching id) or
+  `text/event-stream` (per-event `data:` lines joined with `\n`, comments/keep-alives
+  ignored, the object whose `id` matches wins; number or string id accepted). A missing
+  or mismatched id is `provider-error{502, "upstream_error"}`; a JSON-RPC `error` maps to
+  `{502, "upstream_error", "MCP error <code>: <message>"}`; `error.string`/unstructured
+  uses its text. Non-2xx HTTP responses keep the upstream status, take `code` from
+  `error.code`/`error` string/`code` (else `default_error_code(status)`) and the message
+  from `error.message`/`message`/`detail` (else the body); transport errors map
+  `timeout` → `{504, "timeout"}`, else `{502, "upstream_error"}`. Messages are truncated
+  at 2048 chars (`…`).
+- **`tools/list` pagination.** `cursor` (`nextCursor`, non-empty string) pages up to 10
+  pages; when a cursor remains after page 10 the partial list is returned and a WARN is
+  logged. Tools without a non-empty `name` are skipped; duplicate names keep the first.
+  `inputSchema` is kept only when it is an object (else
+  `{"type":"object","additionalProperties":true}`); `outputSchema` is kept only when it
+  is an object.
+- **Snapshot.** `/data/catalog.json` is `{"version": 1, "tools": [ToolRecord]}` with the
+  normalized fields `name`, `description`, `input_schema`, `output_schema`; write is
+  temp (`catalog.json.tmp`) + rename and a write failure fails `sync()` (500 `internal`),
+  so the host keeps the previous snapshot and records `sync_error`. A missing, malformed
+  or foreign-version snapshot yields the empty catalog (`describe()` has no entries).
+  `sync()` with `api_key` unset returns `ok` with no network and leaves the snapshot; a
+  keyed sync with an empty tool list still writes the empty snapshot (replacing gone
+  entries).
+- **Invoke.** Missing `api_key` returns `provider-error{400, "missing_setting",
+  "api_key"}` — the same module-side code as the other provider modules, which the
+  router maps to `configuration_error` 400. Unknown entry checks: the entry must be
+  `mail_<tool>` with a non-empty tool name; when a non-empty snapshot is present the tool
+  must be in it (a keyless/no-snapshot invocation checks the format only) — otherwise
+  `{400, "invalid_request"}`. Non-`tool` surfaces → `{400, "unsupported_surface"}`; a
+  payload without `schema = atomic-router.opaque.request/v1` or with non-object
+  `arguments` → `{400, "invalid_request"}`; absent/null `arguments` is `{}`. The
+  `tools/call` result `content` is passed verbatim (absent/null → `[]`, non-array →
+  `{502, "upstream_error"}`), `isError` is `false` when absent, and usage is always
+  `{"measures": {"calls": 1}}` with no `usd`.
+- **Skill path.** The bundled skill lives at `skills/atomic-mail/SKILL.md` (repo-root
+  `skills/`, D149 refs) and is embedded with `include_str!`; the implementation-plan
+  manifest line is corrected accordingly.
+
+**Refs.** D147, D149, D67, D81, D90; `crates/provider-atomic-mail/{src/{lib,mcp,catalog}.rs}`;
+`skills/atomic-mail/SKILL.md`; `spec/provider-contract.md` §§tool/media, validation.
+
+**Tests.** `cargo test -p atomic-router-provider-atomic-mail --lib` — JSON-RPC
+build/parse (JSON + SSE, id matching, JSON-RPC error → provider error, HTTP error
+mapping and truncation), paginated `tools/list` + 10-page cap, schema fallback, snapshot
+round-trip/atomicity/tolerance, keyless sync no-op, keyed sync write, sync failure keeps
+the snapshot, `isError` → `is_error`, entry naming/ordering/tags/price, opaque invoke
+mapping and rejections, descriptor and skill contents.
+
+---
+
+## D166 — `provider-atomic-mail` live smoke record (Stream 4 of D149)
+
+*2026-12-24*
+
+**Result.** Live smoke against `https://mcp.atomicmail.ai/mcp` with the dev-vault
+`ATOMIC_MAIL_API_KEY` (never committed), on a temporary `atomic-router` instance (fresh
+temp managed dir/database, ephemeral loopback ports, `plugins.default = []`,
+`catalog_check_interval_s = 0`), with the locally built `atomic_router_provider_atomic_mail.wasm`:
+
+- `POST /api/v1/admin/plugins` (local wasm, `settings.api_key`) → 200 `active`,
+  `catalog_ttl_s = 86400`, install-time `sync()` populated the snapshot
+  (`/data/catalog.json` version 1, 14 tools), `sync_error = null`; admin `tools` listed
+  14 `mail_*` entries (all `kind = tool`, price `calls` 0.0 USD per 1).
+  `POST …/plugins/local%3Aatomic_router_provider_atomic_mail/refresh` → 200 `active`,
+  `sync_error = null`.
+- MCP `tools/call` `mail_help` → ok (overview text); `mail_list_agents` → `test-agent@atomicmail.ai`;
+  `mail_read_inbox` → ok (1 welcome message, free); `mail_read_message` → ok (free).
+- One self-send: `mail_send_email` to `test-agent@atomicmail.ai` (subject
+  "atomic-router provider-atomic-mail smoke test") → `{"status":"sent",
+  "message_id":"Mfca3455c9102cac4a6bd431e"}` (`isError: false`); the inbox then held 2
+  messages (self-send copy `M23933c7ac2127f4d0a0d3d30`).
+- Records: all six attempts `status = ok`, `usage = {"measures":{"calls":1}}`,
+  `cost_usd = 0.0` — total cost **$0.00** (free per call; uses 1 of the 100 messages/day
+  inbox quota).
+- Conformance kit on the keyless wasm: `golden_fixtures`, `describe`, `contract`,
+  `descriptor`, `sync` (3 ms, budget 180000 ms), `install`, `budgets` ok;
+  `chat_stream`/`opaque_tool_call`/`error_return` skipped (no entries without a key —
+  the kit's empty-catalog behaviour). The keyed catalog path is covered by the live smoke
+  and the crate's unit tests.
+
+**Refs.** D149, D147, D165; `crates/provider-atomic-mail/*`;
+`target/wasm32-wasip2/release/atomic_router_provider_atomic_mail.wasm`.

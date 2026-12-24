@@ -154,7 +154,7 @@ crates/provider-monid/src/opaque.rs  crates/provider-monid/SKILL.md
 crates/provider-hirebase/Cargo.toml  crates/provider-hirebase/src/lib.rs
 crates/provider-hirebase/src/tools.rs  crates/provider-hirebase/SKILL.md
 crates/provider-atomic-mail/Cargo.toml  crates/provider-atomic-mail/src/lib.rs
-crates/provider-atomic-mail/src/mcp.rs  crates/provider-atomic-mail/src/catalog.rs  crates/provider-atomic-mail/SKILL.md
+crates/provider-atomic-mail/src/mcp.rs  crates/provider-atomic-mail/src/catalog.rs  skills/atomic-mail/SKILL.md
 crates/provider-jev/Cargo.toml  crates/provider-jev/src/lib.rs  crates/provider-jev/src/decision.rs
 crates/provider-jev/src/catalog.rs
 crates/provider-jobs/Cargo.toml  crates/provider-jobs/src/lib.rs  crates/provider-jobs/src/profile.rs
