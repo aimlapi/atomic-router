@@ -12,8 +12,8 @@ pub const DECISION_REQUEST_SCHEMA: &str = "atomic-router.decision.request/v1";
 pub const DECISION_RESPONSE_SCHEMA: &str = "atomic-router.decision.response/v1";
 
 /// Top-level fields of the client `/v1/decisions` request; every other field is an
-/// extension (D88, D92).
-pub const DECISION_TOP_LEVEL: &[&str] = &["model", "state", "questions"];
+/// extension (D88, D92, D150).
+pub const DECISION_TOP_LEVEL: &[&str] = &["model", "state", "questions", "assets"];
 
 /// The decoded client decision request.
 #[derive(Debug, Clone)]
@@ -26,8 +26,9 @@ pub struct DecodedDecision {
     pub extensions: Extensions,
 }
 
-/// Decodes a `/v1/decisions` body: `{model, state, questions}`. Missing/empty `model` →
-/// 400 `invalid_request`; `state` and `questions` pass through verbatim.
+/// Decodes a `/v1/decisions` body: `{model, state, questions, assets?}`. Missing/empty
+/// `model` → 400 `invalid_request`; `state`, `questions` and non-empty `assets` pass
+/// through verbatim (D150).
 pub fn decode_decision_request(body: &Value) -> Result<DecodedDecision, RouterError> {
     let object = body.as_object().ok_or_else(|| {
         RouterError::new(
@@ -61,6 +62,12 @@ pub fn decode_decision_request(body: &Value) -> Result<DecodedDecision, RouterEr
             .cloned()
             .unwrap_or_else(|| Value::Array(Vec::new())),
     );
+    if let Some(assets) = object.get("assets")
+        && !assets.is_null()
+        && !assets.as_object().is_some_and(|assets| assets.is_empty())
+    {
+        normalized.insert("assets".to_string(), assets.clone());
+    }
     if !extensions.is_empty() {
         normalized.insert("extensions".to_string(), Value::Object(extensions.clone()));
     }
@@ -120,6 +127,41 @@ mod tests {
         let error = decode_decision_request(&json!({"state": {}})).unwrap_err();
         assert_eq!(error.kind, ErrorKind::InvalidRequest);
         assert_eq!(error.details, Some(json!({"field": "model"})));
+    }
+
+    #[test]
+    fn assets_are_top_level_and_omitted_when_empty() {
+        let body = json!({
+            "model": "jev-latest",
+            "state": "hello",
+            "questions": [
+                {"id": "q1", "type": "noul", "prompt": "yes?", "criteria": {"true": "y", "false": "n"}},
+                {"id": "q2", "type": "score", "prompt": "how?", "criteria": ["a", "b"]},
+                {"id": "q3", "type": "box", "prompt": "where?"}
+            ],
+            "assets": {"img": {"mime": "image/png", "data_base64": "AA=="}},
+            "extra": true,
+        });
+        let decoded = decode_decision_request(&body).unwrap();
+        assert_eq!(
+            decoded.normalized["assets"],
+            json!({"img": {"mime": "image/png", "data_base64": "AA=="}})
+        );
+        assert!(decoded.normalized.get("model").is_none());
+        assert!(decoded.normalized["extensions"].get("assets").is_none());
+        assert_eq!(decoded.normalized["extensions"], json!({"extra": true}));
+        assert_eq!(decoded.normalized["questions"][0]["type"], "noul");
+        assert_eq!(decoded.normalized["questions"][1]["type"], "score");
+        assert_eq!(decoded.normalized["questions"][2]["type"], "box");
+
+        let empty = json!({"model": "jev-latest", "state": "x", "questions": [], "assets": {}});
+        let decoded = decode_decision_request(&empty).unwrap();
+        assert!(decoded.normalized.get("assets").is_none());
+
+        let absent = json!({"model": "jev-latest", "state": "x", "questions": []});
+        let decoded = decode_decision_request(&absent).unwrap();
+        assert!(decoded.normalized.get("assets").is_none());
+        assert!(decoded.normalized.get("extensions").is_none());
     }
 
     #[test]
