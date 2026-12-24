@@ -1,8 +1,14 @@
 //! P6/D145: the provider conformance kit passes against the built network provider
 //! plugin wasms (D145): the stub host is allowlisted and the stub answers the plugins'
 //! upstream API paths, so no real upstream is called.
+//!
+//! The test is about contract/surface conformance, not host speed: the runner's cold
+//! wasmtime compile can exceed the default 5 s `describe_ms`/30 s `install_ms` budgets
+//! (D146), so it uses generous timing budgets and keeps every other check unchanged.
 
 use std::path::{Path, PathBuf};
+
+use atomic_router_conformance::Budgets;
 
 const PLUGINS: [(&str, &str); 5] = [
     (
@@ -27,6 +33,13 @@ const PLUGINS: [(&str, &str); 5] = [
     ),
 ];
 
+/// Generous budgets for the real network-plugin wasms on a cold runner (2 minutes each).
+const NETWORK_BUDGETS: Budgets = Budgets {
+    describe_ms: 120_000,
+    install_ms: 120_000,
+    first_event_ms: 120_000,
+};
+
 fn wasm_path(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/wasm32-wasip2/release")
@@ -43,11 +56,15 @@ fn p6_conformance_against_provider_plugins() {
                 path.display()
             );
         }
-        let report = atomic_router_conformance::run(&path);
+        let report = atomic_router_conformance::run_with(&path, NETWORK_BUDGETS);
         assert!(
             report.all_passed(),
-            "conformance kit failed for {package}:\n{}",
-            report.lines().join("\n")
+            "conformance kit failed for {package} ({}):\n{}\nbudgets: describe_ms={} ms install_ms={} ms first_event_ms={} ms",
+            path.display(),
+            report.lines().join("\n"),
+            NETWORK_BUDGETS.describe_ms,
+            NETWORK_BUDGETS.install_ms,
+            NETWORK_BUDGETS.first_event_ms
         );
     }
 }

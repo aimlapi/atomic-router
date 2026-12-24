@@ -44,6 +44,28 @@ const STREAM_REST_MS: u64 = 30_000;
 /// `tool_run_ms` default (data-shapes §9).
 const TOOL_RUN_MS: u64 = 60_000;
 
+/// Timing budgets the kit enforces. [`Budgets::default`] is the contract default
+/// (`describe_ms` 5 s, `install_ms` 30 s, `first_event_ms` 30 s; data-shapes §2). [`run`]
+/// always uses the default; [`run_with`] lets a caller relax the host-speed limits for
+/// slow environments (for example the network-plugin conformance test on a cold CI
+/// runner) without weakening the default budget checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Budgets {
+    pub describe_ms: u64,
+    pub install_ms: u64,
+    pub first_event_ms: u64,
+}
+
+impl Default for Budgets {
+    fn default() -> Self {
+        Self {
+            describe_ms: DESCRIBE_MS,
+            install_ms: INSTALL_MS,
+            first_event_ms: FIRST_EVENT_MS,
+        }
+    }
+}
+
 /// One check result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Check {
@@ -103,18 +125,26 @@ impl SettingsSource for StaticSettings {
     }
 }
 
-fn host_config() -> HostConfig {
+fn host_config(budgets: Budgets) -> HostConfig {
     HostConfig {
         cpu_budget_ms: CPU_BUDGET_MS,
         memory_mib: MEMORY_MIB,
         max_instances: MAX_INSTANCES,
-        describe_ms: DESCRIBE_MS,
-        install_ms: INSTALL_MS,
+        describe_ms: budgets.describe_ms,
+        install_ms: budgets.install_ms,
     }
 }
 
-/// Runs the whole kit against the plugin at `path` (golden fixtures + all plugin checks).
+/// Runs the whole kit against the plugin at `path` (golden fixtures + all plugin checks)
+/// with the default [`Budgets`].
 pub fn run(path: impl AsRef<Path>) -> Report {
+    run_with(path, Budgets::default())
+}
+
+/// Runs the whole kit against the plugin at `path` (golden fixtures + all plugin checks)
+/// with caller-supplied timing [`Budgets`]. The default budget check is the same as
+/// [`run`]'s; only the thresholds change.
+pub fn run_with(path: impl AsRef<Path>, budgets: Budgets) -> Report {
     let mut report = Report::default();
     report.push("golden_fixtures", check_fixtures());
     let wasm = match std::fs::read(path.as_ref()) {
@@ -134,7 +164,7 @@ pub fn run(path: impl AsRef<Path>) -> Report {
             return report;
         }
     };
-    let plugin_report = runtime.block_on(run_plugin(&wasm));
+    let plugin_report = runtime.block_on(run_plugin(&wasm, budgets));
     report.checks.extend(plugin_report.checks);
     report
 }
@@ -149,7 +179,7 @@ fn temp_data_dir() -> std::path::PathBuf {
     ))
 }
 
-async fn run_plugin(wasm: &[u8]) -> Report {
+async fn run_plugin(wasm: &[u8], budgets: Budgets) -> Report {
     let mut report = Report::default();
     let Some((kit_url, server)) = serve_stub().await else {
         report.push("stub_server", Err("cannot bind 127.0.0.1:0".to_string()));
@@ -163,7 +193,7 @@ async fn run_plugin(wasm: &[u8]) -> Report {
     }
 
     let describe_host = match ProviderHost::new(
-        host_config(),
+        host_config(budgets),
         Arc::new(StaticSettings(SettingsSnapshot::new())),
     ) {
         Ok(host) => host,
@@ -184,15 +214,17 @@ async fn run_plugin(wasm: &[u8]) -> Report {
         Ok(DescribeResult::Descriptor(descriptor)) => {
             report.push(
                 "describe",
-                if describe_elapsed <= Duration::from_millis(DESCRIBE_MS) {
+                if describe_elapsed <= Duration::from_millis(budgets.describe_ms) {
                     Ok(format!(
-                        "{} ms (budget {DESCRIBE_MS} ms)",
-                        describe_elapsed.as_millis()
+                        "{} ms (budget {} ms)",
+                        describe_elapsed.as_millis(),
+                        budgets.describe_ms
                     ))
                 } else {
                     Err(format!(
-                        "{} ms exceeds describe_ms {DESCRIBE_MS} ms",
-                        describe_elapsed.as_millis()
+                        "{} ms exceeds describe_ms {} ms",
+                        describe_elapsed.as_millis(),
+                        budgets.describe_ms
                     ))
                 },
             );
@@ -255,8 +287,11 @@ async fn run_plugin(wasm: &[u8]) -> Report {
     let hosts = runtime_hosts(&descriptor);
     let kit_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, true);
     let error_snapshot = snapshot_from_descriptor(&descriptor, &kit_url, false);
-    let kit_host = ProviderHost::new(host_config(), Arc::new(StaticSettings(kit_snapshot)));
-    let error_host = ProviderHost::new(host_config(), Arc::new(StaticSettings(error_snapshot)));
+    let kit_host = ProviderHost::new(host_config(budgets), Arc::new(StaticSettings(kit_snapshot)));
+    let error_host = ProviderHost::new(
+        host_config(budgets),
+        Arc::new(StaticSettings(error_snapshot)),
+    );
     let (kit_host, error_host) = match (kit_host, error_host) {
         (Ok(kit), Ok(error)) => (kit, error),
         (Err(error), _) | (_, Err(error)) => {
@@ -275,20 +310,22 @@ async fn run_plugin(wasm: &[u8]) -> Report {
             wasm,
             &data_dir,
             &hosts,
-            Duration::from_millis(INSTALL_MS),
+            Duration::from_millis(budgets.install_ms),
         )
         .await;
     let install_elapsed = started.elapsed();
     report.push(
         "install",
         match install {
-            Ok(()) if install_elapsed <= Duration::from_millis(INSTALL_MS) => Ok(format!(
-                "{} ms (budget {INSTALL_MS} ms)",
-                install_elapsed.as_millis()
+            Ok(()) if install_elapsed <= Duration::from_millis(budgets.install_ms) => Ok(format!(
+                "{} ms (budget {} ms)",
+                install_elapsed.as_millis(),
+                budgets.install_ms
             )),
             Ok(()) => Err(format!(
-                "{} ms exceeds install_ms {INSTALL_MS} ms",
-                install_elapsed.as_millis()
+                "{} ms exceeds install_ms {} ms",
+                install_elapsed.as_millis(),
+                budgets.install_ms
             )),
             Err(error) => Err(error.to_string()),
         },
@@ -324,6 +361,7 @@ async fn run_plugin(wasm: &[u8]) -> Report {
                 &hosts,
                 model,
                 request,
+                budgets,
                 &mut first_event_elapsed,
             )
             .await
@@ -345,7 +383,16 @@ async fn run_plugin(wasm: &[u8]) -> Report {
     // error return (every required non-url setting omitted from the snapshot)
     let error_result = match (&chat_model, &chat_request) {
         (Some(model), Some(request)) => {
-            error_return_check(&error_host, wasm, &data_dir, &hosts, model, request).await
+            error_return_check(
+                &error_host,
+                wasm,
+                &data_dir,
+                &hosts,
+                model,
+                request,
+                budgets,
+            )
+            .await
         }
         _ => match &opaque_entry {
             Some((name, _, surface)) => {
@@ -359,35 +406,41 @@ async fn run_plugin(wasm: &[u8]) -> Report {
 
     // budgets
     let mut exceeded = Vec::new();
-    if describe_elapsed > Duration::from_millis(DESCRIBE_MS) {
+    if describe_elapsed > Duration::from_millis(budgets.describe_ms) {
         exceeded.push("describe_ms");
     }
-    if install_elapsed > Duration::from_millis(INSTALL_MS) {
+    if install_elapsed > Duration::from_millis(budgets.install_ms) {
         exceeded.push("install_ms");
     }
     if let Some(first_event) = first_event_elapsed
-        && first_event > Duration::from_millis(FIRST_EVENT_MS)
+        && first_event > Duration::from_millis(budgets.first_event_ms)
     {
         exceeded.push("first_event_ms");
     }
-    let budgets = if !exceeded.is_empty() {
-        Err(format!("exceeded: {}", exceeded.join(", ")))
-    } else {
-        match first_event_elapsed {
-            Some(first_event) => Ok(format!(
-                "describe={}ms/{DESCRIBE_MS}ms install={}ms/{INSTALL_MS}ms first_event={}ms/{FIRST_EVENT_MS}ms cpu_budget={CPU_BUDGET_MS}ms memory={MEMORY_MIB}MiB",
-                describe_elapsed.as_millis(),
-                install_elapsed.as_millis(),
-                first_event.as_millis()
-            )),
-            None => Ok(format!(
-                "describe={}ms/{DESCRIBE_MS}ms install={}ms/{INSTALL_MS}ms first_event=n/a (no chat model) cpu_budget={CPU_BUDGET_MS}ms memory={MEMORY_MIB}MiB",
-                describe_elapsed.as_millis(),
-                install_elapsed.as_millis()
-            )),
-        }
+    let timings = match first_event_elapsed {
+        Some(first_event) => format!(
+            "describe={}ms/{}ms install={}ms/{}ms first_event={}ms/{}ms cpu_budget={CPU_BUDGET_MS}ms memory={MEMORY_MIB}MiB",
+            describe_elapsed.as_millis(),
+            budgets.describe_ms,
+            install_elapsed.as_millis(),
+            budgets.install_ms,
+            first_event.as_millis(),
+            budgets.first_event_ms
+        ),
+        None => format!(
+            "describe={}ms/{}ms install={}ms/{}ms first_event=n/a (no chat model) cpu_budget={CPU_BUDGET_MS}ms memory={MEMORY_MIB}MiB",
+            describe_elapsed.as_millis(),
+            budgets.describe_ms,
+            install_elapsed.as_millis(),
+            budgets.install_ms
+        ),
     };
-    report.push("budgets", budgets);
+    let budget_check = if !exceeded.is_empty() {
+        Err(format!("exceeded: {} ({timings})", exceeded.join(", ")))
+    } else {
+        Ok(timings)
+    };
+    report.push("budgets", budget_check);
 
     let _ = std::fs::remove_dir_all(&data_dir);
     server.abort();
@@ -502,6 +555,7 @@ fn snapshot_from_descriptor(
     snapshot
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn chat_stream_check(
     host: &ProviderHost,
     wasm: &[u8],
@@ -509,6 +563,7 @@ async fn chat_stream_check(
     hosts: &[String],
     model: &str,
     request: &Value,
+    budgets: Budgets,
     first_event_elapsed: &mut Option<Duration>,
 ) -> Result<String, String> {
     let payload = serde_json::to_vec(request).map_err(|error| error.to_string())?;
@@ -526,15 +581,16 @@ async fn chat_stream_check(
             data_dir,
             hosts,
             &invocation,
-            Duration::from_millis(FIRST_EVENT_MS),
+            Duration::from_millis(budgets.first_event_ms),
         )
         .await;
     let first_elapsed = started.elapsed();
     *first_event_elapsed = Some(first_elapsed);
-    if first_elapsed > Duration::from_millis(FIRST_EVENT_MS) {
+    if first_elapsed > Duration::from_millis(budgets.first_event_ms) {
         return Err(format!(
-            "first event took {} ms, over first_event_ms {FIRST_EVENT_MS} ms",
-            first_elapsed.as_millis()
+            "first event took {} ms, over first_event_ms {} ms",
+            first_elapsed.as_millis(),
+            budgets.first_event_ms
         ));
     }
     let mut stream = match outcome {
@@ -569,8 +625,9 @@ async fn chat_stream_check(
         return Err("chat stream did not end with a finish event".to_string());
     }
     Ok(format!(
-        "{events} events, first in {} ms (budget {FIRST_EVENT_MS} ms)",
-        first_elapsed.as_millis()
+        "{events} events, first in {} ms (budget {} ms)",
+        first_elapsed.as_millis(),
+        budgets.first_event_ms
     ))
 }
 
@@ -1096,6 +1153,7 @@ async fn error_return_check(
     hosts: &[String],
     model: &str,
     request: &Value,
+    budgets: Budgets,
 ) -> Result<String, String> {
     let payload = serde_json::to_vec(request).map_err(|error| error.to_string())?;
     let invocation = HostInvocation {
@@ -1105,14 +1163,14 @@ async fn error_return_check(
         payload,
     };
     let outcome = tokio::time::timeout(
-        Duration::from_millis(FIRST_EVENT_MS + 1_000),
+        Duration::from_millis(budgets.first_event_ms + 1_000),
         host.invoke(
             PLUGIN_KEY,
             wasm,
             data_dir,
             hosts,
             &invocation,
-            Duration::from_millis(FIRST_EVENT_MS),
+            Duration::from_millis(budgets.first_event_ms),
         ),
     )
     .await;
@@ -1142,7 +1200,10 @@ async fn error_return_check(
         }
         Ok(Ok(CallOutcome::Session(_))) => Err("chat invoke returned a session".to_string()),
         Ok(Err(error)) => Err(error.to_string()),
-        Err(_) => Err(format!("error return exceeded {FIRST_EVENT_MS} ms")),
+        Err(_) => Err(format!(
+            "error return exceeded {} ms",
+            budgets.first_event_ms
+        )),
     }
 }
 
@@ -1415,6 +1476,14 @@ fn fal_output_stub() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_budgets_are_the_contract_defaults() {
+        let budgets = Budgets::default();
+        assert_eq!(budgets.describe_ms, DESCRIBE_MS);
+        assert_eq!(budgets.install_ms, INSTALL_MS);
+        assert_eq!(budgets.first_event_ms, FIRST_EVENT_MS);
+    }
 
     #[test]
     fn sample_arguments_derives_required_values() {

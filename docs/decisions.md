@@ -4981,3 +4981,40 @@ surface the descriptor does not declare.
 `crates/conformance/tests/run_network_plugins.rs`; `spec/implementation-plan.md` (file
 manifest, conformance kit); `spec/data-shapes.md` §5; `spec/provider-contract.md` (worked
 opaque call); D114, D138.
+
+---
+
+## D146 — Conformance kit budget overrides; network-plugin test uses generous budgets
+
+*2026-12-24*
+
+**Decision.**
+
+- **`Budgets` + `run_with`.** `crates/conformance` exposes `Budgets { describe_ms,
+  install_ms, first_event_ms }` with `Default` equal to the contract defaults (5 s /
+  30 s / 30 s) and `run_with(path, Budgets) -> Report`; `run(path)` delegates to
+  `run_with(path, Budgets::default())`, so the kit's default budget checks are unchanged
+  and still exercised by `p6_conformance_against_test_plugin` and the unit tests. The
+  budget check detail always prints measured/budget timings, pass or fail.
+- **CLI env overrides.** `atomic-router-conformance` reads
+  `ATOMIC_ROUTER_CONFORMANCE_DESCRIBE_MS`, `ATOMIC_ROUTER_CONFORMANCE_INSTALL_MS` and
+  `ATOMIC_ROUTER_CONFORMANCE_FIRST_EVENT_MS` (integer milliseconds; invalid value exits
+  2) and passes them to `run_with`.
+- **Network-plugin test budgets.** `crates/conformance/tests/run_network_plugins.rs`
+  runs the kit with `Budgets { describe_ms: 120_000, install_ms: 120_000,
+  first_event_ms: 120_000 }` on the five provider wasms; failure output includes the
+  path and the per-check lines with timings. Every other check is unchanged.
+
+**Why.** `p6_conformance_against_provider_plugins` failed on the slow GitHub runner
+with `describe: 13279 ms exceeds describe_ms 5000 ms` (and `budgets: exceeded:
+describe_ms`; install 11059 ms < 30000 ms) — a cold wasmtime compile, not a plugin
+regression. The test checks contract/surface conformance, not host speed, so its
+budgets should not be a runner-speed gate while the kit's default rules stay intact.
+
+**Cost.** The network-plugin test no longer fails on a pathological >120 s compile
+time (the real boot paths enforce their own budgets); the CLI env vars add a second way
+to configure budgets besides the library API.
+
+**Refs.** `crates/conformance/src/{matrix,lib,main}.rs`;
+`crates/conformance/tests/run_network_plugins.rs`; `spec/implementation-plan.md`
+(Provider conformance kit); D145.

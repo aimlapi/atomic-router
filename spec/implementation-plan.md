@@ -479,12 +479,20 @@ invoke with every required non-`url` setting omitted from the snapshot, or that 
 invoke when there is no chat model → `provider-error` (the test plugin returns
 `missing_setting`; a plugin with no required non-`url` settings passes on a valid result),
 skipped when no chat model or opaque entry exists; budgets (`describe_ms`, `install_ms`,
-`first_event_ms` when a chat model exists, `cpu_budget_ms`, `memory_mib`). CLI:
+`first_event_ms` when a chat model exists, `cpu_budget_ms`, `memory_mib`). Timing budget
+defaults: `describe_ms` 5 s, `install_ms` 30 s, `first_event_ms` 30 s; the budget check
+always prints the measured/budget timings. Library entries: `conformance::run(path) ->
+Report` uses the default budgets; `conformance::run_with(path, Budgets) -> Report` takes
+caller-supplied `describe_ms`/`install_ms`/`first_event_ms` (D146). CLI:
 `cargo run -p atomic-router-conformance -- <plugin.wasm>` (or `--plugin <path>`) prints
-one line per check and exits 0 when all pass, 1 otherwise; library entry
-`conformance::run(path) -> Report`; `tests/run_test_plugin.rs` calls the library on the
-built test-plugin wasm and `tests/run_network_plugins.rs` calls it on the five built
-provider plugin wasms.
+one line per check and exits 0 when all pass, 1 otherwise; the CLI budgets can be
+overridden with `ATOMIC_ROUTER_CONFORMANCE_DESCRIBE_MS`,
+`ATOMIC_ROUTER_CONFORMANCE_INSTALL_MS` and `ATOMIC_ROUTER_CONFORMANCE_FIRST_EVENT_MS`
+(integer milliseconds). `tests/run_test_plugin.rs` calls `run` on the built test-plugin
+wasm (default budgets) and `tests/run_network_plugins.rs` calls `run_with` with generous
+budgets (120 s each) on the five built provider plugin wasms, because that test checks
+contract/surface conformance rather than host speed and a cold wasmtime compile on a slow
+CI runner can exceed the defaults.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 
