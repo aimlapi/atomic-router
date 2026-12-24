@@ -44,8 +44,12 @@ sequenceDiagram
 - Deadlines: `decision_ms`, `audio_ms`, `embedding_ms` bound the whole attempt (`first_event_ms`
   and `idle_ms` do not apply to these complete-only surfaces; D82); failover before commit is
   the same as chat (D56), and chain exhaustion follows last-failure-wins (D81).
-- `/v1/decisions` wire request carries `model` in the body: `{"model","state","questions"}`;
-  missing/empty `model` → 400 `invalid_request`; unknown model for surface `decision` → 404
+- `/v1/decisions` wire request carries `model` in the body:
+  `{"model","state","questions","assets"?}` — a question is a choice (`options`, `type`
+  omitted or `"choice"`) or typed `"noul"` (optional `criteria {true?, false?}`),
+  `"score"` (ordered `criteria`, 1–10) or `"box"` (no extra field; image in `assets`);
+  `assets` maps `<placeholder>` → `{mime, data_base64}` and is omitted when empty (D150).
+  Missing/empty `model` → 400 `invalid_request`; unknown model for surface `decision` → 404
   `unknown_model`; the response is the normalized `decision.response/v1` with `schema`
   stripped (D92; data-shapes §5). Audio responses are `complete` only — no audio stream
   envelope exists in v1 (D85).

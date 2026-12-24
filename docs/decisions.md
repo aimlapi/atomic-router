@@ -6142,3 +6142,105 @@ temp managed dir/database, ephemeral loopback ports, `plugins.default = []`,
 
 **Refs.** D149, D147, D165; `crates/provider-atomic-mail/*`;
 `target/wasm32-wasip2/release/atomic_router_provider_atomic_mail.wasm`.
+
+---
+
+## D167 — `provider-jev` implementation: System One request/response mapping, assets, errors, catalog and pricing (Stream 5, D150)
+
+*2026-12-24*
+
+**Decision.** `crates/provider-jev` implements D150 against
+`https://api.typesafe.ai` (`POST /v1/systemone`, `GET /v1/models`; `base_url` is the
+origin, default `https://api.typesafe.ai`).
+
+- **Request mapping.** Questions become `questions[id] = {type, instructions: prompt,
+  criteria?}`: `choice` (default when `type` is omitted or null) maps
+  `options[{value, description?}]` to `criteria[value] = description ?? null` — the same
+  mapping as aimlapi's decision module for the pre-D150 shape; `noul` passes an optional
+  `criteria` object with only `true`/`false` keys (string/JSON values) and omits it when
+  absent/null; `score` requires an ordered `criteria` array of 1–10 string/JSON values;
+  `box` sends `{type, instructions}` only. `state` (string/object/array) passes through,
+  omitted when null; duplicate question ids, missing ids/prompts/options, unknown types,
+  bad criteria and bad state/asset shapes are 400 `invalid_request`.
+- **Assets and the Danger-Zone header.** Top-level `assets[placeholder] = {mime:
+  "image/png"|"image/jpeg", data_base64}` maps to `assets[placeholder] = {type: "image",
+  format: "png"|"jpg", data_base64}`; unknown mime/missing data → 400 `invalid_request`.
+  Whenever the request carries any asset the module sends `TypeSafe-Danger-Zone-Images:
+  true` (the OpenAPI requires it for assets **and** box questions), and it also sends it
+  for a box question without assets. Unknown top-level client fields in
+  `normalized.extensions` are forwarded to the upstream body; mapped fields win (D103).
+- **Response mapping.** `answers[id]` maps by `type`: `choice` → `choice`,
+  `confidence`, `probabilities` (defaults null/0.0/{} like aimlapi); `noul` → `noul`;
+  `score` → `score`, `confidence`, `legend`, `probabilities`; `box` → `box`,
+  `confidence` (nullable, as the OpenAPI returns it). Missing `answers`, missing/unknown
+  answer type or malformed answers are 502 `upstream_error`. `usage` is exactly
+  `{input_tokens, output_tokens, cached_input_tokens: 0, measures: {requests: 1}}`.
+- **Errors.** HTTP 400/422 → `provider-error{400, "invalid_request", detail}` (string
+  `detail`; FastAPI validation arrays as `loc: msg; …`; object serialized); 401/403 →
+  `{401, "unauthorized"}`; 429 → `{429, "rate_limited"}`; other non-2xx →
+  `{502, "upstream_error", bounded body}` (500 chars); transport failure →
+  `{502, "upstream_error"}`; missing/blank key → `provider-error{400, "missing_setting",
+  "api_key"}` (the router's `configuration_error`, data-shapes §4). `install()` validates
+  `api_key` non-empty when set and `base_url` as an http(s) URL, and warns when the key is
+  unset. `invoke()` rejects surfaces other than `decision` with 400 `invalid_request`.
+- **Catalog and sync.** `describe()` returns the static baseline `jev-1.16.0`,
+  `jev-1.14.0`, `jev-1.13.0` followed by the `/data/catalog.json` snapshot's live names
+  (deduplicated, sorted) — keyless/no-snapshot describe never uses the network.
+  `catalog_ttl_s = 86400`; the snapshot is JSON
+  `{"schema":"atomic-router.jev.catalog/v1","models":[{name, description, release_date}]}`,
+  written atomically (temp + rename). `sync()` fetches `GET /v1/models`, writes the
+  snapshot, and returns `ok` without network/without touching the snapshot when the key is
+  unset. Live rows without a valid name (non-empty, ≤ 128 chars) are skipped and the live
+  list is capped so the merged descriptor stays ≤ 8192 models; a malformed snapshot falls
+  back to the static baseline. Capabilities: `["vision"]` on `jev-1.16.0`, `jev-1.14.0`
+  and aliases (`jev-latest`, `jev-preview`), `[]` on `jev-1.13.0`; for any other name,
+  versioned `jev-<major>.<minor>.*` gets vision from minor 14, aliases/unversioned names
+  get vision.
+- **Pricing.** Every model's rules are `input_tokens` 0.042/1M, `output_tokens` 0.0/1M,
+  `requests` 0.0/1 (`sort_price` 0 for the decision canonical usage `{requests: 1}`); the
+  list price is used (the 50% intro through 2026-12-31 is noted in `docs/keys-needed.md`;
+  an operator can override with `admin_models_set_price`).
+- **Tests and live smoke.** Unit tests: choice parity fixture with aimlapi, noul/score/box
+  request and answer mapping, assets + header, error mapping, snapshot merge/fallback,
+  pricing/capabilities, descriptor limits, keyless sync no-op, settings validation.
+  Conformance on the built wasm: `describe`, `contract`, `descriptor`, `sync`, `install`
+  pass (the kit currently has no decision-surface or chat check for a decision-only
+  plugin; `error_return` is skipped for lack of chat/opaque entries). Live smoke
+  (dev-vault `JEV_API_KEY`, 2026-12-24): install + set key + refresh → 5 model names
+  (`jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0`, `jev-latest`, `jev-preview`) written to
+  `/data/catalog.json`; `POST /v1/decisions` with `jev-latest` noul (`billing`: 0.99;
+  315 input / 20 output tokens, $0.00001323); `POST /v1/decisions` with `jev-1.16.0`
+  default choice (`tone`: `calm`, confidence 1.0; 349 input / 42 output tokens,
+  $0.000014658); total $0.000027888 (< $0.001).
+
+**Refs.** D147, D150, D155; `crates/provider-jev/*`; `spec/provider-contract.md`;
+`spec/data-shapes.md` §§3, 5; `spec/L3-flows/standardized-surfaces.md`;
+`docs/keys-needed.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jev --lib` (19 tests);
+`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev`;
+conformance on `target/wasm32-wasip2/release/atomic_router_provider_jev.wasm`.
+
+---
+
+## D168 — Decision envelope `assets` in `translation::decisions` (Stream 5, D150)
+
+*2026-12-24*
+
+**Decision.** `translation::decisions::DECISION_TOP_LEVEL` includes `assets` alongside
+`model`, `state` and `questions`, so `assets` is no longer treated as an unknown client
+extension. `decode_decision_request` copies a non-null, non-empty `assets` object into
+the normalized `atomic-router.decision.request/v1` envelope verbatim (omitted when absent,
+null or `{}`), matching the "optional and omitted when empty" rule of
+`spec/provider-contract.md`; typed questions (`noul`/`score`/`box` and their `criteria`)
+already pass through `questions` verbatim. Responses stay pass-through (encoded with
+`schema` stripped and the request's top-level extensions re-emitted). aimlapi's decision
+module keeps accepting default choice questions and rejects new types with 400
+`invalid_request` unchanged (it is not edited by this stream).
+
+**Refs.** D88, D92, D103, D150; `crates/translation/src/decisions.rs`;
+`spec/provider-contract.md`; `spec/data-shapes.md` §5;
+`spec/L3-flows/standardized-surfaces.md`.
+
+**Tests.** `cargo test -p atomic-router-translation --lib` (assets normalized and not an
+extension; empty/absent assets omitted; typed questions preserved verbatim).
