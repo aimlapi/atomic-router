@@ -534,21 +534,25 @@ missing/empty `model` → 400 `invalid_request`; unknown model for surface `deci
 — the normalized response with `schema` stripped. Unknown top-level request fields go to
 `extensions` (D88).
 
-**Local request validation (D143).** Chat bodies keep the transparent-pipe rule (unknown
-top-level fields survive in `extensions`), but each wire format's obvious required fields
-are checked locally in `decode_chat_request` before decoding: `/v1/chat/completions`
+**Local request validation (D143, D114).** Chat bodies keep the transparent-pipe rule
+(unknown top-level fields survive in `extensions`), but each wire format's obvious required
+fields are checked locally in `decode_chat_request` before decoding: `/v1/chat/completions`
 requires a non-empty `messages` array; `/v1/responses` requires `input` (a non-empty string
 or non-empty array) — a chat-shaped body (`messages`, no `input`) → 400 `invalid_request`
-"`input` is required for /v1/responses (did you mean /v1/chat/completions?)"
-(`details.field = "input"`); `/v1/messages` requires a non-empty `messages` array and
-`max_tokens`. Missing, empty or wrong-type required fields → 400 `invalid_request` with
-`details.field` naming the field. Valid bodies decode as before.
+"`input` is required for /v1/responses (did you mean /v1/chat/completions?)"; `/v1/messages`
+requires a non-empty `messages` array and `max_tokens`. Missing, empty or wrong-type
+required fields → 400 `invalid_request` with the message naming the field (the `RouterError`
+sets `details.field`, but no data-plane envelope carries `details` — OpenAI and Anthropic
+clients see their own error fields and the message, Decisions `code` and `message`, D114).
+Valid bodies decode as before.
 
 **`POST /v1/images/generations` wire (D143)** — OpenAI Images request
 `{"model","prompt","n"?,"size"?,"response_format"?}`. `model` resolves like `tools/call`
 (D137: registered `mcp_name`, else a unique declared entry name; one lazy refresh on a
 miss) and must be a catalog `media` entry, e.g. `image_generate`; tool entries, missing
-`model`/`prompt` and bad fields → 400 `invalid_request` (`details.field`), unknown name →
+`model`/`prompt` and bad fields → 400 `invalid_request` (message naming the field;
+`RouterError.details.field` is set but no data-plane envelope carries `details`, D114),
+unknown name →
 404 `unknown_model`, ambiguous name → 400 `invalid_request` listing candidates. Mapping
 onto the entry's opaque arguments (the entry's input schema decides the names): `prompt` →
 `prompt`; `n` → `n` when the schema declares `n`, else `num_images` when it declares

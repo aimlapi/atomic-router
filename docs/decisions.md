@@ -4924,3 +4924,97 @@ needs `contents: write` + `actions: write` for Dependabot PRs and one extra CI r
 **Refs.** `.github/dependabot.yml`; `.github/workflows/dependabot-dist.yml`;
 `.github/PULL_REQUEST_TEMPLATE.md`; `CONTRIBUTING.md`; `ui/package.json`;
 `ui/package-lock.json`; `ui/dist`.
+
+---
+
+## D145 — Conformance kit runs network provider plugins from its loopback stub; spec drift fixes
+
+*2026-12-24*
+
+**Decision.**
+
+- **Loopback stub host allowlisted.** The kit passes the descriptor's `hosts` plus
+  `127.0.0.1` as the runtime host allowlist to `provider_host::install/invoke` (deduped);
+  `validate` still checks the unmodified descriptor hosts. Every `url`-kind setting
+  (`base_url`, `tools_base_url`) is already rewritten to `http://127.0.0.1:<port>/kit`, so
+  the allowlist must admit the stub host or network plugins reject every outbound fetch
+  (`host "127.0.0.1" is not in the plugin's allowlist`).
+- **Catch-all stub paths.** The stub keeps `/kit/install`, `/kit/chat` and the direct
+  `/kit/{surface}` contract envelopes for the test plugin and adds a `/kit/{*path}`
+  catch-all that answers network plugins' upstream API shapes with canned responses:
+  OpenAI-style SSE/complete `/chat/completions`, `/embeddings`, `/images/generations|edits`;
+  aimlapi `/v1/tools*` and `/v2/video/generations` + `/v2/generate/audio` (terminal
+  jobs); monid `/v1/run` + `/v1/runs/*` run objects, `{}` for other `/v1/*` and
+  `/public/v1/*`; hirebase `/v2/jobs/estimate` `{"cost":0}` and empty lists for other
+  `/v2/*`; fal queue submit (multi-segment POST)/poll `COMPLETED` pointing at
+  `{base}/_fal/status` / `{base}/_fal/result`, with `{"images":[...]}` at the result.
+  Unknown paths are 404. Raw request bodies are read as bytes (binary/multipart bodies
+  are accepted, not rejected as non-UTF-8). No real upstream is called.
+- **Surface-aware checks.** `opaque_tool_call` probes the first `tool` entry, else the
+  first `media` entry, invoked on that entry's surface (`Surface::Tool` / `Surface::Media`;
+  fal accepts only `media`); the check is skipped as `ok` when neither exists. A plugin
+  without a chat model gets `ok chat_stream: skipped: no chat model in descriptor` and
+  `ok budgets` with `first_event=n/a (no chat model)`; `error_return` falls back to the
+  opaque invoke on its surface when there is no chat model (so tool/media plugins still
+  exercise the missing-required-setting path). The test plugin's behavior is unchanged.
+- **Regression test.** `crates/conformance/tests/run_network_plugins.rs` runs the kit on
+  the five built provider wasms (hirebase, monid, openrouter, fal, aimlapi).
+- **Spec drift.** `spec/implementation-plan.md` file manifest lists
+  `crates/atomic-router/tests/p9_cost_prompt.rs`, `p10_wire_media.rs` and
+  `crates/conformance/tests/run_network_plugins.rs`, and its conformance-kit paragraph
+  matches the stub/checks above; `spec/data-shapes.md` no longer claims `details.field` on
+  data-plane OpenAI envelopes for `/v1/responses` and `/v1/images/generations` — the
+  `RouterError` sets `details.field`, the data-plane envelope carries no `details` (D114),
+  and the message names the field.
+
+**Why.** Acceptance verification (verify-p0.md bug 1) showed the conformance CLI failed
+`opaque_tool_call` on every real network plugin before reaching the invalid-input verdict;
+the plan's workspace tree omitted two new integration tests (bug 2); and the data-shapes
+validation prose contradicted D114 and the emitted OpenAI envelope (bug 3).
+
+**Cost.** The stub hardcodes the five shipped providers' upstream path shapes; a new
+network provider with a different path scheme needs a stub branch (404 surfaces clearly),
+and chat-less plugins leave `first_event_ms` unmeasured. Skipped checks do not exercise a
+surface the descriptor does not declare.
+
+**Refs.** `verify-p0.md` bugs 1–3; `crates/conformance/src/matrix.rs`;
+`crates/conformance/tests/run_network_plugins.rs`; `spec/implementation-plan.md` (file
+manifest, conformance kit); `spec/data-shapes.md` §5; `spec/provider-contract.md` (worked
+opaque call); D114, D138.
+
+---
+
+## D146 — Conformance kit budget overrides; network-plugin test uses generous budgets
+
+*2026-12-24*
+
+**Decision.**
+
+- **`Budgets` + `run_with`.** `crates/conformance` exposes `Budgets { describe_ms,
+  install_ms, first_event_ms }` with `Default` equal to the contract defaults (5 s /
+  30 s / 30 s) and `run_with(path, Budgets) -> Report`; `run(path)` delegates to
+  `run_with(path, Budgets::default())`, so the kit's default budget checks are unchanged
+  and still exercised by `p6_conformance_against_test_plugin` and the unit tests. The
+  budget check detail always prints measured/budget timings, pass or fail.
+- **CLI env overrides.** `atomic-router-conformance` reads
+  `ATOMIC_ROUTER_CONFORMANCE_DESCRIBE_MS`, `ATOMIC_ROUTER_CONFORMANCE_INSTALL_MS` and
+  `ATOMIC_ROUTER_CONFORMANCE_FIRST_EVENT_MS` (integer milliseconds; invalid value exits
+  2) and passes them to `run_with`.
+- **Network-plugin test budgets.** `crates/conformance/tests/run_network_plugins.rs`
+  runs the kit with `Budgets { describe_ms: 120_000, install_ms: 120_000,
+  first_event_ms: 120_000 }` on the five provider wasms; failure output includes the
+  path and the per-check lines with timings. Every other check is unchanged.
+
+**Why.** `p6_conformance_against_provider_plugins` failed on the slow GitHub runner
+with `describe: 13279 ms exceeds describe_ms 5000 ms` (and `budgets: exceeded:
+describe_ms`; install 11059 ms < 30000 ms) — a cold wasmtime compile, not a plugin
+regression. The test checks contract/surface conformance, not host speed, so its
+budgets should not be a runner-speed gate while the kit's default rules stay intact.
+
+**Cost.** The network-plugin test no longer fails on a pathological >120 s compile
+time (the real boot paths enforce their own budgets); the CLI env vars add a second way
+to configure budgets besides the library API.
+
+**Refs.** `crates/conformance/src/{matrix,lib,main}.rs`;
+`crates/conformance/tests/run_network_plugins.rs`; `spec/implementation-plan.md`
+(Provider conformance kit); D145.

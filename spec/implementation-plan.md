@@ -70,6 +70,8 @@ crates/atomic-router/tests/p6_lifecycle.rs
 crates/atomic-router/tests/p7_system_prompt.rs
 crates/atomic-router/tests/p7_admin_ui.rs
 crates/atomic-router/tests/p8_security_ops.rs
+crates/atomic-router/tests/p9_cost_prompt.rs
+crates/atomic-router/tests/p10_wire_media.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -130,6 +132,7 @@ crates/provider-sdk/Cargo.toml  crates/provider-sdk/src/lib.rs
 crates/conformance/Cargo.toml crates/conformance/src/lib.rs
 crates/conformance/src/main.rs crates/conformance/src/matrix.rs
 crates/conformance/tests/run_test_plugin.rs
+crates/conformance/tests/run_network_plugins.rs
 crates/conformance/fixtures/openai_chat/{request_tool_call,response_tool_call,stream_text_and_tool_delta,stream_error}.json
 crates/conformance/fixtures/openai_responses/{request_tool_call,response_tool_call,stream_text_and_tool_delta,stream_error}.json
 crates/conformance/fixtures/anthropic_messages/{request_tool_call,response_tool_call,stream_text_and_tool_delta,stream_error}.json
@@ -441,33 +444,55 @@ OPTIONS); `p8_data_plane_rate_limit` (429 `overloaded`, `/healthz` exempt).
 
 **Provider conformance kit** (`atomic-router-conformance`): given a `.wasm`, checks the
 contract predicate, descriptor validation (`shared::validate`), `describe`, `install`, a
-chat stream, an opaque tool call, an error return, and that it stays within budgets. Host
-environment: the kit starts an in-process stub HTTP server on `127.0.0.1:0` and supplies a
+chat stream, an opaque tool/media call, an error return, and that it stays within budgets.
+Host environment: the kit starts an in-process stub HTTP server on `127.0.0.1:0` and supplies a
 static settings snapshot to `provider_host` (which reads it verbatim — defaults are
 resolved by `store`, not `provider_host`, D102): every `url`-kind setting (optional included) →
 `http://127.0.0.1:<port>/kit`, every other required setting → a kind-valid placeholder
 (`secret`/`string` `"conformance"`, `bool` `"true"`, `number` `"1"`), every optional setting
 with a declared default → its declared default text (an optional setting with no default is
 left absent). The error-return snapshot is the same snapshot minus the required non-`url`
-settings (required `url`-kind settings stay pointed at the stub). The stub serves under
-`/kit`: `GET /kit/install` → 200 `{}`,
-`POST /kit/chat` → a canned chat event stream, `POST /kit/tool` → a canned
-`atomic-router.opaque.response/v1`, other surfaces their canned envelopes (the test
-plugin's `hosts: ["127.0.0.1"]` allows it). Checks: a chat stream for a fixed
-`atomic-router.chat.request/v1` (one user message, `stream: true`) whose events are valid
-`chat.event/v1` and end in `finish` (fixtures compared via `translation`); an opaque tool
-call (`surface = tool`, `entry` = the first tool entry's manifest name; arguments are
-synthesized from its `input_schema` required fields when possible, else `{}`, and when
-required fields exist `{}` is also probed and reported as `correctly rejected invalid
-input` for a 400/422 `provider-error` or `is_error: true` response, D138);
-an error return — a chat invoke with every required non-`url` setting omitted from the
-snapshot → `provider-error` (the test plugin returns `missing_setting`; a plugin with no
-required non-`url` settings passes on a valid result); budgets (`describe_ms`, `install_ms`,
-`first_event_ms`, `cpu_budget_ms`, `memory_mib`). CLI:
+settings (required `url`-kind settings stay pointed at the stub). The runtime host allowlist
+passed to `provider_host` is the descriptor's `hosts` plus `127.0.0.1` (D145): the stub is on
+loopback, so network provider plugins (`base_url` rewritten to the stub) can reach it; the
+descriptor itself is validated unchanged. The stub serves under `/kit`: the test plugin's
+direct paths — `GET /kit/install` → 200 `{}`, `POST /kit/chat` → a canned chat event
+stream, `POST /kit/{tool,media,decision,embedding,audio_tts,audio_stt}` → the matching
+canned provider-contract envelopes — plus a catch-all for network plugins' upstream API
+paths: `POST /*/chat/completions` → an OpenAI SSE stream (or a complete completion),
+`POST /*/embeddings`, `POST /*/images/generations|edits`, `/v1/tools*` (aimlapi Agent
+Tools), `/v1/run` and `/v1/runs/*` (a monid run object) vs `{}` for other `/v1/*` and
+`/public/v1/*` (monid), `/v2/video/generations` and `/v2/generate/audio` (aimlapi terminal
+jobs) vs hirebase `/v2/jobs/estimate` `{"cost":0}` and empty lists for other `/v2/*`,
+and the fal queue submit (multi-segment `POST {base}/{endpoint_id}`)/poll/result
+(`COMPLETED` with `{base}/_fal/status` and `{base}/_fal/result` URLs, then
+`{"images":[...]}`); unknown paths are 404. Checks: a chat stream for a fixed `atomic-router.chat.request/v1` (one user message,
+`stream: true`) whose events are valid `chat.event/v1` and end in `finish` (fixtures
+compared via `translation`), skipped (`skipped: no chat model in descriptor`) when the
+plugin declares no chat model; an opaque call on the first `tool` entry, else the first
+`media` entry, invoked on that entry's surface (`surface = tool|media`, `entry` = the
+manifest name; arguments are synthesized from its `input_schema` required fields when
+possible, else `{}`, and when required fields exist `{}` is also probed and reported as
+`correctly rejected invalid input` for a 400/422 `provider-error` or `is_error: true`
+response, D138), skipped when the plugin has neither entry kind; an error return — a chat
+invoke with every required non-`url` setting omitted from the snapshot, or that same opaque
+invoke when there is no chat model → `provider-error` (the test plugin returns
+`missing_setting`; a plugin with no required non-`url` settings passes on a valid result),
+skipped when no chat model or opaque entry exists; budgets (`describe_ms`, `install_ms`,
+`first_event_ms` when a chat model exists, `cpu_budget_ms`, `memory_mib`). Timing budget
+defaults: `describe_ms` 5 s, `install_ms` 30 s, `first_event_ms` 30 s; the budget check
+always prints the measured/budget timings. Library entries: `conformance::run(path) ->
+Report` uses the default budgets; `conformance::run_with(path, Budgets) -> Report` takes
+caller-supplied `describe_ms`/`install_ms`/`first_event_ms` (D146). CLI:
 `cargo run -p atomic-router-conformance -- <plugin.wasm>` (or `--plugin <path>`) prints
-one line per check and exits 0 when all pass, 1 otherwise; library entry
-`conformance::run(path) -> Report`; `tests/run_test_plugin.rs` calls the library on the
-built test-plugin wasm.
+one line per check and exits 0 when all pass, 1 otherwise; the CLI budgets can be
+overridden with `ATOMIC_ROUTER_CONFORMANCE_DESCRIBE_MS`,
+`ATOMIC_ROUTER_CONFORMANCE_INSTALL_MS` and `ATOMIC_ROUTER_CONFORMANCE_FIRST_EVENT_MS`
+(integer milliseconds). `tests/run_test_plugin.rs` calls `run` on the built test-plugin
+wasm (default budgets) and `tests/run_network_plugins.rs` calls `run_with` with generous
+budgets (120 s each) on the five built provider plugin wasms, because that test checks
+contract/surface conformance rather than host speed and a cold wasmtime compile on a slow
+CI runner can exceed the defaults.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 
