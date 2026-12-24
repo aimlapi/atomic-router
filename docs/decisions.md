@@ -7017,3 +7017,29 @@ this tree because no tag or public release exists yet).
 
 **Tests.** Live smoke (never in CI); the hermetic versions are `p11_dynamic_catalogs`,
 `p12_dependencies`, `p13_distribution` and the conformance network-plugin test (D177).
+
+## D179 — Release binary matrix: `x86_64-apple-darwin` cross-built on `macos-latest` (`macos-13` retired)
+
+*2026-12-24*
+
+**Context.** The `v0.1.0` Release workflow's
+`binary (atomic-router-x86_64-apple-darwin.tar.gz)` job stayed queued forever: the
+`macos-13` hosted runner image was retired in December 2025. D170's matrix mapped
+`macos-13` → `x86_64-apple-darwin`.
+
+**Decision.** The `x86_64-apple-darwin` matrix entry now uses `os: macos-latest`
+(arm64) and cross-compiles via the existing
+`rustup target add ${{ matrix.target }}` + `cargo build --release --target
+${{ matrix.target }} -p atomic-router` + `tar -czf ... -C target/${{ matrix.target }}/release
+atomic-router` steps. The three assets (`atomic-router-x86_64-unknown-linux-gnu.tar.gz`,
+`atomic-router-aarch64-apple-darwin.tar.gz`, `atomic-router-x86_64-apple-darwin.tar.gz`),
+the `wasm` job and the `release` job are unchanged; no other workflow job used a retired
+runner (`macos-latest` and `ubuntu-latest` only). Verified locally on the arm64 Mac:
+`rustup target add x86_64-apple-darwin`, `cargo build --release --target
+x86_64-apple-darwin -p atomic-router` succeeds and `file` reports Mach-O 64-bit x86_64.
+The `v0.1.0` tag is re-pointed at this fix before any release is published.
+
+**Refs.** D170, D152; `.github/workflows/release.yml`.
+
+**Tests.** Local cross-build + `file` + `tar -tzf`; YAML parse of
+`.github/workflows/release.yml`; `cargo fmt --check`.
