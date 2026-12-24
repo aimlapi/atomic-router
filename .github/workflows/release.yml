@@ -31,6 +31,9 @@ jobs:
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
 
       - uses: actions/upload-artifact@v7
         with:
@@ -42,69 +45,90 @@ jobs:
             target/wasm32-wasip2/release/atomic_router_provider_fal.wasm
             target/wasm32-wasip2/release/atomic_router_provider_monid.wasm
             target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm
+            target/wasm32-wasip2/release/atomic_router_provider_atomic_mail.wasm
+            target/wasm32-wasip2/release/atomic_router_provider_jev.wasm
+            target/wasm32-wasip2/release/atomic_router_provider_jobs.wasm
 
   binary:
-    name: binary (${{ matrix.os }})
+    name: binary (${{ matrix.asset }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
             asset: atomic-router-x86_64-unknown-linux-gnu.tar.gz
           - os: macos-latest
-            asset: atomic-router-macos.tar.gz
+            target: aarch64-apple-darwin
+            asset: atomic-router-aarch64-apple-darwin.tar.gz
+          - os: macos-13
+            target: x86_64-apple-darwin
+            asset: atomic-router-x86_64-apple-darwin.tar.gz
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Rust toolchain
-        run: rustup show
+      - name: Install Rust toolchain and target
+        run: |
+          rustup show
+          rustup target add ${{ matrix.target }}
 
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
 
       - name: Build the router
-        run: cargo build --release -p atomic-router
+        run: cargo build --release --target ${{ matrix.target }} -p atomic-router
 
       - name: Package
-        id: package
         run: |
           set -euo pipefail
-          ASSET="${{ matrix.asset }}"
-          if [ "${{ matrix.os }}" = "macos-latest" ]; then
-            case "$(uname -m)" in
-              arm64) ASSET="atomic-router-aarch64-apple-darwin.tar.gz" ;;
-              *) ASSET="atomic-router-x86_64-apple-darwin.tar.gz" ;;
-            esac
-          fi
-          tar -czf "$ASSET" -C target/release atomic-router
-          echo "asset=$ASSET" >> "$GITHUB_OUTPUT"
+          tar -czf "${{ matrix.asset }}" -C "target/${{ matrix.target }}/release" atomic-router
 
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.package.outputs.asset }}
-          path: ${{ steps.package.outputs.asset }}
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
           if-no-files-found: error
 
   release:
     name: GitHub release
-    if: startsWith(github.ref, 'refs/tags/v')
     needs: [wasm, binary]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
 
+      - name: Add install.sh to dist
+        run: cp install.sh dist/install.sh
+
+      - name: Generate SHA256SUMS
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          cd dist
+          rm -f SHA256SUMS
+          for file in *; do
+            if [ "$file" != "SHA256SUMS" ]; then
+              sha256sum "$file"
+            fi
+          done > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: List release assets
+        run: ls -l dist
+
       - name: Create or update the release
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
-          ls -l dist
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
