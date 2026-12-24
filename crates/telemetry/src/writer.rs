@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use atomic_router_provider_host::{AttemptSink, CallContext, NestedAttempt};
 use atomic_router_shared::price::Price;
 use atomic_router_shared::surface::{
     AttemptKind, AttemptStatus, RequestKind, RequestStatus, WireFormat,
@@ -18,6 +19,9 @@ use crate::cost::{Usage, compute_cost};
 /// One attempt before cost/token aggregation and id assignment.
 #[derive(Debug, Clone)]
 pub struct AttemptDraft {
+    /// `request_attempts.attempt_index`: allocated from the request's shared counter in
+    /// occurrence order (outer attempt first, then nested calls, D148).
+    pub attempt_index: i64,
     pub kind: AttemptKind,
     pub plugin_id: Option<String>,
     pub provider_model: Option<String>,
@@ -76,7 +80,9 @@ pub fn build_record(draft: &RequestDraft) -> (RequestRow, Vec<AttemptRow>) {
     let mut total_out: i64 = 0;
     let mut total_cached: i64 = 0;
     let mut total_cost = 0.0;
-    for (index, attempt) in draft.attempts.iter().enumerate() {
+    let mut ordered: Vec<&AttemptDraft> = draft.attempts.iter().collect();
+    ordered.sort_by_key(|attempt| attempt.attempt_index);
+    for attempt in ordered {
         let usage = attempt.usage.clone().unwrap_or_default();
         let tokens_in = usage.input_tokens as i64;
         let tokens_out = usage.output_tokens as i64;
@@ -92,7 +98,7 @@ pub fn build_record(draft: &RequestDraft) -> (RequestRow, Vec<AttemptRow>) {
         attempts.push(AttemptRow {
             id: Uuid::now_v7().to_string(),
             request_id: draft.id.clone(),
-            attempt_index: index as i64,
+            attempt_index: attempt.attempt_index,
             kind: attempt.kind,
             plugin_id: attempt.plugin_id.clone(),
             provider_model: attempt.provider_model.clone(),
@@ -138,6 +144,81 @@ pub fn build_record(draft: &RequestDraft) -> (RequestRow, Vec<AttemptRow>) {
         media_output: draft.media_output.clone(),
     };
     (request, attempts)
+}
+
+/// Per-request buffer for nested `call-plugin` attempts (D148): the provider host emits
+/// each nested attempt through the `AttemptSink` while the outer call runs; the request
+/// recorder drains the buffer when it writes the request row.
+#[derive(Default)]
+pub struct AttemptBuffer {
+    attempts: std::sync::Mutex<Vec<AttemptDraft>>,
+}
+
+impl AttemptBuffer {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Drains every buffered nested attempt in emission order.
+    pub fn take(&self) -> Vec<AttemptDraft> {
+        let mut attempts = self
+            .attempts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        std::mem::take(&mut *attempts)
+    }
+}
+
+impl AttemptSink for AttemptBuffer {
+    fn record(&self, attempt: NestedAttempt) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(AttemptDraft {
+                attempt_index: attempt.attempt_index,
+                kind: attempt.kind,
+                plugin_id: Some(attempt.plugin_id),
+                provider_model: attempt.provider_model,
+                entry: attempt.entry,
+                status: attempt.status,
+                http_status: attempt.http_status,
+                latency_ms: attempt.latency_ms,
+                usage: attempt.usage.map(|usage| Usage::from_json(&usage)),
+                price: attempt.price,
+                error_code: attempt.error_code,
+                error_message: attempt.error_message,
+                started_at: attempt.started_at,
+            });
+    }
+}
+
+/// Per-request call attribution: the host call context plus the nested attempt buffer it
+/// emits into (D148). One per request; the recorder allocates each attempt index from it
+/// and drains the nested attempts into `RequestDraft.attempts` before recording.
+#[derive(Clone)]
+pub struct CallTracker {
+    pub context: CallContext,
+    pub buffer: Arc<AttemptBuffer>,
+}
+
+impl CallTracker {
+    /// Top-level context for `request_id` bounded by the request's `outer_deadline`.
+    pub fn new(request_id: &str, outer_deadline: tokio::time::Instant) -> Self {
+        let buffer = Arc::new(AttemptBuffer::new());
+        let mut context = CallContext::new(request_id, Some(outer_deadline));
+        context.telemetry_sink = Some(buffer.clone());
+        Self { context, buffer }
+    }
+
+    /// Allocates the next attempt index (outer attempt first).
+    pub fn next_attempt_index(&self) -> i64 {
+        self.context.next_attempt_index()
+    }
+
+    /// Drains nested `call-plugin` attempts emitted so far.
+    pub fn take_nested(&self) -> Vec<AttemptDraft> {
+        self.buffer.take()
+    }
 }
 
 /// The telemetry handle: a bounded channel to the writer task; a full queue drops the
@@ -277,6 +358,7 @@ mod tests {
             media_output: None,
             attempts: vec![
                 AttemptDraft {
+                    attempt_index: 0,
                     kind: AttemptKind::Model,
                     plugin_id: Some("local:a".to_string()),
                     provider_model: Some("test-chat".to_string()),
@@ -291,6 +373,7 @@ mod tests {
                     started_at: 1000,
                 },
                 AttemptDraft {
+                    attempt_index: 1,
                     kind: AttemptKind::Model,
                     plugin_id: Some("local:b".to_string()),
                     provider_model: Some("test-chat".to_string()),

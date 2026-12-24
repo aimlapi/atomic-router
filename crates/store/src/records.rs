@@ -124,37 +124,18 @@ impl Db {
                     .transpose()?,
             ],
         )?;
-        for attempt in attempts {
-            let usage = attempt
-                .usage
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
-            tx.execute(
-                "INSERT INTO request_attempts (id, request_id, attempt_index, kind, plugin_id, provider_model, entry, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, usage, error_code, error_message, started_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
-                params![
-                    &attempt.id,
-                    &attempt.request_id,
-                    attempt.attempt_index,
-                    attempt.kind.as_str(),
-                    attempt.plugin_id.as_deref(),
-                    attempt.provider_model.as_deref(),
-                    attempt.entry.as_deref(),
-                    attempt.status.as_str(),
-                    attempt.http_status,
-                    attempt.latency_ms,
-                    attempt.tokens_in,
-                    attempt.tokens_out,
-                    attempt.cached_tokens_in,
-                    attempt.cost_usd,
-                    usage,
-                    attempt.error_code.as_deref(),
-                    attempt.error_message.as_deref(),
-                    attempt.started_at,
-                ],
-            )?;
-        }
+        insert_attempt_rows(&tx, attempts)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Inserts nested `call-plugin` attempt rows for an existing request (the same
+    /// `request_id` parent link, D148). Fails when the request row does not exist yet
+    /// (foreign key).
+    pub fn insert_attempts(&self, attempts: &[AttemptRow]) -> Result<()> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        insert_attempt_rows(&tx, attempts)?;
         tx.commit()?;
         Ok(())
     }
@@ -288,6 +269,41 @@ impl Db {
         let conn = self.lock();
         Ok(conn.execute("DELETE FROM requests WHERE id = ?1", params![id])? > 0)
     }
+}
+
+fn insert_attempt_rows(conn: &rusqlite::Connection, attempts: &[AttemptRow]) -> Result<()> {
+    for attempt in attempts {
+        let usage = attempt
+            .usage
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        conn.execute(
+            "INSERT INTO request_attempts (id, request_id, attempt_index, kind, plugin_id, provider_model, entry, status, http_status, latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd, usage, error_code, error_message, started_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                &attempt.id,
+                &attempt.request_id,
+                attempt.attempt_index,
+                attempt.kind.as_str(),
+                attempt.plugin_id.as_deref(),
+                attempt.provider_model.as_deref(),
+                attempt.entry.as_deref(),
+                attempt.status.as_str(),
+                attempt.http_status,
+                attempt.latency_ms,
+                attempt.tokens_in,
+                attempt.tokens_out,
+                attempt.cached_tokens_in,
+                attempt.cost_usd,
+                usage,
+                attempt.error_code.as_deref(),
+                attempt.error_message.as_deref(),
+                attempt.started_at,
+            ],
+        )?;
+    }
+    Ok(())
 }
 
 trait OptionalRow<T> {

@@ -48,6 +48,9 @@ pub fn validate_descriptor(
             _ => RouterError::invalid_descriptor(errors.descriptor),
         });
     }
+    if let Some(error) = dependency_cycle_error(db, plugin_key, descriptor) {
+        return Err(RouterError::invalid_descriptor(vec![error]));
+    }
     let entries = descriptor
         .get("entries")
         .and_then(Value::as_array)
@@ -76,6 +79,35 @@ pub fn validate_descriptor(
         }
     }
     Ok(())
+}
+
+/// Checks the dependency graph across installed plugins with `plugin_key`'s edges
+/// replaced by `descriptor.dependencies` (D148). Returns the error text naming the cycle.
+pub fn dependency_cycle_error(db: &Db, plugin_key: &str, descriptor: &Value) -> Option<String> {
+    let mut edges: Vec<(String, Vec<String>)> = db
+        .list_plugins()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|plugin| {
+            let deps = plugin
+                .dependencies
+                .iter()
+                .filter_map(|dependency| validate::dependency_plugin_key(dependency))
+                .collect::<Vec<_>>();
+            (plugin.plugin_key, deps)
+        })
+        .collect();
+    let new_deps: Vec<String> = dependencies_from(descriptor)
+        .iter()
+        .filter_map(|dependency| validate::dependency_plugin_key(dependency))
+        .collect();
+    if let Some(entry) = edges.iter_mut().find(|(key, _)| key == plugin_key) {
+        entry.1 = new_deps;
+    } else {
+        edges.push((plugin_key.to_string(), new_deps));
+    }
+    validate::dependency_cycle(&edges)
+        .map(|cycle| format!("dependency cycle: {}", cycle.join(" -> ")))
 }
 
 /// The descriptor's `hosts` array (D84).
@@ -386,6 +418,54 @@ mod tests {
         assert_eq!(dependencies_from(&d), vec!["local:dep".to_string()]);
         assert_eq!(catalog_ttl_s_from(&d), 3600);
         assert!(hosts_from(&d).is_empty());
+    }
+
+    #[test]
+    fn dependency_cycle_across_installed_graph_is_invalid_descriptor() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-cycle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:b".to_string(),
+            plugin_key: "local:b".to_string(),
+            slug: "local_b".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/b.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.2.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec!["local:a".to_string()],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let mut a = descriptor("local:a", "echo");
+        a["dependencies"] = json!(["local:b"]);
+        let error = validate_descriptor(&db, "local:a", &a).unwrap_err();
+        assert_eq!(error.code, "invalid_descriptor");
+        let errors = error.details.unwrap()["errors"].clone();
+        assert!(
+            errors.as_array().unwrap().iter().any(|item| item
+                .as_str()
+                .unwrap_or_default()
+                .contains("dependency cycle")),
+            "{errors}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

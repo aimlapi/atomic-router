@@ -10,24 +10,44 @@ fn descriptor() -> Descriptor {
     Descriptor {
         contract: CONTRACT.to_string(),
         models: vec![],
-        entries: vec![Entry {
-            kind: EntryKind::Tool,
-            manifest: Manifest {
-                name: "dep_echo".to_string(),
-                description: "Echo a message from the dependency fixture".to_string(),
-                input_schema: r#"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}"#.to_string(),
-                output_schema: None,
-                tags: vec!["echo".to_string(), "test".to_string()],
-                price: Price {
-                    currency: "USD".to_string(),
-                    rules: vec![PriceRule {
-                        measure: "calls".to_string(),
-                        rate: 0.0,
-                        per: 1.0,
-                    }],
+        entries: vec![
+            Entry {
+                kind: EntryKind::Tool,
+                manifest: Manifest {
+                    name: "dep_echo".to_string(),
+                    description: "Echo a message from the dependency fixture".to_string(),
+                    input_schema: r#"{"type":"object","properties":{"message":{"type":"string"}},"required":["message"]}"#.to_string(),
+                    output_schema: None,
+                    tags: vec!["echo".to_string(), "test".to_string()],
+                    price: Price {
+                        currency: "USD".to_string(),
+                        rules: vec![PriceRule {
+                            measure: "calls".to_string(),
+                            rate: 0.25,
+                            per: 1.0,
+                        }],
+                    },
                 },
             },
-        }],
+            Entry {
+                kind: EntryKind::Media,
+                manifest: Manifest {
+                    name: "dep_slow".to_string(),
+                    description: "A media entry that exceeds its deadline".to_string(),
+                    input_schema: r#"{"type":"object"}"#.to_string(),
+                    output_schema: None,
+                    tags: vec!["slow".to_string(), "test".to_string()],
+                    price: Price {
+                        currency: "USD".to_string(),
+                        rules: vec![PriceRule {
+                            measure: "calls".to_string(),
+                            rate: 0.0,
+                            per: 1.0,
+                        }],
+                    },
+                },
+            },
+        ],
         skills: vec![],
         settings: vec![],
         hosts: vec![],
@@ -50,6 +70,11 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
     }
 
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
+        if call.surface == Surface::Media && call.entry.as_deref() == Some("dep_slow") {
+            loop {
+                std::hint::spin_loop();
+            }
+        }
         if call.surface != Surface::Tool || call.entry.as_deref() != Some("dep_echo") {
             return Err(ProviderError {
                 status: 400,
@@ -68,6 +93,18 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             .and_then(|arguments| arguments.get("message"))
             .and_then(|message| message.as_str())
             .unwrap_or_default();
+        if message == "fail" {
+            return Err(ProviderError {
+                status: 400,
+                code: "dep_error".to_string(),
+                message: "dep_echo failed".to_string(),
+            });
+        }
+        if message == "timeout" {
+            loop {
+                std::hint::spin_loop();
+            }
+        }
         let response = serde_json::json!({
             "schema": "atomic-router.opaque.response/v1",
             "content": [{"type": "text", "text": format!("dep_echo: {message}")}],

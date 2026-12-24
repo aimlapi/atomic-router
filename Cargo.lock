@@ -382,6 +382,7 @@ dependencies = [
 name = "atomic-router-telemetry"
 version = "0.1.0"
 dependencies = [
+ "atomic-router-provider-host",
  "atomic-router-shared",
  "atomic-router-store",
  "serde_json",

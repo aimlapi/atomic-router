@@ -512,8 +512,8 @@ message.
 **`details` shapes** (object on `RouterError`; omitted when none; emitted only in the admin
 REST envelope and MCP tool-error text, D114): `configuration_error {plugin_id,
 setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_found
-{resource, id}`; `conflict {mcp_name?|slug?}`; `invalid_descriptor` / `invalid_skill
-{errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"}`;
+{resource, id}`; `conflict {mcp_name?|slug?|dependents?}`; `invalid_descriptor` / `invalid_skill
+{errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"|"dependency", dependency?}` (D148);
 `overloaded {limit: string}` (value `"max_realtime_sessions"` or `"rate_limit_rpm"`); `budget_exceeded {limit: "budget_usd", budget_usd, spent_usd, remaining_usd, period}` (D141); `timeout {deadline}` (one of the attempt deadline keys: `first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
 
 Per-listener envelopes:
@@ -779,8 +779,8 @@ instances whose same-name models join the price-sorted fallback chain; each atte
 bad query or body values → 400 `invalid_request`; descriptor/skill validation failures on
 install or refresh → 400 `invalid_descriptor` / `invalid_skill`; duplicate `mcp_name`/`slug`,
 same-descriptor `mcp_name` collision or a reserved router name → 409 `conflict`;
-`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`) and
-applies to GitHub sources; for a local `/abs/file.wasm` source a fetch/describe failure is
+`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`,
+`dependency`) and applies to GitHub sources; for a local `/abs/file.wasm` source a fetch/describe failure is
 400 `invalid_request` (`details.field = "source"`, D136).
 On refresh, a describe trap/timeout returns 200 `Plugin` with `status = error` (last good
 catalog and `described_at` kept, D109); validation failures set `status = error` and return

@@ -149,6 +149,7 @@ impl Control {
     ) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
         let now = plugins::now_ms();
+        let deadline = std::time::Instant::now() + hook_budget;
         let (id, key, source_ref, version, plugin_source) = parse_install_source(source)?;
         let slug = naming::slug(&key);
         let all = self.db.list_plugins().map_err(store_internal)?;
@@ -246,6 +247,20 @@ impl Control {
                 Ok(plugins::plugin_json_single(&self.db, &plugin))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
+                let parsed = match plugins::parse_source(source) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        cleanup_new_data();
+                        return Err(error);
+                    }
+                };
+                if let Err(error) = self
+                    .ensure_dependencies_locked(&parsed, &descriptor_json, deadline)
+                    .await
+                {
+                    cleanup_new_data();
+                    return Err(error);
+                }
                 let prepared =
                     match atomic_router_catalog::prepare(&self.db, &key, &descriptor_json, now) {
                         Ok(prepared) => prepared,
@@ -310,9 +325,10 @@ impl Control {
                     let _ = std::fs::remove_file(&module_path);
                     return Err(store_internal(error));
                 }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 match self
                     .host
-                    .install(&key, &bytes, &data_dir, &hosts, hook_budget)
+                    .install(&key, &bytes, &data_dir, &hosts, remaining)
                     .await
                 {
                     Ok(()) => {

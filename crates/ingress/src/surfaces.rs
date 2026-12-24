@@ -328,6 +328,7 @@ async fn plan_surface(
 /// record on client disconnect).
 #[derive(Clone)]
 struct Meta {
+    attempt_index: i64,
     plugin_id: String,
     declared_name: String,
     price: Option<Price>,
@@ -335,11 +336,17 @@ struct Meta {
     started: Instant,
 }
 
-fn meta_for(state: &IngressState, target: &Target, surface: Surface) -> Result<Meta, RouterError> {
+fn meta_for(
+    state: &IngressState,
+    target: &Target,
+    surface: Surface,
+    tracker: &attempts::CallTracker,
+) -> Result<Meta, RouterError> {
     let price = state
         .catalog
         .model_price(&target.plugin_key, surface, &target.declared_name)?;
     Ok(Meta {
+        attempt_index: tracker.next_attempt_index(),
         plugin_id: target.plugin_id.clone(),
         declared_name: target.declared_name.clone(),
         price,
@@ -357,6 +364,7 @@ fn attempt_draft(
     error_message: Option<String>,
 ) -> AttemptDraft {
     AttemptDraft {
+        attempt_index: meta.attempt_index,
         kind: AttemptKind::Model,
         plugin_id: Some(meta.plugin_id.clone()),
         provider_model: Some(meta.declared_name.clone()),
@@ -392,6 +400,7 @@ fn failure_draft(meta: &Meta, failure: &AttemptFailure, usage: Option<Usage>) ->
 /// in-flight attempt.
 struct Recorder {
     state: Arc<IngressState>,
+    tracker: attempts::CallTracker,
     request_id: String,
     requested_model: String,
     request_kind: RequestKind,
@@ -405,6 +414,7 @@ struct Recorder {
 impl Recorder {
     fn new(
         state: Arc<IngressState>,
+        tracker: attempts::CallTracker,
         request_id: String,
         requested_model: String,
         props: SurfaceProps,
@@ -412,6 +422,7 @@ impl Recorder {
     ) -> Self {
         Self {
             state,
+            tracker,
             request_id,
             requested_model,
             request_kind: props.request_kind,
@@ -456,6 +467,7 @@ impl Recorder {
                 Some("client disconnected".to_string()),
             ));
         }
+        self.drafts.extend(self.tracker.take_nested());
         let draft = RequestDraft {
             id: self.request_id.clone(),
             started_at: self.started_at,
@@ -524,6 +536,7 @@ async fn invoke_surface(
     deadline_key: &'static str,
     deadline_ms: u64,
     total_deadline: tokio::time::Instant,
+    tracker: &attempts::CallTracker,
 ) -> Result<SurfaceInvoke, RouterError> {
     let slug = naming::slug(&target.plugin_key);
     let module_path = state
@@ -550,6 +563,7 @@ async fn invoke_surface(
         model: Some(target.declared_name.clone()),
         entry: None,
         payload: payload.to_vec(),
+        context: tracker.context.clone(),
     };
     let outcome = tokio::time::timeout_at(
         total_deadline,
@@ -671,7 +685,15 @@ async fn run(
     let canonical_model = plan.canonical_model.clone();
     let payload_bytes = serde_json::to_vec(&payload)
         .map_err(|error| internal(format!("serialize {surface} request: {error}")))?;
-    let mut recorder = Recorder::new(state.clone(), request_id.clone(), model, props, started_at);
+    let tracker = attempts::CallTracker::new(&request_id, total_deadline);
+    let mut recorder = Recorder::new(
+        state.clone(),
+        tracker.clone(),
+        request_id.clone(),
+        model,
+        props,
+        started_at,
+    );
     let mut last_failure: Option<AttemptFailure> = None;
     for target in &plan.targets {
         if tokio::time::Instant::now() >= total_deadline {
@@ -680,7 +702,7 @@ async fn run(
             });
             break;
         }
-        let meta = match meta_for(&state, target, surface) {
+        let meta = match meta_for(&state, target, surface, &tracker) {
             Ok(meta) => meta,
             Err(error) => {
                 recorder.finish_error(&error, error.status as i64);
@@ -697,6 +719,7 @@ async fn run(
             props.deadline_key,
             props.deadline_ms,
             total_deadline,
+            &tracker,
         )
         .await;
         recorder.clear_pending();

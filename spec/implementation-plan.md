@@ -185,7 +185,7 @@ No edge outside this table (enforced by `crates/atomic-router/tests/workspace_de
 | `config` | `shared` |
 | `store` | `shared` |
 | `provider-host` | `shared` |
-| `telemetry` | `shared`, `store` |
+| `telemetry` | `shared`, `store`, `provider-host` |
 | `catalog` | `shared`, `store`, `provider-host` |
 | `routing` | `shared`, `catalog` |
 | `translation` | `shared` |

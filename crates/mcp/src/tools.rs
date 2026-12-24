@@ -14,6 +14,14 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rmcp::model::{ContentBlock, EmbeddedResource, ResourceContents, Tool};
 use serde_json::{Value, json};
 
+use atomic_router_telemetry::CallTracker;
+
+/// Per-request call attribution for one `tools/call` (D148): request id, shared attempt
+/// counter and nested `call-plugin` attempt buffer.
+pub fn call_tracker(request_id: &str, outer_deadline: tokio::time::Instant) -> CallTracker {
+    CallTracker::new(request_id, outer_deadline)
+}
+
 /// The FTS5 search tool's MCP name (router-owned, D70, D86).
 pub const SEARCH_TOOL_NAME: &str = "search_tool";
 /// `tools/list` page size (data-shapes §7).

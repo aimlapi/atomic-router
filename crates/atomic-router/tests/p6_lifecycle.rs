@@ -428,6 +428,12 @@ async fn p6_boot_default_plugin() {
                 describe_ms: 5_000,
                 install_ms: 30_000,
                 sync_ms: 180_000,
+                tool_run_ms: 60_000,
+                media_ms: 300_000,
+                decision_ms: 30_000,
+                audio_ms: 300_000,
+                embedding_ms: 30_000,
+                total_ms: 600_000,
             },
             db.clone(),
         )
