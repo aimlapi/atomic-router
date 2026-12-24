@@ -1,7 +1,7 @@
 [listen]
 data  = "127.0.0.1:8787"   # standardized APIs (D76); port 0 = OS-assigned
 mcp   = "127.0.0.1:8788"   # MCP Streamable HTTP, endpoint /mcp
-admin = "127.0.0.1:8789"   # REST under /api/v1/admin
+admin = "127.0.0.1:8789"   # REST under /api/v1/admin + admin UI
 
 [database]
 path = "~/.atomic-router/router.sqlite3"

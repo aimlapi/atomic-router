@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-24 to D1–D130. The record is [`architecture.md`](./architecture.md),
+> 2026-12-24 to D1–D132. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q80).
@@ -68,7 +68,9 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   boot settings file (D33, D45) holds only what start needs.
 - **The router edits itself (D27, D37, D63).** Each admin operation is one annotated Rust
   function generating both the REST route (`/api/v1/admin`, bearer token) and the MCP admin
-  tool — parity by construction; 19 operations in v1.
+  tool — parity by construction; 19 operations in v1. The same binary serves an embedded
+  SolidJS + Tailwind admin UI on the admin listener (D131, D132) — every admin operation
+  is a page, and static assets need no token.
 - **Skills and pricing travel with plugins (D41, D47, D53, D62, D65).** Agent Skills
   (`SKILL.md`) over the MCP Skills extension — the router's two and plugin-bundled ones —
   with `instructions` pointing at them; a plugin declares its prices as rate rules over

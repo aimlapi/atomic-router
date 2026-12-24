@@ -1,0 +1,346 @@
+//! P7: the admin UI SPA (`ui/dist`, committed and embedded by `crates/admin-ui`) served on
+//! the admin listener next to `/api/v1/admin/*` (D131, D132).
+
+mod harness;
+
+use std::path::{Path, PathBuf};
+
+use harness::Harness;
+use serde_json::Value;
+
+fn ui_dist() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist")
+}
+
+fn disk_index() -> String {
+    std::fs::read_to_string(ui_dist().join("index.html")).expect("committed ui/dist/index.html")
+}
+
+/// Asset URLs referenced from index.html: `/assets/<name>` (script src + stylesheet href).
+fn asset_urls(index: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = index;
+    while let Some(start) = rest.find("/assets/") {
+        let tail = &rest[start..];
+        let end = tail
+            .find(|c: char| matches!(c, '"' | '\'' | '>' | ')'))
+            .unwrap_or(tail.len());
+        out.push(tail[..end].to_string());
+        rest = &tail[end..];
+    }
+    out
+}
+
+#[tokio::test]
+async fn p7_admin_ui_serves_spa_without_auth() {
+    let h = Harness::start();
+    let client = reqwest::Client::new();
+    let index = disk_index();
+
+    // `/` — embedded index.html, no bearer needed.
+    let response = client.get(h.admin_url("/")).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(response.headers().get("cache-control").unwrap(), "no-cache");
+    let body = response.text().await.unwrap();
+    assert_eq!(
+        body, index,
+        "GET / must be the committed ui/dist/index.html"
+    );
+    assert!(
+        body.contains("<div id=\"root\">"),
+        "index.html mounts the SPA"
+    );
+
+    // Hashed assets referenced by index.html: served without auth, correct type, immutable cache.
+    let urls = asset_urls(&index);
+    assert!(
+        urls.iter().any(|url| url.ends_with(".js")),
+        "index.html references a JS bundle: {urls:?}"
+    );
+    assert!(
+        urls.iter().any(|url| url.ends_with(".css")),
+        "index.html references a CSS bundle: {urls:?}"
+    );
+    for url in &urls {
+        let response = client.get(h.admin_url(url)).send().await.unwrap();
+        assert_eq!(response.status(), 200, "GET {url}");
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        if url.ends_with(".js") {
+            assert_eq!(content_type, "text/javascript; charset=utf-8", "{url}");
+        } else if url.ends_with(".css") {
+            assert_eq!(content_type, "text/css; charset=utf-8", "{url}");
+        }
+        let cache = response
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        assert!(cache.contains("max-age=31536000"), "{url}: {cache}");
+        assert!(cache.contains("immutable"), "{url}: {cache}");
+        assert_eq!(
+            response.headers().get("x-content-type-options").unwrap(),
+            "nosniff",
+            "{url}"
+        );
+        let served = response.bytes().await.unwrap();
+        let on_disk = std::fs::read(ui_dist().join(url.trim_start_matches('/'))).unwrap();
+        assert_eq!(served.as_ref(), on_disk.as_slice(), "{url} matches ui/dist");
+    }
+
+    // Root static file (favicon).
+    let response = client
+        .get(h.admin_url("/favicon.svg"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "image/svg+xml"
+    );
+    assert_eq!(
+        response.headers().get("cache-control").unwrap(),
+        "public, max-age=3600"
+    );
+    assert_eq!(
+        response.headers().get("x-content-type-options").unwrap(),
+        "nosniff"
+    );
+    let svg = response.bytes().await.unwrap();
+    assert_eq!(
+        svg.as_ref(),
+        std::fs::read(ui_dist().join("favicon.svg"))
+            .unwrap()
+            .as_slice()
+    );
+
+    // Deep client routes fall back to index.html (no auth, no-cache).
+    for route in [
+        "/plugins/github%3Aorg%2Frepo%3Av1%3Aprovider.wasm",
+        "/records/019a0000-0000-7000-8000-000000000000",
+        "/settings",
+        "/some/unknown/client/route",
+    ] {
+        let response = client.get(h.admin_url(route)).send().await.unwrap();
+        assert_eq!(response.status(), 200, "GET {route}");
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "text/html; charset=utf-8",
+            "{route}"
+        );
+        assert_eq!(
+            response.headers().get("cache-control").unwrap(),
+            "no-cache",
+            "{route}"
+        );
+        assert_eq!(
+            response.text().await.unwrap(),
+            index,
+            "{route} serves index.html"
+        );
+    }
+
+    // HEAD / works (axum GET handles HEAD).
+    let response = client.head(h.admin_url("/")).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+
+    // A missing hashed asset is a JSON 404, not index.html.
+    let response = client
+        .get(h.admin_url("/assets/missing-abc123.js"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "application/json"
+    );
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "not_found");
+
+    // Non-GET on a client route, `/` or a matched asset route is a JSON 405 envelope.
+    for path in ["/plugins", "/", "/assets/missing-abc123.js"] {
+        let response = client.post(h.admin_url(path)).send().await.unwrap();
+        assert_eq!(response.status(), 405, "POST {path}");
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "application/json",
+            "POST {path}"
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "method_not_allowed", "POST {path}");
+    }
+}
+
+#[tokio::test]
+async fn p7_admin_ui_keeps_admin_api_and_json_404() {
+    let h = Harness::start();
+    let client = reqwest::Client::new();
+
+    // Known admin route: bearer required, then JSON.
+    let response = client
+        .get(h.admin_url("/api/v1/admin/plugins"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "application/json"
+    );
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "unauthorized");
+
+    let response = client
+        .get(h.admin_url("/api/v1/admin/plugins"))
+        .bearer_auth(&h.admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["items"], serde_json::json!([]));
+
+    // Unknown admin path: JSON 404 with the admin envelope (and still bearer-gated).
+    let response = client
+        .get(h.admin_url("/api/v1/admin/nope"))
+        .bearer_auth(&h.admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(
+        response.headers().get("content-type").unwrap(),
+        "application/json"
+    );
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "not_found");
+    assert!(body["error"]["message"].is_string());
+
+    let response = client
+        .get(h.admin_url("/api/v1/admin/nope"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "unauthorized");
+
+    // Wrong method on a known admin route: JSON 405 envelope (not the SPA).
+    let response = client
+        .delete(h.admin_url("/api/v1/admin/plugins"))
+        .bearer_auth(&h.admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 405);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "method_not_allowed");
+
+    // Unknown op on an existing admin pattern: JSON 404.
+    let response = client
+        .get(h.admin_url("/api/v1/admin/plugins/does-not-exist"))
+        .bearer_auth(&h.admin_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "not_found");
+
+    // Unknown non-admin `/api/...` paths stay JSON 404, never the SPA fallback.
+    for path in ["/api", "/api/unknown", "/api/v2/whatever"] {
+        let response = client.get(h.admin_url(path)).send().await.unwrap();
+        assert_eq!(response.status(), 404, "GET {path}");
+        assert_eq!(
+            response.headers().get("content-type").unwrap(),
+            "application/json",
+            "{path}"
+        );
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "not_found", "{path}");
+    }
+    let response = client
+        .post(h.admin_url("/api/unknown"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 405);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "method_not_allowed");
+}
+
+#[tokio::test]
+async fn p7_admin_ui_embedded_dist_matches_disk() {
+    let h = Harness::start();
+    let client = reqwest::Client::new();
+
+    // Every file committed under ui/dist is reachable and byte-identical to disk.
+    let mut files = Vec::new();
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, base, out);
+            } else {
+                let relative = path
+                    .strip_prefix(base)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.push(relative);
+            }
+        }
+    }
+    walk(&ui_dist(), &ui_dist(), &mut files);
+    files.sort();
+    assert!(
+        files.iter().any(|file| file == "index.html"),
+        "ui/dist/index.html is committed"
+    );
+    assert!(
+        files.iter().any(|file| file.starts_with("assets/")),
+        "ui/dist/assets is committed: {files:?}"
+    );
+
+    for file in &files {
+        let url = if file == "index.html" {
+            "/".to_string()
+        } else {
+            format!("/{file}")
+        };
+        let response = client.get(h.admin_url(&url)).send().await.unwrap();
+        assert_eq!(response.status(), 200, "GET {url}");
+        let served = response.bytes().await.unwrap();
+        let on_disk = std::fs::read(ui_dist().join(file)).unwrap();
+        assert_eq!(
+            served.as_ref(),
+            on_disk.as_slice(),
+            "{url} matches ui/dist/{file}"
+        );
+    }
+
+    // The embedded index is the committed one and every asset it references exists on disk.
+    let response = client.get(h.admin_url("/")).send().await.unwrap();
+    let embedded_index = response.text().await.unwrap();
+    assert_eq!(embedded_index, disk_index());
+    for url in asset_urls(&embedded_index) {
+        assert!(
+            ui_dist().join(url.trim_start_matches('/')).is_file(),
+            "index references {url} which exists in ui/dist"
+        );
+    }
+}

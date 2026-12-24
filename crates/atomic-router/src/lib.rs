@@ -159,7 +159,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         managed_dir: resolved.managed_dir.clone(),
     });
     let mcp_router = atomic_router_mcp::router(mcp_state);
-    let admin_router = atomic_router_control::router(control.clone());
+    let admin_router = atomic_router_admin_ui::admin_listener(control.clone());
 
     tokio::try_join!(
         async {

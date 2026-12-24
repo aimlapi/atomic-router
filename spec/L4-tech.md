@@ -37,6 +37,7 @@ D95).
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 `bm25` in v1 (D70) | MCP tool | MCP |
 | Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
 | Router administration | 19 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63) | — | admin API + MCP |
+| Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg` | admin listener, no auth |
 | MCP transport | Streamable HTTP, revision 2026-07-28, `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp`, any key | — | MCP (D32, D75) |
 | System-prompt injection | router instruction prepended as the first system message on every normalized chat request (`[system_prompt]`, D129; default names the MCP endpoint, the `atomic-router` skill and `search_tool`) | all three chat routes | chat data plane (`ingress`) |
 
@@ -65,6 +66,7 @@ Monid/OpenRouter Jobs API plugin).
 | Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115) |
 | Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100) |
 | Admin operations (19), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105) |
+| Admin UI serving, routes and auth model | [data-shapes.md](./data-shapes.md) §6, [security.md](./security.md), [L3 admin-ui flow](./L3-flows/admin-ui.md) | decided (D131, D132) |
 | MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68, D85, D89, D100, D105) |
 | Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101) |
@@ -101,6 +103,7 @@ D45, D71, D82).
 | Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10, `schemars` 1.2.3 | decided (D75, D106) |
 | Dev dependencies | `tempfile` 3.27.0; `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 / `bm25`, in-database | decided (D70, D104) |
+| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 7.3.8, TypeScript 5.9.3, Tailwind CSS 4.3.5 (`@tailwindcss/vite`), class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; `ui/dist` committed and embedded with `include_dir` 0.7.4; `tower` 0.5.3 (`util`) for the API/SPA dispatch; npm lockfile `ui/package-lock.json` | decided (D131, D132) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
 deliberately. Sources: research [spec-closeout-references](../docs/research/2026-12-23-spec-closeout-references.md) and [spec-closeout-additions](../docs/research/2026-12-23-spec-closeout-additions.md).

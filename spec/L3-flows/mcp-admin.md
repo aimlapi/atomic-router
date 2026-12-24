@@ -49,3 +49,12 @@ sequenceDiagram
 - Admin REST POST/PUT require `Content-Type: application/json` (wrong or missing → 415
   `unsupported_media_type`) and bodies over `body_limit_bytes` → 413 `payload_too_large` (D115).
 - Admin operations are not written to `requests` (D68).
+
+## Admin UI on the same listener (D131, D132)
+
+The admin listener also serves the embedded SolidJS SPA (`ui/dist`, crate
+`atomic-router-admin-ui`) on every non-API `GET`/`HEAD` path (`/`, client routes,
+`/assets/*`); the SPA calls the same 19 REST routes with the same bearer token from
+`<managed_dir>/admin.token`, stored in the browser's `localStorage`. `/api/v1/admin/*`
+behavior is unchanged and unknown `/api/...` paths stay JSON 404. Flow:
+[`admin-ui.md`](./admin-ui.md).

@@ -28,7 +28,9 @@ below is the v1 posture, with what is accepted explicitly.
   tools — the admin token protects the REST admin listener only, not the MCP admin tools
   (D79); a local process that can reach the MCP plane can already run tools and spend.
 - **Admin plane** (`127.0.0.1:8789`, `/api/v1/admin/*`): `Authorization: Bearer <token>`
-  required on every request; missing/wrong → 401 `unauthorized`.
+  required on every request; missing/wrong → 401 `unauthorized`. The same listener serves
+  the embedded admin UI (the SPA's `index.html` and hashed `/assets/*`) on every non-API
+  path without auth (D131, D132).
 - **Request id**: `X-Request-Id` response header = `requests.id` (UUIDv7), allocated by
   `ingress` for every data-plane request and by `mcp` for every `tools/call` (it is a fresh
   id with no row for `/v1/models` and early errors; admin REST carries none) (D54, D68,
@@ -37,12 +39,28 @@ below is the v1 posture, with what is accepted explicitly.
   `127.0.0.1`; an operator may bind another address deliberately, understanding there is no
   TLS and data/MCP are any-key).
 
+## Admin UI (D131, D132)
+
+- The embedded SPA (`ui/dist`, crate `atomic-router-admin-ui`) is served on the admin
+  listener outside `/api/v1/admin`; static files carry no data and need no bearer token.
+- The SPA is same-origin with the API: relative `/api/v1/admin/...` fetches, no CORS
+  headers added, so a cross-origin page still cannot read responses or send the bearer.
+- The admin token lives in `localStorage` (`atomic-router.admin-token`) and is sent as
+  `Authorization: Bearer <token>`; any 401 clears it and returns to the login screen.
+  Caveat: `localStorage` is readable by any script running on the admin origin
+  (same-origin XSS, a malicious browser extension) — accepted for a loopback
+  single-developer tool whose only origin scripts are the embedded bundle. No cookie is
+  used, so there is no CSRF surface; no CSP in v1.
+- The admin UI adds no API surface: it calls the 19 admin ops only.
+
 ## Accepted risks
 
 - Any local process (or web page able to send a simple request) can spend provider keys via
   data/MCP — zero-setup is the point (D15); the admin token gates the REST admin listener
   only, the MCP admin tools are any-key (D79).
 - Plugins are unsigned; the operator trusts the exact GitHub tag they install (D31, D69).
+- The admin SPA token sits in the browser's `localStorage` for the admin origin (D132);
+  clearing site data or pressing sign out forgets it.
 - No encryption at rest: the SQLite file and `admin.token` are protected by filesystem
   permissions (`admin.token` 0600).
 - No audit log beyond request records (D68); admin operations are traced through `tracing`.

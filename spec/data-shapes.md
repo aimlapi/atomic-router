@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D130). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D132). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -183,7 +183,7 @@ absolute nor `~`-rooted; or `[plugins] default` is not an array of plugin-id str
 [listen]
 data  = "127.0.0.1:8787"   # standardized APIs (D76); port 0 = OS-assigned
 mcp   = "127.0.0.1:8788"   # MCP Streamable HTTP, endpoint /mcp
-admin = "127.0.0.1:8789"   # REST under /api/v1/admin
+admin = "127.0.0.1:8789"   # REST under /api/v1/admin + admin UI (D131, D132)
 
 [database]
 path = "~/.atomic-router/router.sqlite3"
@@ -492,6 +492,15 @@ Attempt     { id, request_id, attempt_index, kind: "model"|"tool"|"media", plugi
               usage: object|null, error_code: string|null, error_message: string|null, started_at }
 Price       { currency: "USD", rules: [{ measure, rate, per }] }
 ```
+
+**Admin UI serving (D131, D132).** The same listener serves the embedded SolidJS SPA
+(`ui/dist`, crate `atomic-router-admin-ui`) on every non-API `GET`/`HEAD` path: `GET /`
+and client routes → `index.html` (`Cache-Control: no-cache`); `GET /assets/*` → hashed
+assets (`public, max-age=31536000, immutable`); `GET /favicon.svg` → root file. Static
+files need no bearer token; the SPA authenticates to `/api/v1/admin/*` with the same
+`Authorization: Bearer <token>` (stored in `localStorage`, any 401 returns to login).
+Unknown `/api/...` paths stay JSON 404 `not_found` (JSON 405 for a wrong method) and are
+never swallowed by the SPA fallback; `/api/v1/admin/*` behavior is otherwise unchanged.
 
 `Setting.value` is the operator value; for `kind = secret` it is `"••••"` when set and
 masked, `null` when unset. `admin_settings_set` with `{"value": null}` clears the operator

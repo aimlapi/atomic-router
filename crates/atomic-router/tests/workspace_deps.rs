@@ -29,6 +29,7 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ),
     ("atomic-router-translation", &["atomic-router-shared"]),
     ("atomic-router-control-macros", &[]),
+    ("atomic-router-admin-ui", &["atomic-router-control"]),
     (
         "atomic-router-control",
         &[
@@ -114,8 +115,8 @@ fn p4_workspace_dependency_allowlist() {
         .iter()
         .map(|package| package["name"].as_str().expect("package name").to_string())
         .collect();
-    // The 21 workspace members of the layout table.
-    assert_eq!(workspace_names.len(), 21, "{workspace_names:?}");
+    // The 22 workspace members of the layout table.
+    assert_eq!(workspace_names.len(), 22, "{workspace_names:?}");
 
     let allowed: BTreeMap<&str, BTreeSet<&str>> = ALLOWED
         .iter()

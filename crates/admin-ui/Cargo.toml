@@ -1,0 +1,13 @@
+[package]
+name = "atomic-router-admin-ui"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+atomic-router-control = { path = "../control" }
+axum = { workspace = true }
+include_dir = { workspace = true }
+tower = { workspace = true }
+
+[lints]
+workspace = true

@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+atomic-router-admin-ui = { path = "../admin-ui" }
 atomic-router-catalog = { path = "../catalog" }
 atomic-router-config = { path = "../config" }
 atomic-router-control = { path = "../control" }

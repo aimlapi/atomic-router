@@ -1,0 +1,194 @@
+// Shapes of the admin REST API (spec/data-shapes.md §6). Every body is snake_case.
+
+export interface PriceRule {
+  measure: string;
+  rate: number;
+  per: number;
+}
+
+export interface Price {
+  currency: string;
+  rules: PriceRule[];
+}
+
+export type PluginSource = 'github' | 'local';
+export type PluginStatus = 'active' | 'error' | 'incompatible';
+
+export interface Plugin {
+  id: string;
+  plugin_key: string;
+  slug: string;
+  source: PluginSource;
+  source_ref: string;
+  version: string | null;
+  sha256: string;
+  status: PluginStatus;
+  status_error: string | null;
+  contract: string;
+  hosts: string[];
+  installed_at: number;
+  updated_at: number;
+  described_at: number;
+}
+
+export type SettingKind = 'string' | 'secret' | 'bool' | 'number' | 'url';
+
+export interface SettingDesc {
+  name: string;
+  kind: SettingKind;
+  required: boolean;
+  default: string | null;
+  description: string | null;
+}
+
+export interface Setting extends SettingDesc {
+  plugin_id: string;
+  plugin_key: string;
+  value: string | null;
+}
+
+export interface Alias {
+  alias: string;
+  target: string;
+  updated_at: number;
+}
+
+export interface Model {
+  plugin_id: string;
+  plugin_key: string;
+  surface: string;
+  declared_name: string;
+  name: string;
+  capabilities: string[];
+  plugin_price: Price;
+  price: Price;
+  price_source: 'plugin' | 'operator';
+  sort_price: number;
+  refreshed_at: number;
+}
+
+export type EntryKind = 'tool' | 'media';
+
+export interface ToolEntry {
+  plugin_id: string;
+  plugin_key: string;
+  kind: EntryKind;
+  local_name: string;
+  mcp_name: string;
+  description: string;
+  input_schema: Record<string, unknown>;
+  output_schema: Record<string, unknown> | null;
+  tags: string[];
+  plugin_price: Price;
+  price: Price;
+  price_source: 'plugin' | 'operator';
+  sort_price: number;
+  refreshed_at: number;
+}
+
+export interface SearchItem {
+  name: string;
+  description: string;
+  plugin_id: string;
+  score: number;
+}
+
+export type RequestStatus = 'ok' | 'error' | 'cancelled';
+
+export interface RecordRow {
+  id: string;
+  started_at: number;
+  finished_at: number;
+  kind: string;
+  wire_format: string;
+  model: string | null;
+  status: RequestStatus;
+  http_status: number | null;
+  latency_ms: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens_in: number;
+  cost_usd: number;
+  error_code: string | null;
+  error_message: string | null;
+  attempts: number;
+  tool_rounds: number;
+}
+
+export interface Attempt {
+  id: string;
+  request_id: string;
+  attempt_index: number;
+  kind: string;
+  plugin_id: string | null;
+  provider_model: string | null;
+  entry: string | null;
+  status: string;
+  http_status: number | null;
+  latency_ms: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens_in: number;
+  cost_usd: number;
+  usage: unknown | null;
+  error_code: string | null;
+  error_message: string | null;
+  started_at: number;
+}
+
+export interface DescriptorModel {
+  declared_name: string;
+  surface: string;
+  capabilities: string[];
+  price: Price;
+}
+
+export interface DescriptorEntry {
+  kind: EntryKind;
+  manifest: {
+    name: string;
+    description: string;
+    input_schema: Record<string, unknown>;
+    output_schema: Record<string, unknown> | null;
+    tags: string[];
+    price: Price;
+  };
+}
+
+export interface DescriptorSkill {
+  name: string;
+  description: string;
+  files: { path: string; contents: string }[];
+}
+
+export interface Descriptor {
+  contract: string;
+  models?: DescriptorModel[];
+  entries?: DescriptorEntry[];
+  skills?: DescriptorSkill[];
+  settings?: SettingDesc[];
+  hosts?: string[];
+}
+
+export interface PluginDetail {
+  plugin: Plugin;
+  descriptor: Descriptor | null;
+  settings: SettingDesc[];
+}
+
+export interface RecordDetail {
+  request: RecordRow;
+  attempts: Attempt[];
+}
+
+export interface Items<T> {
+  items: T[];
+}
+
+export interface ErrorBody {
+  error: {
+    code: string;
+    message: string;
+    details?: unknown;
+  };
+}

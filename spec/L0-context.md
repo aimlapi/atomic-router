@@ -25,7 +25,7 @@ flowchart LR
     apps -->|"standardized APIs"| router
     agents -->|"MCP"| router
     mcpa -->|"MCP"| router
-    human -->|"admin HTTP API · MCP admin tools"| router
+    human -->|"admin UI · admin HTTP API · MCP admin tools"| router
     router -->|"provider's own wire"| llm
     router --> decision
     router --> rt
@@ -71,8 +71,9 @@ flowchart LR
   router owns the provider keys its modules declare and spends them on the client's behalf;
   an agent pointed here picks up **all** models and tools.
 - **One developer, one workstation (D10).** A local daemon for a single operator on the machine
-  where the agents run. The operator's doors: the local admin HTTP API (D19) and the MCP admin
-  tools (D27); the REST admin API needs the bearer token from `<managed_dir>/admin.token` (D69, D79); the MCP admin tools are any-key.
+  where the agents run. The operator's doors: the embedded admin UI SPA (D131, D132), the local
+  admin HTTP API (D19) and the MCP admin tools (D27); the REST admin API needs the bearer token
+  from `<managed_dir>/admin.token` (D69, D79); the MCP admin tools are any-key.
 - **Upstream surfaces** — semantics from aimlapi
   ([research](../docs/research/2026-12-21-aimlapi-surface-map.md)), D11–D12:
   - **Decision models** — System One-style models answering typed questions with calibrated

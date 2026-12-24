@@ -1,0 +1,43 @@
+# Flow — Admin UI: the embedded SPA on the admin listener (D131, D132)
+
+- **Trigger.** An operator opens `http://127.0.0.1:8789/` (or any client route such as
+  `/plugins/:id` or `/records/:id`) in a browser.
+- **Preconditions.** Router running; `<managed_dir>/admin.token` exists (first boot
+  creates it).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant B as Browser (SPA)
+    participant UI as admin_ui (embedded ui/dist)
+    participant Ctl as control (/api/v1/admin)
+    participant S as store
+
+    B->>UI: GET / or client route (no auth)
+    UI-->>B: index.html (no-cache); hashed /assets/* (immutable)
+    Note over B: Login screen — token from <managed_dir>/admin.token
+    B->>Ctl: GET /api/v1/admin/plugins (Authorization: Bearer <token>)
+    alt token ok
+        Ctl->>S: read
+        S-->>Ctl: data
+        Ctl-->>B: 200 {"items":[...]}
+        B->>Ctl: the 19 admin ops (Bearer token, same-origin fetch)
+        Ctl-->>B: JSON, or {"error":{code,message,details?}}
+    else missing/wrong token
+        Ctl-->>B: 401 {"error":{"code":"unauthorized",...}}
+        Note over B: clear localStorage token, back to Login
+    end
+```
+
+## Notes
+
+- Serving and route rules: D132. Shapes: [`data-shapes.md`](../data-shapes.md) §6.
+- `/api/v1/admin/*` stays exactly as before (bearer auth, 19 ops, admin JSON 404/405
+  envelopes); unknown `/api/...` paths stay JSON 404 and are never swallowed by the SPA
+  fallback. Static assets and `index.html` need no auth.
+- The SPA keeps the token in `localStorage` (`atomic-router.admin-token`) and sends
+  `Authorization: Bearer <token>` on every API call; any 401 clears it and returns to
+  Login. Same-origin fetch — no CORS.
+- The SPA source is `ui/` (SolidJS + Vite + TypeScript + Tailwind v4, tokens/kit ported
+  from aimlapi-front); `npm run build` writes the committed `ui/dist`, embedded into the
+  binary by `crates/admin-ui` with `include_dir!` (D131).

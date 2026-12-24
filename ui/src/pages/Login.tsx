@@ -1,0 +1,121 @@
+import { Show, createSignal } from 'solid-js';
+import { CopyButton } from '../components/ui/CopyButton';
+import { Button } from '../components/ui/Button';
+import { Icon } from '../components/ui/Icon';
+import { Input } from '../components/ui/Input';
+import { Label } from '../components/ui/Label';
+import { ApiError, errorMessage } from '../lib/api';
+import { checkToken } from '../lib/api';
+import { signIn } from '../lib/auth';
+
+export function Login() {
+  const [value, setValue] = createSignal('');
+  const [show, setShow] = createSignal(false);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+
+  const submit = async (event?: SubmitEvent) => {
+    event?.preventDefault();
+    const candidate = value().trim();
+    if (!candidate) {
+      setError('Paste the admin token first.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await checkToken(candidate);
+      signIn(candidate);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setError('That token was rejected (401 unauthorized). Check the contents of admin.token.');
+      } else {
+        setError(errorMessage(err));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div class="relative flex min-h-dvh w-full items-center justify-center overflow-hidden bg-background px-4 py-10">
+      <div
+        class="pointer-events-none absolute -top-40 left-1/2 size-[640px] -translate-x-1/2 rounded-full bg-brand/10 blur-3xl dark:bg-brand/15"
+        aria-hidden="true"
+      />
+      <div class="relative z-10 w-full max-w-md">
+        <div class="mb-6 flex flex-col items-center gap-3 text-center">
+          <div class="flex size-12 items-center justify-center rounded-xl bg-brand text-white shadow-lg shadow-brand/20">
+            <Icon name="branch" class="size-6" />
+          </div>
+          <div>
+            <h1 class="text-2xl font-bold tracking-tight">atomic-router admin</h1>
+            <p class="mt-1 text-sm text-muted-foreground">
+              Plugins, models, tools, settings and request records — all on this binary.
+            </p>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-border bg-card p-6 shadow-sm">
+          <form onSubmit={submit} class="flex flex-col gap-4">
+            <div class="flex flex-col gap-1.5">
+              <Label for="admin-token">Admin token</Label>
+              <div class="relative">
+                <Input
+                  id="admin-token"
+                  type={show() ? 'text' : 'password'}
+                  autocomplete="off"
+                  spellcheck={false}
+                  placeholder="64 hex characters from admin.token"
+                  class="pr-10 font-mono"
+                  value={value()}
+                  onInput={(event) => setValue(event.currentTarget.value)}
+                />
+                <button
+                  type="button"
+                  class="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  aria-label={show() ? 'Hide token' : 'Show token'}
+                  onClick={() => setShow((v) => !v)}
+                >
+                  <Icon name={show() ? 'eye-off' : 'eye'} class="size-4" />
+                </button>
+              </div>
+            </div>
+            <Show when={error()}>
+              <div
+                role="alert"
+                class="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
+              >
+                <Icon name="alert" class="mt-0.5 size-4" />
+                <span class="break-words">{error()}</span>
+              </div>
+            </Show>
+            <Button type="submit" size="auth" loading={busy()}>
+              Sign in
+            </Button>
+          </form>
+        </div>
+
+        <div class="mt-4 rounded-xl border border-dashed border-border bg-muted/30 p-4 text-sm">
+          <div class="flex items-center gap-2 font-medium">
+            <Icon name="key" class="size-4 text-brand" />
+            First run? Find the token here
+          </div>
+          <p class="mt-1.5 text-muted-foreground">
+            The router writes a 64-character token on first boot to{' '}
+            <code class="text-foreground">&lt;managed_dir&gt;/admin.token</code> — by default{' '}
+            <code class="text-foreground">~/.atomic-router/admin.token</code>.
+          </p>
+          <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
+            <code class="truncate font-mono text-xs">cat ~/.atomic-router/admin.token</code>
+            <CopyButton value="cat ~/.atomic-router/admin.token" label="Copy command" />
+          </div>
+          <p class="mt-2 text-xs text-muted-foreground">
+            The token stays in this browser's localStorage and is sent as{' '}
+            <code>Authorization: Bearer &lt;token&gt;</code>; a 401 returns here.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -4,11 +4,11 @@ A local router for everything an agent needs — LLMs, tools, media models, real
 decision models — in one Rust binary, with WebAssembly providers and Switchyard for every API
 format.
 
-**Status: implemented (P0–P6).** The 21-crate workspace ships the boot binary
+**Status: implemented (P0–P6).** The 22-crate workspace ships the boot binary
 (`atomic-router`), provider host with the wasm guest SDK and test plugin, translation
 (Switchyard), routing, catalog, ingress (chat, decisions, embeddings, audio, realtime), MCP
-server (`rmcp`), admin REST/MCP (19 operations), telemetry, retention prune and the
-conformance kit ([`spec/implementation-plan.md`](./spec/implementation-plan.md)).
+server (`rmcp`), admin REST/MCP (19 operations), the embedded admin UI SPA (SolidJS +
+Tailwind v4, `ui/`), telemetry, retention prune and the conformance kit ([`spec/implementation-plan.md`](./spec/implementation-plan.md)).
 
 ```sh
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
@@ -53,6 +53,37 @@ $0.25/salary benchmark, $0.002/resume embed; estimate, task reads and reference 
 free); every tool reports `measures.usd`. No submission channel exists yet, so the skill
 hands the application package to the agent/user to submit; the keys still needed for real
 submission are listed in [`docs/keys-needed.md`](./docs/keys-needed.md).
+
+## Admin UI
+
+The binary serves a SolidJS + Tailwind v4 admin SPA on the admin listener
+(`http://127.0.0.1:8789/`) next to the REST API — all 19 admin operations as pages:
+overview, plugins (list/install/detail/refresh/remove), models (operator prices), tools &
+media (FTS search, prices), settings (masked secrets, reveal), aliases, records
+(filters, cursor, detail with attempts). It is styled after aimlapi-front (design tokens
+and UI-kit recipes ported to Solid; light/dark toggle).
+
+Static assets need no auth; the SPA signs in with the token from
+`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`), stores it in
+`localStorage` and sends `Authorization: Bearer <token>` to the same-origin
+`/api/v1/admin/...` API; a 401 returns to the login screen. `/api/v1/admin/*` behavior and
+the JSON 404/405 envelopes are unchanged (unknown `/api/...` paths are never swallowed by
+the SPA fallback).
+
+The SPA source is `ui/` ([`ui/README.md`](./ui/README.md)). Its build output `ui/dist` is
+committed and embedded into the binary at compile time (`crates/admin-ui`, `include_dir!`,
+D131) — Rust builds and tests need no Node. Rebuild after UI changes and commit source and
+dist together:
+
+```sh
+cd ui
+npm ci
+npm run build      # writes ui/dist
+npm run typecheck
+```
+
+Serving and auth: D132, [`spec/L3-flows/admin-ui.md`](./spec/L3-flows/admin-ui.md),
+[`spec/data-shapes.md`](./spec/data-shapes.md) §6, [`spec/security.md`](./spec/security.md).
 
 ## System-prompt injection
 

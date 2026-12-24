@@ -12,6 +12,7 @@ flowchart LR
     provider_host["provider_host<br/>Wasmtime · generic invoke<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
     catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index"]
     control["control<br/>19 admin ops (REST + MCP macro)<br/>admin bearer token"]
+    admin_ui["admin_ui<br/>embedded SolidJS SPA (ui/dist)<br/>/api ↔ SPA dispatch"]
     config["config<br/>boot settings file (read once)"]
     store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations")]
     telemetry["telemetry<br/>requests + request_attempts<br/>cost · retention · async writer"]
@@ -31,6 +32,7 @@ flowchart LR
     control -->|"describe · install · configure"| provider_host
     control -->|"refresh"| catalog
     control -->|"writes"| store
+    admin_ui -->|"/api/v1/admin/*"| control
     catalog -->|"derived rows · FTS"| store
     telemetry -->|"append records"| store
 ```
@@ -83,6 +85,7 @@ flowchart LR
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
 | `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); REST admin bearer token (D69, D79); recomputes `sort_price` on price edits (D86) | the data path |
+| `admin_ui` | the embedded admin SPA (`ui/dist`, `include_dir!`, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, everything else → the SPA with its cache headers (D132) | API logic, data |
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
 | `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits, retention, refresh interval, system-prompt injection (D129) | owning runtime state |
 | `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55) | business logic |

@@ -32,6 +32,7 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | `spec/security.md` | Threat model and security posture (D69). |
 | `spec/implementation-plan.md` | Workspace layout, phases P0–P6, test plan, verification commands. |
 | `spec/glossary.md` | The code's names (D54). |
+| `ui/` | Admin UI: SolidJS + Tailwind SPA source + committed `ui/dist`; rebuild with `cd ui && npm ci && npm run build` (D131). |
 | `.agents/skills/` | Repo skills (canonical); symlinked from `.claude/skills/`. |
 | `.agents/skills/interview/SKILL.md` | Gap interview flow. |
 | `.agents/skills/change/SKILL.md` | Change flow. |
@@ -94,6 +95,17 @@ tests, `cargo test -p atomic-router-provider-fal --lib` the fal provider's unit 
 host target. Do not use `cargo component build`: `cargo-component` 0.21.1 cannot
 decode `wit-bindgen` 0.64.1's encoded world (D112). `cargo test -p atomic-router` runs the
 integration tests alone. Never invent a command that does not run.
+
+## Admin UI (`ui/`)
+
+`ui/` is the SolidJS + Vite + TypeScript + Tailwind v4 admin SPA (`ui/README.md`). Its build
+output `ui/dist` is **committed** and embedded into the binary at compile time by
+`crates/admin-ui` (`include_dir!`, D131) — the Rust sequence above does not need Node and
+does not build the UI. After changing `ui/src`, rebuild and commit source + dist together:
+
+```sh
+cd ui && npm ci && npm run build && npm run typecheck
+```
 
 ## Do not
 

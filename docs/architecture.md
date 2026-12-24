@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D130. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D132. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -40,8 +40,9 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 
 - **`atomic-router`** — one binary, one process. Three listeners on `127.0.0.1`: the **data
   plane** (standardized APIs, default 8787), the **MCP plane** (Streamable HTTP at `/mcp`,
-  8788) and the **admin API** (REST under `/api/v1/admin`, 8789) (D46, D71, D76). Inside: the
-  provider host (Wasmtime), the SQLite database, the boot settings.
+  8788) and the **admin API** (REST under `/api/v1/admin` plus the embedded admin UI SPA,
+  8789) (D46, D71, D76, D131, D132). Inside: the provider host (Wasmtime), the SQLite
+  database, the boot settings.
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
   whole connector and the catalog entry, and the **only** extension point (D23). Installed
   from a GitHub release asset or a local `.wasm` file (D31, D40, D77).
@@ -63,6 +64,7 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
 | `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records | the data path |
+| `admin_ui` | the embedded admin SPA (`ui/dist` built from `ui/` with SolidJS + Vite + TypeScript + Tailwind v4, committed and `include_dir!`-ed, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with its cache headers (D132) | API logic, data |
 | `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68); asynchronous, never blocks a request | blocking a request |
 | `config` | the boot settings file, read once at start (D33, D45, D71) | owning runtime state |
 | `store` | the single SQLite connection and schema; the only module that touches the database (D55) | business logic |
@@ -101,6 +103,11 @@ Invariants — the boundaries that must not leak:
 10. **Plugin modules never touch SQLite or the managed directory outside `/data`**; their
     only host capabilities are the WIT `host-api` imports and the WASI clocks/random and
     single filesystem preopen (D57, D85).
+11. **The admin listener is API-first**: `/api/v1/admin/*` goes to `control` unchanged
+    (bearer, 19 ops, JSON 404/405 envelopes); all other paths are served from the embedded
+    `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Unknown `/api/...` paths stay
+    JSON 404 and are never swallowed by the SPA fallback; static files need no auth (D131,
+    D132).
 
 Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 
@@ -300,6 +307,7 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 | Catalog discovery (models) | [`catalog-discovery.md`](../spec/L3-flows/catalog-discovery.md) |
 | MCP tool call (search → call → opaque invoke) | [`mcp-tool-call.md`](../spec/L3-flows/mcp-tool-call.md) |
 | MCP admin tools / admin REST | [`mcp-admin.md`](../spec/L3-flows/mcp-admin.md) |
+| Admin UI (embedded SPA on the admin listener) | [`admin-ui.md`](../spec/L3-flows/admin-ui.md) |
 | Skills over MCP | [`mcp-skills.md`](../spec/L3-flows/mcp-skills.md) |
 
 ## 9. State and configuration
@@ -327,12 +335,23 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Admin API**: REST under `/api/v1/admin` — resources **plugins, settings, aliases,
   models, tools, records** (D34, D63); `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (D69) is required on REST only — the `admin_*` MCP tools ride
-  the any-key MCP plane (D79). No CLI (D19); the prefix leaves room for a web UI. Admin REST
+  the any-key MCP plane (D79). No CLI (D19); the same listener serves the embedded admin
+  UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
 - **Parity by construction** (D37, D63, D93): the 19 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
+- **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
+  v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
+  committed `ui/dist`) and packed into the binary with `include_dir!` by
+  `crates/admin-ui`. It covers all 19 operations: login, overview, plugins
+  (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
+  (FTS search, prices), aliases, records (+ detail with attempts). `GET /` and client
+  routes return `index.html` (`no-cache`), `/assets/*` return hashed files (`immutable`),
+  static files need no auth; the SPA calls the same REST API same-origin with
+  `Authorization: Bearer <token>` from `<managed_dir>/admin.token`, stored in
+  `localStorage`, and a 401 returns to login.
 - **Three listeners** (D46, D71): data plane, MCP plane, admin API, each on its own port.
 
 ## 11. Failure, observability, security
@@ -420,6 +439,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 | Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70, D104) |
 | Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
+| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 7.3.8, TypeScript 5.9.3, Tailwind CSS 4.3.5, class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; `ui/dist` committed, embedded with `include_dir` 0.7.4; design tokens and UI-kit recipes ported from aimlapi-front | decided (D131, D132) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
 deliberately.
@@ -430,7 +450,7 @@ Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0�
 doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
-fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130);
+fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132);
 `AGENTS.md` carries the commands that run.
 
 ## 16. Open questions

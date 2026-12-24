@@ -7,13 +7,13 @@ C4 *container* level.
 flowchart TB
     clients["Clients<br/>agents · apps"] -->|"standardized APIs<br/>HTTP · SSE · WebSocket"| ingress
     mcpclients["MCP clients"] -->|"MCP over Streamable HTTP (/mcp)"| mcp
-    operator["Operator"] -->|"admin HTTP API (Bearer token)"| control
+    operator["Operator"] -->|"admin UI SPA · admin HTTP API (Bearer token)"| control
     operator -->|"MCP admin tools"| mcp
 
     subgraph proc["atomic-router — one process"]
         ingress["data plane :8787<br/>standardized API listeners"]
         mcp["MCP server :8788 /mcp<br/>tools · search_tool · skills · admin tools"]
-        control["control plane :8789<br/>admin HTTP API /api/v1/admin"]
+        control["control plane :8789<br/>admin HTTP API /api/v1/admin<br/>+ embedded admin UI SPA"]
         host["provider host<br/>Wasmtime"]
         telemetry["telemetry<br/>records · cost · async writer"]
         state[("SQLite database<br/>plugins · settings · aliases · models · entries · skills · requests")]
@@ -76,6 +76,8 @@ flowchart TB
 - **The operator's door is a local admin HTTP API only — no CLI** (D19) — plus the MCP admin
   tools that mirror it (D27, D63). It is REST over the state under `/api/v1/admin` (D34, D63):
   every admin operation is an annotated Rust function from which one macro generates both
-  the REST route and the MCP admin tool (D37). The prefix leaves room for a web UI later.
+  the REST route and the MCP admin tool (D37). The same listener also serves the embedded
+  admin UI SPA on every non-API path (D131, D132): static files need no auth, the SPA signs
+  in with the admin bearer token.
 - Shapes and routes: [`data-shapes.md`](./data-shapes.md); the boundary contract:
   [`provider-contract.md`](./provider-contract.md).

@@ -4120,3 +4120,105 @@ submission channel — the skill hands the package off with consent (keys in
 `spec/data-shapes.md`; `spec/L2-components.md`; `spec/L4-tech.md`; `spec/implementation-plan.md`;
 `spec/glossary.md`; `crates/provider-hirebase/src/{lib,tools}.rs`; `crates/provider-hirebase/SKILL.md`;
 `docs/keys-needed.md`.
+
+---
+
+## D131 — Admin UI: a SolidJS + Tailwind v4 SPA embedded into the binary
+
+The admin surface gets a browser UI packed into the same `atomic-router` binary (user
+request 2026-12-24: "the admin functions need UI … solidjs SPA with tailwind styled after
+aimlapi's frontend"). A single-page app lives under `ui/` and its build output is embedded
+at compile time.
+
+- **Stack**: `solid-js` 1.9.21, `@solidjs/router` 0.15.4, `vite` 7.3.8,
+  `vite-plugin-solid` 2.11.17, `typescript` 5.9.3, `tailwindcss` 4.3.5 +
+  `@tailwindcss/vite` 4.3.5, `class-variance-authority` 0.7.1, `clsx` 2.1.1,
+  `tailwind-merge` 3.7.3; `ui/package-lock.json` is committed. No component library and no
+  icon runtime.
+- **Look**: D63's admin surface styled as a sibling of aimlapi.com's app.
+  `ui/src/styles/tokens.css` is aimlapi-front's `app/assets/css/tokens.css` verbatim (HSL
+  variable palette, light + dark, brand blue, success/warning/danger) and
+  `ui/src/styles/main.css` copies its `@theme inline` mapping (same radius tokens, Inter
+  font stack, focus ring utilities); `ui/src/components/ui` ports aimlapi-front's
+  `app/components/ui` recipes (Button + button-variants, Input + input-variants, Label,
+  Dialog, DropdownMenu, Tabs, Badge) from Vue to Solid with the same Tailwind classes.
+  Light/dark toggle in the sidebar (`localStorage` `atomic-router.theme`, default
+  `prefers-color-scheme`).
+- **Pages — the whole admin surface (19 ops)**: Login; Overview (router status + quick
+  stats from live data); Plugins list + install (source, optional pre-hook settings) +
+  detail (record, descriptor models/tools/skills, settings, refresh, remove);
+  Models (catalog, capabilities, operator price editor + reset); Tools & media (catalog,
+  FTS search, schemas, operator price editor + reset); Settings (masked secrets, reveal,
+  edit/clear per kind); Aliases (create/edit/delete); Records (kind/status/model/limit
+  filters, `before` cursor Load more) + detail with attempts. All wired to
+  `/api/v1/admin`, snake_case shapes exactly as `data-shapes.md` §6, error envelopes
+  rendered as-is; no fake data.
+- **Embedding**: crate `crates/admin-ui` (package `atomic-router-admin-ui`) embeds the
+  committed build output `ui/dist` with `include_dir` 0.7.4
+  (`include_dir!("$CARGO_MANIFEST_DIR/../../ui/dist")`). `ui/dist` (index.html + hashed
+  `assets/*` + `favicon.svg`) is committed, so Rust builds and tests need no Node.
+  `include_dir = "=0.7.4"` and `tower = "=0.5.3"` (`util`; `Router::oneshot` for the
+  API/SPA dispatch) are added to `[workspace.dependencies]`. The crate depends only on
+  `atomic-router-control`; `atomic-router` calls
+  `atomic_router_admin_ui::admin_listener(control)` instead of
+  `atomic_router_control::router(control)`; workspace member 22, allowlist updated.
+- **Build pipeline**: `cd ui && npm ci && npm run build` (Vite → `ui/dist`, emptyOutDir);
+  commit `ui/src` and `ui/dist` together. `npm run typecheck` (`tsc --noEmit`);
+  `npm run dev` proxies `/api` to the admin listener at `127.0.0.1:8789`. The Rust
+  verification sequence does not run Node (the committed dist is what gets embedded).
+
+**Trade-off.** The committed hashed bundle (index.html 984 B, favicon.svg 397 B, JS
+182,206 B, CSS 43,226 B — 226,813 B raw; release binary 47,835,040 → 48,299,616 B,
++464,576 B) sits in git and in the binary; in exchange the binary is self-contained and
+the Rust build stays Node-free. Rebuilding the UI is a manual step when `ui/src` changes;
+`crates/admin-ui/build.rs` emits `cargo:rerun-if-changed=../../ui/dist` so a rebuilt dist
+actually recompiles the embedding crate, and `p7_admin_ui` pins `ui/dist` on disk to the
+embedded copy. `ui/src/styles/main.css` imports Tailwind with `source(none)` and scans
+only `ui/src` + `ui/index.html`, so the committed `ui/dist` never feeds the CSS scan and
+the build is reproducible from source.
+
+**Refs.** D51, D63, D75, D79, D93, D132; `ui/README.md`; `crates/admin-ui/src/lib.rs`;
+`spec/L2-components.md`; `spec/L3-flows/admin-ui.md`; `spec/L4-tech.md`;
+`spec/implementation-plan.md`; `crates/atomic-router/tests/p7_admin_ui.rs`.
+
+---
+
+## D132 — Admin listener serving and the SPA auth model
+
+The admin listener (`[listen] admin`, default `127.0.0.1:8789`) serves the embedded SPA
+next to the existing admin REST API; `/api/v1/admin/*` stays exactly as it was.
+
+- **Dispatch**: paths equal to `/api/v1/admin` or starting with `/api/v1/admin/` go to
+  `atomic_router_control::router(control)` unchanged (bearer on every request, 19 ops,
+  admin JSON 404/405 envelopes). Everything else goes to the SPA router. No new API
+  endpoint is added.
+- **Served routes**: `GET /` and every other non-API `GET`/`HEAD` path (client routes:
+  `/plugins/:id`, `/records/:id`, `/settings`, …) → embedded `index.html`,
+  `Content-Type: text/html; charset=utf-8`, `Cache-Control: no-cache` (revalidate, so a
+  rebuilt bundle is picked up immediately). Non-GET on a client route → JSON 405.
+  `GET /assets/*` → embedded hashed asset with its content type (`text/javascript;
+  charset=utf-8`, `text/css; charset=utf-8`, `image/svg+xml`, …) and
+  `Cache-Control: public, max-age=31536000, immutable`; missing asset → JSON 404.
+  `GET /favicon.svg` (and `/favicon.ico` when present) → embedded root file,
+  `max-age=3600`. Static responses carry `X-Content-Type-Options: nosniff`.
+- **JSON 404 stays JSON**: unknown `/api/...` paths (including `/api` and any
+  `/api/v1/admin/*` path no route matches) return the admin envelope
+  `{"error":{"code":"not_found","message":"not found"}}` with `application/json`; wrong
+  method under `/api/...` → JSON 405 `method_not_allowed`. The SPA fallback never swallows
+  them. `/api/v1/admin/*` unknown paths remain bearer-gated (401 without a token), as
+  before.
+- **Auth model**: static assets and `index.html` need no bearer token. The SPA is
+  same-origin with the API (relative `/api/v1/admin/...` fetches, no CORS added). The
+  Login screen probes `GET /plugins` with `Authorization: Bearer <token>`, stores the
+  admin token in `localStorage` (`atomic-router.admin-token`), and sends it on every
+  request. Any 401 clears the token and returns to Login. The login page shows where the
+  token lives: `<managed_dir>/admin.token`, default `~/.atomic-router/admin.token`.
+- **Security posture**: no cookie is used (no CSRF surface; `Authorization` is not sent
+  cross-origin without CORS), but `localStorage` is readable by any script running on the
+  admin origin — accepted for a loopback single-developer tool whose only scripts are the
+  embedded bundle; no CSP in v1. The static assets hold no data. `/api/v1/admin/*` auth is
+  unchanged and the UI performs no writes beyond the 19 admin ops.
+
+**Refs.** D69, D79, D93, D115, D131; `crates/admin-ui/src/lib.rs`; `spec/security.md`;
+`spec/data-shapes.md` §6; `spec/L3-flows/admin-ui.md`; `spec/L3-flows/mcp-admin.md`;
+`docs/architecture.md`.

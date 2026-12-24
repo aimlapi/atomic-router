@@ -1,0 +1,154 @@
+/**
+ * Design tokens — single source of truth for theming.
+ *
+ * Values are HSL components (no hsl() wrapper): use as hsl(var(--token)).
+ * Light: :root / [data-theme='light']
+ * Dark:  .dark / [data-theme='dark']
+ *
+ * To add a theme, copy a block and set [data-theme='your-theme'] on <html>.
+ */
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+
+  --background: 0 0% 99%;
+  --foreground: 220 20% 10%;
+
+  --card: 0 0% 100%;
+  --card-foreground: 220 20% 10%;
+
+  --popover: 0 0% 100%;
+  --popover-foreground: 220 20% 10%;
+
+  --primary: 220 15% 13%;
+  --primary-foreground: 0 0% 100%;
+
+  --secondary: 220 14% 96%;
+  --secondary-foreground: 220 20% 10%;
+
+  --muted: 220 14% 96%;
+  --muted-foreground: 220 10% 46%;
+
+  --accent: 220 14% 96%;
+  --accent-foreground: 220 20% 10%;
+
+  --destructive: 0 72% 51%;
+  --destructive-foreground: 0 0% 100%;
+
+  --border: 220 13% 91%;
+  --input: 220 13% 91%;
+  --ring: 220 15% 13%;
+
+  --brand: 221 83% 53%;
+  --brand-foreground: 0 0% 100%;
+
+  --success: 142 71% 45%;
+  --warning: 38 92% 50%;
+  --danger: 0 72% 51%;
+
+  --sidebar-background: 0 0% 100%;
+  --sidebar-foreground: 220 10% 30%;
+  --sidebar-border: 220 13% 91%;
+  --sidebar-accent: 220 14% 96%;
+  --sidebar-accent-foreground: 220 20% 10%;
+
+  --scrollbar-thumb: 220 10% 83%;
+  --overlay: 0 0% 0%;
+  --focus-ring: 220 15% 13%;
+
+  --chat-user-bg: 220 15% 13%;
+  --chat-user-fg: 0 0% 100%;
+
+  /* Code blocks: soft panel on white chat (GitHub-like #f6f8fa) */
+  --markdown-code-bg: 220 14% 96%;
+  --markdown-code-border: 220 13% 91%;
+  --markdown-code-fg: 220 18% 14%;
+  --markdown-blockquote-border: 220 13% 82%;
+  --markdown-hr: 220 13% 91%;
+  --markdown-table-border: 220 13% 91%;
+  --markdown-table-bg: 0 0% 100%;
+  --markdown-table-bg-alt: 220 14% 96%;
+  --markdown-link: 221 83% 53%;
+
+  /* Chart series (HSL components) — bars, pies, stacked segments */
+  --chart-1: 217 91% 60%;
+  --chart-2: 270 67% 67%;
+  --chart-3: 158 64% 52%;
+  --chart-4: 38 92% 50%;
+  --chart-5: 0 84% 60%;
+  --chart-6: 172 66% 50%;
+  --chart-others: 220 10% 46%;
+}
+
+.dark,
+[data-theme='dark'] {
+  color-scheme: dark;
+
+  --background: 220 14% 7%;
+  --foreground: 220 14% 96%;
+
+  --card: 220 14% 9%;
+  --card-foreground: 220 14% 96%;
+
+  --popover: 220 14% 9%;
+  --popover-foreground: 220 14% 96%;
+
+  --primary: 220 14% 96%;
+  --primary-foreground: 220 15% 13%;
+
+  --secondary: 220 12% 14%;
+  --secondary-foreground: 220 14% 96%;
+
+  --muted: 220 12% 14%;
+  --muted-foreground: 220 8% 60%;
+
+  --accent: 220 12% 16%;
+  --accent-foreground: 220 14% 96%;
+
+  --destructive: 0 62% 45%;
+  --destructive-foreground: 220 14% 96%;
+
+  --border: 220 12% 18%;
+  --input: 220 12% 18%;
+  --ring: 220 14% 80%;
+
+  --brand: 217 91% 60%;
+  --brand-foreground: 220 15% 13%;
+
+  --success: 142 71% 45%;
+  --warning: 38 92% 50%;
+  --danger: 0 62% 30%;
+
+  --sidebar-background: 220 14% 9%;
+  --sidebar-foreground: 220 8% 70%;
+  --sidebar-border: 220 12% 18%;
+  --sidebar-accent: 220 12% 16%;
+  --sidebar-accent-foreground: 220 14% 96%;
+
+  --scrollbar-thumb: 220 10% 28%;
+  --overlay: 0 0% 0%;
+  --focus-ring: 220 10% 48%;
+
+  --chat-user-bg: 220 12% 22%;
+  --chat-user-fg: 220 14% 96%;
+
+  /* Code blocks: darker than --background (7%) so panels read as “editor” surfaces */
+  --markdown-code-bg: 220 14% 7%;
+  --markdown-code-border: 220 12% 14%;
+  --markdown-code-fg: 210 18% 82%;
+  --markdown-blockquote-border: 220 12% 28%;
+  --markdown-hr: 220 12% 22%;
+  --markdown-table-border: 220 12% 22%;
+  --markdown-table-bg: 220 14% 10%;
+  --markdown-table-bg-alt: 220 12% 13%;
+  --markdown-link: 217 91% 65%;
+
+  --chart-1: 217 91% 65%;
+  --chart-2: 270 70% 72%;
+  --chart-3: 158 60% 55%;
+  --chart-4: 38 92% 55%;
+  --chart-5: 0 72% 62%;
+  --chart-6: 172 60% 52%;
+  --chart-others: 220 8% 55%;
+}

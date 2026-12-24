@@ -4,16 +4,17 @@ How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus
 drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–D120; Phase
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
-plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130); this is
+plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
+(D131, D132)); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
 
 Cargo workspace at the repo root. Packages are named `atomic-router-<name>`; directories are
 `crates/<name>` (so `crates/test-plugin` is package `atomic-router-test-plugin`).
-Workspace members: the 21 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
-`provider-openrouter` (D125), `provider-fal` (D126), `provider-monid` (D127) and
-`provider-hirebase` (D130);
+Workspace members: the 22 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
+`provider-openrouter` (D125), `provider-fal` (D126), `provider-monid` (D127),
+`provider-hirebase` (D130) and `admin-ui` (D131);
 resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed.
 
 | crate dir | package | owns | component |
@@ -39,6 +40,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-fal` | `atomic-router-provider-fal` | fal.ai wasm provider module (`fal`): eight `media` entries on the fal Queue API (`image_generate`, `image_edit`, `video_generate`, `video_get`, `audio_tts`, `audio_stt`, `upscale`, `background_remove`), static per-call price estimates, settings (`api_key`, `base_url`, `start_timeout_s`, `poll_ms`), host `queue.fal.run` | provider module |
 | `crates/provider-monid` | `atomic-router-provider-monid` | Monid wasm tool-provider module (`monid`): eight `tool` entries (`monid_discover`, `monid_inspect`, `monid_run`, `monid_run_get`, `monid_run_stop`, `monid_balance`, `monid_catalog`, `monid_whoami`) on the Monid API, bundled `monid` skill, run cost as `measures.usd`, settings (`api_key`, `base_url`, `max_cost_usd`, `tag`), host `api.monid.ai` | provider module |
 | `crates/provider-hirebase` | `atomic-router-provider-hirebase` | Hirebase wasm tool-provider module (`hirebase`): fourteen `tool` entries (`hirebase_estimate`, `hirebase_search_jobs`, `hirebase_neural_search`, `hirebase_get_job`, `hirebase_lookup_jobs`, `hirebase_insights`, `hirebase_salary_benchmark`, `hirebase_task_status`, `hirebase_search_companies`, `hirebase_get_company`, `hirebase_company_jobs`, `hirebase_embed_resume`, `hirebase_job_categories`, `hirebase_industries`) on the Hirebase API (`https://api.hirebase.org`), bundled `jobs` skill (the Jobs API workflow), cost as `measures.usd`, settings (`api_key`, `base_url`), host `api.hirebase.org` | provider module |
+| `crates/admin-ui` | `atomic-router-admin-ui` | the embedded admin SPA (`include_dir!` of committed `ui/dist`, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with cache headers (D132) | `admin_ui` |
 
 ### File manifest (repository-relative, exact)
 
@@ -66,6 +68,7 @@ crates/atomic-router/tests/p4_mcp_admin.rs
 crates/atomic-router/tests/p5_surfaces.rs
 crates/atomic-router/tests/p6_lifecycle.rs
 crates/atomic-router/tests/p7_system_prompt.rs
+crates/atomic-router/tests/p7_admin_ui.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -141,6 +144,10 @@ crates/provider-monid/Cargo.toml  crates/provider-monid/src/lib.rs
 crates/provider-monid/src/opaque.rs  crates/provider-monid/SKILL.md
 crates/provider-hirebase/Cargo.toml  crates/provider-hirebase/src/lib.rs
 crates/provider-hirebase/src/tools.rs  crates/provider-hirebase/SKILL.md
+
+crates/admin-ui/Cargo.toml  crates/admin-ui/src/lib.rs  crates/admin-ui/build.rs
+ui/package.json  ui/package-lock.json  ui/vite.config.ts  ui/tsconfig.json  ui/index.html
+ui/README.md  ui/public/favicon.svg  ui/src/**  ui/dist/** (committed Vite build, embedded)
 ```
 
 `AGENTS.md` gains the Commands block once P0 lands; `Cargo.lock` is committed;
@@ -173,6 +180,7 @@ No edge outside this table (enforced by `crates/atomic-router/tests/workspace_de
 | `provider-fal` | `provider-sdk` |
 | `provider-monid` | `provider-sdk` |
 | `provider-hirebase` | `provider-sdk` |
+| `admin-ui` | `control` |
 | `atomic-router` | every workspace crate except `conformance`, `test-plugin` |
 
 ## Phases — write allowlist
@@ -193,6 +201,7 @@ phase leaves the workspace building and `cargo test --workspace` green.
 | **P4 MCP + admin** | `crates/mcp/**`, `crates/control/**` (all ops, `router.rs`, `auth.rs`), `crates/control-macros/src/lib.rs`, `crates/catalog/{search.rs,refresh.rs,lib.rs}`, `crates/atomic-router/tests/{p4_mcp_admin.rs,workspace_deps.rs}` | an MCP client calls a tool, searches, installs a plugin, edits a price; REST/MCP parity; allowlist test |
 | **P5 remaining surfaces** | `crates/translation/{decisions.rs,audio.rs,embedding.rs}`, `crates/ingress/{routes.rs,surfaces.rs,realtime.rs}`, `crates/provider-host/{invoke.rs,realtime.rs}`, `crates/test-plugin/src/lib.rs` (realtime relay fix), `crates/atomic-router/tests/p5_surfaces.rs` | one request per surface; realtime open/close/rejects with the test plugin |
 | **P6 skills + lifecycle polish** | `skills/atomic-router/SKILL.md`, `skills/add-a-plugin/SKILL.md`, `crates/mcp/{skills.rs,lib.rs}`, `crates/telemetry/src/prune.rs`, `crates/control/src/lib.rs` (`install_bytes`), `crates/conformance/**` (kit + JSON fixtures; `wasm/incompatible.wasm` is P1's), `crates/atomic-router/src/lib.rs` (boot defaults), `crates/atomic-router/tests/{p6_lifecycle.rs,p4_mcp_admin.rs}` (skills count 1→3) | full suite + conformance against `test-plugin` |
+| **Admin UI** (post-P7, D131–D132) | `ui/**` (source + committed `ui/dist`), `crates/admin-ui/**`, `crates/atomic-router/tests/p7_admin_ui.rs`, `crates/atomic-router/Cargo.toml`, `crates/atomic-router/src/lib.rs`, `crates/atomic-router/tests/workspace_deps.rs`, root `Cargo.toml` (`admin-ui` member, `include_dir`, `tower`), `config/default.toml` comment | SPA embedded and served on the admin listener; admin API unchanged; `p7_admin_ui_*` green, full sequence green without Node |
 
 **Recorded deviations** (what actually shipped outside the rows above; the final tree is
 consistent):
@@ -388,6 +397,17 @@ attempts cascade, 0 keeps); `p6_telemetry_drop` (full queue still answers; stder
 the WARN line `telemetry drop: queue full dropped=1`); `p6_conformance_against_test_plugin`
 (the kit passes; lives in `crates/conformance/tests/run_test_plugin.rs`).
 
+**Admin UI (D131, D132)** `p7_admin_ui_serves_spa_without_auth` (`/` 200 `text/html`
+no-cache without auth = committed `ui/dist/index.html`; every referenced `/assets/*`
+served with its content type + immutable cache and matching `ui/dist`; `/favicon.svg`;
+deep client routes fall back to `index.html`; missing asset JSON 404; non-GET client route
+JSON 405); `p7_admin_ui_keeps_admin_api_and_json_404` (admin route 401 without token, 200
+with token; unknown `/api/v1/admin/*` 404 admin envelope still bearer-gated; wrong method
+405; unknown `/api/...` paths stay JSON 404/405, never `index.html`);
+`p7_admin_ui_embedded_dist_matches_disk` (every committed file under `ui/dist` is served
+byte-identical to disk; embedded index equals `ui/dist/index.html`; referenced assets
+exist on disk).
+
 **P7** `p7_system_prompt_every_client_format_stream_and_non_stream` (all three chat routes ×
 stream/non-stream: the fake upstream sees the injected instruction as `messages[0]`, before
 the client system message, once per request); `p7_system_prompt_disabled`;
@@ -468,6 +488,10 @@ step runs the kit on its own); **C1** adds the aimlapi build as step 5 and build
 `cargo test -p atomic-router-provider-openrouter --lib` line; D126 adds the fal build and
 the `cargo test -p atomic-router-provider-fal --lib` line; D127 adds the Monid build and the
 `cargo test -p atomic-router-provider-monid --lib` line; D128 added a Jobs API plugin (later removed by
-D130); D130 adds the Hirebase build and the `cargo test -p atomic-router-provider-hirebase --lib` line. P1 also builds and commits
+D130); D130 adds the Hirebase build and the `cargo test -p atomic-router-provider-hirebase --lib` line.
+The admin UI (D131, D132) adds no step to this sequence: `ui/dist` is committed and embedded
+by `crates/admin-ui` at compile time, so Rust builds and tests need no Node; rebuild the SPA
+only when `ui/src` changes with `cd ui && npm ci && npm run build` (plus
+`npm run typecheck`) and commit `ui/dist` with the source (`ui/README.md`). P1 also builds and commits
 `crates/conformance/fixtures/wasm/incompatible.wasm` with the `incompatible` recipe above.
 `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the integration tests.
