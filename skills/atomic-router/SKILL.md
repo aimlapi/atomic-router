@@ -11,6 +11,21 @@ required on the data or MCP plane; the admin REST plane needs
 `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (default
 `~/.atomic-router/admin.token`).
 
+## Install
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh
+```
+
+The same script is published as a release asset at
+`https://github.com/aimlapi/atomic-router/releases/latest/download/install.sh`. It detects
+Linux x86_64 or macOS (x86_64/arm64), downloads the binary and `SHA256SUMS`, verifies the
+checksum, and installs to `$HOME/.local/bin`. Environment variables:
+`ATOMIC_ROUTER_VERSION` (release tag; default latest), `ATOMIC_ROUTER_INSTALL_DIR`
+(install directory; default `$HOME/.local/bin`) and `ATOMIC_ROUTER_GITHUB_TOKEN` (private
+forks; sent only to the GitHub base origin). Plugin install, sync and dependencies:
+`skill://router/atomic-router-plugins/SKILL.md`.
+
 ## Models (standardized APIs)
 
 1. `GET /v1/models` lists the canonical model names of every standardized surface

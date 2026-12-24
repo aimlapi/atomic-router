@@ -4,6 +4,24 @@ atomic-router is a single binary plus one SQLite database and a managed director
 page covers running it as a service, exposing it beyond loopback, backups, token rotation
 and scraping — the operational complement to [`spec/security.md`](../spec/security.md).
 
+## Install and private forks
+
+`install.sh` downloads the release binary and `SHA256SUMS`, verifies the checksum and
+installs to `$HOME/.local/bin`:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh
+# or the release asset:
+# https://github.com/aimlapi/atomic-router/releases/latest/download/install.sh
+```
+
+- `ATOMIC_ROUTER_VERSION` — release tag to install (default: latest).
+- `ATOMIC_ROUTER_INSTALL_DIR` — install directory (default: `$HOME/.local/bin`).
+- `ATOMIC_ROUTER_GITHUB_TOKEN` — GitHub token for private repos/forks; sent only to the
+  GitHub base origin (`https://github.com`). A tokenless 404 from `install.sh` suggests it.
+
+The router process uses the same token for plugin asset fetches and latest-tag lookups.
+
 ## What is exposed by default
 
 - Three loopback listeners: data plane `127.0.0.1:8787`, MCP `127.0.0.1:8788/mcp`, admin
