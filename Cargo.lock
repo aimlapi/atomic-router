@@ -272,6 +272,8 @@ name = "atomic-router-provider-atomic-mail"
 version = "0.1.0"
 dependencies = [
  "atomic-router-provider-sdk",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
