@@ -33,6 +33,14 @@ export class ApiError extends Error {
   }
 }
 
+/** `details.dependents` of a 409 remove-guard error (spec/data-shapes §6, D148). */
+export function errorDependents(error: unknown): string[] {
+  if (!(error instanceof ApiError)) return [];
+  const details = error.details as { dependents?: unknown } | undefined;
+  if (!details || !Array.isArray(details.dependents)) return [];
+  return details.dependents.filter((id): id is string => typeof id === 'string');
+}
+
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message || error.code;
   if (error instanceof Error) return error.message;
@@ -179,7 +187,11 @@ export const adminApi = {
         method: 'POST',
         body: settings && Object.keys(settings).length > 0 ? { source, settings } : { source },
       }),
-    remove: (id: string) => request<{ removed: boolean }>(`/plugins/${enc(id)}`, { method: 'DELETE' }),
+    remove: (id: string, force?: boolean) =>
+      request<{ removed: boolean }>(`/plugins/${enc(id)}`, {
+        method: 'DELETE',
+        query: { force: force ? true : undefined },
+      }),
     refresh: (id: string) => request<Plugin>(`/plugins/${enc(id)}/refresh`, { method: 'POST' }),
   },
   settings: {

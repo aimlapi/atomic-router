@@ -29,6 +29,16 @@ export interface Plugin {
   installed_at: number;
   updated_at: number;
   described_at: number;
+  /** Declared dependency ids, as written in describe() (D148). */
+  dependencies: string[];
+  /** Declared ids not satisfied by an installed (non-incompatible) plugin (D148). */
+  missing_dependencies: string[];
+  /** Seconds between syncs; 0 = static catalog (D147). */
+  catalog_ttl_s: number;
+  /** Unix ms of the last successful sync(); 0 = never (D147). */
+  synced_at: number;
+  /** Last sync failure message; null when the last sync succeeded or never ran (D147). */
+  sync_error: string | null;
 }
 
 export type SettingKind = 'string' | 'secret' | 'bool' | 'number' | 'url';

@@ -2,6 +2,7 @@
 //! the admin listener next to `/api/v1/admin/*` (D131, D132).
 
 mod harness;
+mod support;
 
 use std::path::{Path, PathBuf};
 
@@ -343,4 +344,123 @@ async fn p7_admin_ui_embedded_dist_matches_disk() {
             "index references {url} which exists in ui/dist"
         );
     }
+}
+
+#[test]
+fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
+    // D147/D148 admin views: plugin dependency badges, dynamic-catalog metadata and the
+    // remove dialog's dependents + force option are compiled into the committed bundle.
+    let index = disk_index();
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ui/dist/assets");
+    let mut bundles = Vec::new();
+    for entry in std::fs::read_dir(&assets).expect("read ui/dist/assets") {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "js") {
+            bundles.push(path);
+        }
+    }
+    let js = bundles
+        .iter()
+        .map(|path| {
+            let url = format!("/assets/{}", path.file_name().unwrap().to_string_lossy());
+            assert!(index.contains(&url), "index.html references {url}");
+            std::fs::read_to_string(path).expect("read bundle")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    for needle in [
+        "missing_dependencies",
+        ".dependencies",
+        "catalog_ttl_s",
+        "synced_at",
+        "sync_error",
+        "Installed plugins depend on this one",
+        "Force remove",
+        "dynamic catalog, TTL",
+    ] {
+        assert!(
+            js.contains(needle),
+            "committed UI bundle contains {needle:?}; rebuild ui/dist after changing ui/src"
+        );
+    }
+}
+
+#[tokio::test]
+async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
+    let h = Harness::start();
+    let client = reqwest::Client::new();
+    let wasm = support::test_plugin_wasm_bytes();
+    let path = h.home.path().join("p7_ui.wasm");
+    std::fs::write(&path, wasm).expect("write test plugin wasm");
+    let upstream = support::base("p7_ui");
+    let response = client
+        .post(h.admin_url("/api/v1/admin/plugins"))
+        .bearer_auth(&h.admin_token)
+        .json(&serde_json::json!({
+            "source": path.to_string_lossy(),
+            "settings": { "upstream_url": upstream },
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let plugin: Value = response.json().await.unwrap();
+    assert_eq!(plugin["status"], "active", "{plugin}");
+
+    // The fields the admin UI plugin views read (D147, D148).
+    for body in [&plugin] {
+        assert_eq!(body["dependencies"], serde_json::json!([]), "{body}");
+        assert_eq!(
+            body["missing_dependencies"],
+            serde_json::json!([]),
+            "{body}"
+        );
+        assert_eq!(body["catalog_ttl_s"], 0, "{body}");
+        assert_eq!(body["synced_at"], 0, "{body}");
+        assert_eq!(body["sync_error"], Value::Null, "{body}");
+    }
+    let list: Value = client
+        .get(h.admin_url("/api/v1/admin/plugins"))
+        .bearer_auth(&h.admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item = &list["items"][0];
+    assert_eq!(item["dependencies"], serde_json::json!([]), "{list}");
+    assert_eq!(
+        item["missing_dependencies"],
+        serde_json::json!([]),
+        "{list}"
+    );
+    assert_eq!(item["catalog_ttl_s"], 0, "{list}");
+    assert_eq!(item["synced_at"], 0, "{list}");
+    assert_eq!(item["sync_error"], Value::Null, "{list}");
+    let detail: Value = client
+        .get(h.admin_url(&format!(
+            "/api/v1/admin/plugins/{}",
+            plugin["id"].as_str().unwrap()
+        )))
+        .bearer_auth(&h.admin_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        detail["plugin"]["dependencies"],
+        serde_json::json!([]),
+        "{detail}"
+    );
+    assert_eq!(
+        detail["plugin"]["missing_dependencies"],
+        serde_json::json!([]),
+        "{detail}"
+    );
+    assert_eq!(detail["plugin"]["catalog_ttl_s"], 0, "{detail}");
+    assert_eq!(detail["plugin"]["synced_at"], 0, "{detail}");
+    assert_eq!(detail["plugin"]["sync_error"], Value::Null, "{detail}");
 }
