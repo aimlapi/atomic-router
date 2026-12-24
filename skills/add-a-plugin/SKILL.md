@@ -74,3 +74,22 @@ tool:
 double. Run the provider conformance kit against a built module:
 `cargo run -p atomic-router-conformance -- <plugin.wasm>` (also
 `cargo test -p atomic-router-conformance` for the test plugin).
+
+## Ship it in this repository
+
+Before opening a PR, wire the new guest crate into every duplicated repository list:
+
+- Add it to `[workspace] members` in the root `Cargo.toml`, add its row to `ALLOWED` in
+  `crates/atomic-router/tests/workspace_deps.rs`, and update that file's member-count
+  assertion.
+- Add its package to every host-command `--exclude` list and to `EXCLUDES` in
+  `.github/workflows/ci.yml`. Add the wasm build (and any host unit-test command) to the
+  verification sequences in `CONTRIBUTING.md`, `AGENTS.md`, `spec/implementation-plan.md`
+  and CI.
+- Add the wasm build and upload path to `.github/workflows/release.yml`; otherwise CI can
+  pass while tagged releases omit the plugin.
+- Update the plugin table in `README.md`, the workspace layout and dependency tables in
+  `spec/implementation-plan.md`, the relevant workspace counts, and
+  `docs/keys-needed.md`; append an ADR to `docs/decisions.md`.
+- Build and run the conformance kit, then install and exercise the module live through the
+  admin API or MCP.
