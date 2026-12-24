@@ -36,10 +36,10 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
 | `crates/conformance` | `atomic-router-conformance` | provider conformance kit: runs the contract matrix against any `.wasm` plugin | tests |
 | `crates/test-plugin` | `atomic-router-test-plugin` | a small Rust wasm provider module used by integration tests (behavior matrix and `incompatible` feature below) | test double |
-| `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`): chat, embedding, decision, audio_tts, audio_stt, realtime, eight opaque tool/media entries, curated model table, settings (`api_key`, `base_url`, `tools_base_url`) | provider module |
+| `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`): chat, embedding, decision, audio_tts, audio_stt, realtime, eight opaque tool/media entries + dynamic catalog (1,511 rows / 793 ids → 448 models + 979 `aimlapi_tools_*` entries), static 12-model baseline, settings (`api_key`, `base_url`, `tools_base_url`) | provider module |
 | `crates/provider-openrouter` | `atomic-router-provider-openrouter` | OpenRouter wasm provider module (`openrouter`): chat (streaming, tools, extensions, usage/cost), embedding, curated static model table with live-snapshot prices, settings (`api_key`, `base_url`, `http_referer`, `title`), host `openrouter.ai` | provider module |
 | `crates/provider-fal` | `atomic-router-provider-fal` | fal.ai wasm provider module (`fal`): eight `media` entries on the fal Queue API (`image_generate`, `image_edit`, `video_generate`, `video_get`, `audio_tts`, `audio_stt`, `upscale`, `background_remove`), static per-call price estimates, settings (`api_key`, `base_url`, `start_timeout_s`, `poll_ms`), host `queue.fal.run` | provider module |
-| `crates/provider-monid` | `atomic-router-provider-monid` | Monid wasm tool-provider module (`monid`): eight `tool` entries (`monid_discover`, `monid_inspect`, `monid_run`, `monid_run_get`, `monid_run_stop`, `monid_balance`, `monid_catalog`, `monid_whoami`) on the Monid API, bundled `monid` skill, run cost as `measures.usd`, settings (`api_key`, `base_url`, `max_cost_usd`, `tag`), host `api.monid.ai` | provider module |
+| `crates/provider-monid` | `atomic-router-provider-monid` | Monid wasm tool-provider module (`monid`): eight static `tool` entries (`monid_discover`, `monid_inspect`, `monid_run`, `monid_run_get`, `monid_run_stop`, `monid_balance`, `monid_catalog`, `monid_whoami`) plus the 5,202-endpoint dynamic catalog (`monid_<provider>_<slug>`) on the Monid API, bundled `monid` skill, run cost as `measures.usd`, settings (`api_key`, `base_url`, `max_cost_usd`, `tag`), host `api.monid.ai` | provider module |
 | `crates/provider-hirebase` | `atomic-router-provider-hirebase` | Hirebase wasm tool-provider module (`hirebase`): fifteen `tool` entries (`hirebase_estimate`, `hirebase_usage`, `hirebase_search_jobs`, `hirebase_neural_search`, `hirebase_get_job`, `hirebase_lookup_jobs`, `hirebase_insights`, `hirebase_salary_benchmark`, `hirebase_task_status`, `hirebase_search_companies`, `hirebase_get_company`, `hirebase_company_jobs`, `hirebase_embed_resume`, `hirebase_job_categories`, `hirebase_industries`) on the Hirebase API (`https://api.hirebase.org`), bundled `jobs` skill (the Jobs API workflow), cost as `measures.usd`, settings (`api_key`, `base_url`), host `api.hirebase.org` | provider module |
 | `crates/provider-atomic-mail` | `atomic-router-provider-atomic-mail` | Atomic Mail wasm tool-provider module (`atomic-mail`): the hosted MCP server's 14 tools as dynamic `mail_*` entries over `http-fetch` JSON-RPC (JSON and SSE), bundled `atomic-mail` skill, settings (`api_key`, `base_url`), host `mcp.atomicmail.ai` (D149) | provider module |
 | `crates/provider-jev` | `atomic-router-provider-jev` | TypeSafe Jev wasm decision-provider module (`jev`): `POST /v1/systemone` + `GET /v1/models`, `noul`/`choice`/`score`/`box` decision envelope, dynamic model sync, settings (`api_key`, `base_url`), host `api.typesafe.ai` (D150) | provider module |
@@ -144,13 +144,13 @@ crates/conformance/fixtures/anthropic_messages/{request_tool_call,response_tool_
 crates/conformance/fixtures/wasm/incompatible.wasm
 crates/test-plugin/Cargo.toml  crates/test-plugin/src/lib.rs
 crates/provider-aimlapi/Cargo.toml  crates/provider-aimlapi/src/lib.rs
-crates/provider-aimlapi/src/decision.rs crates/provider-aimlapi/src/audio.rs
+crates/provider-aimlapi/src/catalog.rs crates/provider-aimlapi/src/decision.rs crates/provider-aimlapi/src/audio.rs
 crates/provider-aimlapi/src/realtime.rs crates/provider-aimlapi/src/opaque.rs
 crates/provider-openrouter/Cargo.toml  crates/provider-openrouter/src/lib.rs
 crates/provider-fal/Cargo.toml  crates/provider-fal/src/lib.rs
 crates/provider-fal/src/opaque.rs  crates/provider-fal/src/schemas.rs
 crates/provider-monid/Cargo.toml  crates/provider-monid/src/lib.rs
-crates/provider-monid/src/opaque.rs  crates/provider-monid/SKILL.md
+crates/provider-monid/src/catalog.rs  crates/provider-monid/src/opaque.rs  crates/provider-monid/SKILL.md
 crates/provider-hirebase/Cargo.toml  crates/provider-hirebase/src/lib.rs
 crates/provider-hirebase/src/tools.rs  crates/provider-hirebase/SKILL.md
 crates/provider-atomic-mail/Cargo.toml  crates/provider-atomic-mail/src/lib.rs

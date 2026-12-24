@@ -67,7 +67,17 @@ pub(super) async fn opaque(
         "audio_generate" => audio_generate(&args, api_key, base_url).await?,
         "ocr" => ocr(&args, api_key, base_url)?,
         "tools_search" => tools_search(&args, api_key, tools_base_url)?,
-        "tools_run" => tools_run(&args, api_key, tools_base_url).await?,
+        "tools_run" => tools_run(&args, api_key, tools_base_url, None).await?,
+        other if other.starts_with(crate::catalog::TOOL_ENTRY_PREFIX) => {
+            let tool_id = crate::catalog::tool_id_for_entry(other).ok_or_else(|| {
+                provider_error(
+                    400,
+                    "invalid_request",
+                    format!("unknown aimlapi_tools entry `{other}`"),
+                )
+            })?;
+            tools_run(&args, api_key, tools_base_url, Some(&tool_id)).await?
+        }
         other => {
             return Err(provider_error(
                 400,
@@ -97,7 +107,7 @@ fn opaque_call(call: &Invocation) -> Result<(Map<String, Value>, String), Provid
         .as_deref()
         .filter(|entry| !entry.is_empty())
         .ok_or_else(|| provider_error(400, "invalid_request", "opaque invocation has no entry"))?;
-    if !ENTRY_NAMES.contains(&entry) {
+    if !ENTRY_NAMES.contains(&entry) && !entry.starts_with(crate::catalog::TOOL_ENTRY_PREFIX) {
         return Err(provider_error(
             400,
             "invalid_request",
@@ -647,10 +657,20 @@ fn tools_search(
     })
 }
 
-fn tools_run_body(args: &Map<String, Value>) -> Result<Value, ProviderError> {
-    required_string(args, "tool", "tools_run")?;
+fn tools_run_body(
+    args: &Map<String, Value>,
+    tool_override: Option<&str>,
+) -> Result<Value, ProviderError> {
     let mut body = args.clone();
     body.retain(|_, value| !value.is_null());
+    match tool_override {
+        Some(tool) => {
+            body.insert("tool".to_string(), json!(tool));
+        }
+        None => {
+            required_string(args, "tool", "tools_run")?;
+        }
+    }
     match body.get("input") {
         None => {
             body.insert("input".to_string(), json!({}));
@@ -699,8 +719,9 @@ async fn tools_run(
     args: &Map<String, Value>,
     api_key: &str,
     tools_base_url: &str,
+    tool_override: Option<&str>,
 ) -> Result<Outcome, ProviderError> {
-    let body = tools_run_body(args)?;
+    let body = tools_run_body(args, tool_override)?;
     let started = host_api::now_ms();
     let response = http_post_json_accept(
         &format!("{tools_base_url}/v1/tools/run"),
@@ -963,26 +984,37 @@ mod tests {
 
     #[test]
     fn tools_run_body_and_outcome() {
-        let body = tools_run_body(&args(json!({"tool": "akta/v1-filters-list"}))).expect("body");
+        let body =
+            tools_run_body(&args(json!({"tool": "akta/v1-filters-list"})), None).expect("body");
         assert_eq!(body["input"], json!({}));
-        let body = tools_run_body(&args(json!({
-            "tool": "akta/v1-filters-list", "input": {}, "wait_ms": 15000, "prefer": null
-        })))
+        let body = tools_run_body(
+            &args(json!({
+                "tool": "akta/v1-filters-list", "input": {}, "wait_ms": 15000, "prefer": null
+            })),
+            None,
+        )
         .expect("body");
         assert_eq!(body["wait_ms"], 15000);
         assert!(body.get("prefer").is_none());
         assert_eq!(
-            tools_run_body(&args(json!({"input": {}})))
+            tools_run_body(&args(json!({"input": {}})), None)
                 .expect_err("rejected")
                 .code,
             "invalid_request"
         );
         assert_eq!(
-            tools_run_body(&args(json!({"tool": "t", "input": "x"})))
+            tools_run_body(&args(json!({"tool": "t", "input": "x"})), None)
                 .expect_err("rejected")
                 .code,
             "invalid_request"
         );
+        let body = tools_run_body(
+            &args(json!({"tool": "wrong", "input": {"q": "x"}})),
+            Some("accuweather/list-cities"),
+        )
+        .expect("override");
+        assert_eq!(body["tool"], "accuweather/list-cities");
+        assert_eq!(body["input"], json!({"q": "x"}));
 
         let completed = run_outcome(&json!({
             "id": "r1", "tool": "akta/v1-filters-list", "status": "completed",
@@ -1138,9 +1170,16 @@ mod tests {
             .iter()
             .map(|entry| entry.manifest.name.clone())
             .collect();
-        assert_eq!(names.len(), ENTRY_NAMES.len());
+        assert!(names.len() >= ENTRY_NAMES.len());
         for name in ENTRY_NAMES {
             assert!(names.iter().any(|found| found == name), "missing {name}");
         }
+        assert!(
+            opaque_call(&invocation(
+                Some("aimlapi_tools_accuweather_list_cities"),
+                br#"{"schema":"atomic-router.opaque.request/v1","arguments":{"input":{}}}"#
+            ))
+            .is_ok()
+        );
     }
 }

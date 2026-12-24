@@ -32,7 +32,7 @@ const DISCOVER_INPUT: &str = r###"{"type":"object","properties":{"q":{"type":"st
 
 const INSPECT_INPUT: &str = r###"{"type":"object","properties":{"provider":{"type":"string","minLength":1,"description":"Provider slug from monid_discover, e.g. litescrape."},"endpoint":{"type":"string","minLength":1,"description":"Endpoint path from monid_discover, e.g. /greenhouse/jobs."}},"required":["provider","endpoint"],"additionalProperties":true}"###;
 
-const RUN_INPUT: &str = r###"{"type":"object","properties":{"provider":{"type":"string","minLength":1,"description":"Provider slug from monid_discover/monid_inspect."},"endpoint":{"type":"string","minLength":1,"description":"Endpoint path from monid_discover/monid_inspect."},"input":{"type":"object","properties":{"body":{"type":"object","additionalProperties":true,"description":"Request body fields."},"queryParams":{"type":"object","additionalProperties":true,"description":"URL query string parameters."},"pathParams":{"type":"object","additionalProperties":true,"description":"URL path placeholder substitutions."}},"additionalProperties":false,"description":"Composite endpoint input (body, queryParams, pathParams) matching the schema from monid_inspect."},"max_cost_usd":{"type":"number","minimum":0,"maximum":1000,"description":"Maximum USD for this run's estimated cost; defaults to the plugin max_cost_usd setting. Monid rejects an estimate above it with MAX_COST_EXCEEDED."},"tag":{"type":"string","description":"Optional label for grouping runs (1-128 printable ASCII, no '#')."},"wait_ms":{"type":"integer","minimum":0,"maximum":55000,"description":"How long to poll a 202 run before returning its runId and status (default 55000; 0 returns immediately)."}},"required":["provider","endpoint"],"additionalProperties":true}"###;
+pub(super) const RUN_INPUT: &str = r###"{"type":"object","properties":{"provider":{"type":"string","minLength":1,"description":"Provider slug from monid_discover/monid_inspect."},"endpoint":{"type":"string","minLength":1,"description":"Endpoint path from monid_discover/monid_inspect."},"input":{"type":"object","properties":{"body":{"type":"object","additionalProperties":true,"description":"Request body fields."},"queryParams":{"type":"object","additionalProperties":true,"description":"URL query string parameters."},"pathParams":{"type":"object","additionalProperties":true,"description":"URL path placeholder substitutions."}},"additionalProperties":false,"description":"Composite endpoint input (body, queryParams, pathParams) matching the schema from monid_inspect."},"max_cost_usd":{"type":"number","minimum":0,"maximum":1000,"description":"Maximum USD for this run's estimated cost; defaults to the plugin max_cost_usd setting. Monid rejects an estimate above it with MAX_COST_EXCEEDED."},"tag":{"type":"string","description":"Optional label for grouping runs (1-128 printable ASCII, no '#')."},"wait_ms":{"type":"integer","minimum":0,"maximum":55000,"description":"How long to poll a 202 run before returning its runId and status (default 55000; 0 returns immediately)."}},"required":["provider","endpoint"],"additionalProperties":true}"###;
 
 const RUN_GET_INPUT: &str = r###"{"type":"object","properties":{"run_id":{"type":"string","minLength":1,"description":"Run id returned by monid_run."},"output":{"type":"string","enum":["inline","omit","slice","link"],"description":"How the output is returned (default inline). Use slice for large outputs."},"output_offset":{"type":"integer","minimum":0,"description":"Byte offset for output=slice (pass nextOutputOffset to read the next slice)."},"output_max_bytes":{"type":"integer","minimum":1,"description":"Slice size in bytes for output=slice."}},"required":["run_id"],"additionalProperties":true}"###;
 
@@ -180,6 +180,19 @@ pub(super) async fn opaque(
             simple_response(&http_fetch(catalog_request(base_url, api_key, &args)?)?)?
         }
         "monid_whoami" => simple_response(&http_fetch(whoami_request(base_url, api_key))?)?,
+        other if other.starts_with("monid_") => {
+            let Some((provider, endpoint)) = crate::catalog::endpoint_for_entry(other) else {
+                return Err(provider_error(
+                    400,
+                    "invalid_request",
+                    format!("unknown opaque entry `{other}`"),
+                ));
+            };
+            let mut run_args = args.clone();
+            run_args.insert("provider".to_string(), json!(provider));
+            run_args.insert("endpoint".to_string(), json!(endpoint));
+            monid_run(&run_args, api_key, base_url, defaults).await?
+        }
         other => {
             return Err(provider_error(
                 400,
@@ -209,7 +222,7 @@ fn opaque_call(call: &Invocation) -> Result<(Map<String, Value>, String), Provid
         .as_deref()
         .filter(|entry| !entry.is_empty())
         .ok_or_else(|| provider_error(400, "invalid_request", "opaque invocation has no entry"))?;
-    if !ENTRY_NAMES.contains(&entry) {
+    if !ENTRY_NAMES.contains(&entry) && !entry.starts_with("monid_") {
         return Err(provider_error(
             400,
             "invalid_request",

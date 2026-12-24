@@ -127,7 +127,7 @@ model or tool on an existing surface needs no new plugin version. Eight ship in 
 
 | Plugin | Crate | Surfaces / catalog |
 | --- | --- | --- |
-| aimlapi | `crates/provider-aimlapi` | chat, embedding, decision, audio, realtime, tools/media; dynamic models (793 ids / 1,511 rows) + 979 Agent Tools |
+| aimlapi | `crates/provider-aimlapi` | chat, embedding, decision, audio, realtime, tools/media; dynamic catalog (1,511 rows / 793 ids → 448 models + 979 Agent Tools) |
 | openrouter | `crates/provider-openrouter` | chat, embedding; dynamic 489-model catalog with pricing |
 | fal | `crates/provider-fal` | media; the whole 1,500-endpoint catalog + the 8 curated entries + `fal_schema` |
 | monid | `crates/provider-monid` | tools; 8 static + 5,202-endpoint dynamic catalog + `monid` skill |
