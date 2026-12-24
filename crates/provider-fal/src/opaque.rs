@@ -140,6 +140,11 @@ fn entry_spec(name: &str) -> Option<&'static EntrySpec> {
     ENTRY_SPECS.iter().find(|spec| spec.name == name)
 }
 
+/// The endpoint ids served by the eight curated static entries (skipped by dynamic sync).
+pub(super) fn endpoint_ids() -> impl Iterator<Item = &'static str> {
+    ENTRY_SPECS.iter().map(|spec| spec.endpoint_id)
+}
+
 pub(super) fn entries() -> Vec<Entry> {
     ENTRY_SPECS
         .iter()
@@ -197,15 +202,36 @@ pub(super) async fn opaque(
     let (args, entry) = opaque_call(call)?;
     let outcome = if entry == "video_get" {
         video_get(&args, api_key, base_url)?
+    } else if let Some(spec) = entry_spec(&entry) {
+        generate(
+            spec.endpoint_id,
+            spec.name,
+            spec.required,
+            Some(spec.estimate_usd),
+            &args,
+            api_key,
+            base_url,
+            settings,
+        )
+        .await?
+    } else if let Some(endpoint_id) = crate::dynamic_endpoint_for_entry(&entry) {
+        generate(
+            &endpoint_id,
+            &entry,
+            &[],
+            None,
+            &args,
+            api_key,
+            base_url,
+            settings,
+        )
+        .await?
     } else {
-        let spec = entry_spec(&entry).ok_or_else(|| {
-            provider_error(
-                400,
-                "invalid_request",
-                format!("unknown opaque entry `{entry}`"),
-            )
-        })?;
-        generate(spec, &args, api_key, base_url, settings).await?
+        return Err(provider_error(
+            400,
+            "invalid_request",
+            format!("unknown opaque entry `{entry}`"),
+        ));
     };
     Ok(CallResult::Complete(opaque_bytes(&outcome)?))
 }
@@ -228,7 +254,7 @@ fn opaque_call(call: &Invocation) -> Result<(Map<String, Value>, String), Provid
         .as_deref()
         .filter(|entry| !entry.is_empty())
         .ok_or_else(|| provider_error(400, "invalid_request", "opaque invocation has no entry"))?;
-    if !ENTRY_NAMES.contains(&entry) {
+    if !ENTRY_NAMES.contains(&entry) && crate::dynamic_endpoint_for_entry(entry).is_none() {
         return Err(provider_error(
             400,
             "invalid_request",
@@ -294,22 +320,24 @@ fn optional_string<'a>(
 // Queue API request/response shapes
 // ---------------------------------------------------------------------------------------
 
-fn build_submit_request(
-    spec: &EntrySpec,
+fn build_submit_request_for(
+    endpoint_id: &str,
+    entry: &str,
+    required: &[&str],
     args: &Map<String, Value>,
     api_key: &str,
     base_url: &str,
     start_timeout_s: f64,
 ) -> Result<host_api::HttpRequest, ProviderError> {
-    for key in spec.required {
-        required_string(args, key, spec.name)?;
+    for key in required {
+        required_string(args, key, entry)?;
     }
     let body = Value::Object(args.clone());
     let bytes = serde_json::to_vec(&body)
         .map_err(|error| provider_error(500, "internal", format!("serialize request: {error}")))?;
     Ok(host_api::HttpRequest {
         method: "POST".to_string(),
-        url: format!("{}/{}", base_url.trim_end_matches('/'), spec.endpoint_id),
+        url: format!("{}/{}", base_url.trim_end_matches('/'), endpoint_id),
         headers: crate::request_headers(
             api_key,
             "application/json",
@@ -318,6 +346,25 @@ fn build_submit_request(
         ),
         body: Some(bytes),
     })
+}
+
+#[cfg(test)]
+fn build_submit_request(
+    spec: &EntrySpec,
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+    start_timeout_s: f64,
+) -> Result<host_api::HttpRequest, ProviderError> {
+    build_submit_request_for(
+        spec.endpoint_id,
+        spec.name,
+        spec.required,
+        args,
+        api_key,
+        base_url,
+        start_timeout_s,
+    )
 }
 
 fn fetch(request: host_api::HttpRequest) -> Result<host_api::HttpResponse, ProviderError> {
@@ -520,14 +567,26 @@ fn response_url_or(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn generate(
-    spec: &EntrySpec,
+    endpoint_id: &str,
+    entry: &str,
+    required: &[&str],
+    estimate_usd: Option<f64>,
     args: &Map<String, Value>,
     api_key: &str,
     base_url: &str,
     settings: &QueueSettings,
 ) -> Result<Outcome, ProviderError> {
-    let request = build_submit_request(spec, args, api_key, base_url, settings.start_timeout_s)?;
+    let request = build_submit_request_for(
+        endpoint_id,
+        entry,
+        required,
+        args,
+        api_key,
+        base_url,
+        settings.start_timeout_s,
+    )?;
     let response = fetch(request)?;
     let submitted = queue_status_from_submit(&response)?;
     let submitted_response_url = submitted.response_url.clone();
@@ -555,7 +614,7 @@ async fn generate(
     Ok(Outcome {
         content: vec![text_block(&output)],
         is_error: false,
-        usd: Some(spec.estimate_usd),
+        usd: estimate_usd,
     })
 }
 
@@ -680,15 +739,14 @@ mod tests {
 
     #[test]
     fn entries_match_specs_and_static_prices() {
-        let descriptor = crate::descriptor();
-        let names: Vec<&str> = descriptor
-            .entries
+        let curated = entries();
+        let names: Vec<&str> = curated
             .iter()
             .map(|entry| entry.manifest.name.as_str())
             .collect();
         assert_eq!(names, ENTRY_NAMES);
-        assert_eq!(descriptor.entries.len(), 8);
-        for entry in &descriptor.entries {
+        assert_eq!(curated.len(), 8);
+        for entry in &curated {
             assert_eq!(entry.kind, EntryKind::Media);
             assert_eq!(entry.manifest.price.currency, "USD");
             assert_eq!(entry.manifest.price.rules.len(), 1);
@@ -759,6 +817,17 @@ mod tests {
                 .output_schema
                 .is_none()
         );
+
+        let descriptor = crate::descriptor();
+        assert_eq!(descriptor.entries.len(), 9);
+        let schema_entry = descriptor
+            .entries
+            .iter()
+            .find(|entry| entry.manifest.name == "fal_schema")
+            .expect("fal_schema static entry");
+        assert_eq!(schema_entry.kind, EntryKind::Tool);
+        assert_eq!(whole_entry_price(schema_entry), (0.0, 1.0));
+        assert_eq!(schema_entry.manifest.tags, vec!["fal", "schema", "openapi"]);
     }
 
     #[test]
@@ -901,7 +970,16 @@ mod tests {
         for host in &descriptor.hosts {
             assert!(valid_host(host), "bad host {host}");
         }
-        assert_eq!(descriptor.hosts, vec!["queue.fal.run".to_string()]);
+        assert_eq!(
+            descriptor.hosts,
+            vec![
+                "queue.fal.run".to_string(),
+                "api.fal.ai".to_string(),
+                "fal.ai".to_string()
+            ]
+        );
+        assert_eq!(descriptor.catalog_ttl_s, 86400);
+        assert!(descriptor.dependencies.is_empty());
     }
 
     #[test]

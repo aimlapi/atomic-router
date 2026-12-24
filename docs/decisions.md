@@ -5949,3 +5949,128 @@ merge default/cap, migration 0004 from 0003); unit tests in `shared`, `config`,
 
 **Tests.** Covered by the D154 tests (`p11_dynamic_catalogs.rs`, `settings_set` reset +
 background tick, refresh failure active semantics, merge cap).
+
+---
+
+## D156 — `provider-openrouter` dynamic catalog: 489 chat + 43 embedding models, public listing, capability/price mapping (Stream 2a)
+
+*2026-12-24*
+
+**Decision.** Implements the D147 best practice for `crates/provider-openrouter` while
+keeping the D125 chat/embedding behavior and settings unchanged.
+
+- **Sync and listing.** `sync()` reads the `base_url` (default
+  `https://openrouter.ai/api/v1`), the optional attribution settings, and calls
+  `GET {base_url}/models` then `GET {base_url}/embeddings/models`. The listing requests
+  are sent **without `Authorization`**: `GET /api/v1/models` is public and the
+  authenticated response is account-filtered (measured 2026-12-24: 489 public chat models
+  vs 457 with the dev key); `HTTP-Referer`/`X-Title` are forwarded when set. A missing
+  required `api_key` is still a no-op `ok` without network (D147); the key is used by
+  `invoke()`, not by catalog listing. Every 2xx `data` array is required; a non-2xx or
+  missing `data` is a sync failure (previous snapshot kept). Hosts stay `["openrouter.ai"]`
+  and there are no new settings.
+- **Mapping.** Chat items (`surface = chat`) map per-token USD strings (`prompt`,
+  `input_cache_read`, `completion`) to per-1M-token rules rounded to 1e-9 per 1M
+  (`input_tokens`, `cached_input_tokens`, `output_tokens`); a missing, negative (`-1`,
+  variable router models) or non-finite value omits that rule, so a model with no fixed
+  price is `{"currency":"USD","rules":[]}` (D147, 9 models today). Free models keep
+  zero-rate rules. Capabilities are derived into the closed set: `streaming` always;
+  `tools` when `supported_parameters` contains `tools`; `vision` when
+  `architecture.input_modalities` (or the modality input half) contains `image`;
+  `reasoning` when `supported_parameters` contains `reasoning`/`include_reasoning`/
+  `reasoning_effort` or the `reasoning` object is non-null; `audio_in`/`audio_out` from
+  the input/output modalities. Embedding items (`surface = embedding`) map `prompt` to
+  `input_tokens` only and carry no capabilities (matching D125's baseline). Items with an
+  empty or > 128-char `id` are skipped; `(surface, declared_name)` is deduped, sorted by
+  surface then name, and capped at `MAX_MODELS = 8192` (measured 489 + 43 = 532).
+- **Snapshot and describe.** Snapshot `/data/catalog.json`,
+  `{"schema_version":1,"models":[{declared_name,surface,capabilities,price{rules}}]}`,
+  written atomically (`.tmp` + rename), `catalog_ttl_s = 86400`. `describe()` returns the
+  snapshot's models when a valid non-empty snapshot exists (the live list is
+  authoritative, so removed models vanish) and falls back to D125's 16 static baseline
+  models on a missing, malformed, wrong-version or empty snapshot; the static descriptor
+  keeps settings, hosts and entries unchanged.
+- **Tests and smoke.** Unit tests cover snapshot round-trip, capability/price mapping
+  (vision/tools/reasoning/audio, free, `-1` empty rules, embedding), malformed/absent
+  snapshot fallback, 8192 caps, public listing headers and keyless no-op. Live read-only
+  smoke through `admin_plugins_install` (keyless: 16 baseline models) +
+  `admin_settings_set` + `admin_plugins_refresh`: 0.84 s → 532 models (489 chat, 43
+  embedding), `/v1/models` 532 entries, snapshot 157,643 bytes, `openrouter/auto` pricing
+  `rules: []` with `null` token rates. Cost $0 (listing only). Conformance kit passes on
+  the wasm.
+
+**Refs.** D125, D147, D154, D155; `crates/provider-openrouter/src/lib.rs`.
+
+---
+
+## D157 — `provider-fal` dynamic catalog: 1,493 dynamic media entries + 8 curated + `fal_schema`, pricing prose, catalog base-URL settings (Stream 2a)
+
+*2026-12-24*
+
+**Decision.** Implements the D147 best practice for `crates/provider-fal`, keeping the
+eight curated media entries and their static estimates and the Queue opaque behavior.
+
+- **Sync and listing.** `sync()` walks all `GET {api_base_url}/v1/models?limit=100` cursor
+  pages (`has_more`/`next_cursor`, cursor percent-encoded, repeated cursor/page-limit
+  guards) — measured 2026-12-24: 15 pages, 1,500 unique endpoints, ~11.7 s. The endpoint
+  accepts unauthenticated listing but rate-limits after the first page (HTTP 429
+  measured), so with the required `api_key` present the listing sends
+  `Authorization: Key <key>`; a missing `api_key` is a no-op `ok` without network (D147).
+  The seven curated endpoint ids (unique across the eight curated entries: flux/schnell,
+  ideogram/v4.6/edit, pixverse/v6/text-to-video, heygen-voice/turbo, cohere-transcribe,
+  esrgan, imageutils/rembg) are skipped from the dynamic set. The static `fal_schema`
+  tool entry is added alongside the eight curated entries; dynamic entries are capped to
+  `8192 - 9 = 8183` so the total descriptor entries stay ≤ 8192.
+- **Pricing prose merge (best effort).** After the listing, `sync()` fetches
+  `{fal_base_url}/api/models?page=N` (37 pages of 40, ~26 s; 1,449 items, 918 with
+  `pricingInfoOverride`/`billingMessage`) and appends the prose as `Pricing: …` to the
+  matching dynamic entry's description (newlines flattened, description bounded to 2,400
+  chars). Pricing failures log WARN and keep the listing; the endpoint's price stays
+  `{"currency":"USD","rules":[]}` (D147 unknown price). Total measured refresh ~38 s
+  (inside `sync_ms = 180000`).
+- **Entries.** Dynamic entry name `fal_<slug>` where `slug` is the endpoint id lowercased
+  with runs outside `[a-z0-9-]` replaced by `_` (no collisions across 1,500 endpoints;
+  longest name 66 chars). Kind `media`, generic permissive `input_schema`
+  `{"type":"object","properties":{},"additionalProperties":true,"description":…}`,
+  `output_schema: null`, empty price rules. Description: `display_name — description`
+  (falling back to the endpoint id) plus `(fal endpoint <id>; model_url: <url>)` and the
+  optional pricing prose. Tags: `fal`, `media`, category and metadata tags, deduped,
+  capped at 16. Invoking a dynamic media entry resolves its name back to the
+  `endpoint_id` from the snapshot and submits through the generic Queue path with no
+  required-field checks and no `measures.usd` (unknown price reports cost 0).
+- **`fal_schema` static tool.** Kind `tool`, name `fal_schema`, price `calls = 0.0`
+  (free), required `endpoint_id` in its input schema, invoked on `surface = tool` through
+  the opaque envelope (no `api_key` needed): `GET
+  {fal_base_url}/api/openapi/queue/openapi.json?endpoint_id=<percent-encoded>` and returns
+  the raw JSON text in an opaque response with `measures.calls = 1` and no `usd`.
+  Upstream non-2xx maps through `upstream_http_error`.
+- **Snapshot and describe.** `/data/catalog.json`,
+  `{"schema_version":1,"entries":[{name,endpoint_id,description,tags}]}`, atomic
+  `.tmp` + rename, `catalog_ttl_s = 86400`; missing/malformed snapshot yields the 9
+  static entries (8 curated + `fal_schema`). Valid snapshots append deduped dynamic media
+  entries after the static ones; removed endpoints vanish. Measured snapshot 853,170 bytes
+  for 1,493 entries.
+- **Settings and hosts.** Settings add optional `api_base_url` (url, default
+  `https://api.fal.ai`, model listing base) and `fal_base_url` (url, default
+  `https://fal.ai`, pricing prose + OpenAPI base) after the existing four; both are
+  validated as http(s) URLs when present and exist so the conformance kit (which rewrites
+  every `url` setting to its loopback stub) and tests can point them at a stub. Hosts add
+  `api.fal.ai` and `fal.ai` alongside `queue.fal.run`.
+- **Conformance stub touch (cross-stream).** Because the kit's opaque check invokes the
+  first tool entry (`fal_schema`), `crates/conformance/src/matrix.rs` (Stream 3's file)
+  gains three canned path-stub routes — `api/openapi/queue/openapi.json`, `api/models`,
+  `v1/models` — so the kit never calls the real fal.ai/api.fal.ai. This is the only edit
+  outside the two provider crates and docs.
+- **Tests and smoke.** Unit tests cover snapshot round-trip, endpoint mapping (generic
+  schema, empty rules, description/model_url/pricing prose, bounded description),
+  curated-endpoint skip + dedupe, malformed/absent snapshot fallback, 8192 caps, optional
+  URL validation, keyless no-op and hosts. Live read-only smoke through
+  `admin_plugins_install` (keyless: 9 entries incl. `fal_schema`) +
+  `admin_settings_set` + `admin_plugins_refresh`: 38.58 s (second 37.83 s) → 1,502 entries
+  (1,493 dynamic + 8 curated + `fal_schema`), 912 dynamic entries with pricing prose,
+  curated `fal-ai/flux/schnell` skipped (`fal_fal-ai_flux_schnell` absent), snapshot
+  853,170 bytes; MCP `tools/call` of `fal_schema` for `fal-ai/flux/schnell` returned the
+  8,366-char OpenAPI JSON. Cost $0 (listing + OpenAPI only). Conformance kit passes.
+
+**Refs.** D126, D147, D154, D155; `crates/provider-fal/src/{lib,opaque}.rs`;
+`crates/conformance/src/matrix.rs`.

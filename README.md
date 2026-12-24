@@ -128,8 +128,8 @@ model or tool on an existing surface needs no new plugin version. Eight ship in 
 | Plugin | Crate | Surfaces / catalog |
 | --- | --- | --- |
 | aimlapi | `crates/provider-aimlapi` | chat, embedding, decision, audio, realtime, tools/media; dynamic models (793 ids / 1,511 rows) + 979 Agent Tools |
-| openrouter | `crates/provider-openrouter` | chat, embedding; dynamic 489-model catalog with pricing |
-| fal | `crates/provider-fal` | media; the whole 1,500-endpoint catalog + the 8 curated entries + `fal_schema` |
+| openrouter | `crates/provider-openrouter` | chat, embedding; dynamic 489 chat + 43 embedding models with pricing |
+| fal | `crates/provider-fal` | media; the whole 1,500-endpoint catalog (curated endpoints skipped) + the 8 curated entries + `fal_schema` |
 | monid | `crates/provider-monid` | tools; 8 static + 5,202-endpoint dynamic catalog + `monid` skill |
 | hirebase | `crates/provider-hirebase` | tools (15 static) + `hirebase` skill |
 | atomic-mail | `crates/provider-atomic-mail` | the hosted Atomic Mail MCP's 14 `mail_*` tools (dynamic) + `atomic-mail` skill |
@@ -156,7 +156,10 @@ The fal plugin (`crates/provider-fal`, D126, D147) is media-only: the eight cura
 entries below (invoked through MCP `tools/call`, or `POST /v1/images/generations` for
 images) with static per-call price estimates, plus the full 1,500-endpoint catalog synced
 from `api.fal.ai/v1/models` as `fal_<endpoint>` media entries with unknown price
-(`rules: []`) and a `fal_schema` helper for per-endpoint input schemas. The effective
+(`rules: []`), fal.ai pricing prose in the description when available, and a `fal_schema`
+helper for per-endpoint input schemas. Settings `api_base_url` (default
+`https://api.fal.ai`) and `fal_base_url` (default `https://fal.ai`) point the listing and
+schema/pricing calls at overrides; hosts are `queue.fal.run`, `api.fal.ai`, `fal.ai`. The effective
 `price` and `sort_price` are in `search_tool`, `admin_tools_search` and the admin UI Tools
 page; operator overrides work like any entry:
 
