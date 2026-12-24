@@ -4,7 +4,7 @@ use clap::{Parser, Subcommand};
 
 /// atomic-router — a local router for everything an agent needs.
 #[derive(Debug, Parser)]
-#[command(name = "atomic-router", version, about)]
+#[command(name = "atomic-router", version = env!("CARGO_PKG_VERSION"), about)]
 struct Cli {
     /// Path to the boot config (default: ~/.atomic-router/config.toml).
     #[arg(long, value_name = "PATH", global = true)]
@@ -30,5 +30,23 @@ async fn main() {
     if let Err(error) = result {
         eprintln!("error: {error:#}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn version_flag_prints_name_and_cargo_version() {
+        let error = Cli::command()
+            .try_get_matches_from(["atomic-router", "--version"])
+            .unwrap_err();
+        assert_eq!(error.kind(), clap::error::ErrorKind::DisplayVersion);
+        assert_eq!(
+            error.to_string().trim(),
+            format!("atomic-router {}", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

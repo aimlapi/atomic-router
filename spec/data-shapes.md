@@ -183,8 +183,8 @@ than the window (attempts cascade) at boot and every 24 h (D68).
 ## 2. Boot config (`config.toml`)
 
 TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
-`--config <path>` flag (the binary's only option besides the `rotate-admin-token`
-subcommand, D136) (D45, D71, D82). The default contents live in the repo at
+`--config <path>` flag (besides `--version` and the `rotate-admin-token` subcommand,
+D136, D152) (D45, D71, D82). The default contents live in the repo at
 `config/default.toml`, embedded in the binary and written on first boot if the file is
 absent. It is the only configuration **file**; all other configuration is in the database
 (D24). Keys absent take the default shown; unknown keys, bad TOML or bad values fail boot

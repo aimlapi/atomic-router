@@ -5949,3 +5949,95 @@ merge default/cap, migration 0004 from 0003); unit tests in `shared`, `config`,
 
 **Tests.** Covered by the D154 tests (`p11_dynamic_catalogs.rs`, `settings_set` reset +
 background tick, refresh failure active semantics, merge cap).
+
+---
+
+## D169 — `install.sh` and `--version` details (Stream 8 of D152)
+
+*2026-12-24*
+
+**Decision.** Details left open by D152's `install.sh` contract, fixed during
+implementation.
+
+- **URLs.** Default (no `ATOMIC_ROUTER_VERSION`):
+  `https://github.com/aimlapi/atomic-router/releases/latest/download/<asset>` and
+  `.../latest/download/SHA256SUMS`. Pinned: the value is used verbatim as the tag in
+  `https://github.com/aimlapi/atomic-router/releases/download/<tag>/<asset>` and
+  `.../<tag>/SHA256SUMS` (no `v` normalization). Asset names are
+  `atomic-router-<target>.tar.gz`; target map: Linux `x86_64`/`amd64` →
+  `x86_64-unknown-linux-gnu`; Darwin `arm64`/`aarch64` → `aarch64-apple-darwin`,
+  `x86_64` → `x86_64-apple-darwin`; anything else exits 1 naming the supported list,
+  with a WSL hint for `MINGW*`/`MSYS*`/`CYGWIN*`/`Windows_NT`.
+- **Checksums fail closed before touching the install dir.** `SHA256SUMS` is parsed by
+  exact filename match (`awk` field 2, tolerating a `*` binary-mode prefix) and compared
+  lowercase; a missing entry, a missing `sha256sum`/`shasum`, or a mismatch exits 1
+  with `install.sh: error: …` (mismatch prints expected and actual). No download is
+  extracted or installed on failure.
+- **Atomic install.** `install -m 0755` stages `.atomic-router.install.$$` in the target
+  directory and `mv -f` renames it over `atomic-router`; no `sudo`. Any `mkdir`/`install`/
+  `mv` failure exits 1 naming `ATOMIC_ROUTER_INSTALL_DIR`. `atomic-router --version` must
+  succeed and print a non-empty line, which is reported as
+  `Installed <version output> to <path>`; the next-steps block names
+  `~/.atomic-router/config.toml`, `http://127.0.0.1:8789/`,
+  `~/.atomic-router/admin.token`, `http://127.0.0.1:8788/mcp`,
+  `docs/keys-needed.md` and `skill://router/atomic-router/SKILL.md` (plus a PATH note
+  when the install dir is not on `PATH`).
+- **Token.** `ATOMIC_ROUTER_GITHUB_TOKEN` is sent only as
+  `Authorization: Bearer <token>` on the github.com download requests; the script uses
+  plain `curl -L` (never `--location-trusted`), so curl drops the header on a cross-host
+  redirect to the signed asset URL.
+- **Test seam.** The installer adds no env var beyond D152's three: the fixture test
+  redirects `https://github.com/...` to a loopback release stub through a `curl` PATH
+  shim (still the real curl) and drives `uname` through a `uname` PATH shim, piping
+  `install.sh` to `sh` on stdin (`curl | sh`-safe).
+- **`--version`.** Already provided by clap's `version`; `main.rs` states
+  `version = env!("CARGO_PKG_VERSION")` explicitly and a unit test pins the
+  `atomic-router <CARGO_PKG_VERSION>` output; `p13_distribution.rs` asserts it on the
+  built binary. `spec/data-shapes.md` §2 notes the flag.
+
+**Refs.** D152; `install.sh`; `crates/atomic-router/src/main.rs`;
+`crates/atomic-router/tests/p13_distribution.rs`; `spec/data-shapes.md` §2.
+
+**Tests.** `cargo test -p atomic-router --test p13_distribution` (9 tests: `--version`;
+latest default `~/.local/bin` install with SHA256SUMS verification, next steps,
+idempotent re-run and no auth header; pinned tag with Linux/Darwin x86_64/Darwin arm64
+asset selection and bearer header; checksum mismatch; missing checksum entry; missing
+sha tool; unsupported platform + WSL hint; unwritable install dir naming
+`ATOMIC_ROUTER_INSTALL_DIR`; HTTP 404 download failure) and the `main.rs` unit test.
+`shellcheck install.sh` is clean (0.11.0).
+
+---
+
+## D170 — Release pipeline: eight wasm assets, both macOS binaries, `SHA256SUMS`, dry run and CI shellcheck (Stream 8 of D152)
+
+*2026-12-24*
+
+**Decision.** Implements D152's release and CI changes.
+
+- **Wasm job.** Builds and uploads all eight provider wasms: the five existing plus
+  `atomic_router_provider_atomic_mail.wasm`, `..._jev.wasm`, `..._jobs.wasm`.
+- **Binary job.** Explicit target matrix so every D152 asset is produced:
+  `ubuntu-latest` → `x86_64-unknown-linux-gnu`, `macos-latest` →
+  `aarch64-apple-darwin`, `macos-13` → `x86_64-apple-darwin`; each runs
+  `cargo build --release --target <target> -p atomic-router` and tars
+  `target/<target>/release/atomic-router` as
+  `atomic-router-<target>.tar.gz`. (Previously only one macOS asset depended on the
+  runner architecture.)
+- **Release job.** Checks out the repo, downloads all artifacts into `dist`, copies
+  `install.sh` to `dist/install.sh`, deletes any stale `dist/SHA256SUMS`, regenerates it
+  with `sha256sum` over every other file in `LC_ALL=C` glob order, lists `dist`, then on
+  a tag runs `gh release create` or `gh release upload --clobber` with `dist/*` (the
+  regenerated `SHA256SUMS` is clobbered with the rest). On `workflow_dispatch` the job
+  runs as a dry run: it prints the file list and `SHA256SUMS` and skips create/upload.
+  A release therefore carries 12 hashed files (8 wasms + 3 binaries + `install.sh`) plus
+  `SHA256SUMS`.
+- **CI.** `ci.yml` runs `shellcheck install.sh` (installs shellcheck via apt when the
+  runner lacks it), builds the ten wasm steps of the AGENTS.md verification sequence
+  (adds `atomic-mail`, `jev`, `jobs`, `test-dep-plugin`) and runs the seven provider
+  host-target unit-test lines (adds `atomic-mail`, `jev`, `jobs`).
+
+**Refs.** D152; `.github/workflows/release.yml`; `.github/workflows/ci.yml`.
+
+**Tests.** `shellcheck install.sh`; `cargo test -p atomic-router --test p13_distribution`;
+the `workflow_dispatch` dry run lists the 13 release files; the tag acceptance run
+happens in the final integration stream.
