@@ -4222,3 +4222,64 @@ next to the existing admin REST API; `/api/v1/admin/*` stays exactly as it was.
 **Refs.** D69, D79, D93, D115, D131; `crates/admin-ui/src/lib.rs`; `spec/security.md`;
 `spec/data-shapes.md` §6; `spec/L3-flows/admin-ui.md`; `spec/L3-flows/mcp-admin.md`;
 `docs/architecture.md`.
+
+---
+
+## D133 — Open-source license: Apache-2.0
+
+The repository is licensed under the **Apache License, Version 2.0**: `LICENSE` at the repo
+root, `license = "Apache-2.0"` in `[workspace.package]` (root `Cargo.toml`) inherited by
+every workspace crate via `license.workspace = true`, and the license badge in `README.md`.
+Not MIT, not dual.
+
+**Why.** Apache-2.0 is permissive like MIT and adds an explicit patent grant and a
+trademark clause — the right default for a tool with a wasm plugin ecosystem, third-party
+provider connectors and corporate contributors. It is the dominant license among
+agentic-era OSS of comparable scope (openai/codex, google-gemini/gemini-cli, block/goose,
+cline, astral-sh/uv); MIT is common for smaller CLIs (opencode, badlogic/pi-mono,
+astral-sh/ruff). Permissive either way; patent clarity and corporate contribution
+friendliness decide it. Wasm plugin components are separate works invoked through the WIT
+host boundary, not linked into the binary, so plugins carry their own license.
+
+**Cost.** Longer license text and NOTICE obligations for redistributors; Apache-2.0 is
+incompatible with GPLv2-only downstream (accepted for this audience).
+
+**Refs.** `LICENSE`; `README.md`; `Cargo.toml`; `CONTRIBUTING.md`.
+
+---
+
+## D134 — Repository conventions: protected `main`, CI gate, squash-only, agent entry points
+
+The launch conventions for the public repository (2026-12-24):
+
+- **`main` is protected.** PR required (approvals not required, stale approvals dismissed),
+  required status check `verify` from `.github/workflows/ci.yml`, conversation resolution
+  required, linear history, force-pushes and deletions blocked, admins not enforced so
+  automation can still push; head branches auto-delete on merge. Squash merges only
+  (`allow_squash_merge=true`, merge commits and rebase off), update-branch allowed.
+- **CI is the verification sequence.** `ci.yml` runs the `AGENTS.md` /
+  `spec/implementation-plan.md` order on every push and PR — fmt, clippy, check, the six
+  wasm builds, the four provider host-target unit-test lines, workspace tests, conformance —
+  plus a Node step that builds the admin UI, typechecks it and fails if `ui/dist` is stale.
+- **Release workflow.** `.github/workflows/release.yml` runs on `v*` tags (and
+  `workflow_dispatch` as a build-only dry run): the five provider wasm components and
+  Linux/macOS `atomic-router` binaries are attached to the GitHub release, so
+  `github:aimlapi/atomic-router:<tag>:<asset>` installs resolve.
+- **Contributor flow.** Conventional commits with the area as scope (`feat(ingress): …`);
+  branch `type/<topic>`; `CONTRIBUTING.md`, issue forms (bug, feature, plugin),
+  Discussions, labels, and a PR template checklist (tests, ADR, docs/spec truth, ledger,
+  UI dist, no secrets); Dependabot weekly for cargo, npm (`ui/`) and GitHub Actions.
+- **Agent entry points.** `AGENTS.md` (always-on rules, unchanged), `llms.txt`
+  (llmstxt.org index of every doc), and `skills/` (also served over MCP). README is the
+  front door and references `docs/assets/admin-ui.png`.
+
+**Why.** A green, linear `main`; every change carries its decision and doc updates; humans
+and agents enter through the same files. Mirrors the strongest agentic-era OSS repositories.
+
+**Cost.** Every change goes through a PR and the full verification sequence (runner
+minutes); admins can bypass in emergencies.
+
+**Refs.** `.github/workflows/ci.yml`; `.github/workflows/release.yml`;
+`.github/dependabot.yml`; `.github/ISSUE_TEMPLATE/`; `.github/PULL_REQUEST_TEMPLATE.md`;
+`CONTRIBUTING.md`; `SECURITY.md`; `SUPPORT.md`; `CODE_OF_CONDUCT.md`; `llms.txt`;
+`docs/assets/admin-ui.png`; `README.md`; `AGENTS.md`.

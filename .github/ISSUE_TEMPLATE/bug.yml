@@ -1,0 +1,66 @@
+name: Bug report
+description: Something is broken in the router, a plugin, the admin UI or the docs.
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please run the steps below on the latest `main` and include exact commands, request bodies and `X-Request-Id` values where you can.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, and what went wrong?
+      placeholder: The request returned 500 … / the plugin failed to install … / the admin UI shows …
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+      placeholder: The documented behaviour / the response shape / …
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Commands, config, plugin source and request bodies — as minimal as you can make it.
+      render: shell
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: "`atomic-router --version` or the commit SHA you built from."
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - data plane (chat / responses / messages / embeddings / audio / decisions / realtime)
+        - MCP (tools, search_tool, skills, admin tools)
+        - admin REST API
+        - admin UI
+        - provider plugin (aimlapi, openrouter, fal, monid, hirebase)
+        - wasm host / provider contract / SDK
+        - routing, translation, catalog or telemetry
+        - docs, spec or build
+        - other
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and architecture
+      placeholder: macOS 26 arm64 / Ubuntu 24.04 x86_64 / …
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and extra context
+      description: Relevant logs, error envelopes, `X-Request-Id`, request records or screenshots.
+      render: shell

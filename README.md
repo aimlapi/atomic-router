@@ -1,32 +1,86 @@
 # atomic-router
 
-A local router for everything an agent needs — LLMs, tools, media models, realtime models,
-decision models — in one Rust binary, with WebAssembly providers and Switchyard for every API
-format.
+**A local universal agent toolbelt: one Rust binary for inference, tools, models and skills — portable, extensible, and every provider is a WebAssembly plugin.**
 
-**Status: implemented (P0–P6).** The 22-crate workspace ships the boot binary
-(`atomic-router`), provider host with the wasm guest SDK and test plugin, translation
-(Switchyard), routing, catalog, ingress (chat, decisions, embeddings, audio, realtime), MCP
-server (`rmcp`), admin REST/MCP (19 operations), the embedded admin UI SPA (SolidJS +
-Tailwind v4, `ui/`), telemetry, retention prune and the conformance kit ([`spec/implementation-plan.md`](./spec/implementation-plan.md)).
+[![CI](https://github.com/aimlapi/atomic-router/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aimlapi/atomic-router/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![Rust 1.100.1](https://img.shields.io/badge/rust-1.100.1-orange.svg?logo=rust&logoColor=white)](rust-toolchain.toml)
+
+atomic-router is one process on your machine that every agent talks to, and that talks to
+everything an agent needs. It speaks the wire formats agents already use, exposes the rest
+as MCP tools, keeps your keys and usage records local, and extends by dropping in a wasm
+plugin — no fork, no release, no glue service.
+
+> **Status:** implemented (P0–P6) — a 22-crate workspace shipping the `atomic-router`
+> binary, wasm provider host and guest SDK, Switchyard translation, routing, catalog,
+> ingress, MCP server, admin REST/MCP API, embedded admin UI and conformance kit
+> ([`spec/implementation-plan.md`](./spec/implementation-plan.md)).
+
+## What is in the box
+
+| You need | atomic-router gives you |
+| --- | --- |
+| **Inference** | `POST /v1/chat/completions`, `/v1/responses`, `/v1/messages` — OpenAI Chat Completions, OpenAI Responses and Anthropic Messages, translated by Switchyard — plus `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/realtime` (WebSocket) and `/v1/models`. Same-name models form a price-sorted fallback chain. |
+| **MCP tools** | Streamable HTTP MCP at `http://127.0.0.1:8788/mcp`: opaque tools and media entries appear as MCP tools, `search_tool` discovers them over SQLite FTS5, the 19 `admin_*` tools manage the router, and skills ride the MCP Skills extension. |
+| **Models** | Chat, embedding, decision, audio, realtime and media models travel with plugins; every model and tool has operator-editable prices, cost computation and request records. |
+| **Skills** | Agent Skills (`SKILL.md`) served to agents: bundled `atomic-router` and `add-a-plugin`, plus plugin-bundled skills such as `jobs` (Hirebase) and `monid`. |
+| **Prompt injection** | Every chat request gets a short router instruction prepended as the first system message — it names the MCP endpoint and `search_tool`, and is configurable or disableable under `[system_prompt]` in `config.toml` (D129). |
+| **Admin UI + API** | An embedded SolidJS + Tailwind v4 SPA on `http://127.0.0.1:8789/` with all 19 admin operations as pages, the same operations as REST `/api/v1/admin` and MCP `admin_*` tools, and an MCP admin plane. |
+
+Three loopback listeners, one SQLite database, one Wasmtime host. Data and MCP accept any
+key or none; only the admin REST API needs the bearer token from
+`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`).
+
+## Quickstart
+
+Prerequisites: [Rust via rustup](https://rustup.rs) — the repo pins `1.100.1` in
+[`rust-toolchain.toml`](./rust-toolchain.toml) — and the wasm target.
 
 ```sh
-cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+rustup target add wasm32-wasip2
+
+# 1. Build the router and a provider plugin (aimlapi covers every surface)
+cargo build --release -p atomic-router
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
-cargo run -p atomic-router -- --config ~/.atomic-router/config.toml
+
+# 2. Boot it — first boot writes ~/.atomic-router/config.toml, admin.token and router.sqlite3
+./target/release/atomic-router
 ```
 
-`--config` is optional (default `~/.atomic-router/config.toml`); the first boot writes the
-default config and creates `admin.token` in the managed directory. The full verification
-order is in [`AGENTS.md`](./AGENTS.md). The gap ledger
-[`spec/open-questions.md`](./spec/open-questions.md) is closed (Q1–Q80 answered); new gaps
-there get the next number.
+In a second terminal, install the plugin and hand it your key (the response carries the
+plugin `id`):
+
+```sh
+TOKEN=$(cat ~/.atomic-router/admin.token)
+curl -sS -X POST http://127.0.0.1:8789/api/v1/admin/plugins \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"source\":\"$PWD/target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm\",\"settings\":{\"api_key\":\"$AIMLAPI_API_KEY\"}}"
+
+curl -s http://127.0.0.1:8787/v1/models
+```
+
+Point an agent at the router — nothing router-specific is required of it:
+
+- **Anthropic clients / Claude Code**: base URL `http://127.0.0.1:8787`, e.g.
+  `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=local claude`.
+- **OpenAI-compatible clients**: base URL `http://127.0.0.1:8787/v1`, any API key.
+- **MCP clients**: add `http://127.0.0.1:8788/mcp` as a Streamable HTTP MCP server (any key
+  or none).
+- **Admin UI**: open `http://127.0.0.1:8789/` and paste the token from
+  `~/.atomic-router/admin.token`.
+- **Skills**: `skills/list` on the MCP plane lists `atomic-router`, `add-a-plugin` and any
+  plugin-bundled skills.
+
+Ports and paths live in `~/.atomic-router/config.toml` (defaults in
+[`config/default.toml`](./config/default.toml)); pass `--config <path>` to use another boot
+file.
 
 ## Plugins
+
+Every provider is one sandboxed WebAssembly component typed by the WIT contract
+`atomic-router:provider@0.1.0` ([`wit/provider.wit`](./wit/provider.wit)). A plugin carries
+its connector, models, tools, media entries, skills, prices, settings and outbound host
+allowlist. Five ship in this repo:
 
 | Plugin | Crate | Surfaces |
 | --- | --- | --- |
@@ -36,77 +90,103 @@ there get the next number.
 | monid | `crates/provider-monid` | tools (8 entries) + `monid` skill |
 | hirebase | `crates/provider-hirebase` | tools (14 entries) + `jobs` skill |
 
-## Hirebase and the Jobs API
+Install a plugin from a local `.wasm` file (`/abs/path/module.wasm`) or a GitHub release
+asset (`github:org/repo:tag:asset`), then read or edit its settings with
+`admin_settings_set` or the install `settings` map. Secrets stay in the local SQLite
+database and are masked in admin responses. Keys and credentials each workflow needs are
+tracked in [`docs/keys-needed.md`](./docs/keys-needed.md).
 
-`crates/provider-hirebase` (`atomic-router-provider-hirebase`) wraps Hirebase
-(`https://api.hirebase.org`, `x-api-key`): fourteen `tool` entries — `hirebase_estimate`,
-`hirebase_search_jobs`, `hirebase_neural_search`, `hirebase_get_job`,
-`hirebase_lookup_jobs`, `hirebase_insights`, `hirebase_salary_benchmark`,
-`hirebase_task_status`, `hirebase_search_companies`, `hirebase_get_company`,
-`hirebase_company_jobs`, `hirebase_embed_resume`, `hirebase_job_categories`,
-`hirebase_industries` — and a bundled `jobs` skill (`skill://<owner>/jobs/SKILL.md`, D130)
-that is the Jobs API workflow: interview → profile → truthful resume → estimate → search →
-details → salary/insights → tailor → assemble the application package. Settings: `api_key`
-(secret, required) and `base_url` (default `https://api.hirebase.org`); host
-`api.hirebase.org`. Hirebase bills per result ($0.005/job, $0.01/company, $0.01/insights,
-$0.25/salary benchmark, $0.002/resume embed; estimate, task reads and reference data are
-free); every tool reports `measures.usd`. No submission channel exists yet, so the skill
-hands the application package to the agent/user to submit; the keys still needed for real
-submission are listed in [`docs/keys-needed.md`](./docs/keys-needed.md).
+The Hirebase plugin wraps `https://api.hirebase.org` (14 `hirebase_*` tools) and bundles the
+`jobs` skill: interview → profile → truthful resume → estimate → search → details →
+salary/insights → tailor → application package. The Monid plugin exposes 8 `monid_*` tools
+and its `monid` skill. Another plugin is a dropped-in `.wasm`, not a PR to this repo.
 
 ## Admin UI
 
-The binary serves a SolidJS + Tailwind v4 admin SPA on the admin listener
-(`http://127.0.0.1:8789/`) next to the REST API — all 19 admin operations as pages:
-overview, plugins (list/install/detail/refresh/remove), models (operator prices), tools &
-media (FTS search, prices), settings (masked secrets, reveal), aliases, records
-(filters, cursor, detail with attempts). It is styled after aimlapi-front (design tokens
-and UI-kit recipes ported to Solid; light/dark toggle).
+![atomic-router admin UI](./docs/assets/admin-ui.png)
 
-Static assets need no auth; the SPA signs in with the token from
-`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`), stores it in
-`localStorage` and sends `Authorization: Bearer <token>` to the same-origin
-`/api/v1/admin/...` API; a 401 returns to the login screen. `/api/v1/admin/*` behavior and
-the JSON 404/405 envelopes are unchanged (unknown `/api/...` paths are never swallowed by
-the SPA fallback).
+The binary embeds a SolidJS + Tailwind v4 SPA on the admin listener
+(`http://127.0.0.1:8789/`), served next to the admin REST API. Every admin operation is a
+page: overview, plugins (install, detail, refresh, remove), models and prices, tools and
+media search, settings (masked secrets, reveal), aliases, records and record detail with
+attempts. Static assets need no token; sign in with the token from
+`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`). Unknown `/api/...`
+paths stay JSON 404/405 and are never swallowed by the SPA fallback.
 
-The SPA source is `ui/` ([`ui/README.md`](./ui/README.md)). Its build output `ui/dist` is
-committed and embedded into the binary at compile time (`crates/admin-ui`, `include_dir!`,
-D131) — Rust builds and tests need no Node. Rebuild after UI changes and commit source and
-dist together:
+The SPA source is [`ui/`](./ui/README.md) (SolidJS + Vite + TypeScript + Tailwind v4); its
+build output `ui/dist` is committed and embedded at compile time by `crates/admin-ui`
+(`include_dir!`, D131), so Rust builds need no Node. After changing `ui/src`, rebuild and
+commit source and dist together:
 
 ```sh
-cd ui
-npm ci
-npm run build      # writes ui/dist
-npm run typecheck
+cd ui && npm ci && npm run build && npm run typecheck
 ```
 
-Serving and auth: D132, [`spec/L3-flows/admin-ui.md`](./spec/L3-flows/admin-ui.md),
-[`spec/data-shapes.md`](./spec/data-shapes.md) §6, [`spec/security.md`](./spec/security.md).
+## Architecture at a glance
 
-## System-prompt injection
+| Listener | Default | What it serves |
+| --- | --- | --- |
+| data plane | `127.0.0.1:8787` | Standardized APIs: `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/*`, `/v1/decisions`, `/v1/realtime`, `/v1/models`. |
+| MCP plane | `127.0.0.1:8788` | Streamable HTTP at `/mcp` (revision 2026-07-28): opaque tools and media, `search_tool`, `admin_*` tools, skills, `instructions`. |
+| admin plane | `127.0.0.1:8789` | REST `/api/v1/admin/*` (bearer token) + the embedded admin UI. |
 
-Every chat request (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`) gets a short
-router instruction prepended as the first system message (`[system_prompt]` in
-`config.toml`, enabled by default, D129): it names the router's MCP endpoint
-(`http://<host>:<port>/mcp` derived from the bound `[listen].mcp` listener — wildcard
-hosts map to loopback, port `0` to its bound port) and tells the agent to read the
-`atomic-router` skill (`skill://router/atomic-router/SKILL.md`) and use `search_tool`.
-`enabled = false` disables it, `text` overrides the instruction, `mcp_url` overrides the
-endpoint URL. It is idempotent (a request that already starts with it gets no second
-copy), appears once in every tool-loop round, and is not added to embeddings, decisions,
-audio or realtime requests.
+Inside: **standardized APIs first**, and whatever has no spec is an **MCP tool**; a
+**transparent pipe** (no policy rewriting, unknown top-level fields survive in
+`extensions`, catalog tools merge into chat `tools`, the router instruction is prepended);
+one **SQLite** store for plugins, settings, models, entries, skills, aliases, records and
+the FTS5 index; one **Wasmtime** host with default-deny WASI, host allowlists, CPU budget
+and memory limits. Provider keys never leave the machine except to the provider being
+called; prompts and responses are not stored in records.
 
-## Read in this order
+Start here: [`docs/vision.md`](./docs/vision.md) · [`docs/architecture.md`](./docs/architecture.md) ·
+[`spec/README.md`](./spec/README.md) (layers L0–L4, flows and diagrams) ·
+[`spec/provider-contract.md`](./spec/provider-contract.md) ·
+[`spec/data-shapes.md`](./spec/data-shapes.md) ·
+[`spec/security.md`](./spec/security.md) ·
+[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D134).
 
-1. [`docs/vision.md`](./docs/vision.md) — the target picture and why it exists.
-2. [`docs/architecture.md`](./docs/architecture.md) — the consolidated architecture.
-3. [`docs/decisions.md`](./docs/decisions.md) — the ADR log.
-4. [`docs/research/`](./docs/research/README.md) — dated research notes.
-5. [`spec/README.md`](./spec/README.md) — the layered spec and diagrams (best-effort, kept up to date), with the contract and data shapes: [`spec/provider-contract.md`](./spec/provider-contract.md), [`spec/data-shapes.md`](./spec/data-shapes.md), [`spec/implementation-plan.md`](./spec/implementation-plan.md).
+## Write your own plugin
 
-## How changes work
+A plugin is a wasm component that implements one WIT world: `describe`, an optional
+one-time `install` hook, and one generic `invoke` covering every surface. Its descriptor
+declares models, tools, media entries, skills, settings and the exact hosts it may reach;
+HTTP and WebSocket calls go through host calls checked against that allowlist.
 
-Docs live with the code: decisions go to the ADR log, unknowns go to the gap ledger, and the
-docs and diagrams are kept true as the work happens. See [`AGENTS.md`](./AGENTS.md).
+In Rust, depend on `atomic-router-provider-sdk` (it re-exports the bindings), implement the
+guest trait and export the component — see [`crates/provider-openrouter`](./crates/provider-openrouter)
+and the reference [`crates/test-plugin`](./crates/test-plugin):
+
+```sh
+cargo build --release --target wasm32-wasip2 -p my-provider
+cargo run -p atomic-router-conformance -- target/wasm32-wasip2/release/my_provider.wasm
+```
+
+Do not use `cargo component build`: plain `cargo build --target wasm32-wasip2` uses rustc's
+bundled `wasm-component-ld` and produces the component (D112). Install the result through
+`POST /api/v1/admin/plugins` as in the quickstart. The complete walkthrough is the agent
+skill [`skills/add-a-plugin/SKILL.md`](./skills/add-a-plugin/SKILL.md); the contract is
+[`spec/provider-contract.md`](./spec/provider-contract.md) and [`wit/provider.wit`](./wit/provider.wit).
+
+## Built for agents
+
+- [`AGENTS.md`](./AGENTS.md) — always-on rules for coding agents in this repo:
+  non-negotiables, map of the docs, the exact verification sequence.
+- [`llms.txt`](./llms.txt) — a compact, LLM-friendly index of every document here.
+- [`skills/`](./skills/) — the `atomic-router` and `add-a-plugin` skills the router also
+  serves over MCP (`skill://router/<name>/SKILL.md`).
+- Every chat request carries the injected router instruction, and the MCP server advertises
+  `instructions` plus skills so a connected agent can discover the router on its own.
+
+## Contributing
+
+Issues and pull requests are welcome. [`CONTRIBUTING.md`](./CONTRIBUTING.md) covers dev
+setup, the verification sequence and the change flow (ADR append-only, docs and spec stay
+true, gap ledger). Ideas and questions go to
+[Discussions](https://github.com/aimlapi/atomic-router/discussions); bugs use the issue
+forms. Report vulnerabilities privately per [`SECURITY.md`](./SECURITY.md). By
+participating you agree to the [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md). Need a hand?
+See [`SUPPORT.md`](./SUPPORT.md).
+
+## License
+
+Licensed under the [Apache License, Version 2.0](./LICENSE).

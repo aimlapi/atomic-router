@@ -1,0 +1,50 @@
+# atomic-router
+
+> A local universal agent toolbelt: one Rust binary for LLM inference (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages), MCP tools, models, media, skills, prompt injection and an embedded admin UI. Every provider is a sandboxed WebAssembly plugin — install one or write your own.
+
+atomic-router runs on loopback with three listeners — data plane `127.0.0.1:8787`, MCP
+`127.0.0.1:8788/mcp` (Streamable HTTP), admin `127.0.0.1:8789` (REST `/api/v1/admin` + UI)
+— one SQLite database in `~/.atomic-router/`, and one Wasmtime host.
+The links below are the repository files; read in this order.
+
+## Start here
+
+- [README.md](https://github.com/aimlapi/atomic-router/blob/main/README.md): pitch, quickstart, plugins, admin UI, architecture at a glance, writing a plugin.
+- [AGENTS.md](https://github.com/aimlapi/atomic-router/blob/main/AGENTS.md): always-on rules for coding agents — non-negotiables, doc map, exact verification sequence.
+- [CONTRIBUTING.md](https://github.com/aimlapi/atomic-router/blob/main/CONTRIBUTING.md): dev setup, change flow, adding a provider plugin, branches/commits/PRs.
+- [docs/vision.md](https://github.com/aimlapi/atomic-router/blob/main/docs/vision.md): why atomic-router exists, the problem, the target picture.
+- [docs/architecture.md](https://github.com/aimlapi/atomic-router/blob/main/docs/architecture.md): the consolidated architecture — components, invariants, surfaces, routing, administration.
+- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D134, append-only.
+- [docs/keys-needed.md](https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md): API keys and credentials the plugin workflows need.
+
+## Spec
+
+- [spec/README.md](https://github.com/aimlapi/atomic-router/blob/main/spec/README.md): layered spec index, contracts, rules.
+- [spec/L0-context.md](https://github.com/aimlapi/atomic-router/blob/main/spec/L0-context.md): who uses the router and what it talks to.
+- [spec/L1-containers.md](https://github.com/aimlapi/atomic-router/blob/main/spec/L1-containers.md): the process, its planes, plugins, local state.
+- [spec/L2-components.md](https://github.com/aimlapi/atomic-router/blob/main/spec/L2-components.md): modules inside the binary, edges, invariants.
+- [spec/L3-flows/README.md](https://github.com/aimlapi/atomic-router/blob/main/spec/L3-flows/README.md): one sequence per flow.
+- [spec/L4-tech.md](https://github.com/aimlapi/atomic-router/blob/main/spec/L4-tech.md): wire formats, surfaces, routes, stack, versions.
+- [spec/provider-contract.md](https://github.com/aimlapi/atomic-router/blob/main/spec/provider-contract.md): WIT world, descriptor, payload envelopes, install hook, settings, host API.
+- [spec/data-shapes.md](https://github.com/aimlapi/atomic-router/blob/main/spec/data-shapes.md): SQLite DDL, boot config, admin ops, error envelopes, MCP specifics, pricing, defaults.
+- [spec/security.md](https://github.com/aimlapi/atomic-router/blob/main/spec/security.md): threat model and security posture.
+- [spec/implementation-plan.md](https://github.com/aimlapi/atomic-router/blob/main/spec/implementation-plan.md): workspace layout, phases P0–P6, test plan, verification commands.
+- [spec/glossary.md](https://github.com/aimlapi/atomic-router/blob/main/spec/glossary.md): the code's names.
+- [spec/open-questions.md](https://github.com/aimlapi/atomic-router/blob/main/spec/open-questions.md): gap ledger (Q1–Q80 answered; new gaps get the next number).
+
+## Code and contracts
+
+- [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.1.0` every plugin implements.
+- [skills/atomic-router/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router/SKILL.md): agent skill for using a running router — surfaces, MCP tools, skills, admin.
+- [skills/add-a-plugin/SKILL.md](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): agent skill for writing and installing a provider plugin.
+- [config/default.toml](https://github.com/aimlapi/atomic-router/blob/main/config/default.toml): default boot config (listeners, timeouts, limits, `[system_prompt]`).
+- [ui/README.md](https://github.com/aimlapi/atomic-router/blob/main/ui/README.md): admin SPA source, pages, auth, build.
+- [crates/provider-sdk/src/lib.rs](https://github.com/aimlapi/atomic-router/blob/main/crates/provider-sdk/src/lib.rs): guest SDK for Rust plugins.
+- [crates/test-plugin/src/lib.rs](https://github.com/aimlapi/atomic-router/blob/main/crates/test-plugin/src/lib.rs): reference plugin and test double.
+
+## Optional
+
+- [docs/research/README.md](https://github.com/aimlapi/atomic-router/blob/main/docs/research/README.md): dated research notes behind the decisions.
+- [SECURITY.md](https://github.com/aimlapi/atomic-router/blob/main/SECURITY.md): how to report a vulnerability and the posture in brief.
+- [CODE_OF_CONDUCT.md](https://github.com/aimlapi/atomic-router/blob/main/CODE_OF_CONDUCT.md): Contributor Covenant 2.1.
+- [SUPPORT.md](https://github.com/aimlapi/atomic-router/blob/main/SUPPORT.md): where to ask questions and report bugs.

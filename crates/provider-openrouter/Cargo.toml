@@ -2,6 +2,7 @@
 name = "atomic-router-provider-openrouter"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [lib]
 crate-type = ["cdylib"]

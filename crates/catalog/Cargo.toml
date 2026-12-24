@@ -2,6 +2,7 @@
 name = "atomic-router-catalog"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 atomic-router-shared = { path = "../shared" }
