@@ -13,7 +13,7 @@
     "@solidjs/router": "0.15.4",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
-    "solid-js": "1.9.21",
+    "solid-js": "2.0.6",
     "tailwind-merge": "3.7.3"
   },
   "devDependencies": {
