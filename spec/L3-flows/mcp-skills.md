@@ -47,4 +47,5 @@ sequenceDiagram
 - **Plugin skills** (D65): declared in the descriptor (`skills`), stored in `skills`, owner =
   plugin slug; served read-only under `skill://<slug>/<skill>/<path>`.
 - The server `instructions` field tells every connecting agent the router's skills exist and
-  to read them first; nothing is injected into model requests (D47).
+  to read them first (D47); chat requests additionally carry the configured system-prompt
+  injection (D129).

@@ -4,7 +4,7 @@ How v1 was built (D78, D94, D97, D98, D107, D109). P0–P6 are implemented (plus
 drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–D120; Phase
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
-plugin, D128); this is
+plugin, D128; system-prompt injection, D129); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -24,9 +24,9 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/telemetry` | `atomic-router-telemetry` | request/attempt records, bounded channel + writer task, drop counter, cost computation (D62), retention prune | `telemetry` |
 | `crates/catalog` | `atomic-router-catalog` | descriptor ingestion (calls `shared::validate`), catalog snapshot, aliases, FTS5 index + `search_tool`, refresh (admin + lazy), `sort_price` writes | `catalog` |
 | `crates/routing` | `atomic-router-routing` | `plan(surface, model_name)` → ordered chain with aliases + `sort_price`; pure policy | `routing` |
-| `crates/translation` | `atomic-router-translation` | Switchyard adapter: decode/encode the 3 chat wire formats, decisions, audio, embeddings; normalized JSON payloads; `extensions`; error mapping; tool-call extraction/injection | `translation` |
+| `crates/translation` | `atomic-router-translation` | Switchyard adapter: decode/encode the 3 chat wire formats, decisions, audio, embeddings; normalized JSON payloads; `extensions`; error mapping; tool-call extraction/injection; `inject_system_prompt` (D129) | `translation` |
 | `crates/provider-host` | `atomic-router-provider-host` | Wasmtime engine, WIT bindings (`wit/provider.wit`), instance pool, `describe`/`install`/`invoke`, streams, realtime sessions, host imports (settings snapshot via injected `SettingsSource`, `http-fetch` allowlist, WS, log, clock), budgets, deadlines, cancellation | `provider_host` |
-| `crates/ingress` | `atomic-router-ingress` | data-plane axum router (route table D76), wire-format detection, the catalog tool merge into chat `tools` (D88), attempt loop + commit point (D56), tool-resolution loop (D61/D88/D90), SSE/WS encoding, request id, error encoding, realtime WebSocket | `ingress` |
+| `crates/ingress` | `atomic-router-ingress` | data-plane axum router (route table D76), wire-format detection, the system-prompt injection (D129) and catalog tool merge into chat `tools` (D88), attempt loop + commit point (D56), tool-resolution loop (D61/D88/D90), SSE/WS encoding, request id, error encoding, realtime WebSocket | `ingress` |
 | `crates/mcp` | `atomic-router-mcp` | `rmcp` 3.x Streamable HTTP server at `/mcp`: tools/list, tools/call, `search_tool`, admin tools (from `control`), skills, `instructions` | `mcp` |
 | `crates/control` | `atomic-router-control` | the 19 admin operations as annotated functions, axum admin router, REST bearer token check | `control` |
 | `crates/control-macros` | `atomic-router-control-macros` | `#[admin_op]` proc-macro: REST route + MCP tool schema from one function | `control` |
@@ -65,6 +65,7 @@ crates/atomic-router/tests/p3_tools.rs
 crates/atomic-router/tests/p4_mcp_admin.rs
 crates/atomic-router/tests/p5_surfaces.rs
 crates/atomic-router/tests/p6_lifecycle.rs
+crates/atomic-router/tests/p7_system_prompt.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -387,6 +388,17 @@ skipped, failure warns and boot continues); `p6_retention_prune` (old requests r
 attempts cascade, 0 keeps); `p6_telemetry_drop` (full queue still answers; stderr carries
 the WARN line `telemetry drop: queue full dropped=1`); `p6_conformance_against_test_plugin`
 (the kit passes; lives in `crates/conformance/tests/run_test_plugin.rs`).
+
+**P7** `p7_system_prompt_every_client_format_stream_and_non_stream` (all three chat routes ×
+stream/non-stream: the fake upstream sees the injected instruction as `messages[0]`, before
+the client system message, once per request); `p7_system_prompt_disabled`;
+`p7_system_prompt_custom_text`; `p7_system_prompt_mcp_url_override`;
+`p7_system_prompt_wildcard_mcp_listener_maps_to_loopback` (`0.0.0.0:0` → loopback with the
+bound port); `p7_system_prompt_idempotent` (exact and prefix matches);
+`p7_system_prompt_tool_loop_keeps_single_copy` (stream and complete tool rounds);
+`p7_system_prompt_not_injected_other_surfaces` (embedding, decision, audio_tts);
+`p7_system_prompt_invalid_config_rejected` (bad `mcp_url` fails boot naming
+`system_prompt.mcp_url`).
 
 **Provider conformance kit** (`atomic-router-conformance`): given a `.wasm`, checks the
 contract predicate, descriptor validation (`shared::validate`), `describe`, `install`, a

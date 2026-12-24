@@ -20,8 +20,9 @@ use atomic_router_telemetry::{AttemptDraft, RequestDraft, Usage};
 use atomic_router_translation::{
     CatalogTool, ChatStreamEncoder, DecodedChat, Extensions, ToolCall, ToolCallCollector,
     assistant_message, assistant_message_from_content, complete_tool_calls, decode_chat_request,
-    decode_chat_response, encode_chat_response, merge_catalog_tools, opaque_error_text,
-    opaque_request, parse_chat_event, tool_result_content, tool_result_message, usage_json,
+    decode_chat_response, encode_chat_response, inject_system_prompt, merge_catalog_tools,
+    opaque_error_text, opaque_request, parse_chat_event, tool_result_content, tool_result_message,
+    usage_json,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -148,6 +149,11 @@ async fn prepare(
         stream,
         extensions,
     } = decode_chat_request(wire_format, &body)?;
+    // System-prompt injection (D129): prepend the router instruction once, before any
+    // client-provided system/developer message; every tool-loop round reuses `normalized`.
+    if let Some(instruction) = state.config.system_prompt.as_deref() {
+        inject_system_prompt(&mut normalized, instruction);
+    }
     // Client-declared tools are captured before the catalog merge: they shadow the catalog.
     let client_tools: HashSet<String> = normalized
         .get("tools")

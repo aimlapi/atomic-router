@@ -12,6 +12,7 @@ early ADRs (which are append-only).
 | **Opaque entry** | A tool or media model with no external spec: its manifest is the MCP tool definition, its call is single-in → single-out (D26, D30, D66). |
 | **Wire format** | An API shape a client speaks natively: `openai_chat`, `openai_responses`, `anthropic_messages` (chat); `openai_realtime`; `openai_audio`; `openai_embeddings`; `decisions`; `mcp`. Bedrock Converse is supported by Switchyard but not routed in v1 (D76). |
 | **Normalized model** | The router-owned JSON request/event/response schema that `translation` decodes a wire format into and encodes back from (`spec/provider-contract.md`). Switchyard's Rust types stay inside `translation` (D75). |
+| **System-prompt injection** | The configured router instruction (`[system_prompt]`, `inject_system_prompt`, D129) that `ingress` prepends as the first `role: system` message of every normalized chat request; idempotent, chat only. |
 | **Descriptor** | What a module returns from `describe()`: models, entries, skills, settings, hosts (D57). |
 | **Manifest** | An opaque entry's MCP tool definition fragment: `name` (plugin-local), `description`, `input_schema`, `output_schema?`, `tags`, `price`. Its **registered MCP name** is the composite tool name (D64). |
 | **Model name** (canonical) | The bare name clients ask for (`claude-sonnet-5.5`), after aliases; `/v1/models` lists these (D14, D72). |

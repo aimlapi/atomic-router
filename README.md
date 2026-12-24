@@ -41,6 +41,19 @@ $0.02/call); each LLM step is one cheap OpenRouter chat call (default
 `openrouter.ai`. Monid exposes no job-application submission endpoint, so `jobs_submit`
 assembles the package and returns `submitted: false` with a precise `next_step`.
 
+## System-prompt injection
+
+Every chat request (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`) gets a short
+router instruction prepended as the first system message (`[system_prompt]` in
+`config.toml`, enabled by default, D129): it names the router's MCP endpoint
+(`http://<host>:<port>/mcp` derived from the bound `[listen].mcp` listener — wildcard
+hosts map to loopback, port `0` to its bound port) and tells the agent to read the
+`atomic-router` skill (`skill://router/atomic-router/SKILL.md`) and use `search_tool`.
+`enabled = false` disables it, `text` overrides the instruction, `mcp_url` overrides the
+endpoint URL. It is idempotent (a request that already starts with it gets no second
+copy), appears once in every tool-loop round, and is not added to embeddings, decisions,
+audio or realtime requests.
+
 ## Read in this order
 
 1. [`docs/vision.md`](./docs/vision.md) — the target picture and why it exists.

@@ -55,12 +55,13 @@ flowchart LR
 6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
    `control` (operator configuration), `telemetry` (append-only, async) and `catalog`
    (derived rows and the FTS index); boot provisioning calls `control`.
-7. **The router is transparent** (D16, D60, D88, D103): no policy validation, no rewriting;
+7. **The router is transparent** (D16, D60, D88, D103, D129): no policy validation, no rewriting;
    it parses only what routing and translation need (`model`, the surface's fields, tool
    calls when resolving), preserves unknown **top-level** client fields in `extensions` and
    re-emits them on the response to that request (the response always encodes into the
    client's wire format; nested unknowns are dropped), merges catalog entries into a chat
-   request's `tools` (D88), and returns the provider's error or success translated into the
+   request's `tools` (D88), prepends the configured system-prompt instruction as the first
+   system message (D129), and returns the provider's error or success translated into the
    client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
    and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
@@ -75,15 +76,15 @@ flowchart LR
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, the attempt loop and commit point (D56), the tool-resolution loop (D61) and catalog tool merge (D88), error encoding (D67) | provider calls directly, policy, business logic |
+| `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, system-prompt injection (D129), the attempt loop and commit point (D56), the tool-resolution loop (D61) and catalog tool merge (D88), error encoding (D67) | provider calls directly, policy, business logic |
 | `mcp` | the MCP server (revision 2026-07-28, Streamable HTTP): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
 | `routing` | `plan(surface, model_name)` → aliases applied, ordered target chain by `sort_price` (D62, D72, D91) | bytes, wire formats, attempt outcomes, I/O |
-| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `extensions` (D60, D88, D103) | network, policy, wasm |
+| `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `inject_system_prompt` (D129); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
 | `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); REST admin bearer token (D69, D79); recomputes `sort_price` on price edits (D86) | the data path |
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
-| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits, retention, refresh interval | owning runtime state |
+| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits, retention, refresh interval, system-prompt injection (D129) | owning runtime state |
 | `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55) | business logic |
 
 Shipped provider modules (`crates/provider-aimlapi`, `crates/provider-openrouter`,

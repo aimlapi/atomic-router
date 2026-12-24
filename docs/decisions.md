@@ -3818,3 +3818,81 @@ tokens make the actual charge vary (~$0.00004–$0.0004 observed). `jobs_submit`
 submit (no Monid apply endpoint): `submitted:false` is the honest result, with the exact
 next step returned for the agent or user to execute. No retries; a pending Monid search
 returns `pending:true` + `run_id` instead of hanging past the tool deadline.
+
+---
+
+## D129 — System-prompt injection: the router instruction
+
+*2026-12-24*
+
+**Decision.** Every chat request gets a short router-owned instruction prepended as the
+first system message, controlled by a new boot config section:
+
+```toml
+[system_prompt]
+enabled = true             # false = inject nothing
+text    = ""               # "" = built-in default text built from mcp_url
+mcp_url = ""               # "" = derived from the bound [listen].mcp listener
+```
+
+- **Effective MCP URL.** `mcp_url` when non-empty; otherwise `http://<host>:<port>/mcp`
+  derived from the bound `[listen].mcp` listener: wildcard hosts become loopback
+  (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`), IPv6 literals are bracketed, and a port-0
+  listener uses its OS-assigned bound port.
+- **Default text** (`default_system_prompt_text`, 266 chars at the default `8788` URL, tested
+  ≤ 400): `This request is routed through atomic-router. The router exposes an MCP server at
+  <mcp_url> with tools and skills: read the atomic-router skill
+  (skill://router/atomic-router/SKILL.md) and use search_tool to discover tools, models
+  and how to use them.` A non-blank `text` replaces it verbatim.
+- **Injection point.** `ingress::prepare` after `decode_chat_request`, before the catalog
+  tool merge and before planning: prepend `{role: "system", content: [{type: "text", text:
+  instruction}]}` to the normalized request's `messages`, so it is the first system message
+  before any client-provided system/developer message. It works identically for all three
+  client wire formats (`/v1/chat/completions`, `/v1/responses`, `/v1/messages`) and for
+  every provider module's upstream wire, in stream and non-stream, and in every tool-loop
+  round (each round reuses the same normalized request, so the instruction appears once per
+  payload). `translation::inject_system_prompt` owns the prepend and idempotency check.
+- **Idempotency.** Nothing is added when the request's first message is already
+  `role: "system"` and its concatenated text starts with the (trimmed) instruction — exact
+  or prefix match — so a client that already carries it gets no second copy.
+- **Chat only.** Decisions, embeddings, audio_tts, audio_stt and realtime have no system
+  prompt and are untouched.
+- **Validation.** `enabled` must be a boolean; `text` if non-empty must contain a
+  non-whitespace character; `mcp_url` if non-empty must start with `http://` or `https://`,
+  have a non-empty authority and contain no whitespace; bad values fail boot naming the key
+  (`system_prompt.<key>`).
+
+**Why.** The router sits in the inference path (MITM), and the client agent may not know
+the router exists or that it exposes an MCP server with tools and skills. A short
+instruction as the first system message makes the agent aware of the MCP endpoint, the core
+`atomic-router` skill and `search_tool` without the client changing anything. Enabled by
+default; `text`, `mcp_url` and `enabled` let the operator shape or disable it.
+
+**Cost.** Every chat request (and every tool-loop round) carries one extra system message —
+a small token cost and one extra system prompt before the client's own. This is a
+deliberate configured exception to the transparency posture (D16, D60): the request
+additions are now the catalog tool merge (D88) and the system-prompt injection (D129).
+Disabled with `enabled = false`; a request that already starts with the instruction is
+left unchanged.
+
+**Refs.** D16, D47, D60, D88, D128; Q21; `spec/data-shapes.md` §2;
+`spec/provider-contract.md` (chat request); `spec/L3-flows/llm-chat-request.md`;
+`spec/glossary.md`; `crates/config/src/schema.rs`; `crates/translation/src/chat.rs`;
+`crates/ingress/src/tool_loop.rs`; `crates/atomic-router/src/lib.rs`.
+
+**Tests.** Config unit tests (defaults, types, validation, effective URL/text mapping,
+wildcard/port-0); translation unit tests (first position in all 3 wire formats, idempotent
+exact/prefix, no system message, no messages, blank instruction); integration
+`crates/atomic-router/tests/p7_system_prompt.rs` (9 tests: all 3 client formats ×
+stream/non-stream assert the injected first system message at the fake upstream before the
+client system message; disabled absent; custom text; `mcp_url` override; `0.0.0.0:0`
+wildcard maps to loopback; idempotent exact and prefix; tool-loop stream and complete keep
+one copy in every round; embedding/decision/audio carry no injection; invalid config fails
+boot naming the key). `p2_chat_stream_openai` updated to expect the injection before the
+client user message. **EGM**: one fresh-context reviewer found 1×P2 + 3×P3 plus trailing
+whitespace, all fixed: stale "nothing is injected into model requests" claims in
+`spec/data-shapes.md` / `spec/L3-flows/mcp-skills.md` and the Q21 ledger row updated to
+name D129; header citation/range drift (`data-shapes.md`, `provider-contract.md`,
+`architecture.md`, `L2-components.md`); `valid_http_url` now rejects host-less authorities
+(`http://:8788/mcp`, `http://?x`, `http://@/mcp`, bad ports/IPv6); a custom `text` is
+inserted verbatim (trim only for the blank/prefix check); trailing whitespace removed.

@@ -1,6 +1,7 @@
 //! Boot config schema and validation (data-shapes §2, D82, D101).
 
 use std::fmt;
+use std::net::{IpAddr, SocketAddr};
 
 use serde::Deserialize;
 
@@ -51,6 +52,7 @@ pub struct Config {
     pub timeouts: TimeoutsConfig,
     pub limits: LimitsConfig,
     pub telemetry: TelemetryConfig,
+    pub system_prompt: SystemPromptConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -203,6 +205,70 @@ impl Default for TelemetryConfig {
     }
 }
 
+/// System-prompt injection settings (D129): `ingress` prepends the effective instruction
+/// as the first system message of every chat request when `enabled`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SystemPromptConfig {
+    /// `false` injects nothing.
+    pub enabled: bool,
+    /// Instruction text override; empty = [`default_system_prompt_text`].
+    pub text: String,
+    /// MCP endpoint URL override; empty = derived from the bound MCP listener.
+    pub mcp_url: String,
+}
+
+impl Default for SystemPromptConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            text: String::new(),
+            mcp_url: String::new(),
+        }
+    }
+}
+
+/// The built-in system-prompt instruction mentioning the router's MCP endpoint (D129).
+pub fn default_system_prompt_text(mcp_url: &str) -> String {
+    format!(
+        "This request is routed through atomic-router. The router exposes an MCP server at \
+         {mcp_url} with tools and skills: read the atomic-router skill \
+         (skill://router/atomic-router/SKILL.md) and use search_tool to discover tools, models \
+         and how to use them."
+    )
+}
+
+impl SystemPromptConfig {
+    /// The effective MCP endpoint URL: `mcp_url` when set, else `http://<host>:<port>/mcp`
+    /// from the bound MCP listener — wildcard hosts become loopback (`0.0.0.0` →
+    /// `127.0.0.1`, `::` → `[::1]`) and a port-0 listener uses its OS-assigned port.
+    pub fn effective_mcp_url(&self, bound_mcp: SocketAddr) -> String {
+        if !self.mcp_url.is_empty() {
+            return self.mcp_url.clone();
+        }
+        let host = match bound_mcp.ip() {
+            IpAddr::V4(ip) if ip.is_unspecified() => "127.0.0.1".to_string(),
+            IpAddr::V6(ip) if ip.is_unspecified() => "[::1]".to_string(),
+            IpAddr::V4(ip) => ip.to_string(),
+            IpAddr::V6(ip) => format!("[{ip}]"),
+        };
+        format!("http://{host}:{}/mcp", bound_mcp.port())
+    }
+
+    /// The effective injection text, or `None` when disabled.
+    pub fn effective_text(&self, bound_mcp: SocketAddr) -> Option<String> {
+        if !self.enabled {
+            return None;
+        }
+        if !self.text.trim().is_empty() {
+            return Some(self.text.clone());
+        }
+        Some(default_system_prompt_text(
+            &self.effective_mcp_url(bound_mcp),
+        ))
+    }
+}
+
 const SECTIONS: &[(&str, &[&str])] = &[
     ("listen", &["data", "mcp", "admin"]),
     ("database", &["path"]),
@@ -240,6 +306,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("telemetry", &["retention_days"]),
+    ("system_prompt", &["enabled", "text", "mcp_url"]),
 ];
 
 /// Parses and validates boot config text; unknown keys and invalid values name the key.
@@ -280,6 +347,7 @@ fn check_unknown_keys(text: &str) -> Result<(), ConfigError> {
 enum Expected {
     String,
     Integer,
+    Bool,
     StringArray,
 }
 
@@ -288,6 +356,7 @@ impl Expected {
         match self {
             Expected::String => matches!(value, toml::Value::String(_)),
             Expected::Integer => matches!(value, toml::Value::Integer(_)),
+            Expected::Bool => matches!(value, toml::Value::Boolean(_)),
             Expected::StringArray => match value {
                 toml::Value::Array(items) => items
                     .iter()
@@ -301,6 +370,7 @@ impl Expected {
         match self {
             Expected::String => "a string",
             Expected::Integer => "an integer",
+            Expected::Bool => "a boolean",
             Expected::StringArray => "an array of strings",
         }
     }
@@ -308,7 +378,8 @@ impl Expected {
 
 fn expected_type(key: &str) -> Expected {
     match key {
-        "data" | "mcp" | "admin" | "path" | "managed_dir" => Expected::String,
+        "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" => Expected::String,
+        "enabled" => Expected::Bool,
         "default" => Expected::StringArray,
         _ => Expected::Integer,
     }
@@ -369,6 +440,23 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         ));
     }
 
+    let system_prompt = &config.system_prompt;
+    if !system_prompt.text.is_empty() && system_prompt.text.trim().is_empty() {
+        return Err(ConfigError::new(
+            "system_prompt.text",
+            "must contain a non-whitespace character",
+        ));
+    }
+    if !system_prompt.mcp_url.is_empty() && !valid_http_url(&system_prompt.mcp_url) {
+        return Err(ConfigError::new(
+            "system_prompt.mcp_url",
+            format!(
+                "must be an http:// or https:// URL with a non-empty host and no whitespace, got {:?}",
+                system_prompt.mcp_url
+            ),
+        ));
+    }
+
     let listeners = [
         ("data", config.listen.data.as_str()),
         ("mcp", config.listen.mcp.as_str()),
@@ -412,6 +500,48 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         }
     }
     Ok(())
+}
+
+fn valid_http_url(value: &str) -> bool {
+    let Some(rest) = value
+        .strip_prefix("http://")
+        .or_else(|| value.strip_prefix("https://"))
+    else {
+        return false;
+    };
+    if value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host_port = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host_port)| host_port);
+    if let Some(bracketed) = host_port.strip_prefix('[') {
+        let Some((host, remainder)) = bracketed.split_once(']') else {
+            return false;
+        };
+        if host.is_empty() || host.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        if remainder.is_empty() {
+            return true;
+        }
+        let Some(port) = remainder.strip_prefix(':') else {
+            return false;
+        };
+        return !port.is_empty() && port.parse::<u16>().is_ok();
+    }
+    let (host, port) = match host_port.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (host_port, None),
+    };
+    if host.is_empty() {
+        return false;
+    }
+    match port {
+        Some(port) => !port.is_empty() && port.parse::<u16>().is_ok(),
+        None => true,
+    }
 }
 
 fn parse_listen(value: &str) -> Result<(&str, u16), String> {
@@ -510,6 +640,124 @@ mod tests {
             "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n",
         )
         .unwrap();
+    }
+
+    #[test]
+    fn system_prompt_defaults_and_overrides() {
+        let config = Config::default();
+        assert!(config.system_prompt.enabled);
+        assert!(config.system_prompt.text.is_empty());
+        assert!(config.system_prompt.mcp_url.is_empty());
+        let parsed = parse_toml(
+            "[system_prompt]\nenabled = false\ntext = \"hi\"\nmcp_url = \"http://x/mcp\"\n",
+        )
+        .unwrap();
+        assert!(!parsed.system_prompt.enabled);
+        assert_eq!(parsed.system_prompt.text, "hi");
+        assert_eq!(parsed.system_prompt.mcp_url, "http://x/mcp");
+    }
+
+    #[test]
+    fn system_prompt_bad_types_and_values_are_named() {
+        let err = parse_toml("[system_prompt]\nenabled = \"yes\"\n").unwrap_err();
+        assert!(err.to_string().contains("system_prompt.enabled"), "{err}");
+        let err = parse_toml("[system_prompt]\ntext = 1\n").unwrap_err();
+        assert!(err.to_string().contains("system_prompt.text"), "{err}");
+        let err = parse_toml("[system_prompt]\nmcp_url = \"ftp://x/mcp\"\n").unwrap_err();
+        assert!(err.to_string().contains("system_prompt.mcp_url"), "{err}");
+        let err = parse_toml("[system_prompt]\nmcp_url = \"http://\"\n").unwrap_err();
+        assert!(err.to_string().contains("system_prompt.mcp_url"), "{err}");
+        let err = parse_toml("[system_prompt]\nmcp_url = \"http://x/mcp a\"\n").unwrap_err();
+        assert!(err.to_string().contains("system_prompt.mcp_url"), "{err}");
+        for bad in [
+            "http://:8788/mcp",
+            "http://?x",
+            "http://@/mcp",
+            "http://x:notaport/mcp",
+            "http://[bad]/mcp",
+        ] {
+            let err = parse_toml(&format!("[system_prompt]\nmcp_url = \"{bad}\"\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("system_prompt.mcp_url"),
+                "{bad}: {err}"
+            );
+        }
+        let err = parse_toml("[system_prompt]\ntext = \"   \"\n").unwrap_err();
+        assert!(err.to_string().contains("system_prompt.text"), "{err}");
+        parse_toml("[system_prompt]\nmcp_url = \"https://router.local/mcp\"\n").unwrap();
+        parse_toml("[system_prompt]\nmcp_url = \"http://[::1]:8788/mcp\"\n").unwrap();
+        parse_toml("[system_prompt]\nmcp_url = \"http://user@host:8788/mcp\"\n").unwrap();
+    }
+
+    #[test]
+    fn system_prompt_effective_defaults() {
+        let bound: SocketAddr = "127.0.0.1:8788".parse().unwrap();
+        let config = SystemPromptConfig::default();
+        assert_eq!(config.effective_mcp_url(bound), "http://127.0.0.1:8788/mcp");
+        let text = config.effective_text(bound).unwrap();
+        assert!(text.contains("http://127.0.0.1:8788/mcp"), "{text}");
+        assert!(
+            text.contains("skill://router/atomic-router/SKILL.md"),
+            "{text}"
+        );
+        assert!(text.contains("search_tool"), "{text}");
+        assert!(
+            text.chars().count() <= 400,
+            "default text too long: {}",
+            text.len()
+        );
+
+        // Wildcard listeners map to loopback; port 0 uses the bound port.
+        assert_eq!(
+            config.effective_mcp_url("0.0.0.0:0".parse().unwrap()),
+            "http://127.0.0.1:0/mcp"
+        );
+        assert_eq!(
+            config.effective_mcp_url("[::]:0".parse().unwrap()),
+            "http://[::1]:0/mcp"
+        );
+        assert_eq!(
+            config.effective_mcp_url("[::1]:8788".parse().unwrap()),
+            "http://[::1]:8788/mcp"
+        );
+        let bound_zero: SocketAddr = "0.0.0.0:41234".parse().unwrap();
+        assert_eq!(
+            config.effective_mcp_url(bound_zero),
+            "http://127.0.0.1:41234/mcp"
+        );
+        let bound_v6: SocketAddr = "[::]:41234".parse().unwrap();
+        assert_eq!(config.effective_mcp_url(bound_v6), "http://[::1]:41234/mcp");
+
+        // Explicit mcp_url and text overrides; disabled → None.
+        let custom = SystemPromptConfig {
+            enabled: true,
+            text: String::new(),
+            mcp_url: "https://router.example/mcp".to_string(),
+        };
+        assert_eq!(
+            custom.effective_mcp_url(bound),
+            "https://router.example/mcp"
+        );
+        assert!(
+            custom
+                .effective_text(bound)
+                .unwrap()
+                .contains("https://router.example/mcp")
+        );
+        let text_override = SystemPromptConfig {
+            enabled: true,
+            text: "Use the router.".to_string(),
+            mcp_url: String::new(),
+        };
+        assert_eq!(
+            text_override.effective_text(bound).as_deref(),
+            Some("Use the router.")
+        );
+        let disabled = SystemPromptConfig {
+            enabled: false,
+            ..SystemPromptConfig::default()
+        };
+        assert_eq!(disabled.effective_text(bound), None);
     }
 
     #[test]

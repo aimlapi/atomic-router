@@ -2,7 +2,7 @@
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
 versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
-D105, D108, D109, D118, D119, D123, D124, D127, D128; provider module notes: aimlapi D117/D121,
+D105, D108, D109, D118, D119, D123, D124, D127, D128, D129; provider module notes: aimlapi D117/D121,
 OpenRouter D125, fal D126, Monid D127, Jobs D128; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`). The normative file is `wit/provider.wit` (the
 block below is that file verbatim).
 
@@ -268,8 +268,10 @@ Chat `reasoning_effort`, OpenAI Responses `reasoning` and Anthropic Messages `th
 travel in `extensions`. `ingress` merges catalog entries into `tools` after decoding:
 every catalog entry (kind `tool` or `media`) whose `mcp_name` is not already among the client's declared
 tools, as `{name: mcp_name, description, parameters: <parsed input_schema>}`, in `mcp_name`
-ascending order, no cap in v1 (D88); the client's own tools are never altered. `usage` and
-`finish_reason` live only on the way back.
+ascending order, no cap in v1 (D88); the client's own tools are never altered. When
+`[system_prompt]` is enabled, `ingress` also prepends the router instruction as the first
+`role: system` message of `messages` (idempotent; D129) — an ordinary normalized system
+message. `usage` and `finish_reason` live only on the way back.
 
 **Response** (non-streaming, one `complete` result) — `atomic-router.chat.response/v1`:
 

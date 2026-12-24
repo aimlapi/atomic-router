@@ -24,7 +24,7 @@ sequenceDiagram
     I->>I: request id (UUIDv7) · route → wire format
     I->>T: decode(client body, wire format)
     T-->>I: normalized chat request (extensions kept)
-    I->>I: merge catalog entries into tools (D88)
+    I->>I: system-prompt injection (D129) · merge catalog entries into tools (D88)
     I->>R: plan(surface=chat, model name)
     R->>Cat: resolve alias → canonical name, targets + sort_price
     Cat-->>R: targets
@@ -47,9 +47,25 @@ sequenceDiagram
     Tel->>Tel: compute cost (D62), write async (D68)
 ```
 
+## System-prompt injection (D129)
+
+When `[system_prompt] enabled` (the default, `spec/data-shapes.md` §2), `ingress` prepends
+the configured router instruction as the first system message of the normalized request
+after decoding — before the catalog tool merge and planning:
+`messages[0] = {role: "system", content: [{type: "text", text: <instruction>}]}`. All three
+client wire formats share this path, so the instruction precedes any client-provided
+system/developer message, reaches every provider module's upstream wire in stream and
+non-stream, and is present once in every tool-loop round (each round reuses the same
+normalized request). It is idempotent: if the request already starts with a system message
+whose text begins with the instruction, no second copy is added. `text` overrides the
+default instruction and `mcp_url` overrides the endpoint inferred from the bound
+`[listen].mcp` listener. Decisions, embeddings, audio and realtime have no system prompt
+and are not injected.
+
 ## Passthrough and validation (D16, D60)
 
-The router validates no policy and rewrites nothing: it reads `model` (JSON body required,
+Beyond the configured system-prompt instruction (D129) and the catalog tool merge (D88), the
+router validates no policy and rewrites nothing: it reads `model` (JSON body required,
 string), the fields the codec decodes, and tool calls when it resolves them (D61). Unknown
 top-level fields are kept in `extensions` and re-emitted on the response to that request
 (D88, D103); `ingress` merges catalog entries into the normalized `tools` array (D88). A body that is not JSON, has no

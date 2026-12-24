@@ -39,3 +39,8 @@ refresh_min_interval_ms = 10000
 
 [telemetry]
 retention_days = 30        # 0 = keep forever
+
+[system_prompt]            # prepend the router instruction as the first system message (D129)
+enabled = true             # false = inject nothing
+text    = ""               # "" = built-in default mentioning mcp_url
+mcp_url = ""               # "" = derived from the bound [listen].mcp listener

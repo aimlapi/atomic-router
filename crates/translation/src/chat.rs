@@ -260,6 +260,53 @@ pub fn decode_chat_request(
     })
 }
 
+/// The text of one normalized message (`content` as text blocks or a plain string).
+fn message_text(message: &Value) -> Option<String> {
+    match message.get("content")? {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => {
+            let mut text = String::new();
+            for block in blocks {
+                if block.get("type").and_then(Value::as_str) == Some("text")
+                    && let Some(part) = block.get("text").and_then(Value::as_str)
+                {
+                    text.push_str(part);
+                }
+            }
+            Some(text)
+        }
+        _ => None,
+    }
+}
+
+/// Prepends `instruction` as the first system message of a normalized chat request (D129).
+/// Idempotent: when the first message is already a system message whose text starts with
+/// `instruction`, no second copy is added and `false` is returned.
+pub fn inject_system_prompt(normalized: &mut Value, instruction: &str) -> bool {
+    let marker = instruction.trim();
+    if marker.is_empty() {
+        return false;
+    }
+    let Some(messages) = normalized.get_mut("messages").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let already = messages.first().is_some_and(|message| {
+        message.get("role").and_then(Value::as_str) == Some("system")
+            && message_text(message).is_some_and(|text| text.trim_start().starts_with(marker))
+    });
+    if already {
+        return false;
+    }
+    messages.insert(
+        0,
+        json!({
+            "role": "system",
+            "content": [{"type": "text", "text": instruction}]
+        }),
+    );
+    true
+}
+
 /// Parses and validates one module `chat.response/v1` envelope (non-streaming).
 pub fn decode_chat_response(bytes: &[u8]) -> Result<Value, RouterError> {
     let value: Value = serde_json::from_slice(bytes)
@@ -772,6 +819,118 @@ mod tests {
         assert_eq!(error.kind, ErrorKind::ChainExhausted);
         assert!(decode_chat_response(br#"{"schema":"atomic-router.chat.response/v1"}"#).is_ok());
         assert!(decode_chat_response(br#"{"schema":"wrong"}"#).is_err());
+    }
+
+    #[test]
+    fn injects_system_prompt_first_in_every_wire_format() {
+        let instruction = "Router instruction.";
+        let cases = [
+            (
+                WireFormat::OpenaiChat,
+                json!({
+                    "model": "m",
+                    "messages": [
+                        {"role": "system", "content": "be brief"},
+                        {"role": "user", "content": "hi"}
+                    ]
+                }),
+            ),
+            (
+                WireFormat::OpenaiResponses,
+                json!({
+                    "model": "m",
+                    "instructions": "be brief",
+                    "input": [{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}]
+                }),
+            ),
+            (
+                WireFormat::AnthropicMessages,
+                json!({
+                    "model": "m",
+                    "max_tokens": 64,
+                    "system": "be brief",
+                    "messages": [{"role": "user", "content": "hi"}]
+                }),
+            ),
+        ];
+        for (wire_format, body) in cases {
+            let mut normalized = decode_chat_request(wire_format, &body).unwrap().normalized;
+            assert!(inject_system_prompt(&mut normalized, instruction));
+            let messages = normalized["messages"].as_array().unwrap();
+            assert_eq!(messages[0]["role"], "system", "{wire_format:?}");
+            assert_eq!(
+                messages[0]["content"][0]["text"], instruction,
+                "{wire_format:?}"
+            );
+            assert_eq!(messages[1]["role"], "system", "{wire_format:?}");
+            assert_eq!(
+                messages[1]["content"][0]["text"], "be brief",
+                "{wire_format:?}"
+            );
+            assert_eq!(messages[2]["role"], "user", "{wire_format:?}");
+            assert_eq!(messages[2]["content"][0]["text"], "hi", "{wire_format:?}");
+        }
+    }
+
+    #[test]
+    fn injection_is_idempotent_and_respects_prefix() {
+        let instruction = "Router instruction.";
+        let mut normalized = json!({
+            "messages": [
+                {"role": "system", "content": [{"type": "text", "text": "be brief"}]},
+                {"role": "user", "content": [{"type": "text", "text": "hi"}]}
+            ]
+        });
+        assert!(inject_system_prompt(&mut normalized, instruction));
+        assert!(!inject_system_prompt(&mut normalized, instruction));
+        let messages = normalized["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[0]["content"][0]["text"], instruction);
+
+        // A client request that already starts with the instruction (even with more text) is
+        // left alone.
+        let mut prefixed = json!({
+            "messages": [
+                {"role": "system", "content": [{"type": "text",
+                    "text": format!("{instruction}\nExtra rules.")}]},
+                {"role": "user", "content": [{"type": "text", "text": "hi"}]}
+            ]
+        });
+        assert!(!inject_system_prompt(&mut prefixed, instruction));
+        assert_eq!(prefixed["messages"].as_array().unwrap().len(), 2);
+
+        // A client with no system message gets one at index 0.
+        let mut no_system = json!({
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+        });
+        assert!(inject_system_prompt(&mut no_system, instruction));
+        let messages = no_system["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0]["role"], "system");
+        assert_eq!(messages[1]["role"], "user");
+
+        // The instruction is inserted verbatim (surrounding whitespace included).
+        let mut verbatim = json!({
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+        });
+        assert!(inject_system_prompt(
+            &mut verbatim,
+            "  Router instruction.  "
+        ));
+        assert_eq!(
+            verbatim["messages"][0]["content"][0]["text"],
+            "  Router instruction.  "
+        );
+        assert!(!inject_system_prompt(
+            &mut verbatim,
+            "  Router instruction.  "
+        ));
+
+        // Blank instructions and requests without messages are no-ops.
+        assert!(!inject_system_prompt(&mut no_system, "   "));
+        let mut no_messages = json!({});
+        assert!(!inject_system_prompt(&mut no_messages, instruction));
     }
 
     #[test]

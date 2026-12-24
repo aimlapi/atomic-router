@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D128). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D129). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -172,10 +172,12 @@ with a message naming the key (D82, D101).
 **Validation (D101).** Every key is type-checked; a value is invalid when: a timeout or
 `cpu_budget_ms` is <= 0; `max_instances < 1`; `max_realtime_sessions` is outside
 `1..=max_instances`; `body_limit_bytes`, `max_plugin_bytes`, `telemetry_queue`, `memory_mib`
-or `tool_rounds` < 1; `refresh_min_interval_ms < 0` or `retention_days < 0`; a `[listen]`
-value is not `host:port` (non-empty host, port 0..=65535; two listeners may not share a
-non-zero address); `[database] path` is empty; `[paths] managed_dir` is neither absolute
-nor `~`-rooted; or `[plugins] default` is not an array of plugin-id strings.
+or `tool_rounds` < 1; `refresh_min_interval_ms < 0` or `retention_days < 0`; `[system_prompt]
+enabled` is not a boolean, `text` is non-empty but all whitespace, or `mcp_url` is non-empty
+and not an `http://`/`https://` URL with a non-empty host and no whitespace (D129); a
+`[listen]` value is not `host:port` (non-empty host, port 0..=65535; two listeners may not
+share a non-zero address); `[database] path` is empty; `[paths] managed_dir` is neither
+absolute nor `~`-rooted; or `[plugins] default` is not an array of plugin-id strings.
 
 ```toml
 [listen]
@@ -219,7 +221,24 @@ refresh_min_interval_ms = 10000
 
 [telemetry]
 retention_days = 30        # 0 = keep forever
+
+[system_prompt]            # prepend the router instruction as the first system message (D129)
+enabled = true             # false = inject nothing
+text    = ""               # "" = built-in default mentioning mcp_url
+mcp_url = ""               # "" = derived from the bound [listen].mcp listener
 ```
+
+**System-prompt injection (D129).** With `[system_prompt] enabled = true` (the default),
+`ingress` prepends a short instruction as the first `role: system` message of every
+normalized chat request (all three chat routes, stream and non-stream, and every tool-loop
+round), before any client-provided system/developer message. The effective MCP URL is
+`mcp_url` when set, else `http://<host>:<port>/mcp` from the bound `[listen].mcp` listener —
+wildcard hosts map to loopback (`0.0.0.0` → `127.0.0.1`, `::` → `[::1]`) and port `0` uses
+the OS-assigned port. `text` (when non-blank) replaces the built-in default, which names
+the MCP URL, the `atomic-router` skill (`skill://router/atomic-router/SKILL.md`) and
+`search_tool`. Injection is idempotent: if the first message is already a system message
+whose text starts with the instruction, no second copy is added. Other surfaces (decisions,
+embeddings, audio, realtime) have no system prompt and are untouched.
 
 **Timeout scope** (D82):
 
@@ -574,8 +593,9 @@ registered `mcp_name` — the value `tools/call` takes.
 - **`instructions`** (static): names the bundled skills (`atomic-router`, `add-a-plugin`),
   says installed plugins may declare their own skills listed by `skills/list` under
   `skill://<owner>/<skill>/SKILL.md` (D127), says to read skills via `skills/get` +
-  `resources/read`, and points at `search_tool` for tools. Nothing is injected into model
-  requests (D47) except the catalog tool merge of D88.
+  `resources/read`, and points at `search_tool` for tools. Beyond this `instructions`
+  field, the only additions to model requests are the catalog tool merge (D88) and the
+  configured system-prompt injection (D129).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is an opaque string; total
   order is `name` ascending byte order) and lists every catalog entry by registered MCP
   name with its manifest's `description` and `inputSchema` (object, parsed from the stored

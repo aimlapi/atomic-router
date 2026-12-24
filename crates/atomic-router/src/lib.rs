@@ -48,6 +48,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let data_addr = data_listener.local_addr().context("data local_addr")?;
     let mcp_addr = mcp_listener.local_addr().context("mcp local_addr")?;
     let admin_addr = admin_listener.local_addr().context("admin local_addr")?;
+    // System-prompt injection (D129): resolved against the bound MCP listener so `0.0.0.0`
+    // and port 0 produce a usable endpoint URL.
+    let system_prompt = resolved.config.system_prompt.effective_text(mcp_addr);
 
     let limits = &resolved.config.limits;
     let timeouts = &resolved.config.timeouts;
@@ -99,6 +102,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             max_realtime_sessions: limits.max_realtime_sessions.max(1) as usize,
             tool_rounds: limits.tool_rounds.max(0) as usize,
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
+            system_prompt,
         },
         managed_dir: resolved.managed_dir.clone(),
         realtime_sessions: std::sync::atomic::AtomicUsize::new(0),

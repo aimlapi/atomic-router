@@ -16,7 +16,8 @@ pub use audio::{
 };
 pub use chat::{
     ChatStreamEncoder, DecodedChat, decode_chat_request, decode_chat_response,
-    encode_chat_response, parse_chat_event, protocol_error, switchyard_format,
+    encode_chat_response, inject_system_prompt, parse_chat_event, protocol_error,
+    switchyard_format,
 };
 pub use decisions::{
     DecodedDecision, decode_decision_request, decode_decision_response, encode_decision_response,

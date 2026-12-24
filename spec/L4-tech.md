@@ -38,6 +38,7 @@ D95).
 | Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
 | Router administration | 19 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63) | — | admin API + MCP |
 | MCP transport | Streamable HTTP, revision 2026-07-28, `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp`, any key | — | MCP (D32, D75) |
+| System-prompt injection | router instruction prepended as the first system message on every normalized chat request (`[system_prompt]`, D129; default names the MCP endpoint, the `atomic-router` skill and `search_tool`) | all three chat routes | chat data plane (`ingress`) |
 
 Standardized models are not exposed as MCP tools in v1 (D74). Server: `atomic-router` with
 capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, and the
@@ -57,7 +58,7 @@ run cost as `measures.usd`) and `provider-jobs` (D128 — seven `tool` entries a
 | --- | --- | --- |
 | Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124) |
 | SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105) |
-| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101) |
+| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129) |
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
 | Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115) |
 | Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100) |

@@ -229,8 +229,17 @@ async fn p2_chat_stream_openai() {
     assert_eq!(sent["schema"], "atomic-router.chat.request/v1");
     assert_eq!(sent["model"], "test-chat");
     assert_eq!(sent["stream"], true);
-    assert_eq!(sent["messages"][0]["role"], "user");
-    assert_eq!(sent["messages"][0]["content"][0]["text"], "hi");
+    // System-prompt injection is prepended before the client message (D129).
+    assert_eq!(sent["messages"][0]["role"], "system");
+    assert_eq!(
+        sent["messages"][0]["content"][0]["text"],
+        atomic_router_config::schema::default_system_prompt_text(&format!(
+            "http://{}/mcp",
+            h.mcp_addr
+        ))
+    );
+    assert_eq!(sent["messages"][1]["role"], "user");
+    assert_eq!(sent["messages"][1]["content"][0]["text"], "hi");
     let tool_names: Vec<&str> = sent["tools"]
         .as_array()
         .expect("merged tools")

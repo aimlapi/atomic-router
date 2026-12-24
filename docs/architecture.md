@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D128. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D129. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -56,10 +56,10 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the failover attempt loop and commit point (D56), the tool-resolution loop (D61) and the catalog tool merge into chat `tools` (D88), error encoding | provider calls directly, policy, business logic |
+| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the system-prompt injection (D129), the failover attempt loop and commit point (D56), the tool-resolution loop (D61) and the catalog tool merge into chat `tools` (D88), error encoding | provider calls directly, policy, business logic |
 | `mcp` | the MCP plane (`rmcp`, Streamable HTTP, revision 2026-07-28): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
 | `routing` | pure policy: `plan(surface, model_name)` applies aliases (D72, D91) and returns the ordered target chain by `sort_price` (D62) | bytes, wire formats, attempt outcomes, I/O |
-| `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `extensions` (D60, D88, D103) | network, policy, wasm |
+| `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
 | `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records | the data path |
@@ -85,12 +85,13 @@ Invariants — the boundaries that must not leak:
 6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
    `control` (operator configuration), `telemetry` (append-only records, async) and
    `catalog` (derived rows and the FTS index); boot provisioning calls `control`.
-7. **The router is transparent** (D16, D60, D88, D103): no policy validation, no rewriting;
+7. **The router is transparent** (D16, D60, D88, D103, D129): no policy validation, no rewriting;
    it parses only what routing and translation need (`model`, the surface's fields, tool
    calls when resolving), preserves unknown **top-level** client fields in `extensions`
    and re-emits them on the response to that request (the response always encodes into the
    client's wire format; nested unknowns are dropped), merges catalog entries into a chat
-   request's `tools` (D88), and returns the provider's error or success translated into the
+   request's `tools` (D88), prepends the configured system-prompt instruction as the first
+   system message (D129), and returns the provider's error or success translated into the
    client's wire format.
 8. **The MCP surface is a peer of the HTTP API** (D27): tool calls resolve through `catalog`
    and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
@@ -235,6 +236,13 @@ cover → submit) over Monid job data and OpenRouter chat (D128).
   shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
   `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65). The
   `instructions` field points agents at the router's skills (D47).
+- **System-prompt injection** (D129): with `[system_prompt] enabled` (the default),
+  `ingress` prepends a short router instruction as the first system message of every chat
+  request — the MCP endpoint (derived from the bound `[listen].mcp` listener, wildcard
+  hosts mapped to loopback, port 0 to its bound port), the `atomic-router` skill and
+  `search_tool`; `text` and `mcp_url` override it, `enabled = false` disables it. It is
+  idempotent (prefix check on the first system message), present once in every tool-loop
+  round, and absent from decisions, embeddings, audio and realtime.
 
 ## 7. Routing, models, tools
 
@@ -270,13 +278,14 @@ cover → submit) over Monid job data and OpenRouter chat (D128).
   carries committed duration and usage); `first_event_ms` for an open starts at the
   invoke call and includes pool-queue wait. The realtime request payload has no `session`
   object in v1 — the client configures the session via `session.update`.
-- **Transparency** (D16, D60, D88, D103): the router reads only `model` and what translation
+- **Transparency** (D16, D60, D88, D103, D129): the router reads only `model` and what translation
   needs; unknown top-level client fields are kept in `extensions` and re-emitted on the
   response to that request (nested unknowns are dropped); the provider's answer is
   returned translated to the client's wire format. Model-specific reasoning controls
   (`reasoning_effort` on OpenAI Chat, `reasoning` on Responses, `thinking` on Anthropic
-  Messages) are not normalized fields — they travel in `extensions` (D118). Merging
-  catalog entries into chat `tools` is the only addition the router makes.
+  Messages) are not normalized fields — they travel in `extensions` (D118). The request
+  additions are merging catalog entries into chat `tools` (D88) and the configured
+  system-prompt injection (D129).
 
 ## 8. Flows (L3)
 
@@ -305,7 +314,8 @@ cover → submit) over Monid job data and OpenRouter chat (D128).
   file (D24, D71).
 - **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
   <path>` override, read once at start: listen addresses, database path, managed directory,
-  default plugins, timeouts, limits, telemetry retention, refresh interval; default contents
+  default plugins, timeouts, limits, telemetry retention, refresh interval, system-prompt
+  injection (`[system_prompt]`, D129); default contents
   in `config/default.toml`; unknown keys fail boot (D82). Managed directory layout and
   bootstrap order in [`spec/data-shapes.md`](../spec/data-shapes.md) §2.
 - **Request records** (D25, D68): `requests` + `request_attempts`; ids are UUIDv7 (also
@@ -419,7 +429,7 @@ Exact file manifest, crate-dependency allowlist, per-phase write allowlist (P0�
 doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
-fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128);
+fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129);
 `AGENTS.md` carries the commands that run.
 
 ## 16. Open questions

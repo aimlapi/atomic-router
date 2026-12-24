@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-24 to D1–D128. The record is [`architecture.md`](./architecture.md),
+> 2026-12-24 to D1–D129. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q80).
@@ -57,10 +57,11 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
   first (plugin rate rules, operator-editable); fail over before the response starts;
   aliases fix misnamed models.
-- **A transparent pipe (D16, D60, D88, D103).** No policy validation, no rewriting; the
-  provider's answer — success or error — is what the client gets, in its wire format;
-  unknown top-level fields survive in `extensions`; the only request addition is merging
-  catalog entries into a chat request's `tools` (D88).
+- **A transparent pipe (D16, D60, D88, D103, D129).** No policy validation, no rewriting;
+  the provider's answer — success or error — is what the client gets, in its wire format;
+  unknown top-level fields survive in `extensions`; the request additions are merging
+  catalog entries into a chat request's `tools` (D88) and the configured system-prompt
+  instruction (D129).
 - **Zero-setup clients, one live store (D15, D20, D24).** The router owns the provider keys
   its modules declare; any client key is accepted; every model and tool is discoverable.
   State and settings live in one SQLite database (changing a value hot-swaps); a small TOML

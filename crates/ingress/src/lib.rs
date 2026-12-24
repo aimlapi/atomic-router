@@ -34,6 +34,8 @@ pub struct IngressConfig {
     pub max_realtime_sessions: usize,
     pub tool_rounds: usize,
     pub refresh_min_interval_ms: u64,
+    /// The effective system-prompt injection text, `None` = disabled (D129).
+    pub system_prompt: Option<String>,
 }
 
 /// Shared data-plane state built by the composition root.
