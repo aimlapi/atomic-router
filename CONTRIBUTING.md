@@ -35,19 +35,26 @@ required on `main`.
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase -- -D warnings
-cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
 cargo test -p atomic-router-provider-openrouter --lib
 cargo test -p atomic-router-provider-fal --lib
 cargo test -p atomic-router-provider-monid --lib
 cargo test -p atomic-router-provider-hirebase --lib
-cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase
+cargo test -p atomic-router-provider-atomic-mail --lib
+cargo test -p atomic-router-provider-jev --lib
+cargo test -p atomic-router-provider-jobs --lib
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo test -p atomic-router-conformance
 ```
 
@@ -95,7 +102,7 @@ dist together.
 
 ## Adding a provider plugin
 
-A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.1.0`
+A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.2.0`
 ([`wit/provider.wit`](./wit/provider.wit)). The complete walkthrough is the agent skill
 [`skills/add-a-plugin/SKILL.md`](./skills/add-a-plugin/SKILL.md); the contract is
 [`spec/provider-contract.md`](./spec/provider-contract.md).
@@ -104,7 +111,7 @@ A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.
    `[lib] crate-type = ["cdylib"]`, `atomic-router-provider-sdk` plus workspace dependencies
    (exact `=x.y.z` pins), and `[lints] workspace = true`.
 2. Implement `describe` (must work with no settings and no network; `contract` exactly
-   `atomic-router:provider@0.1.0`), `install` if needed, and the generic `invoke`. Declare
+   `atomic-router:provider@0.2.0`), `install` if needed, and the generic `invoke`. Declare
    models, tool/media entries, skills, settings, prices and the exact outbound `hosts`.
 3. Add the crate to `[workspace] members` in the root `Cargo.toml`. Add an `ALLOWED` row in
    `crates/atomic-router/tests/workspace_deps.rs` and update the member-count assertion there;

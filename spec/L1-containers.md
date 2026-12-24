@@ -61,7 +61,10 @@ flowchart TB
   a GitHub release asset (`github:org/repo:tag:asset`) or a local `.wasm` file (`local:<stem>`),
   one installed version per plugin (D29, D31, D39, D40, D77), and run strongly isolated:
   default-deny WASI with one preopen `/data`, an exact-host HTTP/WS allowlist, a per-invocation
-  CPU budget and a memory limit (D31, D57, D59).
+  CPU budget and a memory limit (D31, D57, D59). A plugin may declare dependencies on other
+  plugins and call their entries/models through `call-plugin` (D148); catalogs are dynamic by
+  default — a plugin's `sync()` writes a JSON snapshot under `/data` and `describe()` returns
+  it (D147); the 8 shipped plugins install by GitHub id from `[plugins] default` (D152).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
   not to modules.
 - **One SQLite database is the state and the settings** (D20, D24, D55): plugins, settings,

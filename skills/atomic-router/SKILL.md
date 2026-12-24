@@ -57,7 +57,11 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `price` (`{currency, rules}`) and `sort_price` (USD per canonical call) so you can pick
   the cheapest entry (`admin_tools_search` returns the same fields).
 - `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
-- `tools/list` lists all catalog tools plus `search_tool` and the 19 `admin_*` tools.
+- `tools/list` lists all catalog tools plus `search_tool` and the 19 `admin_*` tools,
+  paginated 100 per page (large dynamic catalogs such as monid's 5,202 endpoints are many
+  pages — use `search_tool` to pick one). Catalogs are dynamic: plugins sync their
+  provider's live list into a snapshot (D147); a new model/tool appears without a new
+  plugin version.
 - **MCP Streamable HTTP header.** Every `POST /mcp` must send
   `Accept: application/json, text/event-stream` (a `GET /mcp` stream needs
   `Accept: text/event-stream`). With only `application/json` or no `Accept`, the server
@@ -69,10 +73,13 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   maps onto the catalog media entry named by `model` (registered `mcp_name` or unique
   declared name), returns `{"created", "data": [{"url"}]}`, and records an `image` request
   with its `media` attempt row and cost. Only `response_format: "url"` is supported.
-- **fal media entries and prices** (static per-call estimates; also in `search_tool`):
-  `image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free,
-  `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575,
-  `background_remove` $0.000575.
+- **fal media entries and prices.** Eight curated entries have static per-call estimates
+  (`image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free,
+  `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575, `background_remove`
+  $0.000575); the full dynamic catalog appears as `fal_<endpoint>` entries with unknown
+  price (`rules: []`) — call `fal_schema` for an endpoint's input schema. Unknown price
+  means cost 0 from rules, `sort_price` sentinel 1e30; every result carries the effective
+  `price`/`sort_price`.
 - **Media output on records.** Media invocations (`tools/call` on a media entry,
   `/v1/images/generations`, media calls in the chat tool loop) store the returned URLs and
   metadata (at most 8 items) as `media_output` on the request record; `admin_records_get`
@@ -95,7 +102,7 @@ is the reliable way to discover tools.
 
 **Plugin skills.** Provider plugins bring their own skills at
 `skill://<plugin-slug>/<skill>/SKILL.md`; the owner slug is `local_<wasm file stem>` for
-a local install (for example `skill://local_atomic_router_provider_hirebase/jobs/SKILL.md`)
+a local install (for example `skill://local_atomic_router_provider_hirebase/hirebase/SKILL.md`)
 and `github_<org>_<repo>__<asset>` for a GitHub install. `skills/list` shows the exact
 canonical URI.
 
@@ -109,7 +116,13 @@ has that skill; an ambiguous short URI lists the candidate canonical URIs, and a
 URI suggests available ones. `skills/get` returns the manifest and `resources/read`
 returns the file text.
 
-Read `add-a-plugin` when you need to build or install a provider module.
+Bundled router skills: `atomic-router` (this guide), `atomic-router-plugins` (GitHub ids,
+default plugins, dynamic catalogs, dependencies/combo plugins, local dev),
+`atomic-router-security` (caveats, risks, secrets, what leaves the machine) and
+`add-a-plugin` (build and install a provider module: contract 0.2.0, dynamic catalogs,
+`call-plugin`, conformance kit). Read `atomic-router-security` before sending email or
+uploading a resume; read `atomic-router-plugins` before installing/removing plugins; read
+`add-a-plugin` to write one.
 
 ## Admin
 
@@ -126,7 +139,10 @@ same JSON bodies and responses: `admin_plugins_list`, `admin_plugins_get`,
 when none); errors are `{"error": {"code", "message", "details"?}}`.
 
 **Anything that can reach `/mcp` can call all `admin_*` tools** — it is the any-key plane,
-so treat `/mcp` as admin access; the bearer token only gates REST. Alias names are
+so treat `/mcp` as admin access; the bearer token only gates REST. `Plugin` records carry
+`dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`; install
+resolves dependencies recursively and `admin_plugins_remove` is 409 `conflict` with
+`details.dependents` unless `force=true` (D148). Alias names are
 `[A-Za-z0-9._:-]{1,100}` (no `/`). A local plugin source that cannot be read or is not a
 wasm component is a `400 invalid_request` (`details.field = "source"`).
 
@@ -147,4 +163,6 @@ one INFO `admin op` line; rotate the admin token with `atomic-router rotate-admi
 `admin_records_list` returns the remaining budget and counts by model/alias/plugin; REST
 `/api/v1/admin/records?format=csv` exports records) and `[mcp] allowed_hosts` widens the
 MCP `Host` allowlist for LAN hostnames (IP literals work
-on a `0.0.0.0` bind out of the box).
+on a `0.0.0.0` bind out of the box). `[tools] merge = "matching"` (default) with
+`merge_max = 64` bounds the catalog tools added to chat requests; nested `call-plugin`
+calls appear as attempt rows on the same request with the dependency's plugin id and cost.

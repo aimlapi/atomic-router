@@ -42,7 +42,9 @@ sequenceDiagram
   (D113). Skill names are unique per owner (`router` or plugin slug); two owners may share a
   name.
 - **Bundled skills** (D65, D104): `atomic-router` (endpoints, models, `search_tool`, admin
-  tools) and `add-a-plugin` (build and install a provider module), owner `router`;
+  tools/plugins/security), `atomic-router-plugins`, `atomic-router-security` and
+  `add-a-plugin` (build and install a provider module), owner `router`, 4 skills ≤ 40 KiB
+  (D153);
   embedded in the binary, not rows in `skills`.
 - **Plugin skills** (D65): declared in the descriptor (`skills`), stored in `skills`, owner =
   plugin slug; served read-only under `skill://<slug>/<skill>/<path>`. The owner slug is

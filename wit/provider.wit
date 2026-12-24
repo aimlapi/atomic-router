@@ -1,6 +1,8 @@
-package atomic-router:provider@0.1.0;
+package atomic-router:provider@0.2.0;
 
 interface host-api {
+  use types.{surface, provider-error, call-result};
+
   enum log-level { trace, debug, info, warn, error }
 
   record http-request {
@@ -24,9 +26,18 @@ interface host-api {
     close: func();
   }
 
+  record plugin-call {
+    plugin: string,
+    surface: surface,
+    model: option<string>,
+    entry: option<string>,
+    payload: list<u8>,
+  }
+
   get-setting: func(name: string) -> option<string>;
   http-fetch: func(request: http-request) -> result<http-response, string>;
   ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
+  call-plugin: async func(call: plugin-call) -> result<call-result, provider-error>;
   log: func(level: log-level, message: string);
   now-ms: func() -> u64;
 }
@@ -74,9 +85,12 @@ interface types {
     skills: list<skill>,
     settings: list<setting>,
     hosts: list<string>,
+    dependencies: list<string>,
+    catalog-ttl-s: u32,
   }
 
   record install-report { message: option<string> }
+  record sync-report { message: option<string> }
   record provider-error { status: u16, code: string, message: string }
 
   record invocation {
@@ -97,9 +111,10 @@ interface types {
 }
 
 interface provider {
-  use types.{descriptor, provider-error, install-report, invocation, call-result};
+  use types.{descriptor, provider-error, install-report, sync-report, invocation, call-result};
   describe: func() -> result<descriptor, provider-error>;
   install: func() -> result<install-report, provider-error>;
+  sync: func() -> result<sync-report, provider-error>;
   invoke: async func(call: invocation) -> result<call-result, provider-error>;
 }
 

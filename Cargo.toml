@@ -22,6 +22,10 @@ members = [
   "crates/provider-fal",
   "crates/provider-monid",
   "crates/provider-hirebase",
+  "crates/provider-atomic-mail",
+  "crates/provider-jev",
+  "crates/provider-jobs",
+  "crates/test-dep-plugin",
   "crates/admin-ui",
 ]
 

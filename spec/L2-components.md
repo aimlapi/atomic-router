@@ -9,9 +9,9 @@ flowchart LR
     mcp["mcp<br/>MCP server: tools · search_tool · health<br/>admin tools · skills · instructions<br/>Host allowlist · reveal gate"]
     routing["routing<br/>plan(surface, model_name) → ordered chain<br/>pure policy"]
     translation["translation<br/>Switchyard codecs<br/>wire format ↔ normalized JSON<br/>error mapping · extensions"]
-    provider_host["provider_host<br/>Wasmtime · generic invoke<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
-    catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index"]
-    control["control<br/>19 admin ops (REST + MCP macro)<br/>admin bearer token · audit log · ops metrics<br/>records counts/CSV · budget status"]
+    provider_host["provider_host<br/>Wasmtime · generic invoke · call-plugin<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
+    catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index<br/>refresh · background sync loop"]
+    control["control<br/>19 admin ops (REST + MCP macro)<br/>dependency resolver · remove guard<br/>admin bearer token · audit log · ops metrics<br/>records counts/CSV · budget status"]
     admin_ui["admin_ui<br/>embedded SolidJS SPA (ui/dist)<br/>/api ↔ SPA dispatch · /healthz /readyz /metrics"]
     config["config<br/>boot settings file (read once)"]
     store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations")]
@@ -70,7 +70,9 @@ flowchart LR
    and go to `provider_host`; admin tools call `control`; `search_tool` reads `catalog`.
    Standardized models are not MCP tools in v1 (D74).
 9. **`provider_host` owns invocation lifecycles** — deadlines, cancellation, CPU/memory
-   budgets; `ingress` owns the failover and tool-resolution loops (D56, D59, D61).
+   budgets, and nested `call-plugin` invocations (declared dependency only, catalog
+   entry/model checked, depth 8, dependency sandbox, nested attempt on the caller's
+   request, D148); `ingress` owns the failover and tool-resolution loops (D56, D59, D61).
 10. **Plugin modules never touch SQLite or the managed directory outside `/data`**; their
     only host capabilities are the WIT `host-api` imports and WASI clocks/random plus the
     single filesystem preopen (D57, D85).
@@ -83,16 +85,17 @@ flowchart LR
 | `mcp` | the MCP server (revision 2026-07-28, Streamable HTTP): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47), the `Host` allowlist (D135), the MCP reveal gate (D135), `/healthz`/`/readyz` (D136) | bytes, wire formats, translation |
 | `routing` | `plan(surface, model_name)` → aliases applied, ordered target chain by `sort_price` (D62, D72, D91) | bytes, wire formats, attempt outcomes, I/O |
 | `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes/matching and prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
-| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
-| `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) | serving requests, routing policy |
-| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); records filters/counts/CSV and budget expose (D141); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness, budget gauges) (D136, D141); recomputes `sort_price` on price edits (D86) | the data path |
+| `provider_host` | wasm lifecycle, `describe`/`install`/`sync`/`invoke`, nested `call-plugin` (D148), streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
+| `catalog` | models by canonical name with chain data and aliases (D18, D72); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) and the background catalog sync loop (TTL, `sync()` + `describe()` + ingest, single flight, D147) | serving requests, routing policy |
+| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); recursive dependency resolution on install and the remove guard (`force`, 409 `dependents`, D148); sync on refresh (D147); records filters/counts/CSV and budget expose (D141); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness, budget gauges) (D136, D141); recomputes `sort_price` on price edits (D86) | the data path |
 | `admin_ui` | the embedded admin SPA (`ui/dist`, `include_dir!`, D131), the admin-listener dispatch `/api/v1/admin/*` → `control`, everything else → the SPA with its cache headers (D132), and the unauthenticated `/healthz`, `/readyz`, `/metrics` routes (D136) | API logic, data |
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
 | `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits (incl. rate limit and spend budget, D136/D141), `[tools] merge` (D140), retention, refresh interval, system-prompt injection (D129), `[mcp]` allowlist/reveal (D135), `[auth]`/`[cors]` (D136) | owning runtime state |
 | `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55); state files mode 0600 (D135); aggregate metrics query (D136) | business logic |
 
 Shipped provider modules (`crates/provider-aimlapi`, `crates/provider-openrouter`,
-`crates/provider-fal`, `crates/provider-monid`, `crates/provider-hirebase`) are wasm components
-outside the binary;
+`crates/provider-fal`, `crates/provider-monid`, `crates/provider-hirebase`,
+`crates/provider-atomic-mail`, `crates/provider-jev`, `crates/provider-jobs`) are wasm
+components outside the binary;
 every call reaches them through `provider_host`'s generic `invoke`, and they hold no other
 edge.

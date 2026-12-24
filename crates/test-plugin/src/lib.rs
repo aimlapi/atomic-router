@@ -4,16 +4,21 @@
 //! `test-skill` skill, four settings and the `127.0.0.1` host. `install()`
 //! calls `GET {upstream_url}/install`; `invoke()` checks `api_key`, applies the
 //! chat-only `behavior` overrides and otherwise forwards to `{upstream_url}`.
-//! The `incompatible` feature makes `describe().contract` return a 0.2.0
-//! string while the module stays typed by the 0.1.0 WIT package.
+//! The `incompatible` feature makes `describe().contract` return a 0.1.0
+//! string while the module stays typed by the 0.2.0 WIT package.
+//! The `dynamic` feature declares `catalog_ttl_s = 3600`: `sync()` writes the
+//! `catalog_json` setting to `/data/catalog.json` atomically (no-op when `api_key`
+//! is unset or `catalog_json` is empty; `sync_behavior` forces `error`/`trap`/`timeout`)
+//! and `describe()` returns the static descriptor plus the snapshot entries (D147).
 
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
 use atomic_router_provider_sdk::atomic_router::provider::types::*;
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.1.0";
-const INCOMPATIBLE_CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const INCOMPATIBLE_CONTRACT: &str = "atomic-router:provider@0.1.0";
+const DYNAMIC_CATALOG_TTL_S: u32 = 3600;
 const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:18080";
 
 fn price(rules: &[(&str, f64, f64)]) -> Price {
@@ -51,6 +56,114 @@ fn descriptor() -> Descriptor {
         INCOMPATIBLE_CONTRACT
     } else {
         CONTRACT
+    };
+    let mut entries = vec![
+        Entry {
+            kind: EntryKind::Tool,
+            manifest: Manifest {
+                name: "echo".to_string(),
+                description: "Echo the arguments back".to_string(),
+                input_schema: r#"{"type":"object"}"#.to_string(),
+                output_schema: None,
+                tags: vec!["echo".to_string(), "test".to_string()],
+                price: price(&[("calls", 0.01, 1.0)]),
+            },
+        },
+        Entry {
+            kind: EntryKind::Media,
+            manifest: Manifest {
+                name: "image".to_string(),
+                description: "Generate an image".to_string(),
+                input_schema: r#"{"type":"object"}"#.to_string(),
+                output_schema: None,
+                tags: vec!["image".to_string(), "media".to_string()],
+                price: price(&[("calls", 0.01, 1.0)]),
+            },
+        },
+    ];
+    entries.extend(snapshot_entries());
+    #[cfg(feature = "dep-caller")]
+    {
+        entries.push(Entry {
+            kind: EntryKind::Tool,
+            manifest: Manifest {
+                name: "call_dep".to_string(),
+                description: "Call the declared dependency's dep_echo tool".to_string(),
+                input_schema: r#"{"type":"object","properties":{"message":{"type":"string"},"fail":{"type":"boolean"},"slow":{"type":"boolean"},"missing_entry":{"type":"boolean"},"missing_model":{"type":"boolean"}}}"#.to_string(),
+                output_schema: None,
+                tags: vec!["dependency".to_string(), "test".to_string()],
+                price: price(&[("calls", 0.0, 1.0)]),
+            },
+        });
+        entries.push(Entry {
+            kind: EntryKind::Tool,
+            manifest: Manifest {
+                name: "dep_echo".to_string(),
+                description: "Forward to the declared dependency's dep_echo tool".to_string(),
+                input_schema: r#"{"type":"object","properties":{"message":{"type":"string"},"fail":{"type":"boolean"}}}"#.to_string(),
+                output_schema: None,
+                tags: vec!["dependency".to_string(), "test".to_string()],
+                price: price(&[("calls", 0.0, 1.0)]),
+            },
+        });
+        entries.push(Entry {
+            kind: EntryKind::Tool,
+            manifest: Manifest {
+                name: "call_undeclared".to_string(),
+                description: "Call an undeclared dependency key through call-plugin".to_string(),
+                input_schema: r#"{"type":"object","properties":{}}"#.to_string(),
+                output_schema: None,
+                tags: vec!["dependency".to_string(), "test".to_string()],
+                price: price(&[("calls", 0.0, 1.0)]),
+            },
+        });
+    }
+    #[allow(unused_mut)]
+    let mut settings = vec![
+        setting(
+            "upstream_url",
+            SettingKind::Url,
+            false,
+            Some(DEFAULT_UPSTREAM),
+            "Fake upstream base URL",
+        ),
+        setting("api_key", SettingKind::Secret, true, None, "API key"),
+        setting(
+            "behavior",
+            SettingKind::String,
+            false,
+            Some("ok"),
+            "Chat behavior override",
+        ),
+        setting(
+            "tool_name",
+            SettingKind::String,
+            false,
+            Some(""),
+            "Tool name emitted by the tool_call behavior",
+        ),
+    ];
+    #[cfg(feature = "dynamic")]
+    {
+        settings.push(setting(
+            "catalog_json",
+            SettingKind::String,
+            false,
+            Some(""),
+            "Snapshot JSON written by sync() to /data/catalog.json",
+        ));
+        settings.push(setting(
+            "sync_behavior",
+            SettingKind::String,
+            false,
+            Some("ok"),
+            "sync behavior: ok | error | trap | timeout",
+        ));
+    }
+    let catalog_ttl_s = if cfg!(feature = "dynamic") {
+        DYNAMIC_CATALOG_TTL_S
+    } else {
+        0
     };
     Descriptor {
         contract: contract.to_string(),
@@ -95,30 +208,7 @@ fn descriptor() -> Descriptor {
                 price: price(&[("seconds", 0.01, 1.0)]),
             },
         ],
-        entries: vec![
-            Entry {
-                kind: EntryKind::Tool,
-                manifest: Manifest {
-                    name: "echo".to_string(),
-                    description: "Echo the arguments back".to_string(),
-                    input_schema: r#"{"type":"object"}"#.to_string(),
-                    output_schema: None,
-                    tags: vec!["echo".to_string(), "test".to_string()],
-                    price: price(&[("calls", 0.01, 1.0)]),
-                },
-            },
-            Entry {
-                kind: EntryKind::Media,
-                manifest: Manifest {
-                    name: "image".to_string(),
-                    description: "Generate an image".to_string(),
-                    input_schema: r#"{"type":"object"}"#.to_string(),
-                    output_schema: None,
-                    tags: vec!["image".to_string(), "media".to_string()],
-                    price: price(&[("calls", 0.01, 1.0)]),
-                },
-            },
-        ],
+        entries,
         skills: vec![Skill {
             name: "test-skill".to_string(),
             description: "A test skill".to_string(),
@@ -129,32 +219,77 @@ fn descriptor() -> Descriptor {
                         .to_string(),
             }],
         }],
-        settings: vec![
-            setting(
-                "upstream_url",
-                SettingKind::Url,
-                false,
-                Some(DEFAULT_UPSTREAM),
-                "Fake upstream base URL",
-            ),
-            setting("api_key", SettingKind::Secret, true, None, "API key"),
-            setting(
-                "behavior",
-                SettingKind::String,
-                false,
-                Some("ok"),
-                "Chat behavior override",
-            ),
-            setting(
-                "tool_name",
-                SettingKind::String,
-                false,
-                Some(""),
-                "Tool name emitted by the tool_call behavior",
-            ),
-        ],
+        settings,
         hosts: vec!["127.0.0.1".to_string()],
+        #[cfg(feature = "dep-failure")]
+        dependencies: vec![
+            "github:acme/deps:dep_ok_placeholder.wasm".to_string(),
+            "github:acme/deps:dep_bad_placeholder.wasm".to_string(),
+        ],
+        #[cfg(all(feature = "dep-caller", not(feature = "dep-failure")))]
+        dependencies: vec!["local:atomic_router_test_dep_plugin".to_string()],
+        #[cfg(not(any(feature = "dep-caller", feature = "dep-failure")))]
+        dependencies: vec![],
+        catalog_ttl_s,
     }
+}
+
+fn snapshot_entries() -> Vec<Entry> {
+    let Ok(contents) = std::fs::read_to_string("/data/catalog.json") else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&contents) else {
+        return Vec::new();
+    };
+    if value
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        != Some(1)
+    {
+        return Vec::new();
+    }
+    let Some(items) = value.get("entries").and_then(serde_json::Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| {
+            let name = item.get("name")?.as_str()?.trim();
+            if name.is_empty() || name.chars().count() > 128 {
+                return None;
+            }
+            let description = item
+                .get("description")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            let tags = item
+                .get("tags")
+                .and_then(serde_json::Value::as_array)
+                .map(|tags| {
+                    tags.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let rate = item
+                .get("price_calls")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            Some(Entry {
+                kind: EntryKind::Tool,
+                manifest: Manifest {
+                    name: name.to_string(),
+                    description,
+                    input_schema: r#"{"type":"object"}"#.to_string(),
+                    output_schema: None,
+                    tags,
+                    price: price(&[("calls", rate, 1.0)]),
+                },
+            })
+        })
+        .collect()
 }
 
 fn upstream_url() -> String {
@@ -357,6 +492,9 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
     }
 
     fn install() -> Result<InstallReport, ProviderError> {
+        if cfg!(feature = "install-fail") {
+            return Err(provider_error(502, "install_failed", "install hook failed"));
+        }
         let url = format!("{}/install", upstream_url());
         let request = host_api::HttpRequest {
             method: "GET".to_string(),
@@ -376,12 +514,181 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
         Ok(InstallReport { message: None })
     }
 
+    fn sync() -> Result<SyncReport, ProviderError> {
+        #[cfg(feature = "dynamic")]
+        {
+            // Missing required setting -> no-op ok, snapshot unchanged (D147).
+            if host_api::get_setting("api_key").is_none() {
+                return Ok(SyncReport { message: None });
+            }
+            let behavior =
+                host_api::get_setting("sync_behavior").unwrap_or_else(|| "ok".to_string());
+            match behavior.as_str() {
+                "error" => return Err(provider_error(502, "upstream_error", "sync failed")),
+                "trap" => unreachable!("test-plugin sync trap behavior"),
+                "timeout" => loop {
+                    std::hint::spin_loop();
+                },
+                _ => {}
+            }
+            let json = host_api::get_setting("catalog_json").unwrap_or_default();
+            if json.trim().is_empty() {
+                return Ok(SyncReport { message: None });
+            }
+            if serde_json::from_str::<serde_json::Value>(&json).is_err() {
+                return Err(provider_error(
+                    400,
+                    "invalid_request",
+                    "catalog_json is not valid JSON",
+                ));
+            }
+            std::fs::write("/data/catalog.json.tmp", json.as_bytes())
+                .map_err(|error| provider_error(500, "io_error", error.to_string()))?;
+            std::fs::rename("/data/catalog.json.tmp", "/data/catalog.json")
+                .map_err(|error| provider_error(500, "io_error", error.to_string()))?;
+        }
+        Ok(SyncReport { message: None })
+    }
+
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
         // The required `api_key` is checked for every surface/behavior.
         if host_api::get_setting("api_key").is_none() {
             return Err(provider_error(400, "missing_setting", "api_key"));
         }
         let base = upstream_url();
+        #[cfg(feature = "dep-caller")]
+        if call.surface == Surface::Tool {
+            if matches!(call.entry.as_deref(), Some("call_dep") | Some("dep_echo")) {
+                let request: serde_json::Value =
+                    serde_json::from_slice(&call.payload).map_err(|error| {
+                        provider_error(400, "invalid_request", format!("bad payload: {error}"))
+                    })?;
+                let arguments = request
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
+                let fail = arguments
+                    .get("fail")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let slow = arguments
+                    .get("slow")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                if arguments
+                    .get("missing_entry")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+                {
+                    let inner_call = host_api::PluginCall {
+                        plugin: "local:atomic_router_test_dep_plugin".to_string(),
+                        surface: Surface::Tool,
+                        model: None,
+                        entry: Some("missing_entry".to_string()),
+                        payload: serde_json::to_vec(&serde_json::json!({"schema":"atomic-router.opaque.request/v1","arguments":{}})).unwrap_or_default(),
+                    };
+                    return match host_api::call_plugin(inner_call).await? {
+                        CallResult::Complete(bytes) => Ok(CallResult::Complete(bytes)),
+                        _ => Err(provider_error(
+                            502,
+                            "dependency_error",
+                            "unexpected dependency result",
+                        )),
+                    };
+                }
+                if arguments
+                    .get("missing_model")
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false)
+                {
+                    let inner_call = host_api::PluginCall {
+                        plugin: "local:atomic_router_test_dep_plugin".to_string(),
+                        surface: Surface::Decision,
+                        model: Some("missing_model".to_string()),
+                        entry: None,
+                        payload: serde_json::to_vec(&serde_json::json!({"schema":"atomic-router.decision.request/v1","model":"missing_model","questions":[]})).unwrap_or_default(),
+                    };
+                    return match host_api::call_plugin(inner_call).await? {
+                        CallResult::Complete(bytes) => Ok(CallResult::Complete(bytes)),
+                        _ => Err(provider_error(
+                            502,
+                            "dependency_error",
+                            "unexpected dependency result",
+                        )),
+                    };
+                }
+                if slow {
+                    let inner = serde_json::json!({
+                        "schema": "atomic-router.opaque.request/v1",
+                        "arguments": {},
+                    });
+                    let inner_call = host_api::PluginCall {
+                        plugin: "local:atomic_router_test_dep_plugin".to_string(),
+                        surface: Surface::Media,
+                        model: None,
+                        entry: Some("dep_slow".to_string()),
+                        payload: serde_json::to_vec(&inner).unwrap_or_default(),
+                    };
+                    return match host_api::call_plugin(inner_call).await? {
+                        CallResult::Complete(bytes) => Ok(CallResult::Complete(bytes)),
+                        _ => Err(provider_error(
+                            502,
+                            "dependency_error",
+                            "unexpected dependency result",
+                        )),
+                    };
+                }
+                let message = if fail {
+                    "fail".to_string()
+                } else {
+                    arguments
+                        .get("message")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("ping")
+                        .to_string()
+                };
+                let inner = serde_json::json!({
+                    "schema": "atomic-router.opaque.request/v1",
+                    "arguments": {"message": message},
+                });
+                let inner_call = host_api::PluginCall {
+                    plugin: "local:atomic_router_test_dep_plugin".to_string(),
+                    surface: Surface::Tool,
+                    model: None,
+                    entry: Some("dep_echo".to_string()),
+                    payload: serde_json::to_vec(&inner).unwrap_or_default(),
+                };
+                return match host_api::call_plugin(inner_call).await? {
+                    CallResult::Complete(bytes) => Ok(CallResult::Complete(bytes)),
+                    _ => Err(provider_error(
+                        502,
+                        "dependency_error",
+                        "unexpected dependency result",
+                    )),
+                };
+            }
+            if call.entry.as_deref() == Some("call_undeclared") {
+                let inner = serde_json::json!({
+                    "schema": "atomic-router.opaque.request/v1",
+                    "arguments": {"message": "ping"},
+                });
+                let inner_call = host_api::PluginCall {
+                    plugin: "local:not_a_declared_dependency".to_string(),
+                    surface: Surface::Tool,
+                    model: None,
+                    entry: Some("dep_echo".to_string()),
+                    payload: serde_json::to_vec(&inner).unwrap_or_default(),
+                };
+                return match host_api::call_plugin(inner_call).await? {
+                    CallResult::Complete(bytes) => Ok(CallResult::Complete(bytes)),
+                    _ => Err(provider_error(
+                        502,
+                        "dependency_error",
+                        "unexpected dependency result",
+                    )),
+                };
+            }
+        }
         if call.surface == Surface::Realtime {
             return realtime(&base, call.inbound);
         }

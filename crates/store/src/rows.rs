@@ -48,15 +48,24 @@ pub struct PluginRow {
     pub installed_at: i64,
     pub updated_at: i64,
     pub described_at: i64,
+    /// Declared dependency ids, as written in `describe()` (D148).
+    pub dependencies: Vec<String>,
+    /// Snapshot TTL in seconds; 0 = static catalog, host never calls `sync()` (D147).
+    pub catalog_ttl_s: i64,
+    /// Unix ms of the last successful `sync()`; 0 = never.
+    pub synced_at: i64,
+    /// Last sync failure message; None when the last sync succeeded or never ran.
+    pub sync_error: Option<String>,
 }
 
 impl PluginRow {
-    pub const COLUMNS: &'static str = "id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at";
+    pub const COLUMNS: &'static str = "id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error";
 
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let source: String = row.get(3)?;
         let status: String = row.get(7)?;
         let hosts: String = row.get(10)?;
+        let dependencies: String = row.get(14)?;
         Ok(Self {
             id: row.get(0)?,
             plugin_key: row.get(1)?,
@@ -72,6 +81,10 @@ impl PluginRow {
             installed_at: row.get(11)?,
             updated_at: row.get(12)?,
             described_at: row.get(13)?,
+            dependencies: json_field(&dependencies, 14)?,
+            catalog_ttl_s: row.get(15)?,
+            synced_at: row.get(16)?,
+            sync_error: row.get(17)?,
         })
     }
 }

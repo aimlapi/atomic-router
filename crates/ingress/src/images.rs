@@ -256,6 +256,7 @@ async fn resolve_media_entry(
 
 fn attempt_draft(
     entry: &ToolEntry,
+    attempt_index: i64,
     started_at: i64,
     started: Instant,
     status: AttemptStatus,
@@ -263,6 +264,7 @@ fn attempt_draft(
     failure: Option<&AttemptFailure>,
 ) -> AttemptDraft {
     AttemptDraft {
+        attempt_index,
         kind: AttemptKind::Media,
         plugin_id: Some(entry.plugin_id.clone()),
         provider_model: None,
@@ -321,9 +323,11 @@ async fn invoke_entry(
     state: &Arc<IngressState>,
     entry: &ToolEntry,
     arguments: Value,
+    attempt_index: i64,
     started_at: i64,
     started: Instant,
     total_deadline: tokio::time::Instant,
+    tracker: &attempts::CallTracker,
 ) -> (ImageOutcome, AttemptDraft) {
     let slug = naming::slug(&entry.plugin_key);
     let module_path = state
@@ -338,6 +342,7 @@ async fn invoke_entry(
                 AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
             let draft = attempt_draft(
                 entry,
+                attempt_index,
                 started_at,
                 started,
                 failure.status(),
@@ -353,6 +358,7 @@ async fn invoke_entry(
             let failure = AttemptFailure::Protocol(error.message);
             let draft = attempt_draft(
                 entry,
+                attempt_index,
                 started_at,
                 started,
                 failure.status(),
@@ -368,6 +374,7 @@ async fn invoke_entry(
             let failure = AttemptFailure::Protocol(format!("serialize opaque request: {error}"));
             let draft = attempt_draft(
                 entry,
+                attempt_index,
                 started_at,
                 started,
                 failure.status(),
@@ -383,6 +390,7 @@ async fn invoke_entry(
         model: None,
         entry: Some(entry.local_name.clone()),
         payload,
+        context: tracker.context.clone(),
     };
     let outcome = tokio::time::timeout_at(
         total_deadline,
@@ -399,6 +407,7 @@ async fn invoke_entry(
     let failed = |failure: AttemptFailure| {
         let draft = attempt_draft(
             entry,
+            attempt_index,
             started_at,
             started,
             failure.status(),
@@ -461,6 +470,7 @@ async fn invoke_entry(
             let media_output = media_output_json(&blocks);
             let draft = attempt_draft(
                 entry,
+                attempt_index,
                 started_at,
                 started,
                 AttemptStatus::Ok,
@@ -532,17 +542,22 @@ async fn run(
     let parsed = parse_request(&body)?;
     let entry = resolve_media_entry(&state, &parsed.model, total_deadline).await?;
     let arguments = entry_arguments(&entry, &parsed)?;
+    let tracker = attempts::CallTracker::new(&request_id, total_deadline);
+    let attempt_index = tracker.next_attempt_index();
     let started = Instant::now();
     let (outcome, draft) = invoke_entry(
         &state,
         &entry,
         arguments,
+        attempt_index,
         started_at,
         started,
         total_deadline,
+        &tracker,
     )
     .await;
-    let attempts = vec![draft];
+    let mut attempts = vec![draft];
+    attempts.extend(tracker.take_nested());
     match outcome {
         ImageOutcome::Done {
             data,

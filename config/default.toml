@@ -10,7 +10,16 @@ path = "~/.atomic-router/router.sqlite3"
 managed_dir = "~/.atomic-router"
 
 [plugins]
-default = []               # plugin ids installed at boot when missing (D43, D77)
+default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm",
+]
 
 [timeouts]                 # ms unless suffixed _s (D59, D82)
 first_event_ms  = 30000
@@ -25,6 +34,7 @@ realtime_idle_s = 300
 realtime_max_s  = 3600
 describe_ms     = 5000
 install_ms      = 30000
+sync_ms         = 180000     # one sync() call of a dynamic catalog (D147)
 
 [limits]                   # (D59, D61, D68, D77, D82)
 max_instances           = 64
@@ -36,12 +46,14 @@ tool_rounds             = 5
 cpu_budget_ms           = 5000
 memory_mib              = 256
 refresh_min_interval_ms = 10000
+catalog_check_interval_s = 60   # background sync loop period (D147); 0 = loop disabled
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
 budget_usd              = 0.0 # 0 = unlimited; spend cap in USD per budget_period (D141)
 budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (all retained records) (D141)
 
-[tools]                    # catalog entry merge into chat `tools` (D88, D140)
-merge = "all"              # "all" (default) | "matching" (entries whose name/tags match request words) | "off"
+[tools]                    # catalog entry merge into chat `tools` (D88, D140, D147)
+merge = "matching"         # "matching" (default) | "all" | "off"; entries whose name/tags match request words
+merge_max = 64             # cap on merged catalog entries after filtering, mcp_name ascending (0 = uncapped; D147)
 
 [telemetry]
 retention_days = 30        # 0 = keep forever

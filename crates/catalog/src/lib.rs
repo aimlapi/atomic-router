@@ -17,7 +17,10 @@ use atomic_router_shared::surface::{EntryKind, PriceSource, Surface};
 use atomic_router_store::Db;
 use serde_json::Value;
 
-pub use ingest::{Prepared, prepare, validate_descriptor, write_catalog};
+pub use ingest::{
+    Prepared, apply_descriptor, catalog_ttl_s_from, dependencies_from, hosts_from, prepare,
+    validate_descriptor, write_catalog,
+};
 pub use snapshot::descriptor_json;
 
 pub(crate) fn internal(error: impl std::fmt::Display) -> RouterError {

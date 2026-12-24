@@ -1,0 +1,618 @@
+//! P11 (D147): contract 0.2.0 dynamic catalogs — install/refresh/background sync,
+//! removed snapshot entries, sync failure keeps the catalog and sets `sync_error`,
+//! keyless no-op sync, the merge cap, empty price rules in `/v1/models?include=pricing`,
+//! GitHub token handling and migration 0004.
+
+mod harness;
+mod support;
+
+use std::path::Path;
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+use harness::Harness;
+use serde_json::{Value, json};
+
+const CONTRACT: &str = "atomic-router:provider@0.2.0";
+
+fn dynamic_wasm_bytes() -> Vec<u8> {
+    static BUILT: OnceLock<Vec<u8>> = OnceLock::new();
+    BUILT
+        .get_or_init(|| {
+            if let Ok(path) = std::env::var("ATOMIC_ROUTER_TEST_DYNAMIC_PLUGIN") {
+                return std::fs::read(path).expect("read dynamic fixture");
+            }
+            let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+            let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
+            let status = Command::new(cargo)
+                .current_dir(&root)
+                .args([
+                    "build",
+                    "--release",
+                    "--target",
+                    "wasm32-wasip2",
+                    "-p",
+                    "atomic-router-test-plugin",
+                    "--features",
+                    "dynamic",
+                    "--target-dir",
+                    "target/dynamic",
+                ])
+                .status()
+                .expect("build dynamic test-plugin");
+            assert!(status.success(), "dynamic test-plugin build failed");
+            std::fs::read(
+                root.join("target/dynamic/wasm32-wasip2/release/atomic_router_test_plugin.wasm"),
+            )
+            .expect("dynamic test-plugin wasm")
+        })
+        .clone()
+}
+
+fn write_dynamic_wasm(dir: &Path, name: &str) -> String {
+    let path = dir.join(format!("{name}.wasm"));
+    std::fs::write(&path, dynamic_wasm_bytes()).expect("write dynamic wasm");
+    path.to_string_lossy().into_owned()
+}
+
+fn snapshot(entries: &[(&str, &str)]) -> String {
+    json!({
+        "schema_version": 1,
+        "entries": entries
+            .iter()
+            .map(|(name, description)| json!({
+                "name": name,
+                "description": description,
+                "tags": ["dynamic"],
+                "price_calls": 0.0
+            }))
+            .collect::<Vec<_>>()
+    })
+    .to_string()
+}
+
+fn pid(id: &str) -> String {
+    let mut out = String::new();
+    for byte in id.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn ensure_install_stub() {
+    static STUB: OnceLock<()> = OnceLock::new();
+    STUB.get_or_init(|| {
+        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:18080") else {
+            return;
+        };
+        listener.set_nonblocking(true).expect("nonblocking stub");
+        std::thread::Builder::new()
+            .name("p11-install-stub".to_string())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("stub runtime");
+                runtime.block_on(async move {
+                    let listener =
+                        tokio::net::TcpListener::from_std(listener).expect("tokio stub listener");
+                    let app = axum::Router::new().route(
+                        "/install",
+                        axum::routing::get(|| async { axum::Json(json!({})) }),
+                    );
+                    let _ = axum::serve(listener, app).await;
+                });
+            })
+            .expect("spawn install stub thread");
+    });
+}
+
+async fn admin_request(
+    h: &Harness,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> (u16, Value) {
+    let client = reqwest::Client::new();
+    let mut request = client
+        .request(method, h.admin_url(&format!("/api/v1/admin{path}")))
+        .bearer_auth(&h.admin_token)
+        .header(reqwest::header::CONTENT_TYPE, "application/json");
+    if let Some(body) = body {
+        request = request.json(&body);
+    } else {
+        request = request.body("{}");
+    }
+    let response = request.send().await.expect("admin request");
+    let status = response.status().as_u16();
+    let value = response.json().await.unwrap_or(Value::Null);
+    (status, value)
+}
+
+async fn install(h: &Harness, source: &str, settings: Value) -> (u16, Value) {
+    admin_request(
+        h,
+        reqwest::Method::POST,
+        "/plugins",
+        Some(json!({ "source": source, "settings": settings })),
+    )
+    .await
+}
+
+async fn set_setting(h: &Harness, plugin_id: &str, name: &str, value: &str) -> (u16, Value) {
+    admin_request(
+        h,
+        reqwest::Method::PUT,
+        &format!("/settings/{}/{name}", pid(&plugin_id)),
+        Some(json!({ "value": value })),
+    )
+    .await
+}
+
+async fn tool_local_names(h: &Harness) -> Vec<String> {
+    let (status, body) = admin_request(h, reqwest::Method::GET, "/tools", None).await;
+    assert_eq!(status, 200, "{body}");
+    let mut names: Vec<String> = body["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| item["local_name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+async fn wait_for_tools<F>(h: &Harness, predicate: F) -> Vec<String>
+where
+    F: Fn(&[String]) -> bool,
+{
+    let deadline = Instant::now() + harness::ready_timeout();
+    loop {
+        let names = tool_local_names(h).await;
+        if predicate(&names) {
+            return names;
+        }
+        if Instant::now() >= deadline {
+            panic!("tools never matched; last: {names:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn p11_dynamic_install_sync_refresh_and_removed_entries() {
+    support::set_install_status("dyn1", 200);
+    let base = support::base("dyn1");
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_dynamic_wasm(dir.path(), "dynplug");
+    let h = Harness::start();
+    let first = snapshot(&[("dyn_alpha", "Alpha"), ("dyn_beta", "Beta")]);
+    let (status, body) = install(
+        &h,
+        &source,
+        json!({
+            "upstream_url": base,
+            "api_key": "k",
+            "catalog_json": first,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["contract"], CONTRACT);
+    assert_eq!(body["catalog_ttl_s"], 3600);
+    assert_eq!(body["sync_error"], Value::Null);
+    assert!(body["synced_at"].as_i64().unwrap() > 0);
+    let plugin_id = body["id"].as_str().unwrap().to_string();
+    assert_eq!(plugin_id, "local:dynplug");
+    // Install-time sync ran and ingested the snapshot entries next to the static ones.
+    let tools = tool_local_names(&h).await;
+    assert_eq!(
+        tools,
+        vec!["dyn_alpha", "dyn_beta", "echo", "image"],
+        "{tools:?}"
+    );
+
+    // A snapshot change removes entries no longer in the descriptor (replacement semantics).
+    let second = snapshot(&[("dyn_gamma", "Gamma")]);
+    let (status, body) = set_setting(&h, &plugin_id, "catalog_json", &second).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::POST,
+        &format!("/plugins/{}/refresh", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["sync_error"], Value::Null);
+    let tools = tool_local_names(&h).await;
+    assert_eq!(tools, vec!["dyn_gamma", "echo", "image"], "{tools:?}");
+}
+
+#[tokio::test]
+async fn p11_dynamic_keyless_noop_then_background_ttl_sync() {
+    support::set_install_status("dyn2", 200);
+    let base = support::base("dyn2");
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_dynamic_wasm(dir.path(), "dynbg");
+    let h = Harness::start_with("[limits]\ncatalog_check_interval_s = 1\n");
+    let first = snapshot(&[("dyn_alpha", "Alpha")]);
+    // No api_key: with a required setting unset sync() returns ok without network and
+    // leaves the snapshot unchanged (here: absent), so the catalog is the static one.
+    let (status, body) = install(
+        &h,
+        &source,
+        json!({
+            "upstream_url": base,
+            "catalog_json": first,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["sync_error"], Value::Null);
+    assert!(body["synced_at"].as_i64().unwrap() > 0);
+    let plugin_id = body["id"].as_str().unwrap().to_string();
+    assert_eq!(tool_local_names(&h).await, vec!["echo", "image"]);
+
+    // Setting the key marks the catalog due; the background loop syncs within one tick.
+    let (status, body) = set_setting(&h, &plugin_id, "api_key", "k").await;
+    assert_eq!(status, 200, "{body}");
+    let tools = wait_for_tools(&h, |names| names.contains(&"dyn_alpha".to_string())).await;
+    assert_eq!(tools, vec!["dyn_alpha", "echo", "image"], "{tools:?}");
+
+    // A later snapshot change replaces the dynamic entries on the next tick.
+    let second = snapshot(&[("dyn_beta", "Beta")]);
+    let (status, body) = set_setting(&h, &plugin_id, "catalog_json", &second).await;
+    assert_eq!(status, 200, "{body}");
+    let tools = wait_for_tools(&h, |names| {
+        names.contains(&"dyn_beta".to_string()) && !names.contains(&"dyn_alpha".to_string())
+    })
+    .await;
+    assert_eq!(tools, vec!["dyn_beta", "echo", "image"], "{tools:?}");
+}
+
+#[tokio::test]
+async fn p11_dynamic_sync_failure_keeps_snapshot_and_sets_sync_error() {
+    support::set_install_status("dyn3", 200);
+    let base = support::base("dyn3");
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_dynamic_wasm(dir.path(), "dynfail");
+    let h = Harness::start();
+    let first = snapshot(&[("dyn_alpha", "Alpha")]);
+    // Install sync fails: the plugin stays active with its pre-sync (static) catalog and
+    // sync_error set; install still succeeds.
+    let (status, body) = install(
+        &h,
+        &source,
+        json!({
+            "upstream_url": base,
+            "api_key": "k",
+            "catalog_json": first,
+            "sync_behavior": "error",
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert!(
+        body["sync_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("sync failed"),
+        "{body}"
+    );
+    let plugin_id = body["id"].as_str().unwrap().to_string();
+    assert_eq!(tool_local_names(&h).await, vec!["echo", "image"]);
+
+    // A successful refresh syncs, ingests the snapshot and clears sync_error.
+    let (status, body) = set_setting(&h, &plugin_id, "sync_behavior", "ok").await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::POST,
+        &format!("/plugins/{}/refresh", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["sync_error"], Value::Null);
+    assert!(body["synced_at"].as_i64().unwrap() > 0);
+    let tools = tool_local_names(&h).await;
+    assert_eq!(tools, vec!["dyn_alpha", "echo", "image"], "{tools:?}");
+
+    // A failed refresh keeps the snapshot entries, stays active and records sync_error.
+    let (status, body) = set_setting(&h, &plugin_id, "sync_behavior", "error").await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::POST,
+        &format!("/plugins/{}/refresh", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert!(
+        body["sync_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("sync failed"),
+        "{body}"
+    );
+    let tools = tool_local_names(&h).await;
+    assert_eq!(tools, vec!["dyn_alpha", "echo", "image"], "{tools:?}");
+}
+
+#[tokio::test]
+async fn p11_github_token_only_to_base_origin_and_errors_hint_env() {
+    support::set_install_status("gh1", 200);
+    let github_base = support::base_url();
+    let upstream = support::base("gh1");
+
+    // With the token: sent to the loopback GitHub stub as a bearer token.
+    support::clear_github_requests();
+    support::set_github_status(0);
+    let h = Harness::start_with_env(
+        "",
+        &[
+            ("ATOMIC_ROUTER_GITHUB_BASE_URL", github_base.as_str()),
+            ("ATOMIC_ROUTER_GITHUB_TOKEN", "sekret-token"),
+        ],
+    );
+    let (status, body) = install(
+        &h,
+        "github:org/repo:v1:test-plugin.wasm",
+        json!({ "upstream_url": upstream }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(
+        support::github_auth_headers(),
+        vec![Some("Bearer sekret-token".to_string())]
+    );
+
+    // Without the token: no Authorization header is sent.
+    support::clear_github_requests();
+    let h = Harness::start_with_env(
+        "",
+        &[("ATOMIC_ROUTER_GITHUB_BASE_URL", github_base.as_str())],
+    );
+    let (status, body) = install(
+        &h,
+        "github:org/other:v1:test-plugin.wasm",
+        json!({ "upstream_url": upstream }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(support::github_auth_headers(), vec![None]);
+
+    // 404: the install_failed fetch message keeps URL and status and names the env var.
+    support::clear_github_requests();
+    support::set_github_status(404);
+    let (status, body) = install(
+        &h,
+        "github:org/private:v1:test-plugin.wasm",
+        json!({ "upstream_url": upstream }),
+    )
+    .await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"]["code"], "install_failed");
+    assert_eq!(body["error"]["details"]["stage"], "fetch");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("404"), "{message}");
+    assert!(message.contains("ATOMIC_ROUTER_GITHUB_TOKEN"), "{message}");
+    assert!(
+        message.contains("/org/private/releases/download/"),
+        "{message}"
+    );
+    support::set_github_status(0);
+
+    // Boot default fetch uses the same token helper.
+    ensure_install_stub();
+    support::clear_github_requests();
+    let h = Harness::start_with_env(
+        "[plugins]\ndefault = [\"github:org/repo:v1:test-plugin.wasm\"]\n",
+        &[
+            ("ATOMIC_ROUTER_GITHUB_BASE_URL", github_base.as_str()),
+            ("ATOMIC_ROUTER_GITHUB_TOKEN", "sekret-token"),
+        ],
+    );
+    let (status, body) = admin_request(&h, reqwest::Method::GET, "/plugins", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(
+        support::github_auth_headers(),
+        vec![Some("Bearer sekret-token".to_string())]
+    );
+
+    // The `/releases/latest` redirect helper reads the tag and sends the token.
+    support::clear_github_requests();
+    support::set_github_latest_tag("v9.9.9");
+    let base_url = support::base_url();
+    // SAFETY: only this test mutates these process env vars in this test binary.
+    unsafe {
+        std::env::set_var("ATOMIC_ROUTER_GITHUB_BASE_URL", &base_url);
+        std::env::set_var("ATOMIC_ROUTER_GITHUB_TOKEN", "sekret-token");
+    }
+    let tag =
+        atomic_router_control::plugins::github_latest_tag("org", "repo", Duration::from_secs(5))
+            .await
+            .expect("latest tag");
+    assert_eq!(tag, "v9.9.9");
+    assert_eq!(
+        support::github_auth_headers(),
+        vec![Some("Bearer sekret-token".to_string())]
+    );
+    unsafe {
+        std::env::remove_var("ATOMIC_ROUTER_GITHUB_BASE_URL");
+        std::env::remove_var("ATOMIC_ROUTER_GITHUB_TOKEN");
+    }
+    support::set_github_latest_tag("v1");
+}
+
+#[tokio::test]
+async fn p11_empty_price_rules_null_models_pricing() {
+    support::set_install_status("price1", 200);
+    let base = support::base("price1");
+    let h = Harness::start();
+    let (status, body) = install(
+        &h,
+        &support::test_plugin_wasm_path().to_string_lossy(),
+        json!({ "upstream_url": base, "api_key": "k" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let plugin_id = body["id"].as_str().unwrap().to_string();
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::PUT,
+        &format!("/models/{}/chat/test-chat/price", pid(&plugin_id)),
+        Some(json!({"price": {"currency": "USD", "rules": []}})),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let response = reqwest::Client::new()
+        .get(h.data_url("/v1/models?include=pricing"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    let entry = body["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "test-chat")
+        .expect("test-chat model");
+    assert_eq!(entry["pricing"]["currency"], "USD");
+    assert_eq!(entry["pricing"]["input_per_million"], Value::Null);
+    assert_eq!(entry["pricing"]["output_per_million"], Value::Null);
+    assert_eq!(entry["pricing"]["cached_input_per_million"], Value::Null);
+    assert_eq!(entry["pricing"]["rules"], json!([]));
+    assert_eq!(entry["pricing"]["source"], "operator");
+}
+
+#[tokio::test]
+async fn p11_merge_default_matching_and_merge_max_cap() {
+    support::set_install_status("merge1", 200);
+    let base = support::base("merge1");
+    let h = Harness::start_with("[limits]\nrefresh_min_interval_ms = 0\n");
+    let dir = tempfile::tempdir().unwrap();
+    let merge1 = dir.path().join("merge1.wasm");
+    std::fs::write(&merge1, support::test_plugin_wasm_bytes()).unwrap();
+    let (status, body) = install(
+        &h,
+        &merge1.to_string_lossy(),
+        json!({ "upstream_url": base, "api_key": "k" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let client = reqwest::Client::new();
+    for (message, expected) in [
+        ("hi", vec![]),
+        ("please echo this", vec!["local_merge1__echo"]),
+        ("make images", vec!["local_merge1__image"]),
+    ] {
+        let response = client
+            .post(h.data_url("/v1/chat/completions"))
+            .json(&json!({
+                "model": "test-chat",
+                "messages": [{"role": "user", "content": message}],
+                "stream": false
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let _ = response.text().await.unwrap();
+        let payloads = support::recorded_payloads("merge1", "chat");
+        let last = payloads.last().expect("recorded payload");
+        let names: Vec<&str> = last["tools"]
+            .as_array()
+            .map(|tools| {
+                tools
+                    .iter()
+                    .map(|tool| tool["name"].as_str().unwrap())
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert_eq!(names, expected, "message {message:?}: {last}");
+    }
+
+    // merge_max caps the matched set in mcp_name ascending order.
+    let capped =
+        Harness::start_with("[tools]\nmerge_max = 1\n[limits]\nrefresh_min_interval_ms = 0\n");
+    let base = support::base("merge2");
+    support::set_install_status("merge2", 200);
+    let merge2 = dir.path().join("merge2.wasm");
+    std::fs::write(&merge2, support::test_plugin_wasm_bytes()).unwrap();
+    let (status, body) = install(
+        &capped,
+        &merge2.to_string_lossy(),
+        json!({ "upstream_url": base, "api_key": "k" }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let response = client
+        .post(capped.data_url("/v1/chat/completions"))
+        .json(&json!({
+            "model": "test-chat",
+            "messages": [{"role": "user", "content": "echo image"}],
+            "stream": false
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let _ = response.text().await.unwrap();
+    let payloads = support::recorded_payloads("merge2", "chat");
+    let names: Vec<&str> = payloads.last().unwrap()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["local_merge2__echo"]);
+}
+
+#[tokio::test]
+async fn p11_migration_0004_migrates_a_0003_database() {
+    const M1: &str = include_str!("../../store/migrations/0001_init.sql");
+    const M2: &str = include_str!("../../store/migrations/0002_prompt_breakdown.sql");
+    const M3: &str = include_str!("../../store/migrations/0003_media_output.sql");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("router.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(M1).unwrap();
+        conn.execute_batch(M2).unwrap();
+        conn.execute_batch(M3).unwrap();
+        conn.pragma_update(None, "user_version", 3).unwrap();
+        conn.execute(
+            "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at)
+             VALUES ('local:old', 'local:old', 'local_old', 'local', '/tmp/old.wasm', NULL, 'ab', 'active', NULL, '', '[]', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let db = atomic_router_store::Db::open(&path).expect("open 0003 database");
+    assert_eq!(db.user_version().unwrap(), 4);
+    let plugin = db.get_plugin("local:old").unwrap().expect("old plugin");
+    assert!(plugin.dependencies.is_empty());
+    assert_eq!(plugin.catalog_ttl_s, 0);
+    assert_eq!(plugin.synced_at, 0);
+    assert_eq!(plugin.sync_error, None);
+    // Fresh databases also land on 4.
+    let fresh = atomic_router_store::Db::open(&dir.path().join("fresh.sqlite3")).unwrap();
+    assert_eq!(fresh.user_version().unwrap(), 4);
+}

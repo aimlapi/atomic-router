@@ -107,10 +107,25 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         max_instances: limits.max_instances.max(1) as usize,
         describe_ms: timeouts.describe_ms.max(1) as u64,
         install_ms: timeouts.install_ms.max(1) as u64,
+        sync_ms: timeouts.sync_ms.max(1) as u64,
+        tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
+        media_ms: timeouts.media_ms.max(1) as u64,
+        decision_ms: timeouts.decision_ms.max(1) as u64,
+        audio_ms: timeouts.audio_ms.max(1) as u64,
+        embedding_ms: timeouts.embedding_ms.max(1) as u64,
+        total_ms: timeouts.total_ms.max(1) as u64,
     };
     let settings_source: Arc<dyn SettingsSource> = db.clone();
+    let dependencies = Arc::new(
+        atomic_router_control::plugins::StoreDependencyProvider::new(
+            db.clone(),
+            resolved.managed_dir.clone(),
+        ),
+    );
     let host = Arc::new(
-        ProviderHost::new(host_config, settings_source).map_err(|error| anyhow::anyhow!(error))?,
+        ProviderHost::new(host_config, settings_source)
+            .map_err(|error| anyhow::anyhow!(error))?
+            .with_dependencies(dependencies),
     );
     let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
         db.clone(),
@@ -154,6 +169,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             system_prompt,
             tools_merge,
+            tools_merge_max: resolved.config.tools.merge_max.max(0) as usize,
             budget_usd: limits.budget_usd.max(0.0),
             budget_period: limits.budget_period.clone(),
             data_tokens: resolved.config.auth.data_tokens.clone(),
@@ -175,15 +191,19 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         )
     };
     boot_default_plugins(&resolved.config.plugins.default, &fetch, &control).await;
+    // Boot: ensure every active plugin's declared dependencies are installed (D148,
+    // data-shapes §2 boot order); failures warn and the plugin stays active.
+    control.repair_dependencies().await;
 
-    // Boot: describe every active plugin before the readiness line; failures set
-    // `status = 'error'` (kept by `refresh_plugin`) and boot continues (D82, D99, D109).
+    // Boot: describe every active plugin from its snapshot before the readiness line (no
+    // sync); failures set `status = 'error'` (kept by `describe_plugin`) and boot
+    // continues (D82, D99, D109, D147).
     let plugins = db.list_plugins().unwrap_or_default();
     for plugin in plugins
         .into_iter()
         .filter(|plugin| plugin.status == PluginStatus::Active)
     {
-        match control.refresh_plugin(&plugin.id).await {
+        match control.describe_plugin(&plugin.id).await {
             Err(error) => {
                 tracing::warn!(plugin = %plugin.id, error = %error, "boot describe failed");
             }
@@ -199,6 +219,19 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     }
 
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
+
+    // D147: the background dynamic-catalog sync loop starts right after the readiness line
+    // (first pass immediately, then every `catalog_check_interval_s`; 0 disables it).
+    let catalog_check_interval_s = limits.catalog_check_interval_s.max(0) as u64;
+    if catalog_check_interval_s > 0 {
+        atomic_router_catalog::refresh::spawn_catalog_sync_loop(
+            db.clone(),
+            host.clone(),
+            resolved.managed_dir.clone(),
+            catalog_check_interval_s,
+            control.lifecycle_handle(),
+        );
+    }
 
     let data_router = atomic_router_ingress::router(ingress_state);
     let mcp_state = Arc::new(atomic_router_mcp::McpState {
@@ -283,13 +316,6 @@ pub async fn boot_default_plugins(
     }
 }
 
-fn github_base_url() -> String {
-    std::env::var("ATOMIC_ROUTER_GITHUB_BASE_URL")
-        .unwrap_or_else(|_| "https://github.com".to_string())
-        .trim_end_matches('/')
-        .to_string()
-}
-
 /// Fetches one boot-default plugin asset. A `github:<org>/<repo>:<tag>:<asset>` id is an
 /// HTTP GET of `{ATOMIC_ROUTER_GITHUB_BASE_URL|https://github.com}/<org>/<repo>/releases/
 /// download/<tag>/<asset>` (redirects followed, bounded by `install_ms`, at most
@@ -304,30 +330,20 @@ fn fetch_default_asset(
             .ok_or_else(|| format!("invalid github plugin id {id:?}"))?;
         let url = format!(
             "{}/{org}/{repo}/releases/download/{tag}/{asset}",
-            github_base_url()
+            atomic_router_control::plugins::github_base_url()
         );
         let deadline = Duration::from_millis(install_ms.max(1));
         // `serve` runs on the multi-thread runtime (`#[tokio::main]`).
         tokio::task::block_in_place(|| {
             tokio::runtime::Handle::current().block_on(async {
-                let started = tokio::time::Instant::now();
-                let client = reqwest::Client::builder()
-                    .redirect(reqwest::redirect::Policy::limited(10))
-                    .build()
-                    .map_err(|error| error.to_string())?;
-                let response = tokio::time::timeout_at(started + deadline, client.get(&url).send())
-                    .await
-                    .map_err(|_| "github fetch timed out".to_string())?
-                    .map_err(|error| format!("GET {url}: {error}"))?;
-                if !response.status().is_success() {
-                    return Err(format!("GET {url} returned {}", response.status()));
+                let response = atomic_router_control::plugins::github_fetch(&url, deadline).await?;
+                if !(200..300).contains(&response.status) {
+                    return Err(atomic_router_control::plugins::github_status_message(
+                        &url,
+                        response.status,
+                    ));
                 }
-                let remaining = deadline.saturating_sub(started.elapsed());
-                let body = tokio::time::timeout(remaining, response.bytes())
-                    .await
-                    .map_err(|_| "github fetch timed out".to_string())?
-                    .map_err(|error| format!("GET {url}: {error}"))?;
-                Ok::<Vec<u8>, String>(body.to_vec())
+                Ok::<Vec<u8>, String>(response.body)
             })
         })?
     } else {

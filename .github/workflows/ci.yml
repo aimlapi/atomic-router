@@ -26,6 +26,10 @@ env:
     --exclude atomic-router-provider-fal
     --exclude atomic-router-provider-monid
     --exclude atomic-router-provider-hirebase
+    --exclude atomic-router-provider-atomic-mail
+    --exclude atomic-router-provider-jev
+    --exclude atomic-router-provider-jobs
+    --exclude atomic-router-test-dep-plugin
 
 jobs:
   verify:
@@ -68,6 +72,10 @@ jobs:
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
+          cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
 
       - name: Provider unit tests (host target)
         run: |
@@ -75,6 +83,17 @@ jobs:
           cargo test -p atomic-router-provider-fal --lib
           cargo test -p atomic-router-provider-monid --lib
           cargo test -p atomic-router-provider-hirebase --lib
+          cargo test -p atomic-router-provider-atomic-mail --lib
+          cargo test -p atomic-router-provider-jev --lib
+          cargo test -p atomic-router-provider-jobs --lib
+
+      - name: shellcheck install.sh
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y shellcheck
+          fi
+          shellcheck install.sh
 
       - name: Workspace tests
         run: cargo test --workspace $EXCLUDES

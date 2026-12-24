@@ -1,11 +1,11 @@
 //! Opaque `tool` entries on the Hirebase API (D130).
 //!
-//! Fifteen entries, kind `tool`:
+//! Sixteen entries, kind `tool`:
 //! `hirebase_estimate`, `hirebase_usage`, `hirebase_search_jobs`, `hirebase_neural_search`,
 //! `hirebase_get_job`, `hirebase_lookup_jobs`, `hirebase_insights`,
 //! `hirebase_salary_benchmark`, `hirebase_task_status`, `hirebase_search_companies`,
 //! `hirebase_get_company`, `hirebase_company_jobs`, `hirebase_embed_resume`,
-//! `hirebase_job_categories`, `hirebase_industries`. Every entry has a real
+//! `hirebase_job_categories`, `hirebase_industries`, `hirebase_contacts`. Every entry has a real
 //! `input_schema` and `output_schema`; request `atomic-router.opaque.request/v1`
 //! `{arguments}`, response `atomic-router.opaque.response/v1` with the upstream JSON as a
 //! text content block, `measures.calls = 1` and `measures.usd` from Hirebase's published
@@ -302,6 +302,23 @@ fn industries_input() -> Value {
         "type": "object",
         "properties": {
             "industry": {"type": "string", "description": "Top-level industry to list subindustries for; omit to list top-level industries."}
+        },
+        "additionalProperties": false
+    })
+}
+
+fn contacts_input() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "job_id": {"type": "string", "minLength": 1, "description": "Hirebase job _id: submit contacts_extraction (POST /v2/jobs/contacts)."},
+            "linkedin_url": {"type": "string", "minLength": 1, "description": "Contact LinkedIn profile URL: submit enrich_contact (POST /v2/contacts/reveal)."},
+            "name": {"type": "string", "description": "Contact name to improve matching (enrich_contact only)."},
+            "functions": {"type": "array", "items": {"type": "string", "enum": ["legal", "hr", "recruiting", "executive", "other"]}},
+            "relationships": {"type": "array", "items": {"type": "string", "enum": ["hiring_manager", "function_leader", "recruiter", "hr", "executive", "other"]}},
+            "exclude": {"type": "object", "properties": {"linkedin_urls": {"type": "array", "items": {"type": "string"}}, "emails": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false},
+            "reveal_email": {"type": "boolean", "description": "Also reveal a work email ($0.05 per email found; default false for job_id, true for linkedin_url)."},
+            "reveal_phone": {"type": "boolean", "description": "Also reveal a direct phone ($0.40 per phone found; default false)."}
         },
         "additionalProperties": false
     })
@@ -710,6 +727,13 @@ const ENTRY_SPECS: &[EntrySpec] = &[
         input_schema: industries_input,
         output_schema: industries_output,
     },
+    EntrySpec {
+        name: "hirebase_contacts",
+        description: "Hiring Manager API, asynchronous (returns a task object immediately; poll hirebase_task_status, free). Send job_id (+ optional functions, relationships, exclude, reveal_email, reveal_phone) to start a contacts_extraction task (POST /v2/jobs/contacts); or linkedin_url (+ optional name, reveal_email default true, reveal_phone) to start an enrich_contact task (POST /v2/contacts/reveal). Costs settle when the task finishes: Free 5 free lookups, then included Hiring Manager runs or $0.30 per run that finds a contact; email reveal $0.05 and phone reveal $0.40 when found; nothing charged when nothing is found.",
+        tags: &["hirebase", "contacts", "hiring-manager", "tools"],
+        input_schema: contacts_input,
+        output_schema: task_output,
+    },
 ];
 
 #[cfg(test)]
@@ -793,6 +817,14 @@ pub(super) async fn opaque(
             let response = http_fetch(request)?;
             let value = success_json(&response)?;
             Outcome::ok(vec![text_block(&value)], INSIGHTS_USD)
+        }
+        "hirebase_contacts" => {
+            let request = contacts_request(base_url, api_key, &args)?;
+            let response = http_fetch(request)?;
+            let value = success_json(&response)?;
+            // Hiring Manager and reveal prices settle when the task finishes; the
+            // submit itself reports no per-call USD.
+            Outcome::ok(vec![text_block(&value)], 0.0)
         }
         "hirebase_salary_benchmark" => salary_benchmark(&args, api_key, base_url).await?,
         "hirebase_task_status" => {
@@ -1292,6 +1324,162 @@ pub(crate) fn insights_request(
         api_key,
         &body,
     )
+}
+
+fn validate_string_array(
+    args: &Map<String, Value>,
+    key: &str,
+    entry: &str,
+) -> Result<(), ProviderError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::Array(items)) if items.iter().all(Value::is_string) => Ok(()),
+        Some(_) => Err(provider_error(
+            400,
+            "invalid_request",
+            format!("{entry} `{key}` must be an array of strings"),
+        )),
+    }
+}
+
+fn validate_exclude(args: &Map<String, Value>, entry: &str) -> Result<(), ProviderError> {
+    match args.get("exclude") {
+        None | Some(Value::Null) => Ok(()),
+        Some(Value::Object(map)) => {
+            for (key, value) in map {
+                if !matches!(key.as_str(), "linkedin_urls" | "emails") {
+                    return Err(provider_error(
+                        400,
+                        "invalid_request",
+                        format!("{entry} unknown exclude field `{key}`"),
+                    ));
+                }
+                if !value.is_null()
+                    && !value
+                        .as_array()
+                        .is_some_and(|items| items.iter().all(Value::is_string))
+                {
+                    return Err(provider_error(
+                        400,
+                        "invalid_request",
+                        format!("{entry} `exclude.{key}` must be an array of strings"),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Some(_) => Err(provider_error(
+            400,
+            "invalid_request",
+            format!("{entry} `exclude` must be an object"),
+        )),
+    }
+}
+
+/// `hirebase_contacts` (D151 risk 3, live Hirebase contract): `job_id` posts
+/// `/v2/jobs/contacts` (contacts_extraction) and `linkedin_url` posts
+/// `/v2/contacts/reveal` (enrich_contact); both return a task object.
+pub(crate) fn contacts_request(
+    base_url: &str,
+    api_key: &str,
+    args: &Map<String, Value>,
+) -> Result<host_api::HttpRequest, ProviderError> {
+    let entry = "hirebase_contacts";
+    for key in args.keys() {
+        if !matches!(
+            key.as_str(),
+            "job_id"
+                | "linkedin_url"
+                | "name"
+                | "functions"
+                | "relationships"
+                | "exclude"
+                | "reveal_email"
+                | "reveal_phone"
+        ) {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                format!("{entry} unknown argument `{key}`"),
+            ));
+        }
+    }
+    let job_id = string_arg(args, "job_id", entry)?;
+    let linkedin_url = string_arg(args, "linkedin_url", entry)?;
+    let name = string_arg(args, "name", entry)?;
+    validate_string_array(args, "functions", entry)?;
+    validate_string_array(args, "relationships", entry)?;
+    validate_exclude(args, entry)?;
+    let reveal_email = optional_bool(args, "reveal_email", entry)?;
+    let reveal_phone = optional_bool(args, "reveal_phone", entry)?;
+    match (job_id, linkedin_url) {
+        (Some(job_id), None) => {
+            if name.is_some() {
+                return Err(provider_error(
+                    400,
+                    "invalid_request",
+                    format!("{entry} `name` is only accepted with `linkedin_url`"),
+                ));
+            }
+            let mut body = Map::new();
+            body.insert("job_id".to_string(), json!(job_id));
+            for key in ["functions", "relationships", "exclude"] {
+                if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
+                    body.insert(key.to_string(), value.clone());
+                }
+            }
+            if let Some(value) = reveal_email {
+                body.insert("reveal_email".to_string(), json!(value));
+            }
+            if let Some(value) = reveal_phone {
+                body.insert("reveal_phone".to_string(), json!(value));
+            }
+            json_post_request(
+                format!("{}/v2/jobs/contacts", api_base(base_url)),
+                api_key,
+                &Value::Object(body),
+            )
+        }
+        (None, Some(linkedin_url)) => {
+            for key in ["functions", "relationships", "exclude"] {
+                if args.get(key).is_some_and(|value| !value.is_null()) {
+                    return Err(provider_error(
+                        400,
+                        "invalid_request",
+                        format!("{entry} `{key}` is only accepted with `job_id`"),
+                    ));
+                }
+            }
+            let mut body = Map::new();
+            body.insert("linkedin_url".to_string(), json!(linkedin_url));
+            if let Some(name) = name {
+                body.insert("name".to_string(), json!(name));
+            }
+            // The reveal endpoint defaults reveal_email to true (live contract).
+            body.insert(
+                "reveal_email".to_string(),
+                json!(reveal_email.unwrap_or(true)),
+            );
+            if let Some(value) = reveal_phone {
+                body.insert("reveal_phone".to_string(), json!(value));
+            }
+            json_post_request(
+                format!("{}/v2/contacts/reveal", api_base(base_url)),
+                api_key,
+                &Value::Object(body),
+            )
+        }
+        (Some(_), Some(_)) => Err(provider_error(
+            400,
+            "invalid_request",
+            format!("{entry} takes either `job_id` or `linkedin_url`, not both"),
+        )),
+        (None, None) => Err(provider_error(
+            400,
+            "invalid_request",
+            format!("{entry} requires `job_id` or `linkedin_url`"),
+        )),
+    }
 }
 
 pub(crate) fn build_salary_benchmark_body(
@@ -2095,7 +2283,7 @@ mod tests {
     #[test]
     fn entries_expose_all_tools_with_schemas_and_zero_sort_price() {
         let entries = entries();
-        assert_eq!(entries.len(), 15);
+        assert_eq!(entries.len(), 16);
         let names: Vec<&str> = entries
             .iter()
             .map(|entry| entry.manifest.name.as_str())
@@ -2118,6 +2306,7 @@ mod tests {
                 "hirebase_embed_resume",
                 "hirebase_job_categories",
                 "hirebase_industries",
+                "hirebase_contacts",
             ]
         );
         assert_eq!(ENTRY_SPECS.len(), entries.len());
@@ -3169,5 +3358,97 @@ mod tests {
         let body = multipart_body("BOUND", "a\"b.txt", "text/plain", b"x");
         let text = String::from_utf8(body).expect("utf8");
         assert!(text.contains("filename=\"a'b.txt\""));
+    }
+
+    #[test]
+    fn contacts_request_routes_job_and_reveal_modes() {
+        let request = contacts_request(
+            "https://api.hirebase.org",
+            "k",
+            &args(json!({
+                "job_id": "j1",
+                "functions": ["recruiting"],
+                "relationships": ["hiring_manager"],
+                "exclude": {"linkedin_urls": ["https://linkedin.com/in/x"], "emails": ["a@b.c"]},
+                "reveal_email": true
+            })),
+        )
+        .expect("job contacts");
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "https://api.hirebase.org/v2/jobs/contacts");
+        assert_eq!(
+            request_body(&request),
+            json!({
+                "job_id": "j1",
+                "functions": ["recruiting"],
+                "relationships": ["hiring_manager"],
+                "exclude": {"linkedin_urls": ["https://linkedin.com/in/x"], "emails": ["a@b.c"]},
+                "reveal_email": true
+            })
+        );
+        // reveal_email defaults false on contacts_extraction.
+        let request = contacts_request(
+            "https://api.hirebase.org/",
+            "k",
+            &args(json!({"job_id": "j1"})),
+        )
+        .expect("default");
+        assert_eq!(request.url, "https://api.hirebase.org/v2/jobs/contacts");
+        assert_eq!(request_body(&request), json!({"job_id": "j1"}));
+
+        // linkedin_url posts /v2/contacts/reveal with reveal_email default true.
+        let request = contacts_request(
+            "https://api.hirebase.org",
+            "k",
+            &args(json!({"linkedin_url": "https://linkedin.com/in/jane", "name": "Jane"})),
+        )
+        .expect("reveal");
+        assert_eq!(request.url, "https://api.hirebase.org/v2/contacts/reveal");
+        assert_eq!(
+            request_body(&request),
+            json!({
+                "linkedin_url": "https://linkedin.com/in/jane",
+                "name": "Jane",
+                "reveal_email": true
+            })
+        );
+        let request = contacts_request(
+            "https://api.hirebase.org",
+            "k",
+            &args(json!({"linkedin_url": "https://linkedin.com/in/jane", "reveal_email": false})),
+        )
+        .expect("reveal no email");
+        assert_eq!(request_body(&request)["reveal_email"], false);
+
+        for (bad, needle) in [
+            (json!({}), "requires"),
+            (
+                json!({"job_id": "j1", "linkedin_url": "https://x"}),
+                "not both",
+            ),
+            (json!({"job_id": "j1", "name": "Jane"}), "name"),
+            (
+                json!({"linkedin_url": "https://x", "relationships": ["hr"]}),
+                "relationships",
+            ),
+            (json!({"job_id": "j1", "bogus": 1}), "unknown argument"),
+            (json!({"job_id": "j1", "functions": "hr"}), "functions"),
+            (
+                json!({"job_id": "j1", "exclude": {"bogus": []}}),
+                "exclude field",
+            ),
+            (
+                json!({"job_id": "j1", "reveal_email": "yes"}),
+                "reveal_email",
+            ),
+        ] {
+            let error =
+                contacts_request("https://api.hirebase.org", "k", &args(bad)).expect_err("bad");
+            assert_eq!(
+                (error.status, error.code.as_str()),
+                (400, "invalid_request")
+            );
+            assert!(error.message.contains(needle), "{}", error.message);
+        }
     }
 }

@@ -100,7 +100,7 @@ pub struct Control {
     /// Micro-USD spend queued in the telemetry writer, not yet persisted (D142).
     pub pending_spend_micros: Arc<AtomicU64>,
     /// Serializes plugin lifecycle mutations (install / update / remove / refresh).
-    pub lifecycle: tokio::sync::Mutex<()>,
+    pub lifecycle: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Control {
@@ -128,8 +128,13 @@ impl Control {
             budget_usd,
             budget_period,
             pending_spend_micros,
-            lifecycle: tokio::sync::Mutex::new(()),
+            lifecycle: Arc::new(tokio::sync::Mutex::new(())),
         }
+    }
+
+    /// The lifecycle mutex shared with the background `catalog_sync_loop` (D147).
+    pub fn lifecycle_handle(&self) -> Arc<tokio::sync::Mutex<()>> {
+        self.lifecycle.clone()
     }
 
     /// Installs a plugin from already-fetched wasm bytes — the fresh-install path used by
@@ -144,6 +149,7 @@ impl Control {
     ) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
         let now = plugins::now_ms();
+        let deadline = std::time::Instant::now() + hook_budget;
         let (id, key, source_ref, version, plugin_source) = parse_install_source(source)?;
         let slug = naming::slug(&key);
         let all = self.db.list_plugins().map_err(store_internal)?;
@@ -230,13 +236,31 @@ impl Control {
                     installed_at: now,
                     updated_at: now,
                     described_at: 0,
+                    dependencies: vec![],
+                    catalog_ttl_s: 0,
+                    synced_at: 0,
+                    sync_error: None,
                 };
                 self.db
                     .apply_plugin_incompatible(&plugin)
                     .map_err(store_internal)?;
-                Ok(plugins::plugin_json(&plugin))
+                Ok(plugins::plugin_json_single(&self.db, &plugin))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
+                let parsed = match plugins::parse_source(source) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        cleanup_new_data();
+                        return Err(error);
+                    }
+                };
+                if let Err(error) = self
+                    .ensure_dependencies_locked(&parsed, &descriptor_json, deadline)
+                    .await
+                {
+                    cleanup_new_data();
+                    return Err(error);
+                }
                 let prepared =
                     match atomic_router_catalog::prepare(&self.db, &key, &descriptor_json, now) {
                         Ok(prepared) => prepared,
@@ -266,6 +290,10 @@ impl Control {
                     installed_at: now,
                     updated_at: now,
                     described_at: now,
+                    dependencies: atomic_router_catalog::dependencies_from(&descriptor_json),
+                    catalog_ttl_s: atomic_router_catalog::catalog_ttl_s_from(&descriptor_json),
+                    synced_at: 0,
+                    sync_error: None,
                 };
                 if let Some(parent) = module_path.parent()
                     && let Err(error) = std::fs::create_dir_all(parent)
@@ -297,12 +325,39 @@ impl Control {
                     let _ = std::fs::remove_file(&module_path);
                     return Err(store_internal(error));
                 }
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 match self
                     .host
-                    .install(&key, &bytes, &data_dir, &hosts, hook_budget)
+                    .install(&key, &bytes, &data_dir, &hosts, remaining)
                     .await
                 {
-                    Ok(()) => Ok(plugins::plugin_json(&plugin)),
+                    Ok(()) => {
+                        if plugin.catalog_ttl_s > 0 {
+                            if let Err(error) = atomic_router_catalog::refresh::sync_and_ingest(
+                                &self.db,
+                                &self.host,
+                                &self.managed_dir,
+                                &plugin,
+                                now,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    plugin = %plugin.id,
+                                    error = %error,
+                                    "install sync failed; keeping the pre-sync catalog"
+                                );
+                            }
+                            let current = self
+                                .db
+                                .get_plugin(&key)
+                                .map_err(store_internal)?
+                                .unwrap_or(plugin);
+                            Ok(plugins::plugin_json_single(&self.db, &current))
+                        } else {
+                            Ok(plugins::plugin_json_single(&self.db, &plugin))
+                        }
+                    }
                     Err(error) => {
                         let _ = self.db.delete_plugin(&key);
                         let _ = std::fs::remove_file(&module_path);

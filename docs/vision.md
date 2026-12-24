@@ -1,10 +1,10 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-24 to D1–D144. The record is [`architecture.md`](./architecture.md),
+> 2026-12-24 to D1–D178. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
-> closed (Q1–Q80).
+> closed (Q1–Q87).
 
 ## 1. The one idea
 
@@ -52,10 +52,15 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 - **Opaque where there is no spec (D26, D30, D66).** Media and tools are single request
   in → single response out; the module owns the multi-step exchange; the manifest becomes
   the MCP tool definition under its composite name (D64).
-- **Provider modules are wasm components (D3, D23, D31, D40).** Installed from a GitHub
-  release asset (`github:org/repo:tag:asset`) or a local `.wasm` file; one installed version
-  per plugin; an install hook and a private data directory; strongly isolated in Wasmtime
-  (default-deny WASI, host allowlist, CPU budget, memory limit).
+- **Provider modules are wasm components (D3, D23, D31, D40, D147, D148).** Installed from
+  a GitHub release asset (`github:org/repo:tag:asset`) or a local `.wasm` file; one
+  installed version per plugin; an install hook, a `sync()` that keeps the plugin's exposed
+  resource list current (snapshot in its private `/data`; dynamic by default, D147), and a
+  private data directory; strongly isolated in Wasmtime (default-deny WASI, host allowlist,
+  CPU budget, memory limit). Plugins compose: a plugin declares dependencies and calls
+  their entries/models through the host (`call-plugin`), so combo plugins sit above single
+  providers (D148, D151). Shipped plugins install by GitHub id from `[plugins] default`
+  and a one-liner `install.sh` (D152).
 - **Same-name models form a price-sorted fallback chain (D14, D18, D62).** Bare names; the
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
   first (plugin rate rules, operator-editable); fail over before the response starts;
@@ -64,8 +69,8 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   rewriting; the provider's answer — success or error — is what the client gets, in its
   wire format; unknown top-level fields survive in `extensions`; the request additions are
   merging catalog entries into a chat request's `tools` (D88; configurable via `[tools]
-  merge = "all"|"matching"|"off"` and measured per record in `prompt_breakdown`, D140) and
-  the configured system-prompt instruction (D129).
+  merge = "matching"|"all"|"off"`, capped by `merge_max`, and measured per record in
+  `prompt_breakdown`, D140, D147) and the configured system-prompt instruction (D129).
 - **Cost is visible and bounded (D141).** `/v1/models?include=pricing,aliases` publishes
   effective prices and aliases; records filter/count by model, alias and plugin and export
   CSV (all matching rows, up to 10,000); `[limits] budget_usd` caps spend with 429
@@ -79,10 +84,11 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   tool — parity by construction; 19 operations in v1. The same binary serves an embedded
   SolidJS + Tailwind admin UI on the admin listener (D131, D132) — every admin operation
   is a page, and static assets need no token.
-- **Skills and pricing travel with plugins (D41, D47, D53, D62, D65).** Agent Skills
-  (`SKILL.md`) over the MCP Skills extension — the router's two and plugin-bundled ones —
-  with `instructions` pointing at them; a plugin declares its prices as rate rules over
-  usage measures and the router computes cost from them.
+- **Skills and pricing travel with plugins (D41, D47, D53, D62, D65, D153).** Agent Skills
+  (`SKILL.md`) over the MCP Skills extension — the router's four user/authoring skills
+  (≤ 40 KiB, bundled and offline) and plugin-bundled workflow skills — with `instructions`
+  pointing at them; a plugin declares its prices as rate rules over usage measures and the
+  router computes cost from them.
 - **Any agent, any supported protocol, any model (D52).** Translation is the point: Claude
   Code on Anthropic Messages can talk to DeepSeek through Switchyard.
 - **Docs live with the code (D51).** ADRs, a closed ledger, dated research, and layered
@@ -155,8 +161,9 @@ The same picture, as the best-effort system-context layer:
 - **An agent reads a skill.** The MCP `instructions` told it the router's own skills exist;
   it loads one with `skills/get` and `resources/read` (D41, D47).
 - **A plugin is a whole workflow, not just a provider.** `provider-hirebase` bundles the
-  `jobs` skill with fifteen `hirebase_*` tools — the universal toolbelt: the agent reads
-  `skill://<owner>/jobs/SKILL.md`, interviews the user into a profile, writes a truthful
+  `hirebase` skill with sixteen `hirebase_*` tools and the `provider-jobs` combo ships the
+  `jobs` skill over it plus Atomic Mail and Jev — the universal toolbelt: the agent reads
+  `skill://jobs/SKILL.md`, interviews the user into a profile, writes a truthful
   resume, sizes and searches Hirebase's live job index (lexical filters and neural
   matching), checks salary benchmarks and market insights, looks up companies, and
   assembles the application package for the user to submit (D130).
@@ -165,7 +172,8 @@ The same picture, as the best-effort system-context layer:
 
 1. **Single binary, local.** One artifact, one developer's machine (D1, D10).
 2. **Plugins are wasm modules — the only extension kind.** Sandboxed by default (D3, D23,
-   D31).
+   D31); dependencies let a plugin build on other plugins, so plugins span abstraction
+   levels (D148).
 3. **Two faces: standardized APIs and an MCP server.** Specs adopted exactly where they exist;
    MCP everywhere else (D26, D27).
 4. **Opaque where no spec exists.** No invented dialects; single in, single out; the module
@@ -175,7 +183,8 @@ The same picture, as the best-effort system-context layer:
    MCP `search_tool`; skills (D15, D36, D70, D41).
 7. **Plugins from GitHub releases or a local file, strongly isolated.** (D29, D31, D40).
 8. **Scale without a fixed endpoint list.** Plugins add tools and media without a fixed
-   endpoint list; `search_tool` searches them (FTS5 in v1, D27, D28, D70).
+   endpoint list; their catalogs sync from the provider (dynamic by default, D147);
+   `search_tool` searches them (FTS5 in v1, D27, D28, D70).
 9. **Docs live with the code.** ADRs, dated research, vision, architecture — with diagrams as
    a best-effort reading aid kept current (D51).
 
@@ -206,5 +215,5 @@ The same picture, as the best-effort system-context layer:
 ## 8. Open questions
 
 None. The gap ledger [`spec/open-questions.md`](../spec/open-questions.md) closed on
-2026-12-23: Q1–Q80 are all answered, each pointing at the ADR or spec section that carries
-the answer. New gaps become new numbered rows there.
+2026-12-23 (Q1–Q80) and its 2026-12-24 design pass answered Q81–Q87, each pointing at the
+ADR or spec section that carries the answer. New gaps become new numbered rows there.

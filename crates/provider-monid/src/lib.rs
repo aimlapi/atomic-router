@@ -3,11 +3,15 @@
 //! A tool gateway ("OpenRouter for agent tools"): eight opaque `tool` entries over
 //! `https://api.monid.ai` — `monid_discover`, `monid_inspect`, `monid_run`, `monid_run_get`,
 //! `monid_run_stop`, `monid_balance`, `monid_catalog`, `monid_whoami` — plus a bundled
-//! `monid` skill. No chat/embedding/decision surfaces. `describe()` is static (D119).
+//! `monid` skill. No chat/embedding/decision surfaces. `describe()` returns the static 8
+//! entries plus the last `/data/catalog.json` snapshot written by `sync()` (D147): the
+//! 5,202-endpoint `GET /public/v1/endpoints` catalog as `monid_<provider>_<endpoint slug>`
+//! tool entries over the generic `monid_run` composite input.
 //! Prices are the aimlapi opaque pattern (`calls` 0 + `usd` 1.0 per 1.0 → `sort_price` 0);
 //! the module reports the run's cost as `measures.usd`. Every call is
 //! `atomic-router.opaque.request/v1` → `atomic-router.opaque.response/v1`.
 
+mod catalog;
 mod opaque;
 
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
@@ -16,7 +20,7 @@ use serde_json::{Map, Value};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.1.0";
+const CONTRACT: &str = "atomic-router:provider@0.2.0";
 const DEFAULT_BASE_URL: &str = "https://api.monid.ai";
 const OPAQUE_REQUEST_SCHEMA: &str = "atomic-router.opaque.request/v1";
 const OPAQUE_RESPONSE_SCHEMA: &str = "atomic-router.opaque.response/v1";
@@ -65,11 +69,25 @@ fn skill() -> Skill {
     }
 }
 
+fn merged_entries() -> Vec<Entry> {
+    let mut entries = opaque::entries();
+    let mut seen: std::collections::BTreeSet<String> = entries
+        .iter()
+        .map(|entry| entry.manifest.name.clone())
+        .collect();
+    for entry in catalog::snapshot_entries() {
+        if seen.insert(entry.manifest.name.clone()) {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
 fn descriptor() -> Descriptor {
     Descriptor {
         contract: CONTRACT.to_string(),
         models: vec![],
-        entries: opaque::entries(),
+        entries: merged_entries(),
         skills: vec![skill()],
         settings: vec![
             setting(
@@ -102,6 +120,8 @@ fn descriptor() -> Descriptor {
             ),
         ],
         hosts: vec!["api.monid.ai".to_string()],
+        dependencies: vec![],
+        catalog_ttl_s: catalog::CATALOG_TTL_S,
     }
 }
 
@@ -376,6 +396,10 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             );
         }
         Ok(InstallReport { message: None })
+    }
+
+    fn sync() -> Result<SyncReport, ProviderError> {
+        catalog::sync_with_key(setting_nonempty("api_key").as_deref(), catalog::sync)
     }
 
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {

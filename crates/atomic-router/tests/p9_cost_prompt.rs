@@ -300,19 +300,21 @@ async fn p9_tools_merge_matching_filters_by_request_words() {
 }
 
 #[tokio::test]
-async fn p9_default_all_merge_breakdown_fields_present() {
+async fn p9_default_matching_merge_breakdown_fields_present() {
+    // D147: the default `[tools] merge` is `matching`; "echo image" matches both test
+    // entries by name/tag word.
     let h = Harness::start();
     let (plugin_id, _) = install_plugin(&h, "all", "all1").await;
     configure_ok(&h, &plugin_id).await;
 
-    let (status, request_id) = send_chat(&h, "all1", chat_body("test-chat", "Say hi")).await;
+    let (status, request_id) = send_chat(&h, "all1", chat_body("test-chat", "echo image")).await;
     assert_eq!(status, 200);
     let payloads = support::recorded_payloads("all1", "chat");
     let names = tool_names(&payloads[0]);
     assert_eq!(
         names.len(),
         2,
-        "default merge=all keeps D88 behavior: {names:?}"
+        "default merge=matching selects entries by name/tag words: {names:?}"
     );
     assert!(names[0].ends_with("__echo"));
     assert!(names[1].ends_with("__image"));

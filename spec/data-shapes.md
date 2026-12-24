@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D144). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D178). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -30,7 +30,12 @@ CREATE TABLE plugins (
   hosts        TEXT NOT NULL,      -- JSON array of allowlisted hosts ('[]' for an incompatible row, D105)
   installed_at INTEGER NOT NULL,   -- unix ms
   updated_at   INTEGER NOT NULL,
-  described_at INTEGER NOT NULL    -- unix ms of the last successful describe written to the catalog (D86); 0 for an incompatible row (D105)
+  described_at INTEGER NOT NULL,   -- unix ms of the last successful describe written to the catalog (D86); 0 for an incompatible row (D105)
+  -- 0004_dynamic_catalogs_dependencies.sql (D147, D148)
+  dependencies  TEXT NOT NULL DEFAULT '[]', -- JSON array of declared dependency ids, as written in describe()
+  catalog_ttl_s INTEGER NOT NULL DEFAULT 0, -- seconds; 0 = static catalog (host never calls sync)
+  synced_at     INTEGER NOT NULL DEFAULT 0, -- unix ms of the last successful sync(); 0 = never
+  sync_error    TEXT                        -- last sync failure message; NULL when the last sync succeeded or never ran
 );
 
 CREATE TABLE settings (
@@ -165,14 +170,21 @@ and `entries.refreshed_at` are the unix ms of the last successful describe/refre
 wrote the row (the `plugins.described_at` value at that write); operator price edits leave
 them unchanged.
 
+**Migration 0004 (D147, D148).** `0004_dynamic_catalogs_dependencies.sql` adds the four
+`plugins` columns above (`dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`),
+defaulting existing rows to `'[]'` / 0 / 0 / NULL; no table is added. Nested dependency
+calls reuse `request_attempts` (D148, §8). Plugin catalog snapshots are plugin-owned files
+under `plugins/<slug>/data/` (JSON, written atomically by the plugin's `sync()`); they are
+not in SQLite.
+
 Retention: `[telemetry] retention_days = 30` (0 = keep forever); delete `requests` older
 than the window (attempts cascade) at boot and every 24 h (D68).
 
 ## 2. Boot config (`config.toml`)
 
 TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
-`--config <path>` flag (the binary's only option besides the `rotate-admin-token`
-subcommand, D136) (D45, D71, D82). The default contents live in the repo at
+`--config <path>` flag (besides `--version` and the `rotate-admin-token` subcommand,
+D136, D152) (D45, D71, D82). The default contents live in the repo at
 `config/default.toml`, embedded in the binary and written on first boot if the file is
 absent. It is the only configuration **file**; all other configuration is in the database
 (D24). Keys absent take the default shown; unknown keys, bad TOML or bad values fail boot
@@ -188,8 +200,9 @@ and not an `http://`/`https://` URL with a non-empty host and no whitespace (D12
 share a non-zero address); `[database] path` is empty; `[paths] managed_dir` is neither
 absolute nor `~`-rooted; `[plugins] default` is not an array of plugin-id strings;
 `[limits] rate_limit_rpm` < 0; `[limits] budget_usd` negative or non-finite, or
-`budget_period` outside `"day"`/`"month"`/`"total"` (D141); `[tools] merge` outside
-`"all"`/`"matching"`/`"off"` (D140); an `[mcp] allowed_hosts` entry is not `host`/`host:port`
+`budget_period` outside `"day"`/`"month"`/`"total"` (D141); `[limits] catalog_check_interval_s` < 0
+(D147); `[tools] merge` outside `"all"`/`"matching"`/`"off"` (D140) or `[tools] merge_max`
+outside `0..=1024` (D147); an `[mcp] allowed_hosts` entry is not `host`/`host:port`
 (IPv6 bracketed, no scheme/path); an `[auth] data_tokens` entry is shorter than 8 ASCII
 graphic characters or contains whitespace; or a `[cors] allowed_origins` entry is neither
 `"*"` nor an `http://`/`https://` origin without a path (D135, D136).
@@ -207,7 +220,16 @@ path = "~/.atomic-router/router.sqlite3"
 managed_dir = "~/.atomic-router"
 
 [plugins]
-default = []               # plugin ids installed at boot when missing (D43, D77)
+default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm",
+  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm",
+]
 
 [timeouts]                 # ms unless suffixed _s (D59, D82) — scope table below
 first_event_ms  = 30000
@@ -222,6 +244,7 @@ realtime_idle_s = 300
 realtime_max_s  = 3600
 describe_ms     = 5000
 install_ms      = 30000
+sync_ms         = 180000     # one sync() call of a dynamic catalog (D147)
 
 [limits]                   # (D59, D61, D68, D77, D82)
 max_instances           = 64
@@ -233,12 +256,14 @@ tool_rounds             = 5
 cpu_budget_ms           = 5000
 memory_mib              = 256
 refresh_min_interval_ms = 10000
+catalog_check_interval_s = 60   # background sync loop period (D147); 0 = loop disabled
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
 budget_usd              = 0.0 # 0 = unlimited; spend cap in USD per budget_period (D141)
 budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (all retained records) (D141)
 
-[tools]                    # catalog entry merge into chat `tools` (D88, D140)
-merge = "all"              # "all" (default) | "matching" (name/tag words match request text) | "off"
+[tools]                    # catalog entry merge into chat `tools` (D88, D140, D147)
+merge = "matching"         # "matching" (default) | "all" | "off"
+merge_max = 64             # max catalog entries merged after filtering (0 = uncapped; D147)
 
 [telemetry]
 retention_days = 30        # 0 = keep forever
@@ -289,18 +314,39 @@ the MCP URL, the `atomic-router` skill (`skill://router/atomic-router/SKILL.md`)
 whose text starts with the instruction, no second copy is added. Other surfaces (decisions,
 embeddings, audio, realtime) have no system prompt and are untouched.
 
-**Catalog tool merge (D88, D140).** `[tools] merge` selects what `ingress` adds to the
-normalized chat `tools` array after decoding and system-prompt injection: `all` (default)
-merges every catalog entry whose `mcp_name` is not client-declared, in `mcp_name` order;
-`matching` merges only entries whose keywords — any manifest `tag` or a word (≥ 2 chars) of
-the plugin-local manifest `name` — equal a case-insensitive alphanumeric word of the client
-semantic message text (message `content`/`text`/`result`/`name` and tool-call
-`arguments`/`input` string values only; structural fields like `role`/`type`/`id`/media
-types/URLs, non-message fields and the injected instruction are excluded, D142) or that word
-plus a simple plural `s`; `off` adds none (a request with no client
-tools sends no `tools` field). The merge runs once in `prepare`, shared by all tool-loop
-rounds and all three chat wire formats. Client-declared tools are never altered and shadow a
-same-name catalog entry.
+**Catalog tool merge (D88, D140, D147).** `[tools] merge` selects what `ingress` adds to
+the normalized chat `tools` array after decoding and system-prompt injection: `matching`
+(default since D147) merges only entries whose keywords — any manifest `tag` or a word
+(≥ 2 chars) of the plugin-local manifest `name` — equal a case-insensitive alphanumeric
+word of the client semantic message text (message `content`/`text`/`result`/`name` and
+tool-call `arguments`/`input` string values only; structural fields like
+`role`/`type`/`id`/media types/URLs, non-message fields and the injected instruction are
+excluded, D142) or that word plus a simple plural `s`; `all` merges every catalog entry
+whose `mcp_name` is not client-declared; `off` adds none (a request with no client tools
+sends no `tools` field). In every mode the merged catalog entries are capped at
+`[tools] merge_max = 64` (0 = uncapped; validation `0..=1024`), keeping the first
+`merge_max` entries in `mcp_name` ascending order. The merge runs once in `prepare`,
+shared by all tool-loop rounds and all three chat wire formats. Client-declared tools are
+never altered and shadow a same-name catalog entry. With monid's 5,202 entries, `all`
+uncapped would merge megabytes; `matching` + 64 keeps the merge to tens of KB and
+`prompt_breakdown.merged_tools` reports the capped merge.
+
+**Dynamic catalog sync (D147).** A plugin declares `catalog_ttl_s` (0 = static) and
+implements `sync()` (provider-contract.md). Host triggers: (1) after a successful
+`install()` hook when `catalog_ttl_s > 0` — `sync()` under `sync_ms`, then `describe()`
+and re-ingest; a sync failure or timeout keeps the pre-sync catalog, sets
+`plugins.sync_error`, and leaves the plugin `active` (install still succeeds); with
+required settings unset `sync()` is a no-op, so default installs stay fast; (2)
+`admin_plugins_refresh` — describe, then for `catalog_ttl_s > 0` sync + describe +
+re-ingest; sync failure keeps the catalog, sets `sync_error`, returns 200 `Plugin`
+(`status = active`); (3) the background `catalog_sync_loop` (composition root, first pass
+right after the readiness line, then every `[limits] catalog_check_interval_s = 60`, 0
+disables): for each active plugin with `catalog_ttl_s > 0` and
+`now - synced_at >= catalog_ttl_s * 1000`, single flight, `sync()` → `describe()` →
+ingest, warnings on failure; success sets `synced_at = now` and clears `sync_error`.
+Boot describe and lazy lookup-miss refresh read the snapshot only (no sync). A setting
+change through `admin_settings_set` on a plugin with `catalog_ttl_s > 0` sets
+`synced_at = 0` so the next loop tick re-syncs (D155).
 
 **Spend budget (D141).** With `[limits] budget_usd > 0`, every billable data-plane request
 (chat, embeddings, audio, decisions, images, realtime; not `/v1/models`, `/healthz`,
@@ -325,7 +371,7 @@ in-flight requests are not reserved, so spend may overshoot by at most their cos
 | `decision_ms`, `embedding_ms`, `audio_ms` | the whole attempt of that complete-only surface |
 | `tool_run_ms`, `media_ms` | the whole opaque attempt for `surface = tool` / `media` |
 | `realtime_idle_s`, `realtime_max_s` | realtime after open: max gap between events / total session |
-| `describe_ms`, `install_ms` | `describe_ms`: one `describe()` call. `install_ms`: one install operation — the GitHub asset fetch (if any) plus the `install()` hook call, one shared budget (D99, D109) |
+| `describe_ms`, `install_ms`, `sync_ms` | `describe_ms`: one `describe()` call. `install_ms`: one install operation — the GitHub asset fetch (if any) plus the `install()` hook call, one shared budget (D99, D109). `sync_ms`: one `sync()` call of a dynamic catalog, separate from `install_ms` (D147) |
 
 Queue wait counts only against `total_ms`, never against an attempt deadline; an attempt
 deadline starts when the invocation acquires an instance — except a realtime open, whose
@@ -353,9 +399,12 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   or create `admin.token` (32 random bytes hex, 0600; an existing token must be ≥ 32 ASCII
   graphic chars or boot fails) → bind the three listeners (`host:port`; port `0` accepted)
   → log INFO the MCP Host allowlist and WARN for every non-loopback listener → install
-  `[plugins] default` → describe active plugins → log INFO
+  `[plugins] default` (dependencies resolved transitively, D148) → ensure every active
+  plugin's declared dependencies are installed (missing ones resolved/installed, warning on
+  failure) → describe active plugins (snapshot catalogs only, no sync) → log INFO
   `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the readiness
-  line, D105). Logs go to **stderr** (D105).
+  line, D105) → start the background `catalog_sync_loop` (first pass immediately, D147).
+  Logs go to **stderr** (D105).
 
 **Managed directory layout** (`~/.atomic-router/`):
 
@@ -364,7 +413,7 @@ config.toml                       boot config, 0600 on first boot (it can hold d
 router.sqlite3                    SQLite database (+ -wal, -shm), mode 0600 (D135)
 admin.token                       admin bearer token, 32 random bytes hex, mode 0600 (first boot; `atomic-router rotate-admin-token` rewrites it)
 plugins/<slug>/module.wasm        the copied wasm component
-plugins/<slug>/data/              the plugin's private data dir, the only WASI preopen (/data)
+plugins/<slug>/data/              the plugin's private data dir, the only WASI preopen (/data); holds plugin-owned catalog snapshots (JSON)
 models/                           reserved (empty in v1)
 ```
 
@@ -376,6 +425,11 @@ models/                           reserved (empty in v1)
 - **Price descriptor** (stored as JSON in `models.price` / `entries.price`):
   `{"currency":"USD","rules":[{"measure":"input_tokens","rate":3.0,"per":1000000}]}`.
   Validation: USD only, `per > 0`, `rate >= 0`, ≤ 64 rules (`provider-contract.md`).
+  **Unknown / unavailable price** is the valid empty rule list
+  `{"currency":"USD","rules":[]}` (D147): cost 0 unless the module reports
+  `measures.usd`, `sort_price` = the 1e30 sentinel (sorts last), and `/v1/models`
+  `?include=pricing` reports the absent token rates as `null`. A free per-call service
+  declares a zero-rate `calls` rule instead (cost 0, `sort_price` 0).
 - **Usage** (reported by the module in the normalized `usage` block): `input_tokens`,
   `output_tokens`, `cached_input_tokens`, and `measures` — named counters for
   media/tools/realtime (`seconds`, `images`, `calls`). Convention (D85): `input_tokens` is
@@ -458,8 +512,8 @@ message.
 **`details` shapes** (object on `RouterError`; omitted when none; emitted only in the admin
 REST envelope and MCP tool-error text, D114): `configuration_error {plugin_id,
 setting}`; `invalid_request {field?}`; `unknown_model {model, surface}`; `not_found
-{resource, id}`; `conflict {mcp_name?|slug?}`; `invalid_descriptor` / `invalid_skill
-{errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"}`;
+{resource, id}`; `conflict {mcp_name?|slug?|dependents?}`; `invalid_descriptor` / `invalid_skill
+{errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"|"dependency", dependency?}` (D148);
 `overloaded {limit: string}` (value `"max_realtime_sessions"` or `"rate_limit_rpm"`); `budget_exceeded {limit: "budget_usd", budget_usd, spent_usd, remaining_usd, period}` (D141); `timeout {deadline}` (one of the attempt deadline keys: `first_event_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
 
 Per-listener envelopes:
@@ -525,13 +579,19 @@ name (ordered `sort_price`, `plugin_id`, `declared_name`; a token measure with n
 (`[]` when none). Both fields appear in both shapes when requested; the default response
 omits them (D141, D142).
 
-**`POST /v1/decisions` wire (D92)** — request
-`{"model":"<canonical name>","state":<any JSON>,"questions":[{"id","prompt","options":[{"value","description"?}]}]}`;
+**`POST /v1/decisions` wire (D92, D150)** — request
+`{"model":"<canonical name>","state":<any JSON>,"questions":[…],"assets"?:{"<placeholder>":{"mime","data_base64"}}}`;
+a question is `{"id","prompt","options":[{"value","description"?}]}` (choice, `type`
+omitted or `"choice"`) or carries `"type": "noul"` with optional `criteria {true?,
+false?}`, `"type": "score"` with ordered `criteria` (1–10), or `"type": "box"`; `prompt`
+is the instructions. `model`, `state`, `questions`, `assets` are the top-level fields;
 missing/empty `model` → 400 `invalid_request`; unknown model for surface `decision` → 404
 `unknown_model`. The module payload is `atomic-router.decision.request/v1` without `model`
 (`provider-contract.md`). Response
-`{"answers":[{"question_id","type":"choice","choice","confidence","probabilities"}],"usage":{"input_tokens","output_tokens","cached_input_tokens","measures":{"requests":1}}}`
-— the normalized response with `schema` stripped. Unknown top-level request fields go to
+`{"answers":[{"question_id","type","…type fields"}],"usage":{"input_tokens","output_tokens","cached_input_tokens","measures":{"requests":1}}}`
+— the normalized response with `schema` stripped: choice answers carry `choice`,
+`confidence`, `probabilities`; noul `noul`; score `score`, `confidence`, `legend`,
+`probabilities`; box `box`, `confidence`. Unknown top-level request fields go to
 `extensions` (D88).
 
 **Local request validation (D143, D114).** Chat bodies keep the transparent-pipe rule
@@ -605,7 +665,9 @@ tool names are the **second** column of the table.
 ```
 Plugin      { id, plugin_key, slug, source: "github"|"local", source_ref, version: string|null,
               sha256, status: "active"|"error"|"incompatible", status_error: string|null,
-              contract, hosts: [string], installed_at, updated_at, described_at }
+              contract, hosts: [string], installed_at, updated_at, described_at,
+              dependencies: [string], missing_dependencies: [string],  // D148
+              catalog_ttl_s: number, synced_at: number, sync_error: string|null }  // D147
 Descriptor  the descriptor JSON view in provider-contract.md (input_schema/output_schema are objects)
 SettingDesc { name, kind: "string"|"secret"|"bool"|"number"|"url", required: bool,
               default: string|null, description: string|null }
@@ -650,7 +712,8 @@ MCP only with the admin bearer or `[mcp] reveal_secrets = true` (D135). Alias na
 `details.field = "alias"`, D136). A local `/abs/file.wasm` install source that cannot be
 read, exceeds `max_plugin_bytes` or fails describe is 400 `invalid_request` (`details.field
 = "source"`); a failed fresh install removes `plugins/<slug>/` and its rows (D136). `admin_settings_set` with `{"value": null}` clears the operator
-value back to unset (kind validation skipped, D102). `admin_records_list` order is
+value back to unset (kind validation skipped, D102); on a plugin with `catalog_ttl_s > 0`
+it sets `synced_at = 0` so the next `catalog_sync_loop` tick re-syncs (D155). `admin_records_list` order is
 `started_at DESC, id DESC`; `before` is the cursor `"<started_at>:<id>"` (the last item of
 the previous page), exclusive under that order (D105).
 
@@ -658,9 +721,9 @@ the previous page), exclusive under that order (D105).
 | --- | --- | --- | --- |
 | 1 | `admin_plugins_list` | GET `/plugins` | — → `{"items":[Plugin]}` |
 | 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`) |
-| 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm", "settings"?: {<name>: <string>}}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107) |
-| 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}` | — → `{"removed":true}` (data dir removed too) |
-| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`) |
+| 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm", "settings"?: {<name>: <string>}}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107; missing dependencies install first, D148) |
+| 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}?force=true?` | → `{"removed":true}` (data dir removed too); 409 `conflict` `details.dependents` when installed dependents exist and `force` is not true (D148) |
+| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`, D147) |
 | 6 | `admin_settings_list` | GET `/settings` | query `plugin_id?`, `reveal?` (bool, default false) → `{"items":[Setting]}` |
 | 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102) |
 | 8 | `admin_aliases_list` | GET `/aliases` | — → `{"items":[Alias]}` |
@@ -716,14 +779,21 @@ instances whose same-name models join the price-sorted fallback chain; each atte
 bad query or body values → 400 `invalid_request`; descriptor/skill validation failures on
 install or refresh → 400 `invalid_descriptor` / `invalid_skill`; duplicate `mcp_name`/`slug`,
 same-descriptor `mcp_name` collision or a reserved router name → 409 `conflict`;
-`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`) and
-applies to GitHub sources; for a local `/abs/file.wasm` source a fetch/describe failure is
+`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`,
+`dependency`) and applies to GitHub sources; for a local `/abs/file.wasm` source a fetch/describe failure is
 400 `invalid_request` (`details.field = "source"`, D136).
 On refresh, a describe trap/timeout returns 200 `Plugin` with `status = error` (last good
 catalog and `described_at` kept, D109); validation failures set `status = error` and return
 400/409. Refresh on an `incompatible` plugin returns the record unchanged (200); refresh on
 an `error` plugin that now describes successfully sets `status = active` and clears
-`status_error` (D99, D105). An alias whose target model disappears (remove/refresh) stays
+`status_error` (D99, D105). A dynamic plugin's sync failure or timeout on refresh never
+sets `status = error`: the last catalog stays, `sync_error` is set, and the 200 `Plugin`
+has `status = active` (D147). Installing a plugin whose declared dependency fails returns
+502 `install_failed` with `details.stage = "dependency"` and `details.dependency` (deps
+installed earlier in the same call stay, D148); a missing `local:<stem>` dependency is 400
+`invalid_request` `details.field = "dependencies"`; a dependency cycle or bad dependency
+id is 400 `invalid_descriptor` (`details.errors`). Removing a plugin with installed
+dependents is 409 `conflict` with `details.dependents` unless `force = true` (D148). An alias whose target model disappears (remove/refresh) stays
 stored and resolves to `unknown_model` 404 until removed or re-pointed; setting a new alias
 still requires an existing canonical target (D105).
 
@@ -789,8 +859,9 @@ no other installed entry has it).
   request omitting the header is treated as the legacy lifecycle, as are the `2025-11-25`
   and older handshake flows (clients such as Freehand, Claude Code, hermes send their own
   headers and connect fine).
-- **`instructions`** (static): names the bundled skills (`atomic-router`, `add-a-plugin`),
-  says installed plugins may declare their own skills listed by `skills/list` under
+- **`instructions`** (static): names the four bundled skills (`atomic-router`,
+  `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`, D153), says installed
+  plugins may declare their own skills listed by `skills/list` under
   `skill://<owner>/<skill>/SKILL.md` (D127), says to read skills via `skills/get` +
   `resources/read`, and points at `search_tool` for tools. Beyond this `instructions`
   field, the only additions to model requests are the catalog tool merge (D88) and the
@@ -798,7 +869,9 @@ no other installed entry has it).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is an opaque string; total
   order is `name` ascending byte order) and lists every catalog entry by registered MCP
   name with its manifest's `description` and `inputSchema` (object, parsed from the stored
-  JSON text), plus `search_tool` and the 19 `admin_*` tools. `tools/call` resolves an entry
+  JSON text), plus `search_tool` and the 19 `admin_*` tools. With dynamic catalogs (D147)
+  the list can be thousands of entries (monid 5,202 → 53 pages); clients that need one
+  tool use `search_tool` rather than walking every page. `tools/call` resolves an entry
   by registered `mcp_name`, else a normalized registered name, else the declared
   plugin-local `manifest.name` when exactly one installed entry has it (D137), and runs it
   (`surface = entry.kind`, `entry = manifest.name`, full opaque envelope, D90). An
@@ -831,18 +904,25 @@ no other installed entry has it).
   contains that exact `SKILL.md` URI (plugin skills failing validation are skipped with a
   WARN). `<owner>` is `router` (bundled) or the plugin slug (`local_<wasm-stem>` or
   `github_<org>_<repo>__<asset>`). Skill names are unique per owner (`skills(plugin_key,
-  name)`); two owners may share a name. Bundled skills: `atomic-router`, `add-a-plugin` —
-  embedded in the binary, not rows in `skills` (D104); `skills.plugin_key` holds plugin
-  skills only.
+  name)`); two owners may share a name. Bundled skills: `atomic-router`,
+  `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin` — embedded in the
+  binary, not rows in `skills` (D104, D153); `skills.plugin_key` holds plugin skills only
+  (`jobs` on the jobs combo plugin, `hirebase`, `monid`, `atomic-mail`).
 
 ## 8. Request record shape (D68, D85, D105)
 
 One `requests` row per client operation that reaches a provider or runs a catalog tool:
 standardized API calls (chat, decision, audio, embedding, images; one row per realtime
 session) and MCP `tools/call` on a catalog entry. Failover attempts, tool-resolution model rounds, tool
-runs and one attempt row per attempted realtime target are `request_attempts` rows on the
-same request (D100). Request-level token and cost columns are the sum over its attempt
-rows; `attempts` is the number of attempt rows (D105).
+runs, one attempt row per attempted realtime target (D100) and one attempt row per nested
+`call-plugin` invocation (D148) are `request_attempts` rows on the same request; nested
+attempts use the dependency's `plugin_id`, its `entry`/`provider_model`, status, latency,
+tokens, usage and cost, with `attempt_index` allocated in occurrence order from the same
+per-request counter (the outer attempt row is written first) and `kind = "model"` for a
+nested standardized surface (decision included). A failed nested call still writes its
+attempt row and does not by itself fail the outer call. Request-level token and cost
+columns are the sum over its attempt rows; `attempts` is the number of attempt rows
+(D105).
 `tools/list`, `search_tool`, skills, admin operations are not recorded. `id` is UUIDv7 and
 is also the `X-Request-Id` response header. **`X-Request-Id` scope** (D68, D105): `ingress`
 allocates a UUIDv7 for every data-plane request (all routes, including `/v1/models` and
@@ -871,13 +951,15 @@ start; D55, D89, D109).
 | data / MCP / admin ports | 8787 / 8788 / 8789 on 127.0.0.1 (port 0 = OS-assigned) | D71, D82 |
 | managed directory | `~/.atomic-router` | D71 |
 | database | `~/.atomic-router/router.sqlite3` | D71 |
-| timeouts | `first_event_ms` 30000, `idle_ms` 60000, `total_ms` 600000, `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000 (scopes in §2) | D59, D82 |
-| limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 5000, `memory_mib` 256, `refresh_min_interval_ms` 10000, `rate_limit_rpm` 0, `budget_usd` 0.0 (unlimited), `budget_period` `"month"` | D59, D61, D77, D82, D136, D141 |
-| catalog tool merge | `[tools] merge = "all"` (`matching` filters by name/tag words; `off` adds none) | D88, D140 |
+| timeouts | `first_event_ms` 30000, `idle_ms` 60000, `total_ms` 600000, `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000, `sync_ms` 180000 (scopes in §2) | D59, D82, D147 |
+| limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 5000, `memory_mib` 256, `refresh_min_interval_ms` 10000, `catalog_check_interval_s` 60 (0 = background sync loop off), `rate_limit_rpm` 0, `budget_usd` 0.0 (unlimited), `budget_period` `"month"` | D59, D61, D77, D82, D136, D141, D147 |
+| catalog tool merge | `[tools] merge = "matching"`, `merge_max = 64` (`all` / `matching` / `off`; at most `merge_max` entries after filtering, 0 = uncapped) | D88, D140, D147 |
+| descriptor caps | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 16 MiB descriptor JSON | D84, D147, D148 |
+| dynamic catalog | `catalog_ttl_s = 0` (static; plugins that sync set 86400), background check every 60 s, `sync_ms` 180000 | D147 |
 | retention | 30 days | D68 |
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; unique declared name; unique `skill://<skill>/SKILL.md` | D137 |
-| skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill | D65 |
+| skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 40 KiB total | D65, D153 |
 | admin ops | 19 | D63 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |

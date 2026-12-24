@@ -8,13 +8,18 @@ use atomic_router_shared::settings::SettingsSnapshot;
 use wasmtime::component::{Accessor, HasSelf, Resource, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
+use crate::ProviderHost;
 use crate::bindings::WsHandle;
 use crate::bindings::atomic_router::provider::host_api::{
-    Host, HostWsHandle, HostWsHandleWithStore, HttpRequest, HttpResponse, LogLevel, WsMessage,
+    Host, HostWithStore, HostWsHandle, HostWsHandleWithStore, HttpRequest, HttpResponse, LogLevel,
+    PluginCall, WsMessage,
 };
+use crate::bindings::atomic_router::provider::types::{CallResult, ProviderError};
+use crate::invoke::{CallContext, NestedResult};
 
 /// Per-call store data: the settings snapshot taken at the call start, the WASI context,
-/// the resource table (shared by WASI and `ws-handle`) and the plugin's host allowlist.
+/// the resource table (shared by WASI and `ws-handle`), the plugin's host allowlist and
+/// the call context for nested `call-plugin` calls (D148).
 pub struct HostState {
     pub ctx: WasiCtx,
     pub table: ResourceTable,
@@ -22,6 +27,8 @@ pub struct HostState {
     pub plugin_key: String,
     pub hosts: Vec<String>,
     pub limits: wasmtime::StoreLimits,
+    pub host: ProviderHost,
+    pub call: CallContext,
 }
 
 impl WasiView for HostState {
@@ -284,6 +291,38 @@ impl HostWsHandle for HostState {
             .map(|_| ())
             .map_err(wasmtime::Error::from);
         async move { result }
+    }
+}
+
+impl HostWithStore<HostState> for HasSelf<HostState> {
+    async fn call_plugin(
+        accessor: &Accessor<HostState, Self>,
+        call: PluginCall,
+    ) -> Result<CallResult, ProviderError> {
+        let (host, context, caller_key) = accessor.with(|mut view| {
+            let state = view.get();
+            (
+                state.host.clone(),
+                state.call.clone(),
+                state.plugin_key.clone(),
+            )
+        });
+        let result = host.call_plugin(&caller_key, &context, &call).await?;
+        match result {
+            NestedResult::Complete(bytes) => Ok(CallResult::Complete(bytes)),
+            NestedResult::Stream(items) => {
+                let reader = accessor
+                    .with(|mut view| wasmtime::component::StreamReader::new(&mut view, items));
+                match reader {
+                    Ok(reader) => Ok(CallResult::Stream(reader)),
+                    Err(error) => Err(ProviderError {
+                        status: 502,
+                        code: "dependency_error".to_string(),
+                        message: format!("create dependency stream: {error}"),
+                    }),
+                }
+            }
+        }
     }
 }
 

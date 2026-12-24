@@ -18,10 +18,15 @@ pub const BIN: &str = env!("CARGO_BIN_EXE_atomic-router");
 /// Base config text for a spawned test: port-0 listeners, temp managed dir and database.
 pub fn base_config(managed_dir: &Path, database_path: &Path) -> String {
     format!(
-        "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n\n[database]\npath = \"{}\"\n\n[paths]\nmanaged_dir = \"{}\"\n",
+        "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n\n[database]\npath = \"{}\"\n\n[paths]\nmanaged_dir = \"{}\"\n\n[plugins]\ndefault = []\n",
         database_path.display(),
         managed_dir.display()
     )
+}
+
+/// Removes the empty `[plugins]` block so a test may append its own `[plugins]` table.
+pub fn without_plugins_table(text: &str) -> String {
+    text.replace("\n[plugins]\ndefault = []\n", "\n")
 }
 
 /// Runs the binary with `--config <config_path>` expecting it to exit, with a 10 s timeout
@@ -50,6 +55,22 @@ pub fn run_config(home: &Path, config_path: &Path) -> Output {
             );
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// How long a spawned test waits for the readiness line and other boot/plugin-install
+/// waits. A boot that installs or repairs a dependency compiles a wasm (D146: ~13 s on a
+/// cold CI runner), so the default is 60 s; override with
+/// `ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS` for an even slower runner.
+pub fn ready_timeout() -> Duration {
+    match std::env::var("ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS") {
+        Ok(value) => match value.trim().parse::<u64>() {
+            Ok(ms) if ms > 0 => Duration::from_millis(ms),
+            _ => panic!(
+                "ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS must be a positive integer, got {value:?}"
+            ),
+        },
+        Err(_) => Duration::from_millis(60_000),
     }
 }
 
@@ -122,7 +143,11 @@ impl Harness {
         let managed_dir = home.path().join("managed");
         let database_path = managed_dir.join("router.sqlite3");
         let config_path = home.path().join("config.toml");
-        let mut text = base_config(&managed_dir, &database_path);
+        let mut text = if extra_toml.contains("[plugins]") {
+            without_plugins_table(&base_config(&managed_dir, &database_path))
+        } else {
+            base_config(&managed_dir, &database_path)
+        };
         text.push('\n');
         text.push_str(extra_toml);
         std::fs::write(&config_path, text).expect("write config");
@@ -130,7 +155,7 @@ impl Harness {
     }
 
     /// Spawns the binary with `--config <config_path>` and waits for the readiness line
-    /// (10 s timeout), parsing the three bound addresses.
+    /// ([`ready_timeout`], 60 s by default), parsing the three bound addresses.
     pub fn spawn(
         home: TempDir,
         managed_dir: PathBuf,
@@ -178,14 +203,15 @@ impl Harness {
             }
         });
 
-        let deadline = Instant::now() + Duration::from_secs(10);
+        let timeout = ready_timeout();
+        let deadline = Instant::now() + timeout;
         let addresses = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 let _ = child.kill();
                 let _ = child.wait();
                 panic!(
-                    "timed out waiting for the readiness line; stderr:\n{}",
+                    "timed out after {timeout:?} waiting for the readiness line \u{2014} set ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS to adjust; stderr:\n{}",
                     self_lines(&stderr_lines)
                 );
             }

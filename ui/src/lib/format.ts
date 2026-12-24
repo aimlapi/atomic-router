@@ -118,6 +118,16 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
+/** Compact duration for catalog_ttl_s (86400 -> "1d", 3600 -> "1h"). */
+export function formatTtl(seconds: number | null | undefined): string {
+  const value = Number(seconds ?? 0);
+  if (!Number.isFinite(value) || value <= 0) return 'static';
+  if (value % 86400 === 0) return `${value / 86400}d`;
+  if (value % 3600 === 0) return `${value / 3600}h`;
+  if (value % 60 === 0) return `${value / 60}m`;
+  return `${value}s`;
+}
+
 export function shortHash(value: string | null | undefined, length = 10): string {
   if (!value) return '—';
   return value.length > length ? `${value.slice(0, length)}…` : value;

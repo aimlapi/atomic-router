@@ -105,10 +105,31 @@ impl Default for PathsConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PluginsConfig {
     pub default: Vec<String>,
+}
+
+impl Default for PluginsConfig {
+    fn default() -> Self {
+        Self {
+            default: vec![
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm"
+                    .to_string(),
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm"
+                    .to_string(),
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm"
+                    .to_string(),
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm"
+                    .to_string(),
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm".to_string(),
+            ],
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -126,11 +147,12 @@ pub struct TimeoutsConfig {
     pub realtime_max_s: i64,
     pub describe_ms: i64,
     pub install_ms: i64,
+    pub sync_ms: i64,
 }
 
 impl TimeoutsConfig {
     /// Every timeout as `(key, value)` for validation and naming.
-    pub fn entries(&self) -> [(&'static str, i64); 12] {
+    pub fn entries(&self) -> [(&'static str, i64); 13] {
         [
             ("first_event_ms", self.first_event_ms),
             ("idle_ms", self.idle_ms),
@@ -144,6 +166,7 @@ impl TimeoutsConfig {
             ("realtime_max_s", self.realtime_max_s),
             ("describe_ms", self.describe_ms),
             ("install_ms", self.install_ms),
+            ("sync_ms", self.sync_ms),
         ]
     }
 }
@@ -163,6 +186,7 @@ impl Default for TimeoutsConfig {
             realtime_max_s: 3600,
             describe_ms: 5000,
             install_ms: 30000,
+            sync_ms: 180000,
         }
     }
 }
@@ -179,6 +203,8 @@ pub struct LimitsConfig {
     pub cpu_budget_ms: i64,
     pub memory_mib: i64,
     pub refresh_min_interval_ms: i64,
+    /// Background dynamic-catalog sync loop period in seconds (`0` = loop disabled, D147).
+    pub catalog_check_interval_s: i64,
     /// Data-plane requests per minute per token (`0` = unlimited, D136).
     pub rate_limit_rpm: i64,
     /// Spend cap in USD for `budget_period` (`0.0` = unlimited, D141).
@@ -199,6 +225,7 @@ impl Default for LimitsConfig {
             cpu_budget_ms: 5000,
             memory_mib: 256,
             refresh_min_interval_ms: 10000,
+            catalog_check_interval_s: 60,
             rate_limit_rpm: 0,
             budget_usd: 0.0,
             budget_period: "month".to_string(),
@@ -206,17 +233,20 @@ impl Default for LimitsConfig {
     }
 }
 
-/// Catalog tool merge into chat `tools` (D140): `all` (default, D88), `matching` or `off`.
+/// Catalog tool merge into chat `tools` (D140, D147): `matching` (default), `all` or
+/// `off`, capped at `merge_max` entries after filtering (`0` = uncapped).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ToolsConfig {
     pub merge: String,
+    pub merge_max: i64,
 }
 
 impl Default for ToolsConfig {
     fn default() -> Self {
         Self {
-            merge: "all".to_string(),
+            merge: "matching".to_string(),
+            merge_max: 64,
         }
     }
 }
@@ -285,9 +315,10 @@ impl Default for SystemPromptConfig {
 pub fn default_system_prompt_text(mcp_url: &str) -> String {
     format!(
         "This request is routed through atomic-router. The router exposes an MCP server at \
-         {mcp_url} with tools and skills: read the atomic-router skill \
-         (skill://router/atomic-router/SKILL.md) and use search_tool to discover tools, models \
-         and how to use them."
+         {mcp_url} with tools and skills: the four bundled skills are atomic-router, \
+         atomic-router-plugins, atomic-router-security and add-a-plugin (each at \
+         skill://router/<name>/SKILL.md), plus plugin skills. Read the relevant one, and use \
+         search_tool to discover tools, models and how to use them."
     )
 }
 
@@ -342,6 +373,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "realtime_max_s",
             "describe_ms",
             "install_ms",
+            "sync_ms",
         ],
     ),
     (
@@ -356,12 +388,13 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "cpu_budget_ms",
             "memory_mib",
             "refresh_min_interval_ms",
+            "catalog_check_interval_s",
             "rate_limit_rpm",
             "budget_usd",
             "budget_period",
         ],
     ),
-    ("tools", &["merge"]),
+    ("tools", &["merge", "merge_max"]),
     ("telemetry", &["retention_days"]),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
     ("mcp", &["reveal_secrets", "allowed_hosts"]),
@@ -500,6 +533,12 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             format!("must be >= 0, got {}", limits.refresh_min_interval_ms),
         ));
     }
+    if limits.catalog_check_interval_s < 0 {
+        return Err(ConfigError::new(
+            "limits.catalog_check_interval_s",
+            format!("must be >= 0, got {}", limits.catalog_check_interval_s),
+        ));
+    }
     if limits.rate_limit_rpm < 0 {
         return Err(ConfigError::new(
             "limits.rate_limit_rpm",
@@ -528,6 +567,12 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 "must be \"all\", \"matching\" or \"off\", got {:?}",
                 config.tools.merge
             ),
+        ));
+    }
+    if !(0..=1024).contains(&config.tools.merge_max) {
+        return Err(ConfigError::new(
+            "tools.merge_max",
+            format!("must be in 0..=1024, got {}", config.tools.merge_max),
         ));
     }
 
@@ -874,10 +919,15 @@ mod tests {
         assert_eq!(config.effective_mcp_url(bound), "http://127.0.0.1:8788/mcp");
         let text = config.effective_text(bound).unwrap();
         assert!(text.contains("http://127.0.0.1:8788/mcp"), "{text}");
-        assert!(
-            text.contains("skill://router/atomic-router/SKILL.md"),
-            "{text}"
-        );
+        for name in [
+            "atomic-router",
+            "atomic-router-plugins",
+            "atomic-router-security",
+            "add-a-plugin",
+        ] {
+            assert!(text.contains(name), "default text missing {name}: {text}");
+        }
+        assert!(text.contains("skill://router/<name>/SKILL.md"), "{text}");
         assert!(text.contains("search_tool"), "{text}");
         assert!(
             text.chars().count() <= 400,
@@ -989,7 +1039,8 @@ mod tests {
     #[test]
     fn tools_merge_defaults_and_values() {
         let config = Config::default();
-        assert_eq!(config.tools.merge, "all");
+        assert_eq!(config.tools.merge, "matching");
+        assert_eq!(config.tools.merge_max, 64);
         for value in ["all", "matching", "off"] {
             let parsed = parse_toml(&format!("[tools]\nmerge = \"{value}\"\n")).unwrap();
             assert_eq!(parsed.tools.merge, value);
@@ -998,6 +1049,50 @@ mod tests {
         assert!(err.to_string().contains("tools.merge"), "{err}");
         let err = parse_toml("[tools]\nmerge = true\n").unwrap_err();
         assert!(err.to_string().contains("tools.merge"), "{err}");
+    }
+
+    #[test]
+    fn sync_and_merge_max_defaults_and_validation() {
+        let config = Config::default();
+        assert_eq!(config.timeouts.sync_ms, 180000);
+        assert_eq!(config.limits.catalog_check_interval_s, 60);
+        assert_eq!(config.tools.merge_max, 64);
+        let parsed = parse_toml(
+            "[timeouts]\nsync_ms = 1000\n[limits]\ncatalog_check_interval_s = 0\n[tools]\nmerge_max = 0\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.timeouts.sync_ms, 1000);
+        assert_eq!(parsed.limits.catalog_check_interval_s, 0);
+        assert_eq!(parsed.tools.merge_max, 0);
+        let parsed = parse_toml("[tools]\nmerge_max = 1024\n").unwrap();
+        assert_eq!(parsed.tools.merge_max, 1024);
+        let err = parse_toml("[tools]\nmerge_max = 1025\n").unwrap_err();
+        assert!(err.to_string().contains("tools.merge_max"), "{err}");
+        let err = parse_toml("[tools]\nmerge_max = -1\n").unwrap_err();
+        assert!(err.to_string().contains("tools.merge_max"), "{err}");
+        let err = parse_toml("[limits]\ncatalog_check_interval_s = -1\n").unwrap_err();
+        assert!(
+            err.to_string().contains("limits.catalog_check_interval_s"),
+            "{err}"
+        );
+        let err = parse_toml("[timeouts]\nsync_ms = 0\n").unwrap_err();
+        assert!(err.to_string().contains("timeouts.sync_ms"), "{err}");
+    }
+
+    #[test]
+    fn default_plugin_list_is_the_eight_shipped_github_ids() {
+        let config = parse_toml(DEFAULT_CONFIG).unwrap();
+        let expected = [
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm",
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm",
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm",
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm",
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm",
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm",
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm",
+            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm",
+        ];
+        assert_eq!(config.plugins.default, expected);
     }
 
     #[test]

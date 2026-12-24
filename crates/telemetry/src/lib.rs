@@ -6,4 +6,6 @@ pub mod prune;
 pub mod writer;
 
 pub use cost::{Usage, compute_cost};
-pub use writer::{AttemptDraft, PromptBreakdown, RequestDraft, Telemetry};
+pub use writer::{
+    AttemptBuffer, AttemptDraft, CallTracker, PromptBreakdown, RequestDraft, Telemetry,
+};

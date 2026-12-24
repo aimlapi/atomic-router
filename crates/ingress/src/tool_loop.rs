@@ -188,6 +188,7 @@ async fn prepare(
         &catalog_tools,
         state.config.tools_merge,
         &matching_text,
+        state.config.tools_merge_max,
     );
     // Prompt breakdown (D140): estimated tokens over the serialized JSON of each part;
     // not upstream tokenizer counts.
@@ -304,6 +305,7 @@ enum PendingAttempt {
     },
     Tool {
         entry: ToolEntry,
+        attempt_index: i64,
         started_at: i64,
         started: Instant,
     },
@@ -314,6 +316,7 @@ enum PendingAttempt {
 /// (D68, D105).
 struct Recorder {
     state: std::sync::Arc<IngressState>,
+    tracker: attempts::CallTracker,
     request_id: String,
     requested_model: String,
     wire_format: WireFormat,
@@ -329,6 +332,7 @@ struct Recorder {
 impl Recorder {
     fn new(
         state: std::sync::Arc<IngressState>,
+        tracker: attempts::CallTracker,
         request_id: String,
         requested_model: String,
         wire_format: WireFormat,
@@ -337,6 +341,7 @@ impl Recorder {
     ) -> Self {
         Self {
             state,
+            tracker,
             request_id,
             requested_model,
             wire_format,
@@ -364,12 +369,15 @@ impl Recorder {
         self.pending = Some(PendingAttempt::Model { meta, usage: None });
     }
 
-    fn set_pending_tool(&mut self, entry: &ToolEntry, started_at: i64, started: Instant) {
+    fn set_pending_tool(&mut self, entry: &ToolEntry, started_at: i64, started: Instant) -> i64 {
+        let attempt_index = self.tracker.next_attempt_index();
         self.pending = Some(PendingAttempt::Tool {
             entry: entry.clone(),
+            attempt_index,
             started_at,
             started,
         });
+        attempt_index
     }
 
     fn set_pending_usage(&mut self, usage: &Usage) {
@@ -404,10 +412,12 @@ impl Recorder {
                 ),
                 PendingAttempt::Tool {
                     entry,
+                    attempt_index,
                     started_at,
                     started,
                 } => tool_attempt_draft(
                     &entry,
+                    attempt_index,
                     started_at,
                     started,
                     AttemptStatus::Cancelled,
@@ -418,6 +428,7 @@ impl Recorder {
                 ),
             });
         }
+        self.drafts.extend(self.tracker.take_nested());
         let draft = RequestDraft {
             id: self.request_id.clone(),
             started_at: self.started_at,
@@ -463,6 +474,8 @@ impl Drop for Recorder {
 /// Per-attempt metadata kept while a model attempt is in flight.
 #[derive(Clone)]
 struct InvokeMeta {
+    attempt_index: i64,
+    tracker: attempts::CallTracker,
     plugin_id: String,
     declared_name: String,
     price: Option<Price>,
@@ -495,6 +508,7 @@ fn model_attempt_draft(
     error_message: Option<String>,
 ) -> AttemptDraft {
     AttemptDraft {
+        attempt_index: meta.attempt_index,
         kind: AttemptKind::Model,
         plugin_id: Some(meta.plugin_id.clone()),
         provider_model: Some(meta.declared_name.clone()),
@@ -529,6 +543,7 @@ fn model_failure_draft(
     usage: Option<Usage>,
 ) -> AttemptDraft {
     AttemptDraft {
+        attempt_index: meta.attempt_index,
         kind: AttemptKind::Model,
         plugin_id: Some(meta.plugin_id.clone()),
         provider_model: Some(meta.declared_name.clone()),
@@ -546,12 +561,18 @@ fn model_failure_draft(
 
 /// Builds the per-attempt metadata (price row, timestamps) before the invocation starts,
 /// so the in-flight attempt can be recorded on a client disconnect.
-fn model_meta(state: &IngressState, target: &Target) -> Result<InvokeMeta, RouterError> {
+fn model_meta(
+    state: &IngressState,
+    target: &Target,
+    tracker: &attempts::CallTracker,
+) -> Result<InvokeMeta, RouterError> {
     let price =
         state
             .catalog
             .model_price(&target.plugin_key, Surface::Chat, &target.declared_name)?;
     Ok(InvokeMeta {
+        attempt_index: tracker.next_attempt_index(),
+        tracker: tracker.clone(),
         plugin_id: target.plugin_id.clone(),
         declared_name: target.declared_name.clone(),
         price,
@@ -595,6 +616,7 @@ async fn invoke_model(
         model: Some(target.declared_name.clone()),
         entry: None,
         payload: payload.to_vec(),
+        context: meta.tracker.context.clone(),
     };
     let outcome = tokio::time::timeout_at(
         total_deadline,
@@ -662,6 +684,7 @@ fn tool_attempt_kind(entry: &ToolEntry) -> AttemptKind {
 #[allow(clippy::too_many_arguments)]
 fn tool_attempt_draft(
     entry: &ToolEntry,
+    attempt_index: i64,
     started_at: i64,
     started: Instant,
     status: AttemptStatus,
@@ -671,6 +694,7 @@ fn tool_attempt_draft(
     error_message: Option<String>,
 ) -> AttemptDraft {
     AttemptDraft {
+        attempt_index,
         kind: tool_attempt_kind(entry),
         plugin_id: Some(entry.plugin_id.clone()),
         provider_model: None,
@@ -703,6 +727,7 @@ enum ToolInvoke {
 
 fn tool_error_run(
     entry: &ToolEntry,
+    attempt_index: i64,
     started_at: i64,
     started: Instant,
     failure: &AttemptFailure,
@@ -712,6 +737,7 @@ fn tool_error_run(
     ToolRun {
         draft: tool_attempt_draft(
             entry,
+            attempt_index,
             started_at,
             started,
             failure.status(),
@@ -737,6 +763,8 @@ async fn run_tool(
     entry: &ToolEntry,
     call: &ToolCall,
     total_deadline: tokio::time::Instant,
+    attempt_index: i64,
+    tracker: &attempts::CallTracker,
 ) -> Result<ToolInvoke, RouterError> {
     let started_at = now_ms();
     let started = Instant::now();
@@ -756,7 +784,11 @@ async fn run_tool(
             let failure =
                 AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
             return Ok(ToolInvoke::Done(tool_error_run(
-                entry, started_at, started, &failure,
+                entry,
+                attempt_index,
+                started_at,
+                started,
+                &failure,
             )));
         }
     };
@@ -772,6 +804,7 @@ async fn run_tool(
         model: None,
         entry: Some(entry.local_name.clone()),
         payload,
+        context: tracker.context.clone(),
     };
     let outcome = tokio::time::timeout_at(
         total_deadline,
@@ -792,6 +825,7 @@ async fn run_tool(
             };
             let draft = tool_attempt_draft(
                 entry,
+                attempt_index,
                 started_at,
                 started,
                 failure.status(),
@@ -810,7 +844,11 @@ async fn run_tool(
                 other => attempts::classify_host_error(&entry.plugin_id, other),
             };
             Ok(ToolInvoke::Done(tool_error_run(
-                entry, started_at, started, &failure,
+                entry,
+                attempt_index,
+                started_at,
+                started,
+                &failure,
             )))
         }
         Ok(Ok(CallOutcome::Complete(bytes))) => {
@@ -824,7 +862,11 @@ async fn run_tool(
                 let failure =
                     AttemptFailure::Protocol("invalid opaque response envelope".to_string());
                 return Ok(ToolInvoke::Done(tool_error_run(
-                    entry, started_at, started, &failure,
+                    entry,
+                    attempt_index,
+                    started_at,
+                    started,
+                    &failure,
                 )));
             };
             let blocks = response
@@ -845,6 +887,7 @@ async fn run_tool(
             let usage = Usage::from_json(response.get("usage").unwrap_or(&Value::Null));
             let draft = tool_attempt_draft(
                 entry,
+                attempt_index,
                 started_at,
                 started,
                 AttemptStatus::Ok,
@@ -864,7 +907,11 @@ async fn run_tool(
             let failure =
                 AttemptFailure::Protocol("tool invoke returned a non-complete result".to_string());
             Ok(ToolInvoke::Done(tool_error_run(
-                entry, started_at, started, &failure,
+                entry,
+                attempt_index,
+                started_at,
+                started,
+                &failure,
             )))
         }
     }
@@ -909,8 +956,10 @@ async fn run_complete(
         ..
     } = prepared;
     let requested_model = model.clone();
+    let tracker = attempts::CallTracker::new(&request_id, total_deadline);
     let mut recorder = Recorder::new(
         state.clone(),
+        tracker,
         request_id.clone(),
         model,
         wire_format,
@@ -949,7 +998,7 @@ async fn run_complete(
                 });
                 break;
             }
-            let meta = match model_meta(&state, target) {
+            let meta = match model_meta(&state, target, &recorder.tracker) {
                 Ok(meta) => meta,
                 Err(error) => {
                     recorder.finish_error(&error, error.status as i64);
@@ -1042,8 +1091,17 @@ async fn run_complete(
                     aborted = Some(total_timeout_error());
                     break;
                 }
-                recorder.set_pending_tool(entry, now_ms(), Instant::now());
-                let outcome = match run_tool(&state, entry, call, total_deadline).await {
+                let attempt_index = recorder.set_pending_tool(entry, now_ms(), Instant::now());
+                let outcome = match run_tool(
+                    &state,
+                    entry,
+                    call,
+                    total_deadline,
+                    attempt_index,
+                    &recorder.tracker,
+                )
+                .await
+                {
                     Ok(outcome) => {
                         recorder.clear_pending();
                         outcome
@@ -1165,8 +1223,10 @@ impl ChatSession {
         prompt_breakdown: PromptBreakdown,
     ) -> Self {
         let encoder = ChatStreamEncoder::new(wire_format, &canonical_model, extensions);
+        let tracker = attempts::CallTracker::new(&request_id, total_deadline);
         let recorder = Recorder::new(
             state.clone(),
+            tracker,
             request_id,
             model,
             wire_format,
@@ -1357,7 +1417,7 @@ impl ChatSession {
                 return;
             }
             let target = plan.targets[self.target_index].clone();
-            let meta = match model_meta(&self.state, &target) {
+            let meta = match model_meta(&self.state, &target, &self.recorder.tracker) {
                 Ok(meta) => meta,
                 Err(error) => {
                     self.abort_router_error(error);
@@ -1630,9 +1690,19 @@ impl ChatSession {
                 self.abort_router_error(total_timeout_error());
                 return;
             }
-            self.recorder
+            let attempt_index = self
+                .recorder
                 .set_pending_tool(entry, now_ms(), Instant::now());
-            let outcome = match run_tool(&self.state, entry, call, self.total_deadline).await {
+            let outcome = match run_tool(
+                &self.state,
+                entry,
+                call,
+                self.total_deadline,
+                attempt_index,
+                &self.recorder.tracker,
+            )
+            .await
+            {
                 Ok(outcome) => {
                     self.recorder.clear_pending();
                     outcome

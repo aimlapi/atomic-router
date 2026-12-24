@@ -268,9 +268,11 @@ async fn p6_bundled_skills() {
     let (_plugin_id, _) = install_plugin(&h, "skills", "skills1").await;
     let plugin_uri = "skill://local_skills/test-skill/SKILL.md";
     let router_uri = "skill://router/atomic-router/SKILL.md";
+    let plugins_uri = "skill://router/atomic-router-plugins/SKILL.md";
+    let security_uri = "skill://router/atomic-router-security/SKILL.md";
     let add_uri = "skill://router/add-a-plugin/SKILL.md";
 
-    // initialize: instructions name both bundled skills and the read path (D47).
+    // initialize: instructions name all four bundled skills and the read path (D47, D153).
     let init = reqwest::Client::new()
         .post(h.mcp_url("/mcp"))
         .header("Content-Type", "application/json")
@@ -295,6 +297,8 @@ async fn p6_bundled_skills() {
         .expect("instructions");
     for needle in [
         "atomic-router",
+        "atomic-router-plugins",
+        "atomic-router-security",
         "add-a-plugin",
         "skills/get",
         "resources/read",
@@ -306,7 +310,7 @@ async fn p6_bundled_skills() {
         );
     }
 
-    // skills/list: the two bundled router skills + the plugin skill, ordered by URI.
+    // skills/list: the four bundled router skills + the plugin skill, ordered by URI.
     let (status, _, list) = mcp_rpc(&h, "skills/list", json!({})).await;
     assert_eq!(status, 200, "{list}");
     let skills = list["result"]["skills"].as_array().unwrap();
@@ -314,7 +318,11 @@ async fn p6_bundled_skills() {
         .iter()
         .map(|skill| skill["uri"].as_str().unwrap())
         .collect();
-    assert_eq!(uris, vec![plugin_uri, add_uri, router_uri], "{list}");
+    assert_eq!(
+        uris,
+        vec![plugin_uri, add_uri, plugins_uri, security_uri, router_uri],
+        "{list}"
+    );
 
     let bundled = skills
         .iter()
@@ -339,7 +347,7 @@ async fn p6_bundled_skills() {
     assert_eq!(plugin["frontmatter"]["name"], "test-skill");
 
     // skills/get by URI (bundled and plugin).
-    for uri in [router_uri, add_uri, plugin_uri] {
+    for uri in [router_uri, plugins_uri, security_uri, add_uri, plugin_uri] {
         let (status, _, get) = mcp_rpc(&h, "skills/get", json!({"uri": uri})).await;
         assert_eq!(status, 200, "{uri}: {get}");
         assert_eq!(get["result"]["skill"]["uri"], uri, "{get}");
@@ -349,8 +357,8 @@ async fn p6_bundled_skills() {
     let (status, _, resources_list) = mcp_rpc(&h, "resources/list", json!({})).await;
     assert_eq!(status, 200, "{resources_list}");
     let listed = resources_list["result"]["resources"].as_array().unwrap();
-    assert_eq!(listed.len(), 3, "{resources_list}");
-    for uri in [router_uri, add_uri, plugin_uri] {
+    assert_eq!(listed.len(), 5, "{resources_list}");
+    for uri in [router_uri, plugins_uri, security_uri, add_uri, plugin_uri] {
         let resource = listed
             .iter()
             .find(|resource| resource["uri"] == uri)
@@ -366,7 +374,14 @@ async fn p6_bundled_skills() {
     assert_eq!(contents["uri"], router_uri);
     assert_eq!(contents["mimeType"], "text/markdown");
     let router_text = contents["text"].as_str().unwrap();
-    for needle in ["/v1/models", "search_tool", "admin_", "add-a-plugin"] {
+    for needle in [
+        "/v1/models",
+        "search_tool",
+        "admin_",
+        "add-a-plugin",
+        "atomic-router-plugins",
+        "atomic-router-security",
+    ] {
         assert!(
             router_text.contains(needle),
             "atomic-router skill missing {needle}"
@@ -377,13 +392,38 @@ async fn p6_bundled_skills() {
     assert_eq!(status, 200, "{read}");
     let add_text = read["result"]["contents"][0]["text"].as_str().unwrap();
     for needle in [
-        "atomic-router:provider@0.1.0",
+        "atomic-router:provider@0.2.0",
         "admin_plugins_install",
         "wasm32-wasip2",
     ] {
         assert!(
             add_text.contains(needle),
             "add-a-plugin skill missing {needle}"
+        );
+    }
+
+    let (status, _, read) = mcp_rpc(&h, "resources/read", json!({"uri": plugins_uri})).await;
+    assert_eq!(status, 200, "{read}");
+    let plugins_text = read["result"]["contents"][0]["text"].as_str().unwrap();
+    for needle in [
+        "catalog_ttl_s",
+        "admin_plugins_refresh",
+        "call-plugin",
+        "merge_max",
+    ] {
+        assert!(
+            plugins_text.contains(needle),
+            "atomic-router-plugins skill missing {needle}"
+        );
+    }
+
+    let (status, _, read) = mcp_rpc(&h, "resources/read", json!({"uri": security_uri})).await;
+    assert_eq!(status, 200, "{read}");
+    let security_text = read["result"]["contents"][0]["text"].as_str().unwrap();
+    for needle in ["admin_*", "reveal", "confirmation", "budget_usd"] {
+        assert!(
+            security_text.contains(needle),
+            "atomic-router-security skill missing {needle}"
         );
     }
 
@@ -427,6 +467,13 @@ async fn p6_boot_default_plugin() {
                 max_instances: 8,
                 describe_ms: 5_000,
                 install_ms: 30_000,
+                sync_ms: 180_000,
+                tool_run_ms: 60_000,
+                media_ms: 300_000,
+                decision_ms: 30_000,
+                audio_ms: 300_000,
+                embedding_ms: 30_000,
+                total_ms: 600_000,
             },
             db.clone(),
         )
@@ -520,7 +567,7 @@ async fn p6_boot_default_plugin() {
         .find(|plugin| plugin.plugin_key == incompatible_key)
         .expect("incompatible record");
     assert_eq!(incompatible_row.status, PluginStatus::Incompatible);
-    assert_eq!(incompatible_row.contract, "atomic-router:provider@0.2.0");
+    assert_eq!(incompatible_row.contract, "");
     assert_eq!(incompatible_row.described_at, 0);
     assert!(incompatible_row.hosts.is_empty());
     let incompatible_data = dir

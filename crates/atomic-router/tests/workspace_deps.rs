@@ -13,7 +13,11 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("atomic-router-provider-host", &["atomic-router-shared"]),
     (
         "atomic-router-telemetry",
-        &["atomic-router-shared", "atomic-router-store"],
+        &[
+            "atomic-router-shared",
+            "atomic-router-store",
+            "atomic-router-provider-host",
+        ],
     ),
     (
         "atomic-router-catalog",
@@ -91,6 +95,22 @@ const ALLOWED: &[(&str, &[&str])] = &[
         "atomic-router-provider-hirebase",
         &["atomic-router-provider-sdk"],
     ),
+    (
+        "atomic-router-provider-atomic-mail",
+        &["atomic-router-provider-sdk"],
+    ),
+    (
+        "atomic-router-provider-jev",
+        &["atomic-router-provider-sdk"],
+    ),
+    (
+        "atomic-router-provider-jobs",
+        &["atomic-router-provider-sdk"],
+    ),
+    (
+        "atomic-router-test-dep-plugin",
+        &["atomic-router-provider-sdk"],
+    ),
 ];
 
 fn metadata() -> Value {
@@ -115,8 +135,8 @@ fn p4_workspace_dependency_allowlist() {
         .iter()
         .map(|package| package["name"].as_str().expect("package name").to_string())
         .collect();
-    // The 22 workspace members of the layout table.
-    assert_eq!(workspace_names.len(), 22, "{workspace_names:?}");
+    // The 26 workspace members of the layout table.
+    assert_eq!(workspace_names.len(), 26, "{workspace_names:?}");
 
     let allowed: BTreeMap<&str, BTreeSet<&str>> = ALLOWED
         .iter()

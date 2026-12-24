@@ -1,7 +1,7 @@
-//! Skills over MCP (SEP-2640 / `io.modelcontextprotocol/skills`): the two bundled router
-//! skills (`atomic-router`, `add-a-plugin`, embedded in the binary, owner `router`) plus
-//! plugin skills stored in the `skills` table, owner = plugin slug (data-shapes §7, D41,
-//! D65, D104).
+//! Skills over MCP (SEP-2640 / `io.modelcontextprotocol/skills`): the four bundled router
+//! skills (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
+//! `add-a-plugin`, embedded in the binary, owner `router`) plus plugin skills stored in
+//! the `skills` table, owner = plugin slug (data-shapes §7, D41, D65, D104, D153).
 //!
 //! rmcp 3.17 validates the `skills/list` / `skills/get` results: a `Skill.uri` is the URI of
 //! its `SKILL.md` (`skill://<owner>/<skill>/SKILL.md`), its frontmatter name must match the
@@ -82,12 +82,21 @@ fn normalize_skill_path(path: &str) -> Option<String> {
     }
 }
 
-/// The bundled router skills: D65's `atomic-router` and `add-a-plugin`, embedded in the
-/// binary and served under owner `router` (not rows in `skills`, D104).
+/// The bundled router skills (D65, D153): `atomic-router`, `atomic-router-plugins`,
+/// `atomic-router-security` and `add-a-plugin`, embedded in the binary and served under
+/// owner `router` (not rows in `skills`, D104).
 const BUNDLED_SKILLS: &[(&str, &str)] = &[
     (
         "atomic-router",
         include_str!("../../../skills/atomic-router/SKILL.md"),
+    ),
+    (
+        "atomic-router-plugins",
+        include_str!("../../../skills/atomic-router-plugins/SKILL.md"),
+    ),
+    (
+        "atomic-router-security",
+        include_str!("../../../skills/atomic-router-security/SKILL.md"),
     ),
     (
         "add-a-plugin",
@@ -554,17 +563,24 @@ mod tests {
     #[test]
     fn bundled_skills_are_embedded_under_router() {
         let skills = bundled_skills();
-        assert_eq!(skills.len(), 2);
+        assert_eq!(skills.len(), 4);
         let uris: Vec<&str> = skills.iter().map(|skill| skill.uri.as_str()).collect();
         assert_eq!(
             uris,
             vec![
                 "skill://router/add-a-plugin/SKILL.md",
+                "skill://router/atomic-router-plugins/SKILL.md",
+                "skill://router/atomic-router-security/SKILL.md",
                 "skill://router/atomic-router/SKILL.md",
             ]
         );
+        let mut names = HashSet::new();
         for skill in &skills {
             assert_eq!(skill.frontmatter.name, skill.name());
+            assert!(
+                names.insert(skill.frontmatter.name.clone()),
+                "duplicate skill name"
+            );
             assert!(!skill.frontmatter.description.is_empty());
             let SkillResources::Files(files) = &skill.resources else {
                 panic!("expected files");
@@ -572,10 +588,23 @@ mod tests {
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].uri, skill.uri);
         }
+        // D153 byte budget: the four embedded SKILL.md files total ≤ 40 KiB.
+        let total: usize = BUNDLED_SKILLS
+            .iter()
+            .map(|(_, contents)| contents.len())
+            .sum();
+        assert!(
+            total <= 40 * 1024,
+            "bundled skills total {total} bytes > 40 KiB"
+        );
+        for (fallback_name, contents) in BUNDLED_SKILLS {
+            let (name, _) = parse_frontmatter(contents).expect("frontmatter");
+            assert_eq!(&name, fallback_name);
+        }
         let (name, description) = parse_frontmatter(BUNDLED_SKILLS[0].1).expect("frontmatter");
         assert_eq!(name, "atomic-router");
         assert!(description.contains("atomic-router"));
-        assert!(BUNDLED_SKILLS[1].1.contains("add-a-plugin"));
-        assert!(BUNDLED_SKILLS[1].1.contains("install"));
+        assert!(BUNDLED_SKILLS[3].1.contains("add-a-plugin"));
+        assert!(BUNDLED_SKILLS[3].1.contains("install"));
     }
 }

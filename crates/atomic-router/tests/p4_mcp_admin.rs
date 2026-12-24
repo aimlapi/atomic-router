@@ -1596,12 +1596,14 @@ async fn p4_admin_errors() {
         })
     };
     let descriptor = json!({
-        "contract": "atomic-router:provider@0.1.0",
+        "contract": "atomic-router:provider@0.2.0",
         "models": [],
         "entries": [entry("Echo"), entry("echo")],
         "skills": [],
         "settings": [],
         "hosts": [],
+        "dependencies": [],
+        "catalog_ttl_s": 0,
     });
     let error = atomic_router_catalog::prepare(&db, "local:collide", &descriptor, 1)
         .expect_err("same-descriptor mcp_name collision");
@@ -1652,6 +1654,8 @@ async fn p4_mcp_tool_call() {
     assert_eq!(init["result"]["serverInfo"]["name"], "atomic-router");
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("atomic-router"));
+    assert!(instructions.contains("atomic-router-plugins"));
+    assert!(instructions.contains("atomic-router-security"));
     assert!(instructions.contains("add-a-plugin"));
     assert!(instructions.contains("search_tool"));
     assert!(instructions.contains("skills/get"));
@@ -1881,8 +1885,8 @@ async fn p4_mcp_skills() {
     let (status, _, list) = mcp_rpc(&h, "skills/list", json!({})).await;
     assert_eq!(status, 200, "{list}");
     let skills = list["result"]["skills"].as_array().unwrap();
-    // P6: the two bundled router skills are served alongside the plugin skill.
-    assert_eq!(skills.len(), 3, "{list}");
+    // P6/D153: the four bundled router skills are served alongside the plugin skill.
+    assert_eq!(skills.len(), 5, "{list}");
     let plugin_skill = skills
         .iter()
         .find(|skill| skill["uri"] == skill_uri)
@@ -1901,6 +1905,8 @@ async fn p4_mcp_skills() {
     assert!(resources[0]["size"].as_u64().unwrap() > 0);
     for uri in [
         "skill://router/atomic-router/SKILL.md",
+        "skill://router/atomic-router-plugins/SKILL.md",
+        "skill://router/atomic-router-security/SKILL.md",
         "skill://router/add-a-plugin/SKILL.md",
     ] {
         assert!(
@@ -1925,8 +1931,8 @@ async fn p4_mcp_skills() {
     let (status, _, resources_list) = mcp_rpc(&h, "resources/list", json!({})).await;
     assert_eq!(status, 200, "{resources_list}");
     let listed = resources_list["result"]["resources"].as_array().unwrap();
-    // P6: two bundled router skills + the plugin skill.
-    assert_eq!(listed.len(), 3);
+    // P6/D153: four bundled router skills + the plugin skill.
+    assert_eq!(listed.len(), 5);
     let plugin_resource = listed
         .iter()
         .find(|resource| resource["uri"] == skill_uri)
@@ -1941,6 +1947,16 @@ async fn p4_mcp_skills() {
         listed
             .iter()
             .any(|resource| resource["uri"] == "skill://router/add-a-plugin/SKILL.md")
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|resource| resource["uri"] == "skill://router/atomic-router-plugins/SKILL.md")
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|resource| resource["uri"] == "skill://router/atomic-router-security/SKILL.md")
     );
 
     let (status, _, read) = mcp_rpc(&h, "resources/read", json!({"uri": skill_uri})).await;

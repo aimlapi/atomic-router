@@ -3,12 +3,16 @@
 //! Covers every standardized surface — chat, embedding, decision, audio_tts, audio_stt,
 //! realtime — plus eight opaque `tool`/`media` entries (image generate/edit, video
 //! generate/get, audio generate, OCR, Agent Tools search/run) against
-//! `api.aimlapi.com` and `tools.aimlapi.com`. Models are declared in `describe()` — no
-//! `/v1/models` call. `invoke()` maps the normalized envelopes to upstream requests and
-//! parses upstream responses back into normalized envelopes; no retries, no panics on
-//! malformed upstream bodies.
+//! `api.aimlapi.com` and `tools.aimlapi.com`. `describe()` returns the static 12-model
+//! baseline plus the last `/data/catalog.json` snapshot written by `sync()` (D147):
+//! `GET /v1/models?include=pricing` (1,511 rows / 793 unique ids → models on the
+//! standardized surfaces with prices) and `GET tools.aimlapi.com/v1/tools` (979
+//! `aimlapi_tools_<slug>` tool entries with the `tools_run` schema). `invoke()` maps the
+//! normalized envelopes to upstream requests and parses upstream responses back into
+//! normalized envelopes; no retries, no panics on malformed upstream bodies.
 
 mod audio;
+mod catalog;
 mod decision;
 mod opaque;
 mod realtime;
@@ -23,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.1.0";
+const CONTRACT: &str = "atomic-router:provider@0.2.0";
 const DEFAULT_BASE_URL: &str = "https://api.aimlapi.com/v1";
 const DEFAULT_TOOLS_BASE_URL: &str = "https://tools.aimlapi.com";
 const CHAT_REQUEST_SCHEMA: &str = "atomic-router.chat.request/v1";
@@ -267,6 +271,34 @@ fn entries() -> Vec<Entry> {
     ]
 }
 
+fn merged_models() -> Vec<Model> {
+    let mut models = baseline_models();
+    let mut seen: std::collections::BTreeSet<(String, String)> = models
+        .iter()
+        .map(|model| (format!("{:?}", model.surface), model.declared_name.clone()))
+        .collect();
+    for model in catalog::snapshot_models() {
+        if seen.insert((format!("{:?}", model.surface), model.declared_name.clone())) {
+            models.push(model);
+        }
+    }
+    models
+}
+
+fn merged_entries() -> Vec<Entry> {
+    let mut entries = entries();
+    let mut seen: std::collections::BTreeSet<String> = entries
+        .iter()
+        .map(|entry| entry.manifest.name.clone())
+        .collect();
+    for entry in catalog::snapshot_entries() {
+        if seen.insert(entry.manifest.name.clone()) {
+            entries.push(entry);
+        }
+    }
+    entries
+}
+
 fn setting(
     name: &str,
     kind: SettingKind,
@@ -283,89 +315,93 @@ fn setting(
     }
 }
 
+fn baseline_models() -> Vec<Model> {
+    vec![
+        // Chat prices are aimlapi catalogue list prices (`?include=pricing`, D121).
+        chat_model(
+            "deepseek/deepseek-v4.1-flash",
+            &["streaming", "tools", "reasoning"],
+            0.0675,
+            0.00135,
+            0.27,
+        ),
+        chat_model(
+            "deepseek/deepseek-chat",
+            &["streaming", "tools"],
+            0.15,
+            0.003,
+            0.6,
+        ),
+        chat_model(
+            "deepseek/deepseek-v4.1-flash-1214",
+            &["streaming", "tools", "reasoning"],
+            0.0675,
+            0.00135,
+            0.27,
+        ),
+        chat_model(
+            "aimlapi/deepseek-v4.1-flash-1214-uncensored",
+            &["streaming", "tools", "reasoning"],
+            0.1,
+            0.01,
+            1.0,
+        ),
+        chat_model(
+            "openai/gpt-4o-mini",
+            &["streaming", "tools", "vision"],
+            0.15,
+            0.075,
+            0.6,
+        ),
+        surface_model(
+            "openai/text-embedding-3-small",
+            Surface::Embedding,
+            &[("input_tokens", 0.02, 1_000_000.0)],
+        ),
+        // Decision: $0.02/M input tokens ≈ $0.000001 per call; `requests` is the
+        // required measure and keeps the cost single-counted.
+        surface_model(
+            "liquid/d1.2",
+            Surface::Decision,
+            &[("requests", 0.000001, 1.0)],
+        ),
+        surface_model(
+            "scaledown/classify",
+            Surface::Decision,
+            &[("requests", 0.0, 1.0)],
+        ),
+        // TTS is billed per text token upstream; the module reports `seconds`
+        // (required), converted at ~6 text tokens per audio second (D121).
+        surface_model(
+            "alibaba/qwen3-tts-flash",
+            Surface::AudioTts,
+            &[("seconds", 0.00006, 1.0)],
+        ),
+        surface_model(
+            "openai/tts-1",
+            Surface::AudioTts,
+            &[("seconds", 0.00009, 1.0)],
+        ),
+        surface_model(
+            "deepgram/whisper-tiny",
+            Surface::AudioStt,
+            &[("seconds", 0.000055, 1.0)],
+        ),
+        // Realtime is token-priced upstream; the host measures whole session
+        // seconds, priced at a blended ~$0.06/min approximation (D121).
+        surface_model(
+            "openai/gpt-realtime-2.1-mini",
+            Surface::Realtime,
+            &[("seconds", 0.001, 1.0)],
+        ),
+    ]
+}
+
 fn descriptor() -> Descriptor {
     Descriptor {
         contract: CONTRACT.to_string(),
-        models: vec![
-            // Chat prices are aimlapi catalogue list prices (`?include=pricing`, D121).
-            chat_model(
-                "deepseek/deepseek-v4.1-flash",
-                &["streaming", "tools", "reasoning"],
-                0.0675,
-                0.00135,
-                0.27,
-            ),
-            chat_model(
-                "deepseek/deepseek-chat",
-                &["streaming", "tools"],
-                0.15,
-                0.003,
-                0.6,
-            ),
-            chat_model(
-                "deepseek/deepseek-v4.1-flash-1214",
-                &["streaming", "tools", "reasoning"],
-                0.0675,
-                0.00135,
-                0.27,
-            ),
-            chat_model(
-                "aimlapi/deepseek-v4.1-flash-1214-uncensored",
-                &["streaming", "tools", "reasoning"],
-                0.1,
-                0.01,
-                1.0,
-            ),
-            chat_model(
-                "openai/gpt-4o-mini",
-                &["streaming", "tools", "vision"],
-                0.15,
-                0.075,
-                0.6,
-            ),
-            surface_model(
-                "openai/text-embedding-3-small",
-                Surface::Embedding,
-                &[("input_tokens", 0.02, 1_000_000.0)],
-            ),
-            // Decision: $0.02/M input tokens ≈ $0.000001 per call; `requests` is the
-            // required measure and keeps the cost single-counted.
-            surface_model(
-                "liquid/d1.2",
-                Surface::Decision,
-                &[("requests", 0.000001, 1.0)],
-            ),
-            surface_model(
-                "scaledown/classify",
-                Surface::Decision,
-                &[("requests", 0.0, 1.0)],
-            ),
-            // TTS is billed per text token upstream; the module reports `seconds`
-            // (required), converted at ~6 text tokens per audio second (D121).
-            surface_model(
-                "alibaba/qwen3-tts-flash",
-                Surface::AudioTts,
-                &[("seconds", 0.00006, 1.0)],
-            ),
-            surface_model(
-                "openai/tts-1",
-                Surface::AudioTts,
-                &[("seconds", 0.00009, 1.0)],
-            ),
-            surface_model(
-                "deepgram/whisper-tiny",
-                Surface::AudioStt,
-                &[("seconds", 0.000055, 1.0)],
-            ),
-            // Realtime is token-priced upstream; the host measures whole session
-            // seconds, priced at a blended ~$0.06/min approximation (D121).
-            surface_model(
-                "openai/gpt-realtime-2.1-mini",
-                Surface::Realtime,
-                &[("seconds", 0.001, 1.0)],
-            ),
-        ],
-        entries: entries(),
+        models: merged_models(),
+        entries: merged_entries(),
         skills: vec![],
         settings: vec![
             setting(
@@ -394,6 +430,8 @@ fn descriptor() -> Descriptor {
             "api.aimlapi.com".to_string(),
             "tools.aimlapi.com".to_string(),
         ],
+        dependencies: vec![],
+        catalog_ttl_s: catalog::CATALOG_TTL_S,
     }
 }
 
@@ -1725,6 +1763,10 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
         Ok(InstallReport { message: None })
     }
 
+    fn sync() -> Result<SyncReport, ProviderError> {
+        catalog::sync_with_key(setting_nonempty("api_key").as_deref(), catalog::sync)
+    }
+
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
         let api_key = setting_nonempty("api_key")
             .ok_or_else(|| provider_error(400, "missing_setting", "api_key"))?;
@@ -1940,9 +1982,9 @@ mod tests {
     #[test]
     fn descriptor_validates_against_contract_limits() {
         let descriptor = descriptor();
-        assert_eq!(descriptor.contract, "atomic-router:provider@0.1.0");
-        assert!(descriptor.models.len() <= 256);
-        assert!(descriptor.entries.len() <= 1024);
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.2.0");
+        assert!(descriptor.models.len() <= 8192);
+        assert!(descriptor.entries.len() <= 8192);
         assert!(descriptor.settings.len() <= 64);
         assert!(descriptor.hosts.len() <= 64);
         assert!(descriptor.skills.len() <= 16);

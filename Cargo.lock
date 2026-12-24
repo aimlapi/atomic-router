@@ -268,6 +268,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-router-provider-atomic-mail"
+version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-sdk",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "atomic-router-provider-fal"
 version = "0.1.0"
 dependencies = [
@@ -300,11 +309,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-router-provider-jev"
+version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-sdk",
+ "serde_json",
+]
+
+[[package]]
+name = "atomic-router-provider-jobs"
+version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-sdk",
+ "base64 0.23.1",
+ "serde_json",
+ "sha2 0.11.3",
+]
+
+[[package]]
 name = "atomic-router-provider-monid"
 version = "0.1.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
+ "sha2 0.11.3",
 ]
 
 [[package]]
@@ -348,6 +376,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
 ]
@@ -356,6 +385,7 @@ dependencies = [
 name = "atomic-router-telemetry"
 version = "0.1.0"
 dependencies = [
+ "atomic-router-provider-host",
  "atomic-router-shared",
  "atomic-router-store",
  "serde_json",
@@ -366,10 +396,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "atomic-router-test-dep-plugin"
+version = "0.1.0"
+dependencies = [
+ "atomic-router-provider-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "atomic-router-test-plugin"
 version = "0.1.0"
 dependencies = [
  "atomic-router-provider-sdk",
+ "serde_json",
 ]
 
 [[package]]

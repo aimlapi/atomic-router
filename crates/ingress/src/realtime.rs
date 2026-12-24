@@ -175,6 +175,7 @@ async fn plan_realtime(state: &Arc<IngressState>, model: &str) -> Result<Plan, R
 }
 
 struct SessionMeta {
+    attempt_index: i64,
     plugin_id: String,
     declared_name: String,
     price: Option<Price>,
@@ -182,12 +183,17 @@ struct SessionMeta {
     started: Instant,
 }
 
-fn session_meta_for(state: &IngressState, target: &Target) -> Result<SessionMeta, RouterError> {
+fn session_meta_for(
+    state: &IngressState,
+    target: &Target,
+    tracker: &attempts::CallTracker,
+) -> Result<SessionMeta, RouterError> {
     let price =
         state
             .catalog
             .model_price(&target.plugin_key, Surface::Realtime, &target.declared_name)?;
     Ok(SessionMeta {
+        attempt_index: tracker.next_attempt_index(),
         plugin_id: target.plugin_id.clone(),
         declared_name: target.declared_name.clone(),
         price,
@@ -205,6 +211,7 @@ struct Tokens {
 
 fn failure_draft(meta: &SessionMeta, failure: &AttemptFailure) -> AttemptDraft {
     AttemptDraft {
+        attempt_index: meta.attempt_index,
         kind: AttemptKind::Model,
         plugin_id: Some(meta.plugin_id.clone()),
         provider_model: Some(meta.declared_name.clone()),
@@ -222,6 +229,7 @@ fn failure_draft(meta: &SessionMeta, failure: &AttemptFailure) -> AttemptDraft {
 
 fn cancelled_draft(meta: &SessionMeta) -> AttemptDraft {
     AttemptDraft {
+        attempt_index: meta.attempt_index,
         kind: AttemptKind::Model,
         plugin_id: Some(meta.plugin_id.clone()),
         provider_model: Some(meta.declared_name.clone()),
@@ -264,6 +272,7 @@ fn winner_draft(
         None => (AttemptStatus::Ok, None, None, None),
     };
     AttemptDraft {
+        attempt_index: meta.attempt_index,
         kind: AttemptKind::Model,
         plugin_id: Some(meta.plugin_id.clone()),
         provider_model: Some(meta.declared_name.clone()),
@@ -358,14 +367,16 @@ async fn send_close(socket: &mut WebSocket, code: u16, reason: &str) {
 #[allow(clippy::too_many_arguments)]
 fn finish_record(
     state: &IngressState,
+    tracker: &attempts::CallTracker,
     request_id: &str,
     requested_model: &str,
     started_at: i64,
     status: RequestStatus,
     error_code: Option<String>,
     error_message: Option<String>,
-    attempts: Vec<AttemptDraft>,
+    mut attempts: Vec<AttemptDraft>,
 ) {
+    attempts.extend(tracker.take_nested());
     let draft = RequestDraft {
         id: request_id.to_string(),
         started_at,
@@ -395,6 +406,10 @@ async fn run_session(
     _slot: SessionSlot,
 ) {
     let started_at = now_ms();
+    let tracker = attempts::CallTracker::new(
+        &request_id,
+        tokio::time::Instant::now() + Duration::from_secs(state.config.realtime_max_s),
+    );
     let mut attempts: Vec<AttemptDraft> = Vec::new();
     let mut target_index = 0usize;
     let mut last_failure: Option<AttemptFailure> = None;
@@ -411,6 +426,7 @@ async fn run_session(
             send_close(&mut socket, 1011, "realtime session failed").await;
             finish_record(
                 &state,
+                &tracker,
                 &request_id,
                 &requested_model,
                 started_at,
@@ -422,13 +438,14 @@ async fn run_session(
             return;
         }
         let target = plan.targets[target_index].clone();
-        let meta = match session_meta_for(&state, &target) {
+        let meta = match session_meta_for(&state, &target, &tracker) {
             Ok(meta) => meta,
             Err(error) => {
                 send_error_event(&mut socket, &error.code, &error.message).await;
                 send_close(&mut socket, 1011, "realtime session failed").await;
                 finish_record(
                     &state,
+                    &tracker,
                     &request_id,
                     &requested_model,
                     started_at,
@@ -473,6 +490,7 @@ async fn run_session(
             model: Some(target.declared_name.clone()),
             entry: None,
             payload: serde_json::to_vec(&payload).unwrap_or_default(),
+            context: tracker.context.clone(),
         };
         let mut realtime = match state
             .host
@@ -517,6 +535,7 @@ async fn run_session(
                         attempts.push(cancelled_draft(&meta));
                         finish_record(
                             &state,
+                            &tracker,
                             &request_id,
                             &requested_model,
                             started_at,
@@ -532,6 +551,7 @@ async fn run_session(
                         attempts.push(cancelled_draft(&meta));
                         finish_record(
                             &state,
+                            &tracker,
                             &request_id,
                             &requested_model,
                             started_at,
@@ -601,6 +621,7 @@ async fn run_session(
             ));
             finish_record(
                 &state,
+                &tracker,
                 &request_id,
                 &requested_model,
                 started_at,
@@ -633,6 +654,7 @@ async fn run_session(
                     ));
                     finish_record(
                         &state,
+                        &tracker,
                         &request_id,
                         &requested_model,
                         started_at,
@@ -655,6 +677,7 @@ async fn run_session(
                     ));
                     finish_record(
                         &state,
+                        &tracker,
                         &request_id,
                         &requested_model,
                         started_at,
@@ -684,6 +707,7 @@ async fn run_session(
                     ));
                     finish_record(
                         &state,
+                        &tracker,
                         &request_id,
                         &requested_model,
                         started_at,
@@ -709,6 +733,7 @@ async fn run_session(
                 ));
                 finish_record(
                     &state,
+                    &tracker,
                     &request_id,
                     &requested_model,
                     started_at,
@@ -734,6 +759,7 @@ async fn run_session(
                 ));
                 finish_record(
                     &state,
+                    &tracker,
                     &request_id,
                     &requested_model,
                     started_at,

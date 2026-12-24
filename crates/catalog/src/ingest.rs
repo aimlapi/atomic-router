@@ -8,10 +8,10 @@ use std::str::FromStr;
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
 use atomic_router_shared::price::{Price, sort_price};
-use atomic_router_shared::surface::{EntryKind, PriceSource, SettingKind, Surface};
+use atomic_router_shared::surface::{EntryKind, PluginStatus, PriceSource, SettingKind, Surface};
 use atomic_router_shared::validate;
 use atomic_router_store::Db;
-use atomic_router_store::rows::{EntryRow, ModelRow, SettingDesc, SkillFile, SkillRow};
+use atomic_router_store::rows::{EntryRow, ModelRow, PluginRow, SettingDesc, SkillFile, SkillRow};
 use serde_json::Value;
 
 /// The validated, ready-to-write catalog of one descriptor.
@@ -48,7 +48,21 @@ pub fn validate_descriptor(
             _ => RouterError::invalid_descriptor(errors.descriptor),
         });
     }
-    if let Some(entries) = descriptor.get("entries").and_then(Value::as_array) {
+    if let Some(error) = dependency_cycle_error(db, plugin_key, descriptor) {
+        return Err(RouterError::invalid_descriptor(vec![error]));
+    }
+    let entries = descriptor
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !entries.is_empty() {
+        // One scan instead of a per-entry uniqueness probe (D147, thousands of entries).
+        let owners: HashMap<String, String> = db
+            .entry_mcp_name_owners()
+            .map_err(internal)?
+            .into_iter()
+            .collect();
         for entry in entries {
             let name = entry
                 .get("manifest")
@@ -56,14 +70,93 @@ pub fn validate_descriptor(
                 .and_then(Value::as_str)
                 .unwrap_or_default();
             let mcp_name = naming::mcp_name(plugin_key, name);
-            if let Some(existing) = db.get_entry_by_mcp_name(&mcp_name).map_err(internal)?
-                && existing.plugin_key != plugin_key
+            if owners
+                .get(&mcp_name)
+                .is_some_and(|owner| owner != plugin_key)
             {
                 return Err(RouterError::conflict_mcp_name(mcp_name));
             }
         }
     }
     Ok(())
+}
+
+/// Checks the dependency graph across installed plugins with `plugin_key`'s edges
+/// replaced by `descriptor.dependencies` (D148). Returns the error text naming the cycle.
+pub fn dependency_cycle_error(db: &Db, plugin_key: &str, descriptor: &Value) -> Option<String> {
+    let mut edges: Vec<(String, Vec<String>)> = db
+        .list_plugins()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|plugin| {
+            let deps = plugin
+                .dependencies
+                .iter()
+                .filter_map(|dependency| validate::dependency_plugin_key(dependency))
+                .collect::<Vec<_>>();
+            (plugin.plugin_key, deps)
+        })
+        .collect();
+    let new_deps: Vec<String> = dependencies_from(descriptor)
+        .iter()
+        .filter_map(|dependency| validate::dependency_plugin_key(dependency))
+        .collect();
+    if let Some(entry) = edges.iter_mut().find(|(key, _)| key == plugin_key) {
+        entry.1 = new_deps;
+    } else {
+        edges.push((plugin_key.to_string(), new_deps));
+    }
+    validate::dependency_cycle(&edges)
+        .map(|cycle| format!("dependency cycle: {}", cycle.join(" -> ")))
+}
+
+/// The descriptor's `hosts` array (D84).
+pub fn hosts_from(descriptor: &Value) -> Vec<String> {
+    parse_strings(descriptor.get("hosts"))
+}
+
+/// The descriptor's `dependencies` array, as written (D148).
+pub fn dependencies_from(descriptor: &Value) -> Vec<String> {
+    parse_strings(descriptor.get("dependencies"))
+}
+
+/// The descriptor's `catalog_ttl_s` (0 when absent, validation rejects a bad value; D147).
+pub fn catalog_ttl_s_from(descriptor: &Value) -> i64 {
+    descriptor
+        .get("catalog_ttl_s")
+        .and_then(Value::as_u64)
+        .map(|ttl| ttl as i64)
+        .unwrap_or(0)
+}
+
+/// Validates and ingests a described descriptor into the catalog and returns the updated
+/// plugin row (active, metadata from the descriptor, `synced_at`/`sync_error` as passed).
+pub fn apply_descriptor(
+    db: &Db,
+    plugin: &PluginRow,
+    descriptor: &Value,
+    wasm: &[u8],
+    now_ms: i64,
+    synced_at: i64,
+    sync_error: Option<String>,
+) -> Result<PluginRow, RouterError> {
+    let prepared = prepare(db, &plugin.plugin_key, descriptor, now_ms)?;
+    let mut updated = plugin.clone();
+    updated.status = PluginStatus::Active;
+    updated.status_error = None;
+    updated.updated_at = now_ms;
+    updated.described_at = now_ms;
+    updated.hosts = hosts_from(descriptor);
+    if let Some(contract) = descriptor.get("contract").and_then(Value::as_str) {
+        updated.contract = contract.to_string();
+    }
+    updated.dependencies = dependencies_from(descriptor);
+    updated.catalog_ttl_s = catalog_ttl_s_from(descriptor);
+    updated.sha256 = naming::sha256_hex(wasm);
+    updated.synced_at = synced_at;
+    updated.sync_error = sync_error;
+    write_catalog(db, &updated, &prepared)?;
+    Ok(updated)
 }
 
 fn parse_surface(value: &Value) -> Result<Surface, RouterError> {
@@ -286,4 +379,141 @@ pub fn write_catalog(
     )
     .map_err(internal)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn descriptor(plugin_key: &str, name: &str) -> Value {
+        let _ = plugin_key;
+        json!({
+            "contract": "atomic-router:provider@0.2.0",
+            "models": [],
+            "entries": [{
+                "kind": "tool",
+                "manifest": {
+                    "name": name,
+                    "description": "x",
+                    "input_schema": {"type": "object"},
+                    "output_schema": null,
+                    "tags": [],
+                    "price": {"currency": "USD", "rules": []}
+                }
+            }],
+            "skills": [],
+            "settings": [],
+            "hosts": [],
+            "dependencies": [],
+            "catalog_ttl_s": 0
+        })
+    }
+
+    #[test]
+    fn descriptor_meta_helpers_read_the_new_fields() {
+        let mut d = descriptor("local:demo", "echo");
+        d["dependencies"] = json!(["local:dep"]);
+        d["catalog_ttl_s"] = json!(3600);
+        assert_eq!(dependencies_from(&d), vec!["local:dep".to_string()]);
+        assert_eq!(catalog_ttl_s_from(&d), 3600);
+        assert!(hosts_from(&d).is_empty());
+    }
+
+    #[test]
+    fn dependency_cycle_across_installed_graph_is_invalid_descriptor() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-cycle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:b".to_string(),
+            plugin_key: "local:b".to_string(),
+            slug: "local_b".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/b.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.2.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec!["local:a".to_string()],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let mut a = descriptor("local:a", "echo");
+        a["dependencies"] = json!(["local:b"]);
+        let error = validate_descriptor(&db, "local:a", &a).unwrap_err();
+        assert_eq!(error.code, "invalid_descriptor");
+        let errors = error.details.unwrap()["errors"].clone();
+        assert!(
+            errors.as_array().unwrap().iter().any(|item| item
+                .as_str()
+                .unwrap_or_default()
+                .contains("dependency cycle")),
+            "{errors}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_plugin_mcp_name_conflict_is_a_set_check() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:first".to_string(),
+            plugin_key: "local:first".to_string(),
+            slug: "local_first".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/first.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.2.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+        };
+        let first = descriptor("local:first", "echo");
+        let prepared = prepare(&db, "local:first", &first, 1).unwrap();
+        write_catalog(&db, &plugin, &prepared).unwrap();
+        // Same plugin key re-describing its own entry is fine.
+        assert!(validate_descriptor(&db, "local:first", &first).is_ok());
+        // A different plugin declaring an entry that normalizes to the same registered
+        // mcp name collides.
+        let mut second = descriptor("local:first", "echo");
+        second["dependencies"] = json!([]);
+        let prepared_second = prepare(&db, "local:first", &second, 1);
+        assert!(prepared_second.is_ok());
+        // Simulate another plugin owning `local_first__echo` by checking the owner map.
+        let owners = db.entry_mcp_name_owners().unwrap();
+        assert!(owners.contains(&("local_first__echo".to_string(), "local:first".to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -66,3 +66,15 @@ sequenceDiagram
 - A provider failure in a `tools/call` is returned as `CallToolResult{isError:true}` with a
   text JSON error (D67); no failover (an entry belongs to exactly one plugin).
 - Standardized models are not MCP tools in v1 (D74).
+
+
+## Nested dependency calls (D148)
+
+- When an invoked entry is a combo tool, the plugin calls `call-plugin` to a declared
+  dependency's entry or model; the host validates the declaration, the dependency's
+  installed state and the entry/model, runs the nested `invoke` in the dependency's
+  sandbox (settings, hosts, `/data`, surface deadline capped by the outer deadline, depth ≤
+  8), returns the same normalized envelope, and appends one `request_attempts` row to the
+  same request (dependency `plugin_id`, entry/provider_model, usage, cost, `attempt_index`
+  in occurrence order). `requests.cost_usd` and the budget include nested cost; the
+  commande caller's answer decides whether a nested failure fails the tool result.

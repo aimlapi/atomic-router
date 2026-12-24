@@ -8,9 +8,9 @@
 
 use std::path::{Path, PathBuf};
 
-use atomic_router_conformance::Budgets;
+use atomic_router_conformance::{Budgets, DependencyMap};
 
-const PLUGINS: [(&str, &str); 5] = [
+const PLUGINS: [(&str, &str); 8] = [
     (
         "atomic-router-provider-hirebase",
         "atomic_router_provider_hirebase.wasm",
@@ -31,6 +31,18 @@ const PLUGINS: [(&str, &str); 5] = [
         "atomic-router-provider-aimlapi",
         "atomic_router_provider_aimlapi.wasm",
     ),
+    (
+        "atomic-router-provider-atomic-mail",
+        "atomic_router_provider_atomic_mail.wasm",
+    ),
+    (
+        "atomic-router-provider-jev",
+        "atomic_router_provider_jev.wasm",
+    ),
+    (
+        "atomic-router-provider-jobs",
+        "atomic_router_provider_jobs.wasm",
+    ),
 ];
 
 /// Generous budgets for the real network-plugin wasms on a cold runner (2 minutes each).
@@ -39,6 +51,29 @@ const NETWORK_BUDGETS: Budgets = Budgets {
     install_ms: 120_000,
     first_event_ms: 120_000,
 };
+
+/// The `jobs` combo plugin's three declared dependencies mapped to their local wasm builds
+/// (D148, D151); the kit's `dependencies`/`call_plugin` checks consume this map (other
+/// plugins ignore it).
+fn jobs_dependency_map() -> DependencyMap {
+    [
+        (
+            "github:aimlapi/atomic-router:atomic_router_provider_hirebase.wasm",
+            "atomic_router_provider_hirebase.wasm",
+        ),
+        (
+            "github:aimlapi/atomic-router:atomic_router_provider_atomic_mail.wasm",
+            "atomic_router_provider_atomic_mail.wasm",
+        ),
+        (
+            "github:aimlapi/atomic-router:atomic_router_provider_jev.wasm",
+            "atomic_router_provider_jev.wasm",
+        ),
+    ]
+    .into_iter()
+    .map(|(dependency, file)| (dependency.to_string(), wasm_path(file)))
+    .collect()
+}
 
 fn wasm_path(file: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -56,7 +91,11 @@ fn p6_conformance_against_provider_plugins() {
                 path.display()
             );
         }
-        let report = atomic_router_conformance::run_with(&path, NETWORK_BUDGETS);
+        let report = atomic_router_conformance::run_with_dependencies(
+            &path,
+            NETWORK_BUDGETS,
+            &jobs_dependency_map(),
+        );
         assert!(
             report.all_passed(),
             "conformance kit failed for {package} ({}):\n{}\nbudgets: describe_ms={} ms install_ms={} ms first_event_ms={} ms",

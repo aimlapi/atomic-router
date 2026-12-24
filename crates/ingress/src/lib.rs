@@ -41,6 +41,8 @@ pub struct IngressConfig {
     pub system_prompt: Option<String>,
     /// `[tools] merge` catalog-tool mode (D140).
     pub tools_merge: CatalogToolMode,
+    /// `[tools] merge_max` cap on merged catalog entries after filtering (0 = uncapped, D147).
+    pub tools_merge_max: usize,
     /// `[limits] budget_usd` (0.0 = unlimited, D141).
     pub budget_usd: f64,
     /// `[limits] budget_period` (day | month | total, D141).

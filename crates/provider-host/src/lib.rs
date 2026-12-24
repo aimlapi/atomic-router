@@ -14,10 +14,14 @@ use std::time::Duration;
 
 pub use bindings::descriptor_to_json;
 pub use host_api::url_allowed;
-pub use invoke::{CallOutcome, HostInvocation, InvokeSession, InvokeStream};
+pub use invoke::{
+    AttemptSink, CallContext, CallOutcome, DependencyProvider, HostInvocation, InstalledDependency,
+    InvokeSession, InvokeStream, NestedAttempt, NoDependencies,
+};
 pub use realtime::{RealtimePoll, RealtimeSession};
 
 use atomic_router_shared::settings::SettingsSource;
+use atomic_router_shared::surface::Surface;
 use wasmtime::Engine;
 
 /// Host-wide budgets and limits (data-shapes §2).
@@ -28,11 +32,23 @@ pub struct HostConfig {
     pub max_instances: usize,
     pub describe_ms: u64,
     pub install_ms: u64,
+    pub sync_ms: u64,
+    /// Surface attempt deadlines used for nested `call-plugin` invocations (D148).
+    pub tool_run_ms: u64,
+    pub media_ms: u64,
+    pub decision_ms: u64,
+    pub audio_ms: u64,
+    pub embedding_ms: u64,
+    pub total_ms: u64,
 }
 
 impl HostConfig {
     pub fn describe_budget(&self) -> Duration {
         Duration::from_millis(self.describe_ms)
+    }
+
+    pub fn sync_budget(&self) -> Duration {
+        Duration::from_millis(self.sync_ms)
     }
 }
 
@@ -82,25 +98,49 @@ impl std::fmt::Display for HostError {
 impl std::error::Error for HostError {}
 
 /// The provider host: one engine, the settings source and the compiled component cache.
+/// Cheap to clone (every field is an `Arc` or a small handle) so a store can hold a copy
+/// for nested `call-plugin` invocations (D148).
+#[derive(Clone)]
 pub struct ProviderHost {
     pub(crate) engine: Engine,
     pub(crate) config: HostConfig,
     pub(crate) settings: Arc<dyn SettingsSource>,
-    pub(crate) pool: pool::Pool,
-    pub(crate) components: pool::ComponentCache,
+    pub(crate) pool: Arc<pool::Pool>,
+    pub(crate) components: Arc<pool::ComponentCache>,
+    pub(crate) dependencies: Arc<dyn DependencyProvider>,
 }
 
 impl ProviderHost {
     pub fn new(config: HostConfig, settings: Arc<dyn SettingsSource>) -> Result<Self, HostError> {
         let engine = engine::build_engine().map_err(HostError::Protocol)?;
-        let pool = pool::Pool::new(config.max_instances);
+        let pool = Arc::new(pool::Pool::new(config.max_instances));
         Ok(Self {
             engine,
             config,
             settings,
             pool,
-            components: pool::ComponentCache::new(),
+            components: Arc::new(pool::ComponentCache::new()),
+            dependencies: Arc::new(NoDependencies),
         })
+    }
+
+    /// Attaches the installed-plugin/catalog lookup used by `call-plugin` (D148).
+    pub fn with_dependencies(mut self, dependencies: Arc<dyn DependencyProvider>) -> Self {
+        self.dependencies = dependencies;
+        self
+    }
+
+    /// The host's `call-plugin` configuration (surface deadlines, LIMIT of 8).
+    pub fn surface_deadline_ms(&self, surface: Surface) -> u64 {
+        match surface {
+            Surface::Tool => self.config.tool_run_ms,
+            Surface::Media => self.config.media_ms,
+            Surface::Decision => self.config.decision_ms,
+            Surface::AudioTts | Surface::AudioStt => self.config.audio_ms,
+            Surface::Embedding => self.config.embedding_ms,
+            Surface::Chat => self.config.total_ms,
+            Surface::Realtime => self.config.total_ms,
+        }
     }
 
     /// Drops the compiled component cached for `plugin_key` (remove / update).

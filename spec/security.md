@@ -16,7 +16,9 @@ v1 posture, with what is accepted explicitly.
 | Adversary | Path | Mitigation |
 | --- | --- | --- |
 | Malicious web page in a browser | Cross-origin requests / DNS rebinding to `127.0.0.1` ports | All listeners bind `127.0.0.1` by default (a non-loopback bind logs a WARN). No CORS headers by default; `[cors] allowed_origins` (opt-in) matches `*` or exact origins and adds `Access-Control-Allow-Origin`/`Vary`, with a 204 `OPTIONS` preflight. The MCP plane checks the `Host` header: loopback always, the bound IP when specific, any IP literal on a wildcard bind, and `[mcp] allowed_hosts` entries (D135) — anything else 403. Admin API requires a bearer token (`<managed_dir>/admin.token`, mode 0600, 32 random bytes hex, minimum 32 ASCII graphic chars, constant-time compare, generated at first boot; `atomic-router rotate-admin-token` rotates it live). POST/PUT on the data plane and admin REST require `application/json` (multipart only on `/v1/audio/transcriptions`) — wrong content type → 415 `unsupported_media_type` — and request bodies are capped at `body_limit_bytes` → 413 `payload_too_large` (D115). Data/MCP accept any key by design (D15) unless `[auth] data_tokens` is set; a web page can still spend on them; accepted. |
-| Malicious plugin (third-party wasm) | Runs in-process next to keys and the database | Default-deny WASI: clocks, random and filesystem with one preopen `/data` (its own directory) (world imports `wasi:clocks`, `wasi:random`, `wasi:filesystem`, D85), no env, no stdio, no sockets. Outbound HTTP/WS only through host calls (`http-fetch`, `ws-connect`), host must match the descriptor's `hosts` allowlist (no port = any port on that host). CPU budget 5 s (epoch preemption, structured abort), 256 MiB memory per instance and a deadline for every call: `describe_ms`/`install_ms`/the surface deadline (D82). `get-setting` returns only the calling plugin's settings. Modules never touch SQLite or the managed directory outside `/data`. |
+| Malicious plugin (third-party wasm) | Runs in-process next to keys and the database | Default-deny WASI: clocks, random and filesystem with one preopen `/data` (its own directory) (world imports `wasi:clocks`, `wasi:random`, `wasi:filesystem`, D85), no env, no stdio, no sockets. Outbound HTTP/WS only through host calls (`http-fetch`, `ws-connect`), host must match the descriptor's `hosts` allowlist (no port = any port on that host). `call-plugin` reaches only declared dependencies, after the host checks the dependency is installed and the entry/model exists in its catalog, in the dependency's own sandbox, depth ≤ 8, with the dependency's deadline capped by the outer one (D148). CPU budget 5 s (epoch preemption, structured abort), 256 MiB memory per instance and a deadline for every call: `describe_ms`/`install_ms`/`sync_ms`/the surface deadline (D82, D147). `get-setting` returns only the calling plugin's settings (a dependency's settings are not readable by the caller). Modules never touch SQLite or the managed directory outside `/data`; a dynamic plugin's snapshot is a JSON file in its own `/data` (D147). |
+| Dynamic catalog content | A compromised/changed provider list injects entries or prices | Catalogs go through the same descriptor validation (`shared::validate`: caps 8192 models/entries, 16 MiB descriptor, reserved names, `mcp_name` uniqueness); operator price edits survive refresh; a sync failure keeps the previous snapshot; `describe()`/`sync()` run in the plugin sandbox with its hosts allowlist (D147). |
+| Private repository token | `ATOMIC_ROUTER_GITHUB_TOKEN` sent to GitHub on install/fetch | Sent only to the configured GitHub base origin (`Authorization: Bearer`), dropped by reqwest on the cross-host redirect to the signed asset URL; never logged; error messages name the env var, not its value (D152). |
 | Supply chain | Wrong or swapped release asset | GitHub id pins `<org>/<repo>:<tag>:<asset>`; the wasm's sha256 is recorded at install and shown by `admin_plugins_get`; **no signature in v1** — trust anchor is the tag and the operator's choice (D31). Updating is naming a new tag. |
 | Other local processes / users | Loopback ports are reachable on the machine; shared hosts / NAS | Same-user trust accepted: data and MCP accept any key (D15) unless `[auth] data_tokens` requires `Authorization: Bearer <token>` or `x-api-key: <token>` (constant-time; per-token `[limits] rate_limit_rpm` optional) — any local process can otherwise spend. REST admin needs the token file (0600) to read settings or change configuration; the MCP admin tools are any-key by design (D79), so a process that can reach the MCP plane can read settings (secrets masked; `reveal=true` returns plaintext only with the admin bearer on the MCP request or `[mcp] reveal_secrets = true`, D135) and change configuration too. The SQLite database and its `-wal`/`-shm` sidecars are created and kept mode 0600, like `admin.token`; group/other users on the host cannot read the keys (permissions are POSIX mode bits; no encryption at rest). |
 | Malicious upstream | Response content | Not interpreted beyond translation; no prompt or response content is stored in records (D25, D68), except extracted media output URLs/metadata (`media_output`, up to 8 items, URL ≤ 2,048 chars) on media invocations (D143). Those URLs are untrusted provider-controlled data: the admin UI renders them only as links and image/video/audio previews in the record detail (admin listener, bearer-gated SPA); they are never interpreted by the router. |
@@ -85,6 +87,27 @@ Every admin op (REST and MCP) writes one INFO `admin op` line with `op`, `surfac
 and on failure `error_code`; admin REST bearer rejections log `admin auth rejected`.
 Arguments, bodies and secret values are never logged.
 
+## Third-party data flows (D149–D151)
+
+Plugins send provider data out by design; the operator sets each key and the skills state
+the flow:
+
+- **hirebase**: job search filters/query, resume text or file (`hirebase_embed_resume`,
+  only with the user's consent in the `jobs` workflow), contacts tasks — to
+  `api.hirebase.org`.
+- **atomic-mail**: email content and attachments (≤ 1 MB) to `mcp.atomicmail.ai`;
+  `send_email`/`reply_to_message`/`send_invite` are external side effects — the
+  confirmation-before-send rule lives in the `atomic-mail` and `jobs` skills; the `jobs`
+  combo enforces `confirm: true` with an exact preview and a 24 h duplicate check.
+- **jev**: `state` (resume + job text, or other content) and optional images to
+  `api.typesafe.ai`.
+- **fal / aimlapi / openrouter / monid**: prompts, inputs and uploaded images to their
+  APIs; fal dynamic endpoints forward arguments to `queue.fal.run`.
+- **Dynamic catalogs** fetch model/tool lists from the provider (listing endpoints may be
+  unauthenticated, e.g. `api.fal.ai/v1/models` and `openrouter.ai/api/v1/models`).
+
+The plugin's `/data` snapshot, profile/resume files and application log stay local.
+
 ## Accepted risks
 
 - Any local process (or web page able to send a simple request) can spend provider keys via
@@ -94,6 +117,10 @@ Arguments, bodies and secret values are never logged.
 - On a wildcard MCP bind any IP-literal `Host` passes the allowlist (hostnames still need
   `[mcp] allowed_hosts`); the data plane has no Host check (D136).
 - Plugins are unsigned; the operator trusts the exact GitHub tag they install (D31, D69).
+  A combo plugin inherits the trust of its declared dependencies (D148).
+- Dynamic catalogs can be thousands of entries (monid 5,202); `tools/list` is paginated
+  and the chat `tools` merge is `matching` + `merge_max = 64` by default to bound prompt
+  cost (D147).
 - The admin SPA token sits in the browser's `localStorage` for the admin origin (D132);
   clearing site data or pressing sign out forgets it.
 - No encryption at rest: the SQLite file, its `-wal`/`-shm` sidecars, `admin.token` and a

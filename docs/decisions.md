@@ -5018,3 +5018,2002 @@ to configure budgets besides the library API.
 **Refs.** `crates/conformance/src/{matrix,lib,main}.rs`;
 `crates/conformance/tests/run_network_plugins.rs`; `spec/implementation-plan.md`
 (Provider conformance kit); D145.
+
+---
+
+## D147 — Provider contract 0.2.0: dynamic catalogs (`sync`, `catalog_ttl_s`), raised caps, unknown prices and the merge cap (supersedes D119)
+
+*2026-12-24*
+
+**Decision.**
+
+- **Contract bump to `atomic-router:provider@0.2.0` (D57, D84).** The WIT package and the
+  `describe().contract` predicate both move to `atomic-router:provider@0.2.0` (adding
+  record fields, an export and an import is breaking). The exact WIT is fixed in
+  `spec/provider-contract.md`; the deltas are: `descriptor` gains `dependencies: list<string>`
+  and `catalog-ttl-s: u32`; `types` gains `sync-report { message: option<string> }`; the
+  `provider` interface gains `sync: func() -> result<sync-report, provider-error>`; `host-api`
+  imports `types.{surface, provider-error, call-result}` and gains `plugin-call` +
+  `call-plugin` (D148). Every guest crate (`provider-aimlapi`, `provider-openrouter`,
+  `provider-fal`, `provider-monid`, `provider-hirebase`, `test-plugin`, the new
+  `provider-atomic-mail`, `provider-jev`, `provider-jobs`, `test-dep-plugin`), the guest SDK
+  re-export, `provider-host` (`bindings.rs` `CONTRACT`), the conformance fixtures
+  (`fixtures/wasm/incompatible.wasm` rebuilt with the 0.2.0 string while typed 0.1.0),
+  `shared::validate`, tests, `wit/provider.wit`, `spec/`, `README.md`, `CONTRIBUTING.md`,
+  `.github/ISSUE_TEMPLATE/plugin.yml`, `llms.txt` and `skills/add-a-plugin/SKILL.md` move to
+  0.2.0 in one change; no 0.1.0 compatibility shim (installing an old module yields
+  `incompatible` as today).
+- **Dynamic catalog by default — the rules.**
+  - `describe()` returns the plugin's static descriptor (settings, hosts, skills,
+    dependencies, `catalog_ttl_s`, static entries/models) **plus the last persisted catalog
+    snapshot** from its own `/data` directory; it never needs network and works with no
+    settings set. A missing or malformed snapshot yields the static descriptor, never an
+    error.
+  - The snapshot is plugin-owned, under `/data`, format plugin-private, **JSON** (one file
+    e.g. `/data/catalog.json`, with a schema version), written atomically (temp file in
+    `/data` + rename). JSON is chosen over SQLite: the guest has no bundled SQLite
+    (`rusqlite`'s bundled C build does not target `wasm32-wasip2` without a C toolchain),
+    WASI 0.3 gives a read/write `/data` preopen, and measured snapshots (≤ ~5 MB; monid
+    5,202 endpoints) fit well inside `memory_mib = 256`. The host never reads the file; it
+    only enforces the `describe()` descriptor.
+  - `sync()` fetches the provider's live list(s), writes the snapshot, and returns
+    `ok(sync-report)`. With a required setting unset it must return `ok` without network
+    and leave the snapshot unchanged. It is bounded by the new `[timeouts] sync_ms = 180000`
+    (monid's sequential 5,202-item cursor sync measured ~100 s on 2026-12-24; fal's 1,500
+    models via 15 cursor pages took ~11 s; aimlapi's 2 requests ~3 s). A sync failure, trap
+    or timeout keeps the previous snapshot, sets `plugins.sync_error`, and **never** fails
+    `describe()`.
+  - **Host triggers.** (1) Install/reinstall: after a successful `install()` hook, if
+    `catalog_ttl_s > 0`, call `sync()` (budget `sync_ms`), then `describe()` again and
+    re-ingest the catalog; a sync failure leaves the plugin `active` with its pre-sync
+    catalog and `sync_error` set (install still succeeds — only the hook decides
+    `install_failed`). (2) `admin_plugins_refresh`: for `catalog_ttl_s > 0` describe →
+    if ok, `sync()` → describe → ingest; sync failure keeps the catalog, sets `sync_error`,
+    returns 200 `Plugin` with `status = active`. (3) A background
+    `catalog_sync_loop` in the composition root runs immediately after the readiness line and
+    every `[limits] catalog_check_interval_s = 60` (0 disables the loop): for each active
+    plugin with `catalog_ttl_s > 0` and `now - synced_at >= catalog_ttl_s * 1000`, single
+    flight, `sync()` then `describe()` + ingest, failures logged WARN and recorded in
+    `sync_error`, success sets `synced_at = now` and clears `sync_error`. (4) Boot describes
+    active plugins from their snapshots as today (fast, no network). (5) Lazy refresh on a
+    lookup miss is unchanged (describe only, `refresh_min_interval_ms`, single flight D99):
+    the snapshot is already on disk, the background loop owns syncing.
+  - **Removed remote entries.** Ingestion keeps the existing D109 replacement semantics:
+    rows no longer in the descriptor are deleted (operator price edits on surviving rows are
+    kept), the FTS index is rebuilt in the same transaction, aliases pointing at removed
+    models resolve `unknown_model` until re-pointed (D105), and `tools/list` / `search_tool`
+    see the change on the next call (`tools/listChanged` stays `false`).
+  - **Declaration.** `descriptor.catalog-ttl-s: u32` (seconds; 0 = static catalog, the host
+    never calls `sync()`; validation `0..=2_592_000`). There is no separate `dynamic` flag:
+    a non-zero TTL is the declaration.
+- **Caps (per descriptor), raised from the measured catalogs.** `MAX_MODELS = 8192`,
+  `MAX_ENTRIES = 8192`, `MAX_DESCRIPTOR_BYTES = 16 MiB` (serialized descriptor JSON;
+  new), settings ≤ 64, hosts ≤ 64, skills ≤ 16 unchanged. Measured 2026-12-24:
+  fal 1,500 models (`GET https://api.fal.ai/v1/models`, cursor, 100/page, unauthenticated
+  listing); openrouter 489 models (`GET https://openrouter.ai/api/v1/models`, structured
+  per-token pricing); aimlapi 1,511 model rows / 793 unique ids (`GET
+  https://api.aimlapi.com/v1/models?include=pricing`) + 979 Agent Tools (`GET
+  https://tools.aimlapi.com/v1/tools`); monid 5,202 endpoints (`GET
+  https://public/v1/endpoints` → `https://api.monid.ai/public/v1/endpoints`, cursor,
+  50/page); jev 2 aliases (`GET https://api.typesafe.ai/v1/models`) + 3 versioned ids;
+  hirebase 15 static tools (no listing endpoint: `/v2/tools`, `/v2/openapi.json`,
+  `/v2/meta/tools` are 404).
+- **Unknown / unavailable price is valid: `{"currency":"USD","rules":[]}`.** No rule →
+  cost 0 unless the module reports `measures.usd`; `sort_price` stays the 1e30 sentinel
+  (sorts last, D86); `/v1/models?include=pricing` reports the absent token rates as
+  `null`. Free per-call services declare a zero-rate `calls` rule instead
+  (`sort_price` 0). fal's dynamic entries (no structured price in the listing API) and
+  every catalog whose provider exposes prose pricing use empty rules; the existing 8 fal
+  `media` entries keep their static per-call estimates.
+- **Prompt-explosion remedy (supersedes D140's defaults).** `[tools] merge` defaults to
+  `"matching"`; new `[tools] merge_max = 64` (0 = uncapped, validation 0..=1024) caps the
+  merged catalog entries after filtering, keeping the first `merge_max` in `mcp_name`
+  ascending order (so `all` and `matching` are both bounded). Measured: with monid's 5,202
+  entries, `all` uncapped would merge ~2 MB of tool JSON into every chat request; 64
+  entries stay in the tens of KB, and `prompt_breakdown.merged_tools` reports the capped
+  merge. `tools/list` keeps its 100-item page and opaque cursor (monid = 53 pages);
+  `search_tool` keeps FTS5 + limit ≤ 50.
+- **Best-practice rule** (written into `skills/add-a-plugin/SKILL.md` and the docs): *a
+  plugin's exposed resource list — models, tools, media, pricing — is dynamic by default:
+  sync the provider's live list into a `/data` snapshot, persist it atomically, expose it
+  through `describe()`, and declare a TTL. Static lists are for fixed protocol surfaces
+  only. A new model/tool/price on an existing surface needs no new plugin version; a new
+  API surface or protocol shape does.*
+- **Per existing plugin.** fal: the whole catalog — every `api.fal.ai/v1/models` endpoint
+  as a `media` entry named `fal_<endpoint slug>` with a permissive `input_schema` (the
+  listing carries no schema), description from metadata + `model_url`, the 8 curated
+  entries kept (their endpoints skipped in the dynamic set) and a static `fal_schema`
+  helper (fetches `fal.ai/api/openapi/queue/openapi.json?endpoint_id=<id>`); hosts
+  `api.fal.ai`, `fal.ai`, `queue.fal.run`; TTL 86400. aimlapi: all `/v1/models` rows
+  mapped to surfaces/prices (static 14-model baseline as pre-sync fallback) plus the 979
+  Agent Tools as `tool` entries `aimlapi_tools_<slug>` mapped to `tools_run` (static 8
+  entries kept); TTL 86400. openrouter: all 489 chat models with per-1M prices and
+  capability derivation from architecture/supported_parameters + the embeddings list;
+  TTL 86400. monid: all 5,202 catalog endpoints as `tool` entries
+  `monid_<provider>_<endpoint slug>` (name normalized, > 128 chars → hash suffix) using
+  the generic `monid_run` composite schema (static 8 entries kept); TTL 86400. hirebase:
+  15 tools stay static (`catalog_ttl_s = 0`) until the provider exposes a listing; a new
+  tool is a new plugin version. atomic-mail: MCP `tools/list` (14 tools, D149). jev:
+  `/v1/models` aliases + static versioned ids (D150). jobs: static 6 tools (D151).
+
+**Why.** Static descriptors made a plugin stale the day a provider added a model or tool
+(fal hand-picked 8 of 1,500 endpoints; aimlapi 14 of 793 model ids; monid 8 of 5,202
+endpoints; openrouter 26 of 489 models). The contract already gives plugins a private
+`/data` and an `install()` hook; `sync()` + `catalog_ttl_s` makes the live list a
+first-class, host-scheduled part of the descriptor with the existing refresh/ingest path,
+without a new data shape at the router boundary. The merge cap is required once catalogs
+are thousands of entries: D140 measured ~5,441 prompt tokens for 10 entries.
+
+**Cost.** `describe()` payloads reach megabytes on monid; validation and the catalog
+transaction grow with the catalog (the per-entry `mcp_name` uniqueness probe in
+`catalog::prepare` must become a set check); the background loop spends provider quota
+and up to `sync_ms` CPU per stale plugin; fal dynamic entries have generic schemas until
+the agent calls `fal_schema`; hirebase cannot sync; `matching` can miss entries whose tags
+do not appear in the request text (operators can set `merge = "all"` with `merge_max`).
+Snapshot files live in the plugin data dir (disk growth bounded by the plugin).
+
+**Refs.** D119, D57, D84, D109, D104, D140, D86, D62; `wit/provider.wit`;
+`spec/provider-contract.md`; `spec/data-shapes.md` §§1, 2, 3, 6, 7, 9;
+`spec/implementation-plan.md`; `spec/L3-flows/{provider-load,catalog-discovery}.md`;
+`crates/provider-host/src/{bindings,invoke,host_api,lib}.rs`; `crates/catalog/src/*`;
+`crates/store/{migrations/0004_*,src/{plugins,catalog}.rs}`; `crates/control/src/plugins.rs`;
+`crates/atomic-router/src/lib.rs`; `crates/shared/src/{validate,surface,price}.rs`;
+`crates/config/src/schema.rs`; `config/default.toml`; `crates/conformance/src/matrix.rs`;
+`crates/test-plugin/src/lib.rs`; all provider crates; `skills/add-a-plugin/SKILL.md`.
+
+**Tests.** WIT 0.2.0 type check + `sync` export in the conformance kit; descriptor
+validation for `catalog_ttl_s` range, `dependencies`, 8192 caps and the 16 MiB descriptor
+cap; catalog ingest/replace removes gone rows and keeps operator prices; sync triggers
+(install, admin refresh, background loop with a fake clock/TTL, failure keeps snapshot and
+sets `sync_error`, missing settings no-op); host-integration test with a dynamic
+test-plugin fixture (static descriptor before sync, snapshot after, stale TTL background
+sync writes new entries, sync failure keeps old catalog); `[tools] merge` default is
+`matching`, `merge_max` caps to `mcp_name`-first N for `all`/`matching`, record
+`prompt_breakdown.merged_tools` matches the capped set; `/v1/models?include=pricing`
+reports `null` for empty rules; config validation for `merge_max`, `sync_ms`,
+`catalog_check_interval_s`.
+
+---
+
+---
+
+## D148 — Plugin dependencies: `descriptor.dependencies`, the `call-plugin` host import, resolution, attribution and the uninstall guard
+
+*2026-12-24*
+
+**Decision.** Plugins become composable: a plugin may declare other installed plugins as
+dependencies and call their catalog entries and models through the host. A **combo
+plugin** is an ordinary provider module whose tools compose dependencies; it is not a new
+plugin kind. Plugins therefore sit at different abstraction levels (provider connector →
+combo workflow, D151).
+
+- **Descriptor.** `descriptor.dependencies: list<string>` (static, not part of the synced
+  snapshot), ≤ 16 entries, unique. Each entry is one of three ids:
+  - `github:<org>/<repo>:<tag>:<asset>` — a pinned plugin id;
+  - `github:<org>/<repo>:<asset>` — a plugin key; resolved at install time (below);
+  - `local:<stem>` — a local plugin key that must already be installed (dev story: a local
+    combo declares the local stems of the providers it was built against).
+  Validation (`shared::validate`, on install and refresh): each id parses; no duplicates;
+  no dependency whose key equals the declaring plugin's own key; a cycle across the
+  installed graph → 400 `invalid_descriptor` (`details.errors` names the cycle) on install
+  or refresh. The descriptor is rejected otherwise as today. Dependencies are stored on the
+  plugin row (migration `0004`: `plugins.dependencies TEXT NOT NULL DEFAULT '[]'`,
+  `plugins.catalog_ttl_s INTEGER NOT NULL DEFAULT 0`, `plugins.synced_at INTEGER NOT NULL
+  DEFAULT 0`, `plugins.sync_error TEXT`).
+- **WIT (exact; in `spec/provider-contract.md`).** `host-api` uses
+  `types.{surface, provider-error, call-result}` and adds
+  `record plugin-call { plugin: string, surface: surface, model: option<string>, entry:
+  option<string>, payload: list<u8> }` and
+  `call-plugin: async func(call: plugin-call) -> result<call-result, provider-error>`.
+  `plugin` is the declared dependency string (or its key form); `payload` is the same
+  normalized request envelope the router would send to the dependency's own `invoke`
+  (`atomic-router.tool/media/decision/chat/embedding/audio_*.request/v1`); the result is
+  the same normalized response envelope (or stream). No second payload shape.
+- **`call-plugin` semantics (host).** The host resolves the caller's `plugin_key` from the
+  call state and requires `plugin` to match one of the caller's declared dependencies
+  (declared string or its plugin key) — anything else is
+  `provider-error{status: 400, code: "dependency_not_declared"}`. The dependency must be
+  installed and not `incompatible` (`502 dependency_unavailable`; `status = error` plugins
+  are callable like routing). Supported surfaces: `tool`, `media`, `decision`, `chat`,
+  `embedding`, `audio_tts`, `audio_stt` (`400 unsupported_surface` for `realtime`). The
+  host checks the dependency's catalog: `entry` must be a `manifest.name` of the matching
+  kind (`404 unknown_entry`), `model` must be a declared model of that surface
+  (`404 unknown_model`). The nested `invoke` runs in the dependency's own sandbox — its
+  bytes, its settings snapshot, its hosts allowlist, its `/data`, its CPU/memory budget
+  and its surface deadline (`decision_ms`/`tool_run_ms`/`media_ms`/`embedding_ms`/
+  `audio_ms`, or `total_ms` for chat), capped by the remaining outer invocation deadline
+  and a recursion depth limit of 8 (`502 dependency_depth`). The dependency's own
+  `provider-error` propagates verbatim; host timeouts map to `{504, "timeout"}`.
+- **Install resolution (recursive, per-plugin atomic — partial across plugins).** After a
+  pre-hook `describe()` exposes `dependencies`, `control::install_source` computes the
+  closure before writing anything: an already-installed key satisfies any dependency on
+  that key (one installed version per key, D39); a missing pinned id resolves to itself; a
+  missing key form resolves to (a) the dependent's own GitHub tag when the dependent is a
+  GitHub install in the same `<org>/<repo>`, else (b) the repository's latest release tag
+  from `GET {github_base}/<org>/<repo>/releases/latest` (read the redirect `Location`
+  `/releases/tag/<tag>`, no API rate limit; `ATOMIC_ROUTER_GITHUB_TOKEN` when set, D152).
+  Each missing dependency is fetched, described (to learn its own dependencies), and the
+  graph is checked for cycles; dependencies install first in topological order, each its
+  own normal atomic install. If a dependency fails, the dependencies already installed in
+  this operation stay installed (they are standalone plugins) and the dependent's install
+  is rolled back with `install_failed`, `details.stage = "dependency"`,
+  `details.dependency = <declared id>` (502). A missing `local:<stem>` dependency is 400
+  `invalid_request`, `details.field = "dependencies"`. `admin_plugins_install` and boot
+  share this resolver; `[plugins] default` needs only top-level ids because the resolver
+  pulls dependencies transitively, and boot additionally checks every active plugin's
+  declared dependencies (installing missing ones with the same rules; on failure the
+  plugin stays active and the dependency is listed as missing).
+- **Settings.** A dependency keeps its own settings (`get-setting` inside the dependency
+  returns the dependency's values); a combo declares no duplicate keys for dependency
+  settings and cannot read them. The operator sets each dependency's key as usual.
+- **Cost and record attribution.** One `requests` row per client operation (unchanged).
+  The caller's own invocation writes its attempt row as today (plugin_id = caller,
+  entry/provider_model = caller-local, its own usage/price). Every nested `call-plugin`
+  invocation appends one `request_attempts` row to the **same** request: `kind` =
+  `tool`/`media`/`model` (decision and other standardized surfaces are `model`),
+  `plugin_id` = dependency installed id, `entry`/`provider_model` = dependency-local name,
+  with the dependency's status, latency, tokens, usage and cost; `attempt_index` is
+  allocated from one per-request counter in occurrence order (outer attempt first). No new
+  table or column: `request_id` is the parent link, `requests.*` sums already aggregate
+  all attempt rows (D105), so nested cost lands in `requests.cost_usd`, the budget
+  (D141), `by_plugin` counts and CSV unchanged. The host threads a call context
+  `{request_id, attempt_counter, depth, outer_deadline, telemetry_sink}` into
+  `HostInvocation`; nested attempts are emitted through the sink while the outer call is
+  still running. A failed nested call still writes its attempt row (status error/timeout,
+  error code) and does not by itself fail the outer call — the caller decides.
+- **Uninstall guard.** `admin_plugins_remove` returns 409 `conflict` with
+  `details.dependents = [installed plugin ids declaring the dependency]` when dependents
+  exist, unless `force = true` (REST `DELETE /plugins/{id}?force=true`, MCP flat `force`
+  arg). Forced removal leaves dependents installed and their calls answer
+  `dependency_unavailable`; the admin view shows the missing dependency.
+- **Admin views.** `Plugin` gains `dependencies: [string]` (declared, as written),
+  `missing_dependencies: [string]` (declared ids not installed or `incompatible`, computed
+  on read), `catalog_ttl_s`, `synced_at`, `sync_error`. `admin_plugins_list` /
+  `admin_plugins_get` / `admin_plugins_refresh` return them; the admin UI plugin detail
+  lists dependencies with installed/missing state, sync time and last sync error, and the
+  remove dialog lists dependents and offers force.
+- **Conformance and test-plugin.** `crates/test-dep-plugin` (new, asset
+  `atomic_router_test_dep_plugin.wasm`) exposes tool `dep_echo`. `test-plugin` gains the
+  feature `dep-caller`: descriptor dependency `local:atomic_router_test_dep_plugin`, tool
+  `call_dep` (calls `dep_echo` via `call-plugin`) and `call_undeclared` (calls an
+  undeclared key). The kit gains a dependency map (`--dep <declared-id>=<wasm path>`, and
+  `run_with` taking it) and checks: `dependencies` (descriptor validity: ids, duplicates,
+  self, cycle), `call_plugin` (round-trip success, envelope, dependency provider-error
+  propagation, undeclared rejection) and prints `skipped: no dependencies` when a module
+  declares none. The network-plugin test builds all shipped wasms and maps the `jobs`
+  plugin's three dependencies to their local builds so `jobs` is covered offline.
+
+**Why.** Workflows like the job hunt (D151) compose independent providers — Hirebase
+data, agentic mail, Jev decisions — that know nothing about each other. Doing the
+composition in a combo plugin keeps every provider standalone and lets a new abstraction
+level ship as a plugin without touching the router. Existing machinery covers most of the
+cost: the catalog already addresses entries by plugin-local name, the settings snapshot is
+per plugin, `invoke` is already generic, and `request_attempts` already aggregate into one
+request row.
+
+**Cost.** Nested invocations hold two wasm instances (outer parked on an async host call,
+inner running) against `max_instances = 64` and add latency (deadlines nest); records grow
+by one attempt per nested call; dependency failures are a new error surface to document;
+the uninstall guard adds a `force` flag to one admin op; the graph resolver and call sink
+are new code in `control`, `provider-host`, `catalog` and `telemetry`.
+
+**Refs.** D57, D63, D68, D84, D90, D99, D105, D141, D147; `spec/provider-contract.md`;
+`spec/data-shapes.md` §§1, 6, 8, 9; `spec/L3-flows/{provider-load,mcp-tool-call}.md`;
+`crates/provider-host/src/{host_api,invoke,lib}.rs`; `crates/control/src/plugins.rs`;
+`crates/catalog/src/refresh.rs`; `crates/store/migrations/0004_*`;
+`crates/store/src/{plugins,records}.rs`; `crates/telemetry/src/*`;
+`crates/ingress/src/attempts.rs`; `crates/mcp/src/tools.rs`;
+`crates/conformance/src/{lib,matrix,main}.rs`; `crates/test-plugin/src/lib.rs`;
+`ui/src/pages/PluginDetail.tsx`, `ui/src/pages/Plugins.tsx`.
+
+**Tests.** Validation (bad id, duplicate, self, cycle, > 16); install closure with a
+loopback GitHub stub (`ATOMIC_ROUTER_GITHUB_BASE_URL`): pinned id, same-repo key → same
+tag, cross-repo key → `/releases/latest` redirect, already-installed satisfies, missing
+local dep 400, dependency failure → 502 `install_failed` stage `dependency` with the
+earlier dependency kept; boot default transitive install and boot dependency repair;
+`call-plugin` success (tool + decision envelopes), undeclared, unavailable, unknown
+entry/model, depth limit, timeout, dependency provider-error propagation; nested attempts
+on the same request (count, order, plugin_id, summed cost, by_plugin, budget);
+`admin_plugins_remove` 409 `details.dependents` and `force=true`; admin views
+`dependencies`/`missing_dependencies`; conformance `dependencies` + `call_plugin` checks;
+test-plugin `dep-caller` feature; migration 0004 from a 0003 database.
+
+---
+
+---
+
+## D149 — `provider-atomic-mail`: the hosted Atomic Mail MCP as a dynamic tool plugin
+
+*2026-12-24*
+
+**Decision.** New guest crate `crates/provider-atomic-mail` (asset
+`atomic_router_provider_atomic_mail.wasm`, package `atomic-router-provider-atomic-mail`,
+contract 0.2.0) wraps Atomic Mail's hosted Streamable-HTTP MCP server as MCP `tool`
+entries. Verified live 2026-12-24 with an inbox API key: `https://mcp.atomicmail.ai/mcp`,
+`Authorization: Bearer <inbox-api-key>`, stateless JSON responses (no session header),
+`initialize` protocol `2025-06-18`, `tools/list` returns 14 tools: `read_inbox`,
+`read_message`, `search_messages`, `send_email`, `reply_to_message`, `list_agents`,
+`search`, `fetch`, `send_invite`, `update_invite`, `cancel_invite`, `list_invites`,
+`respond_to_invite`, `help`.
+
+- **Settings / hosts.** `api_key` (secret, required), `base_url` (url, default
+  `https://mcp.atomicmail.ai/mcp`); hosts `["mcp.atomicmail.ai"]`; no models.
+- **MCP client over `host-api.http-fetch`.** Every call POSTs JSON-RPC 2.0 with
+  `Authorization: Bearer <api_key>`, `Content-Type: application/json` and
+  `Accept: application/json, text/event-stream`. Sequence: `initialize` (protocolVersion
+  `2025-06-18`, capabilities `{}`, clientInfo `{name: "atomic-router-provider-atomic-mail",
+  version}`) then `tools/list` or `tools/call`. No `mcp-session-id` is sent or required
+  (stateless; one request per operation). Responses are read as `application/json` (one
+  JSON-RPC object) or `text/event-stream` (concatenate `data:` lines, take the JSON-RPC
+  object whose `id` matches; comments/keep-alives ignored; bounded by the host's 64 MiB
+  response cap). A JSON-RPC `error` → `provider-error{502, "upstream_error", message}`
+  (bounded); an HTTP failure maps like the other modules (upstream status and bounded
+  body); an MCP result with `isError: true` is an opaque response `is_error: true`
+  (content blocks verbatim).
+- **Dynamic catalog.** `catalog_ttl_s = 86400`; `sync()` calls `initialize` +
+  paginated `tools/list` (cursor, ≤ 10 pages), writes the tool list to
+  `/data/catalog.json` atomically; with `api_key` unset it returns `ok` and leaves the
+  snapshot (so a keyless default install succeeds). `describe()` returns one `tool` entry
+  per snapshotted MCP tool: local name `mail_<tool>` (e.g. `mail_send_email`,
+  `mail_read_inbox`), description and `input_schema` from the MCP tool (`inputSchema`
+  object; non-object → `{"type":"object","additionalProperties":true}`), tags
+  `["mail","email","atomic-mail"]`, price `{"calls": 0.0}` (free per call; upstream quota
+  limits apply), `output_schema` from the MCP tool's `outputSchema` when it is an object
+  (else none). Snapshot entries are ordered with `mail_help`
+  first so the conformance kit's first-entry opaque call is a free read; with no snapshot
+  the descriptor has no entries. Setting `api_key` after install makes entries appear on
+  the next background sync tick (≤ `catalog_check_interval_s`) or `admin_plugins_refresh`.
+- **Invoke.** `surface = tool`, `entry = mail_<tool>` → `tools/call` with the dependency
+  MCP tool's original name and the opaque request's `arguments` object verbatim; result
+  `content` blocks → opaque `content`, `isError` → `is_error`, usage
+  `{"measures":{"calls":1}}` (no per-call USD). Missing `api_key` → 400
+  `configuration_error` (like the other modules). Unknown `entry` → 400
+  `invalid_request`.
+- **Skill.** Bundled `atomic-mail` skill: the 14 tools, the send rule ("never call
+  `send_email`/`reply_to_message`/`send_invite` without showing the user the exact
+  recipient, subject, body and attachment and getting explicit confirmation"), the free
+  inbox limits (100 messages/day, 50 recipients/message, 1 MB attachment, 100 MB storage),
+  and that the mailbox may be a custom-domain key.
+- **Security / caveats.** Sending is an external side effect the router cannot verify;
+  confirmation is a skill/workflow rule (the `jobs` combo enforces it with `confirm:true`,
+  D151). Mail content leaves the machine to Atomic Mail; the key is an inbox API key
+  (treat as a secret setting); `help` is the discovery tool when a tool description is
+  unclear.
+- **Why not JMAP directly.** The issued credential is an Atomic Mail inbox API key for the
+  hosted MCP server; JMAP needs account credentials/a JWT the key does not carry. The
+  hosted MCP is the supported API, and `tools/list` makes the plugin's tool catalog dynamic
+  for free; a future JMAP plugin would be a separate module.
+
+**Why.** Gives the router a real email channel (the missing piece for application
+submission in D130's `jobs` workflow) with zero custom protocol work: one small HTTP
+JSON-RPC client over the existing `http-fetch`, the existing opaque envelopes, and the D147
+dynamic-catalog path.
+
+**Cost.** 14 more catalog entries (trivial); one extra `initialize` request per call
+(stateless); a new external data flow (email content) and a send side effect documented
+in the skill; no push/subscription (sync is TTL-based).
+
+**Refs.** D147, D66, D90, D151, D135, D69; `spec/provider-contract.md`;
+`spec/data-shapes.md` §§9; `spec/security.md`; `crates/provider-atomic-mail/*`;
+`skills/atomic-mail/SKILL.md`; `docs/keys-needed.md`.
+
+**Tests.** Unit: JSON-RPC build/parse (JSON and SSE responses, id matching, JSON-RPC
+error → provider error, isError mapping, paginated tools/list, missing key → sync no-op,
+snapshot round-trip, entry naming, schema fallback). Live smoke (never in CI): with
+`ATOMIC_MAIL_API_KEY`, refresh the plugin and assert 14 `mail_*` entries, call
+`mail_read_inbox` (free) and one self-send `mail_send_email` to the same mailbox.
+
+---
+
+## D150 — `provider-jev`: TypeSafe System One on the decision surface
+
+*2026-12-24*
+
+**Decision.** New guest crate `crates/provider-jev` (asset `atomic_router_provider_jev.wasm`,
+package `atomic-router-provider-jev`, contract 0.2.0) exposes TypeSafe's Jev decision model
+(`POST https://api.typesafe.ai/v1/systemone`, `Authorization: Bearer <token>`,
+`GET /v1/models`, OpenAPI at `https://api.typesafe.ai/openapi.json`) on the existing
+`decision` surface. No new surface and no second payload shape: the decision envelopes are
+extended additively.
+
+- **Decision envelope extension (still `atomic-router.decision.request/v1` /
+  `.response/v1`).** Request questions gain an optional `"type"`: `"choice"` (default when
+  omitted — the existing shape), `"noul"`, `"score"`, `"box"`. `prompt` is the Jev
+  `instructions`. Optional per-question `criteria`: `{"true"?, "false"?}` for `noul`
+  (strings or JSON values, passed through), an ordered array (1–10 items) for `score`;
+  `choice` keeps `options: [{value, description?}]` (mapped to Jev `criteria`);
+  `box` takes no extra field (the image is in `state`/`assets`). The request gains an
+  optional top-level `"assets": {"<placeholder>": {"mime": "image/png"|"image/jpeg",
+  "data_base64": "…"}}`; placeholders appear inside `state`/`prompt`/criteria strings.
+  Responses keep `question_id`, `type` and `confidence` where the type has one, and add the
+  type's answer fields: `noul` (0–1 probability), `choice`/`probabilities` (existing),
+  `score`/`legend`/`probabilities`, `box` (`{top,bottom,left,right}` fractions 0–1). The
+  `/v1/decisions` wire passes `questions` through verbatim already; `assets` joins the
+  top-level whitelist (`translation::decisions::DECISION_TOP_LEVEL`) and the normalized
+  envelope; responses pass through. aimlapi's decision module keeps accepting default
+  choice questions and rejects the new types with `invalid_request`.
+- **Mapping to Jev.** Request: `questions[id] = {type, instructions: prompt, criteria?}`
+  — `choice`: `{value: description ?? null}`; `noul`: Jev `criteria {true, false}` when
+  present; `score`: ordered `criteria` array; `box`: no criteria. `state` is passed
+  through (string/object/array). `assets` map to Jev `assets[placeholder] = {type:
+  "image", format: png|jpg|jpeg, data_base64}` (mime mapped); when any asset is present the
+  request sends the header `TypeSafe-Danger-Zone-Images: true` as the OpenAPI requires.
+  Unknown question type or malformed question → 400 `invalid_request`.
+  Response: answers mapped by type into the response envelope above; `usage` →
+  `{input_tokens, output_tokens, cached_input_tokens: 0, measures: {"requests": 1}}`
+  (`requests` is the required decision measure, D85).
+- **Models / dynamic sync.** Static baseline models `jev-1.16.0`, `jev-1.14.0`,
+  `jev-1.13.0` (documented versioned ids) plus `/v1/models` results merged by `sync()`
+  (`catalog_ttl_s = 86400`; snapshot `/data/catalog.json`; today `/v1/models` returns the
+  aliases `jev-latest`, `jev-preview`); all on `surface = decision`. Capabilities:
+  `["vision"]` for `jev-1.16.0`, `jev-1.14.0`, `jev-latest`, `jev-preview` (text + PNG/JPEG,
+  and box in ≥ 1.14); `[]` for `jev-1.13.0`.
+- **Pricing.** Rules `[{"measure":"input_tokens","rate":0.042,"per":1000000},
+  {"measure":"output_tokens","rate":0.0,"per":1000000},{"measure":"requests","rate":0.0,
+  "per":1}]`: input $0.042/Mtok (intro 50% off through 2026-12-31 = $0.021/Mtok, noted in
+  docs; the router keeps the list price — an operator can override with
+  `admin_models_set_price`), output free. The zero `requests` rule gives `sort_price` 0
+  (decision canonical usage is `{requests: 1}`); real cost comes from `input_tokens`.
+  Limits: 64k context/request, 32k/question.
+- **Settings / hosts / errors.** `api_key` (secret, required), `base_url` (url, default
+  `https://api.typesafe.ai`); hosts `["api.typesafe.ai"]`. Error mapping: HTTP 400/422 →
+  `provider-error{400, "invalid_request", detail}`; 401/403 → `{401, "unauthorized"}`;
+  429 → `{429, "rate_limited"}`; other non-2xx → `{502, "upstream_error", bounded body}`;
+  transport failure → `{502, "upstream_error"}`; missing key → 400 `configuration_error`.
+  `sync()` with no key returns `ok` and keeps the snapshot.
+
+**Why.** Jev is a decision-native model (`noul` probability, `choice`, `score`, `box`) that
+the router's decision surface already models (D11, D17, D92); extending that envelope is
+smaller than adding a surface or a tool wrapper, and it lets the `jobs` combo score
+resumes against jobs through `call-plugin` (D151). The `noul`/`score` fields also make
+the decision surface useful beyond Jev.
+
+**Cost.** Four new question types and an `assets` field in the decision envelope (all
+optional; existing clients and modules unaffected); `jev` exposes aliases and versioned
+ids side by side (aliases may drift with `/v1/models`); decision `sort_price` is 0 because
+pricing is token-metered; box/image requests need base64 payloads in `assets` and the
+Danger-Zone header.
+
+**Refs.** D11, D17, D85, D92, D147, D148, D151; `spec/provider-contract.md`;
+`spec/data-shapes.md` §5; `crates/provider-jev/*`; `crates/translation/src/decisions.rs`;
+`crates/provider-aimlapi/src/decision.rs`; `docs/keys-needed.md`.
+
+**Tests.** Unit: choice mapping equals aimlapi's for default questions; noul/score/box
+request and answer mapping; assets + Danger-Zone header; error mapping; sync merge of
+`/v1/models` names with the static baseline; pricing rules. Live smoke (cheap, free read
+plus one call): `GET /v1/models`, one `noul` decision on a short state (≈ a few hundred
+input tokens, < $0.0001).
+
+---
+
+---
+
+## D151 — `provider-jobs`: the job-hunt combo plugin and its `jobs` skill
+
+*2026-12-24*
+
+**Decision.** New guest crate `crates/provider-jobs` (asset `atomic_router_provider_jobs.wasm`,
+package `atomic-router-provider-jobs`, contract 0.2.0) is a **combo plugin**: it owns no
+provider connection, declares no settings and no hosts, and composes three dependencies
+through `call-plugin` (D148):
+
+```toml
+dependencies = [
+  "github:aimlapi/atomic-router:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:atomic_router_provider_jev.wasm",
+]
+```
+
+Key-form ids in the same repository resolve to the dependent's own tag (D148), so all
+three install with the combo at any release. No extra API keys: keys stay in the
+dependency plugins' settings. `catalog_ttl_s = 0` (own tools are static), skills: `jobs`.
+The 6 tools (all `kind = tool`, local names `jobs_*`, price `{"calls": 0.0}`; every call
+reports `measures.calls = 1`; dependency costs are recorded on the same request as nested
+attempts, D148):
+
+1. **`jobs_profile`** — the interview state. Input `{action?: "get"|"set"|"reset"|"ingest"
+   (default "get"), patch?: object, text?: string, file_base64?: string, filename?: string,
+   mime_type?: string, consent_upload?: boolean, apply?: boolean}`. Output text JSON
+   `{profile, complete, missing: [{field, question}], next_question}`. `get` returns the
+   persisted `/data/profile.json` (empty skeleton when none) plus what is missing from the
+   fixed field list (full name, email, phone, location, links, summary, experience[],
+   education[], skills[], preferences{target_titles, locations, work_arrangement,
+   seniority, salary_floor, visa}) and one templated `next_question` (the first missing
+   field). `set` shallow-merges `patch` (known fields only, type-checked; 400
+   `invalid_request` on a bad value), stores atomically, returns the same view. `reset`
+   clears. `ingest` accepts an old resume as `text` or as `file_base64` + `filename` +
+   `mime_type` (PDF/DOCX/text, ≤ 5 MB) and requires `consent_upload: true` (else
+   `is_error: true` with the privacy prompt: the file is uploaded to Hirebase); it calls
+   the dependency's `hirebase_embed_resume` (`{"text":…}` or `{file_base64, filename,
+   mime_type}`, $0.002 on a paid plan, Free plan needs balance), returns
+   `{parsed, applied:false}` (the parsed resume's fields as suggestions); the agent asks
+   the user, then calls `set` with `apply:true` (or a patch) to merge them. No LLM runs in
+   the plugin: the skill conducts the interview and the plugin stores the state.
+2. **`jobs_create_resume`** — `{action: "brief"|"validate"|"save"|"get", resume?: string,
+   format?: "markdown"|"text" (default markdown), job_id?: string, target_role?: string,
+   target_company?: string}`. `brief` returns the profile, target, required sections and
+   the anti-slop checklist (the skill writes the prose; the plugin is deterministic).
+   `validate` checks `resume`: required headings (name/contact, summary, experience,
+   skills, education), banned clichés (list below), first-person pronouns, bullets over
+   ~220 chars, unresolved `[MISSING: …]` markers, dates present, at least one quantified
+   achievement — returns `{ok, warnings:[{code, message}]}` and persists nothing. `save`
+   validates then stores `/data/resume.md` (and `/data/resumes/<job_id>.md` when `job_id`
+   is given) atomically; `get` returns the saved text. Optionally `embed: true` (with
+   `consent_upload: true`) calls `hirebase_embed_resume` for semantic search (same
+   consent/privacy rule as `ingest`).
+3. **`jobs_find_companies`** — `{query?: string, use_resume?: boolean, filters?: {locations?,
+   work_arrangement?: "Remote"|"Hybrid"|"In-Person", seniority?, industry?, job_category?,
+   salary_min?, days_ago?}, limit?: 1..25 (default 10), estimate?: boolean,
+   include_company_profiles?: boolean}`. `estimate: true` → `hirebase_estimate` with the
+   same filters (free; returns billable job count + USD without spending). Otherwise
+   `hirebase_neural_search` with `query` or the profile summary / saved resume summary
+   (resume-based) plus structured `lexical` filters, or `hirebase_search_jobs` when only
+   filters are given; optionally `hirebase_search_companies` for company profiles. Output
+   `{companies: [{name, job_count, open_roles: [{job_id, job_title, company_name,
+   location_raw, location_type, salary_range, application_link, date_posted}]}],
+   estimate?, costs}` grouped by company. Every job returned costs 1 job ($0.005, Hirebase
+   Free plan 1,000 lifetime).
+4. **`jobs_get_contacts`** — `{company?: string, company_slug?: string, job_id?: string,
+   roles?: [string], limit?: 1..10, task_id?: string, wait_ms?: 0..55000,
+   enrich?: boolean}`. Calls `hirebase_insights` with `task_type: "contacts_extraction"`
+   (plus `company_name`/`job_id`/filters as available; the insights endpoint dispatches
+   the task type — verified against the live API in the implementation acceptance check)
+   and polls `hirebase_task_status` with backoff inside `wait_ms`; if the task is not
+   terminal it returns `{pending: true, task_id}` and a later call with `task_id` resumes
+   polling. When finished returns `{contacts: [{name, title, company, linkedin_url?,
+   email?, confidence?, source_urls?}], pending: false, costs}`; `enrich: true` runs the
+   `enrich_contact` task for the top contacts (one task per contact, polled the same way).
+   Task polling is free; the extraction charges one insights call ($0.01) — the output
+   carries `costs`.
+5. **`jobs_match`** — `{job_ids?: [string], jobs?: [object], resume?: string,
+   model?: string (default "jev-latest"), include_must_haves?: boolean (default true)}`.
+   Loads `/data/resume.md` when `resume` is omitted; fetches job details with
+   `hirebase_get_job` for ids (1 job each when billed) or takes job objects from a previous
+   result (avoids refetching). Builds **one** jev decision request (D150) via `call-plugin`
+   (`surface = decision`, `model`, envelope `atomic-router.decision.request/v1`): state
+   `{resume, jobs: [{id, title, company, description, requirements}]}` (≤ 8 jobs per call,
+   context 64k/request) and per job a `score` question `fit_<job_id>` (rubric 0 no fit, 1
+   weak, 2 partial, 3 strong, 4 excellent) plus, when `include_must_haves`, up to 4 `noul`
+   questions `must_<job_id>_<n>` ("Does the resume satisfy this requirement: <text>?").
+   Output `{matches: [{job_id, score, confidence, legend, probabilities, must_haves:
+   [{requirement, probability}], rank}], model, usage, costs}` ranked by score then
+   confidence. The resume and job text leave the machine to TypeSafe (Jev) — the skill
+   says so before calling; cost is jev input tokens at $0.042/Mtok (typically < $0.001 per
+   batch).
+6. **`jobs_send_resume`** — `{to: string|[string], subject: string, body: string,
+   attachment?: {filename, content_type?, data_base64} | {resume: true, format?:
+   "markdown"|"text"}, confirm?: boolean, job_id?: string, company?: string, resend?:
+   boolean, reply_to?: string}`. **Confirmation contract:** when `confirm` is not `true`
+   the tool sends nothing and returns `is_error: true` with a preview
+   `{to, cc?, subject, body, attachment: {filename, bytes}, resume_hash, job_id?}` and the
+   text "show this to the user and call again with confirm:true". With `confirm: true` it
+   checks `/data/applications.jsonl` for the same `(job_id|company, to, resume_hash)`
+   within 24 h — a duplicate without `resend: true` returns `is_error: true` with the
+   previous send; otherwise it calls the dependency's `mail_send_email` (`{to, subject,
+   body, cc?, bcc?, reply_to?, attachments: [{filename, content_type, data_base64}]}` —
+   the Atomic Mail tool schema, 1 MB attachment, ≤ 50 recipients), appends the send to
+   `/data/applications.jsonl` (`{job_id?, company?, to, subject, resume_hash, filename,
+   sent_at, result}`), and returns `{sent: true, to, subject, message_id?, result}`.
+
+- **Bundled `jobs` skill.** Replaces the workflow half of the Hirebase `jobs` skill (D130):
+  the hirebase plugin's bundled skill is renamed `hirebase` and trimmed to its 15 tools,
+  meters and costs; the combo ships `jobs` — interview one question at a time into
+  `jobs_profile`, anti-slop resume writing, resume validation loop, estimate-then-search,
+  match with Jev, contacts, and **show-then-confirm** before `jobs_send_resume`; it states
+  what data leaves the machine at each step (Hirebase upload for `ingest`/`embed`, Jev for
+  `jobs_match`, Atomic Mail for the send) and the current costs/allowances (Hirebase Free:
+  1,000 jobs / 100 companies / 25 insights / 5 salary benchmarks / 0 resume embeds; jev
+  $0.042/Mtok input; Atomic Mail free inbox limits). It can write working files
+  (`profile.md`, `resume.md`, `out/*.json`) like the old skill, but the plugin's `/data`
+  copies are the source of truth for the tools.
+- **Anti-slop resume rules (in the skill and echoed by `jobs_create_resume` `brief`/
+  `validate`).** Truthful only — every fact comes from the profile (or the user's answer);
+  gaps are `[MISSING: …]`, never invented. Modern single-column reverse-chronological
+  layout; headline = target role; a 2–3 line summary that says what the candidate does and
+  the strongest evidence; bullets start with a concrete past-tense verb + object + outcome,
+  one line each (≤ ~220 chars), quantify only numbers from the profile; no
+  “passionate / results-driven / detail-oriented / dynamic professional / proven track
+  record / leverage / spearhead / synergy / rockstar / ninja / wear many hats”, no
+  adjectives without evidence, no first-person pronouns, no buzzword keyword salad; ATS-safe
+  headings and no tables/columns/graphics; dates as `Mon YYYY – Mon YYYY`; one page per
+  ~10 years.
+- **Safety.** Nothing is sent without `confirm: true`; the preview is the exact payload;
+  duplicate sends within 24 h need `resend: true`; `ingest`/`embed` upload to Hirebase only
+  with `consent_upload: true`; every external call is a declared dependency call, so keys
+  and allowlists stay in the dependencies. The plugin's own `/data` is local.
+
+**Why.** The job hunt is a workflow across three independent providers; putting it in a
+combo plugin keeps Hirebase, Atomic Mail and Jev standalone and reusable, and lets the
+workflow change without touching them. The deterministic tools + skill split matches how
+MCP works: the agent conducts the conversation and writes prose; the plugin persists,
+validates, composes and attributes cost.
+
+**Cost.** Six tools, one more plugin to build/ship and one skill rename (Hirebase
+`jobs` → `hirebase`, breaking that skill name; the short URI `skill://jobs/SKILL.md` now
+uniquely names the combo skill); a `hirebase_insights` contacts task type that must be
+verified live; a workflow that can spend Hirebase allowance and sends email (confirmation
+and duplicates rules); jev data exposure is documented in the skill.
+
+**Refs.** D130, D139, D148, D149, D150, D147; `crates/provider-jobs/*`;
+`crates/provider-hirebase/SKILL.md`; `skills/jobs/SKILL.md`; `spec/data-shapes.md` §9;
+`spec/security.md`; `docs/keys-needed.md`.
+
+**Tests.** Unit: profile merge/validate/missing/next_question; resume anti-slop checks
+(banned phrase, first person, long bullet, MISSING, no metric); find_companies grouping and
+filter mapping to hirebase args; contacts polling and `pending`/`task_id` resume;
+match request envelope (score + noul per job, ranking); send preview without `confirm`,
+send with `confirm` via a stub dependency, duplicate detection and `resend`; atomic
+`/data` writes. Integration: install `jobs` against loopback GitHub stub pulls the three
+dependencies, call `jobs_profile {}` (conformance first-entry call passes), nested
+attempts recorded on the same request. Live smoke (dev-vault keys, low cost):
+`jobs_profile get`, `jobs_find_companies estimate:true` (free), optionally one
+`hirebase_embed_resume` ($0.002) or one jev `jobs_match` call (< $0.001), and one
+Atomic Mail self-send through `jobs_send_resume` with `confirm:true` (free).
+
+---
+
+---
+
+## D152 — Distribution: public repository, release assets, `install.sh`, GitHub ids as `[plugins] default`, GitHub token and the v0.1.0 tag
+
+*2026-12-24*
+
+**Decision.**
+
+- **Repository public.** `aimlapi/atomic-router` becomes public at `v0.1.0` (Apache-2.0,
+  community files and branch protection already in place; secret scan clean — no secrets
+  in git history). Public makes unauthenticated `raw.githubusercontent.com` and release
+  asset downloads work (private repositories need a token for both). Optional token
+  support covers private forks (below).
+- **Release assets per tag** (`v*`) — the 8 plugin wasms (`atomic_router_provider_aimlapi.wasm`,
+  `_openrouter.wasm`, `_fal.wasm`, `_monid.wasm`, `_hirebase.wasm`,
+  `_atomic_mail.wasm`, `_jev.wasm`, `_jobs.wasm`), the router binaries
+  (`atomic-router-x86_64-unknown-linux-gnu.tar.gz`, `atomic-router-x86_64-apple-darwin.tar.gz`,
+  `atomic-router-aarch64-apple-darwin.tar.gz`; the release matrix already builds the linux
+  and both macos targets), `install.sh` (a copy of the repo-root script) and `SHA256SUMS`
+  (sha256 of every other uploaded asset). `.github/workflows/release.yml` gains the three
+  new wasm builds/uploads, copies `install.sh` into `dist`, generates `SHA256SUMS` in the
+  `release` job before `gh release create/upload` (a `--clobber` re-upload regenerates it).
+- **`[plugins] default` lists shipped plugins by GitHub id, not local paths.** Exact
+  default in `config/default.toml` and the embedded `DEFAULT_CONFIG`:
+
+  ```toml
+  [plugins]
+  default = [
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm",
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm",
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm",
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm",
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm",
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm",
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm",
+    "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm",
+  ]
+  ```
+
+  `jobs` resolves its three dependencies transitively (D148), so listing only it also
+  works; the full list keeps each provider visible in `admin_plugins_list`. Local-path
+  install (`/abs/file.wasm`) is for developing/testing your own plugin only (README, docs
+  skills). A default install has no keys: dynamic `sync()` is a no-op without required
+  settings, so boot stays fast; setting a key makes the background sync (≤
+  `catalog_check_interval_s`) or `admin_plugins_refresh` populate the catalog.
+- **`install.sh` contract** (repo root; POSIX `sh`, `set -eu`, pipe-safe):
+  - One-liner: `curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh`
+    (also served at `https://github.com/aimlapi/atomic-router/releases/latest/download/install.sh`).
+  - Env: `ATOMIC_ROUTER_VERSION` (a tag; default latest via the
+    `releases/latest/download/<asset>` URL), `ATOMIC_ROUTER_INSTALL_DIR` (default
+    `$HOME/.local/bin`), `ATOMIC_ROUTER_GITHUB_TOKEN` (private forks; sent as
+    `Authorization: Bearer` to `github.com`).
+  - Detects `uname -s` (`Linux` → `x86_64-unknown-linux-gnu`; `Darwin` → `x86_64` or
+    `arm64` `apple-darwin`) and `uname -m`; anything else exits 1 with the supported list
+    (Windows → WSL). Downloads the tarball and `SHA256SUMS` for the version, verifies with
+    `sha256sum` or `shasum -a 256` (fail closed on missing tool or mismatch), extracts to a
+    temp dir and installs `atomic-router` (`install -m 0755`, atomic replace, no sudo;
+    unwritable dir → error naming `ATOMIC_ROUTER_INSTALL_DIR`), checks
+    `atomic-router --version` (new `--version` flag, the binary's second option besides
+    `--config`/`rotate-admin-token`), and prints next steps: how to start (writes
+    `~/.atomic-router/config.toml`), the admin UI URL and `admin.token` path, the MCP URL,
+    `docs/keys-needed.md` for keys, and the bundled skills' URI
+    (`skill://router/atomic-router/SKILL.md`). Idempotent; prints the installed version and
+    path.
+- **GitHub token support.** `ATOMIC_ROUTER_GITHUB_TOKEN` is read by every GitHub fetch
+  (`control::fetch_plugin`, boot `fetch_default_asset`, the D148 latest-release lookup)
+  and sent as `Authorization: Bearer <token>` to the GitHub base origin only; reqwest drops
+  it on the cross-host redirect to the signed asset URL. Without the token a private
+  repo's asset download answers 404: the `install_failed` (`stage = "fetch"`) message
+  keeps the URL and status and adds "repository may be private — set
+  ATOMIC_ROUTER_GITHUB_TOKEN"; 401/403 likewise. Public repositories need no token.
+  `ATOMIC_ROUTER_GITHUB_BASE_URL` stays for tests.
+- **Version / tag plan.** Do not tag before the implementation wave lands and the full CI
+  gate is green. Commit the v0.1.0 default list above first, then tag `v0.1.0` (contract
+  0.2.0, 8 plugins, 4 bundled skills); if a staging checkpoint is useful, `v0.1.0-rc.N` and
+  the final tag later (releases are additive; the default list pin moves in a normal
+  commit before each tag). Plugin and binary share the tag; the WIT contract version is
+  independent (D57/D84).
+- **Install test plan.** (1) Script unit: `shellcheck` in CI; a loopback HTTP test of the
+  URL/version resolution and checksum verification with a fixture `SHA256SUMS`. (2)
+  Acceptance against a real release after the tag: in a clean temp `HOME`,
+  `curl … | sh` from the public repo installs the binary; `atomic-router --version`;
+  boot with a temp config; `/healthz`, `/readyz`; `admin_plugins_list` shows 8 default
+  plugins `active` (no keys, dynamic catalogs empty); set one key and see the catalog
+  sync; MCP `tools/list`/`skills/list` return the bundled skills. (3) Private-fork
+  variant with `ATOMIC_ROUTER_GITHUB_TOKEN` and a tokenless failure that names the env var.
+- **Verification and docs updates (same wave).** `spec/implementation-plan.md` workspace
+  layout and file manifest add `provider-atomic-mail`, `provider-jev`, `provider-jobs`,
+  `test-dep-plugin` (26 workspace members), the verification sequence adds their wasm
+  builds (`wasm32-wasip2`, 10 wasm steps incl. `test-dep-plugin`) and host unit tests
+  (`cargo test -p atomic-router-provider-atomic-mail --lib`, `-provider-jev`,
+  `-provider-jobs`), and every host-command `--exclude` list (AGENTS.md, CONTRIBUTING.md,
+  `.github/workflows/ci.yml`, `spec/implementation-plan.md`) gains the new guest crates;
+  `workspace_deps.rs` `ALLOWED` and the count assertion (26). `docs/keys-needed.md` adds
+  the obtained `ATOMIC_MAIL_API_KEY` (hosted MCP inbox API key; the send channel — Resend
+  / SMTP / ATS APIs become alternatives) and `JEV_API_KEY` (System One), and notes the
+  Free-plan allowances already listed. `README.md` gains the one-liner, the 8-plugin
+  table and the skills list; `llms.txt`, `CONTRIBUTING.md`, `.github/ISSUE_TEMPLATE/plugin.yml`
+  move to 0.2.0.
+
+**Why.** Plugins that live by GitHub id are only installable by users without a clone or
+local wasm paths; a public repo plus release assets plus a checksum-verifying installer is
+the shortest path from "curl this" to "MCP with 8 plugins". Private forks keep working
+through one env var. Pinning the default list in the embedded config makes a fresh
+`~/.atomic-router` come up complete.
+
+**Cost.** Every public release publishes the wasm assets and hashes; the installer needs
+network and SHA tooling; the default list is pinned to a tag (a new release means bumping
+the list); the public repo exposes the full spec and ADR history (already intended); the
+binary gains `--version`.
+
+**Refs.** D43, D77, D82, D99, D109, D134, D136, D140, D147, D148, D149, D150, D151;
+`install.sh`; `.github/workflows/{release,ci}.yml`; `config/default.toml`;
+`crates/config/src/{schema.rs,bootstrap.rs}`; `crates/atomic-router/src/{lib.rs,main.rs}`;
+`crates/control/src/plugins.rs`; `crates/shared/src/naming.rs`;
+`spec/implementation-plan.md`; `docs/keys-needed.md`; `AGENTS.md`; `CONTRIBUTING.md`;
+`README.md`; `llms.txt`; `.github/ISSUE_TEMPLATE/plugin.yml`.
+
+**Tests.** Config default list validation and boot default install through the loopback
+GitHub stub (8 ids; jobs pulls deps; already-installed skipped); token env sent to the
+stub's `/releases/download` and `/releases/latest` and absent without it; 404 message
+mentions `ATOMIC_ROUTER_GITHUB_TOKEN`; `install.sh` fixture test (checksum, OS/arch
+mapping, version env, install dir env); `--version` prints `atomic-router 0.1.0`;
+release-workflow dry run via `workflow_dispatch` lists the 10 assets + `SHA256SUMS`.
+
+---
+
+---
+
+## D153 — Documentation as bundled skills: four router skills, a size budget, README slimmed
+
+*2026-12-24*
+
+**Decision.** The user docs ship inside the binary as router-bundled skills (owner
+`router`), served by the MCP Skills extension (`skills/list`, `skills/get`,
+`resources/read`), so an agent connected to the router can read how to install, configure
+and use it without the network or a repository checkout. Four bundled skills:
+
+| skill | covers |
+| --- | --- |
+| `atomic-router` | what it is and enables; listeners; quickstart (data plane, MCP connect with the `Accept` header, `/v1/models`); models, tools, media, `search_tool`; skills; admin API/UI; budgets, costs and records; troubleshooting and error envelopes. |
+| `atomic-router-plugins` | operator view: GitHub ids (`github:org/repo:tag:asset`) vs local `.wasm` dev; `[plugins] default`; dynamic catalogs, `sync`, `catalog_ttl_s`, sync time/errors, `admin_plugins_refresh`; dependencies and combo plugins; settings per plugin; removing with dependents (`force`); the three sync triggers. |
+| `atomic-router-security` | caveats and risks: `/mcp` is any-key and exposes `admin_*`; loopback by default; secret settings, `reveal` gate, 0600 state; sandbox (wasm, `/data`, host allowlists, CPU/memory); what leaves the machine per plugin (Hirebase uploads of resume text/files; Jev receives resume + job text; Atomic Mail sends email; fal prompts; aimlapi/openrouter/monid requests); confirmation-before-send rule; budget and rate limits; unsigned plugins; links to `spec/security.md`. |
+| `add-a-plugin` | authoring, contract `atomic-router:provider@0.2.0`: WIT world, `describe`/`install`/`sync`/`invoke`, the **dynamic-catalog best practice** (D147), dependencies + `call-plugin` (D148), payload envelopes, registered names, install/config, conformance kit, ship checklist. |
+
+- **Budget.** Total embedded bundled-skill bytes ≤ 40 KiB (40,960 bytes), checked by a
+  unit test in `crates/mcp/src/skills.rs`; today's two skills are 18.1 KiB, the target is
+  ~30–36 KiB. Each skill stays one `SKILL.md` (no extra files); frontmatter `name` +
+  `description` unchanged in shape; `skills/list` returns 4 skills; the MCP `instructions`
+  and the default system prompt (D129) name all four plus `search_tool` and the skills
+  URIs.
+- **Plugin skills stay plugin-owned.** `jobs` moves to the `jobs` combo plugin (D151);
+  the Hirebase plugin's skill is renamed `hirebase` (tool reference + meters/costs);
+  `monid` and the new `atomic-mail` stay with their plugins. No two owners share a skill
+  name, so every short `skill://<skill>/SKILL.md` URI is unambiguous.
+- **README slims, it does not vanish.** Keep: the pitch, the one-liner install, a 60-second
+  quickstart, the 8-plugin table (name, what it does, key setting, dynamic catalog),
+  architecture-at-a-glance pointers, contributing/license. Move into `atomic-router`
+  (usage, MCP details, keys/settings how-to, costs/records), `atomic-router-plugins`
+  (install/update/remove, catalogs, dependencies, local dev), `atomic-router-security`
+  (caveats/risks/data flows). README links each bundled skill by `skill://router/<name>/SKILL.md`.
+  `llms.txt` lists the four skills. The full spec/ADR links stay in `docs/` and README.
+- **Offline and versioned.** Skills are embedded (`include_str!`), so they match the binary
+  version and work without GitHub; docs that must not go stale (WIT, SQLite DDL, admin
+  ops) live in the repo under `docs/`/`spec/`, which the skills link to, while the skills
+  carry the operational how-to.
+
+**Why.** The person asked for docs reachable from the router itself and for the
+dynamic-catalog rule to be the plugin-creation best practice. Bundling them as skills
+reaches every agent that connects over MCP, needs no hosting, and keeps the README from
+carrying details that change per release (D147/D148/D149 changes).
+
+**Cost.** ~30–40 KiB embedded in the binary; four skills to keep true with each change
+(they are part of the docs-truth rule); the `instructions`/system-prompt strings change
+(tests updated); `add-a-plugin` grows with the 0.2.0 contract; skill content is English
+only.
+
+**Refs.** D41, D47, D65, D104, D129, D137, D147, D148, D151, D152; `skills/*/SKILL.md`;
+`crates/mcp/src/skills.rs`; `crates/mcp/src/server.rs`; `README.md`; `llms.txt`;
+`spec/L3-flows/mcp-skills.md`; `spec/data-shapes.md` §7.
+
+**Tests.** `skills.rs`: bundled count 4, URIs/frontmatter, total byte budget ≤ 40 KiB,
+unique skill names across bundled + fixture plugin skills; `skills/list` MCP response
+includes the four; `instructions` contains all four names and `search_tool`; default
+system prompt mentions the four skills (or the overview skill + search_tool).
+
+---
+
+---
+
+## D154 — Contract 0.2.0 host core: caps, validation, migration 0004, sync loop, token helper and conformance (Stream 1 of D147/D148)
+
+*2026-12-24*
+
+**Decision.** Implements the host half of D147 and the contract-side half of D148.
+
+- **WIT and host.** `wit/provider.wit` is the D147/D148 text verbatim; `provider-host`
+  `CONTRACT = "atomic-router:provider@0.2.0"`, `descriptor_to_json` emits `dependencies`
+  and `catalog_ttl_s`, `HostConfig.sync_ms` bounds a new `ProviderHost::sync()` (same
+  shape as `install()`, returns `ok(())` for `ok(sync-report)`). `call-plugin` is a stub
+  `HostWithStore` method returning `{400, dependency_not_declared}` until D162; `host_api.rs`
+  is otherwise untouched.
+- **Validation (`shared::validate`).** `MAX_MODELS = MAX_ENTRIES = 8192`,
+  `MAX_DESCRIPTOR_BYTES = 16 MiB` (serialized descriptor JSON), `catalog_ttl_s` integer
+  `0..=2_592_000`, `dependencies` ≤ 16 syntactic ids (`github:<org>/<repo>:<tag>:<asset>`,
+  `github:<org>/<repo>:<asset>`, `local:<stem>`), unique, and not equal to the declaring
+  plugin's own key; both fields are required in the descriptor JSON view. Cycle detection
+  across the installed graph is left to the install/refresh graph check in D162+.
+- **Store.** `0004_dynamic_catalogs_dependencies.sql` adds `plugins.dependencies`,
+  `catalog_ttl_s`, `synced_at`, `sync_error`; `PluginRow` round-trips them;
+  `set_plugin_synced` / `set_plugin_sync_error` / `reset_plugin_synced` update sync state
+  without touching the catalog; the catalog-wide `mcp_name` check is one owner-map scan
+  (`entry_mcp_name_owners`) instead of a per-entry probe.
+- **Catalog and boot.** `apply_descriptor` is the single describe→validate→replace ingest
+  (replacement semantics unchanged, metadata fields updated from the descriptor).
+  `sync_and_ingest` runs `sync()` → `describe()` → ingest and on any failure keeps the
+  previous catalog and `status = active`, records `sync_error`, and returns the message.
+  `spawn_catalog_sync_loop` runs one pass after the readiness line then every
+  `catalog_check_interval_s` (0 disables), sharing the control lifecycle mutex and the
+  per-plugin lock (single flight), logging WARN on failure. Boot uses a describe-only
+  `Control::describe_plugin`; `refresh_dependencies_stub` is the no-op boot dependency
+  repair seam for D162+. Install (`install_source` and boot `install_bytes`) runs
+  `sync_and_ingest` after a successful hook when `catalog_ttl_s > 0`.
+- **Config and merge.** `config/default.toml` and `Config::default()` carry the 8 shipped
+  GitHub ids at `v0.1.0`, `sync_ms = 180000`, `catalog_check_interval_s = 60`,
+  `[tools] merge = "matching"`, `merge_max = 64` (0..=1024); validation names each key.
+  `translation::merge_catalog_tools_with_mode` takes `merge_max` and caps merged entries
+  after filtering in `mcp_name` order; `IngressConfig.tools_merge_max` carries it and
+  `prompt_breakdown.merged_tools` already measures the capped merge.
+- **Conformance and fixtures.** `matrix.rs` moves to 0.2.0 and adds a `sync` smoke check
+  (empty settings snapshot → keyless no-op `ok` for dynamic plugins); `DependencyMap` +
+  `run_with_dependencies(path, budgets, deps)` is the plumbing D162+ fills, and
+  `run_network_plugins.rs` passes the `jobs` dependency paths. `incompatible.wasm` is
+  rebuilt from the 0.1.0 WIT with the 0.2.0 contract string (type-check branch, stored
+  contract `""`). `test-plugin` gains feature `dynamic` (`catalog_ttl_s = 3600`, settings
+  `catalog_json`/`sync_behavior`, atomic `/data/catalog.json` snapshot written by `sync()`,
+  snapshot entries appended by `describe()`); `p11` builds it on demand into
+  `target/dynamic` unless `ATOMIC_ROUTER_TEST_DYNAMIC_PLUGIN` is set.
+- **Existing tests adapted.** Contract strings move to 0.2.0; default merge expectations
+  (`p2`, `p3`, `p9`) either set `merge = "all"` explicitly or match request words; the
+  incompatible-fixture assertions expect `contract = ""`; user_version moves to 4; harness
+  configs default `[plugins] default = []`.
+
+**Refs.** D147, D148, D149, D152; `wit/provider.wit`; `crates/provider-host/src/*`;
+`crates/shared/src/validate.rs`; `crates/store/**`; `crates/catalog/**`;
+`crates/control/src/{lib,plugins,settings}.rs`; `crates/atomic-router/src/lib.rs`;
+`crates/translation/src/tools.rs`; `crates/ingress/src/{lib,tool_loop}.rs`;
+`crates/config/src/schema.rs`; `config/default.toml`; `crates/conformance/**`;
+`crates/test-plugin/src/lib.rs`; `crates/atomic-router/tests/p11_dynamic_catalogs.rs`.
+
+**Tests.** `p11_dynamic_catalogs.rs` (7 tests: install/refresh sync and removed entries,
+keyless no-op then background TTL sync, sync failure keeps snapshot and sets
+`sync_error`, GitHub token/latest helper/404 hint, empty price rules → `null` pricing,
+merge default/cap, migration 0004 from 0003); unit tests in `shared`, `config`,
+`translation`, `store`, `catalog`, `provider-host`; conformance kit on `test-plugin`.
+
+---
+
+## D155 — Dynamic sync trigger details, merge cap counting and token scope (Stream 1 completion)
+
+*2026-12-24*
+
+**Decision.** Details left open by D147/D148/D152, fixed during implementation.
+
+- **Setting changes mark the catalog due.** `admin_settings_set` on a plugin with
+  `catalog_ttl_s > 0` sets `synced_at = 0` so the next `catalog_sync_loop` tick (≤
+  `catalog_check_interval_s`) re-syncs; this is how setting a key after a keyless default
+  install gets entries populated (D149/D152). A keyless `sync()` no-op still returns `ok`
+  and records `synced_at = now` per D147; failure leaves `synced_at` unchanged (0 after
+  install → the loop retries each tick).
+- **Install / refresh outcomes.** Install (`admin_plugins_install`, boot defaults) calls
+  `sync_and_ingest` after the hook; a sync, post-sync describe or validation failure
+  records `sync_error`, keeps the pre-sync catalog and leaves the plugin `active` (install
+  succeeds). Admin refresh applies the pre-sync describe first (active, clears
+  `sync_error`), then for `catalog_ttl_s > 0` syncs and re-ingests; sync or post-sync
+  failure records `sync_error`, keeps the catalog and returns 200 `Plugin` with
+  `status = active`; a pre-sync describe trap/timeout/validation keeps D109 semantics.
+  The background loop never changes `status`.
+- **Merge cap counting.** `merge_max` counts catalog entries actually merged (after
+  skipping entries already shadowed by client-declared tools), in `mcp_name` ascending
+  order, for both `all` and `matching`; `0` is uncapped.
+- **GitHub token scope and latest tag.** `github_fetch` follows redirects manually (≤ 10)
+  and attaches `Authorization: Bearer <ATOMIC_ROUTER_GITHUB_TOKEN>` only when the request
+  origin equals the `ATOMIC_ROUTER_GITHUB_BASE_URL` origin, so the signed asset redirect
+  never sees the token; `github_latest_tag` reads the tag from the final
+  `/releases/tag/<tag>` URL; 401/403/404 messages keep URL and status and name
+  `ATOMIC_ROUTER_GITHUB_TOKEN`. Boot `fetch_default_asset` shares the helper.
+- **Doc touch.** `spec/data-shapes.md` and `spec/provider-contract.md` note the
+  `synced_at = 0` reset on setting changes.
+
+**Refs.** D147, D148, D149, D152; `crates/control/src/{plugins,settings}.rs`;
+`crates/catalog/src/refresh.rs`; `crates/translation/src/tools.rs`; `spec/data-shapes.md`
+§§1, 2, 6; `spec/provider-contract.md`.
+
+**Tests.** Covered by the D154 tests (`p11_dynamic_catalogs.rs`, `settings_set` reset +
+background tick, refresh failure active semantics, merge cap).
+
+---
+
+## D169 — `install.sh` and `--version` details (Stream 8 of D152)
+
+*2026-12-24*
+
+**Decision.** Details left open by D152's `install.sh` contract, fixed during
+implementation.
+
+- **URLs.** Default (no `ATOMIC_ROUTER_VERSION`):
+  `https://github.com/aimlapi/atomic-router/releases/latest/download/<asset>` and
+  `.../latest/download/SHA256SUMS`. Pinned: the value is used verbatim as the tag in
+  `https://github.com/aimlapi/atomic-router/releases/download/<tag>/<asset>` and
+  `.../<tag>/SHA256SUMS` (no `v` normalization). Asset names are
+  `atomic-router-<target>.tar.gz`; target map: Linux `x86_64`/`amd64` →
+  `x86_64-unknown-linux-gnu`; Darwin `arm64`/`aarch64` → `aarch64-apple-darwin`,
+  `x86_64` → `x86_64-apple-darwin`; anything else exits 1 naming the supported list,
+  with a WSL hint for `MINGW*`/`MSYS*`/`CYGWIN*`/`Windows_NT`.
+- **Checksums fail closed before touching the install dir.** `SHA256SUMS` is parsed by
+  exact filename match (`awk` field 2, tolerating a `*` binary-mode prefix) and compared
+  lowercase; a missing entry, a missing `sha256sum`/`shasum`, or a mismatch exits 1
+  with `install.sh: error: …` (mismatch prints expected and actual). No download is
+  extracted or installed on failure.
+- **Atomic install.** `install -m 0755` stages `.atomic-router.install.$$` in the target
+  directory and `mv -f` renames it over `atomic-router`; no `sudo`. Any `mkdir`/`install`/
+  `mv` failure exits 1 naming `ATOMIC_ROUTER_INSTALL_DIR`. `atomic-router --version` must
+  succeed and print a non-empty line, which is reported as
+  `Installed <version output> to <path>`; the next-steps block names
+  `~/.atomic-router/config.toml`, `http://127.0.0.1:8789/`,
+  `~/.atomic-router/admin.token`, `http://127.0.0.1:8788/mcp`,
+  `docs/keys-needed.md` and `skill://router/atomic-router/SKILL.md` (plus a PATH note
+  when the install dir is not on `PATH`).
+- **Token.** `ATOMIC_ROUTER_GITHUB_TOKEN` is sent only as
+  `Authorization: Bearer <token>` on the github.com download requests; the script uses
+  plain `curl -L` (never `--location-trusted`), so curl drops the header on a cross-host
+  redirect to the signed asset URL.
+- **Test seam.** The installer adds no env var beyond D152's three: the fixture test
+  redirects `https://github.com/...` to a loopback release stub through a `curl` PATH
+  shim (still the real curl) and drives `uname` through a `uname` PATH shim, piping
+  `install.sh` to `sh` on stdin (`curl | sh`-safe).
+- **`--version`.** Already provided by clap's `version`; `main.rs` states
+  `version = env!("CARGO_PKG_VERSION")` explicitly and a unit test pins the
+  `atomic-router <CARGO_PKG_VERSION>` output; `p13_distribution.rs` asserts it on the
+  built binary. `spec/data-shapes.md` §2 notes the flag.
+
+**Refs.** D152; `install.sh`; `crates/atomic-router/src/main.rs`;
+`crates/atomic-router/tests/p13_distribution.rs`; `spec/data-shapes.md` §2.
+
+**Tests.** `cargo test -p atomic-router --test p13_distribution` (9 tests: `--version`;
+latest default `~/.local/bin` install with SHA256SUMS verification, next steps,
+idempotent re-run and no auth header; pinned tag with Linux/Darwin x86_64/Darwin arm64
+asset selection and bearer header; checksum mismatch; missing checksum entry; missing
+sha tool; unsupported platform + WSL hint; unwritable install dir naming
+`ATOMIC_ROUTER_INSTALL_DIR`; HTTP 404 download failure) and the `main.rs` unit test.
+`shellcheck install.sh` is clean (0.11.0).
+
+---
+
+## D170 — Release pipeline: eight wasm assets, both macOS binaries, `SHA256SUMS`, dry run and CI shellcheck (Stream 8 of D152)
+
+*2026-12-24*
+
+**Decision.** Implements D152's release and CI changes.
+
+- **Wasm job.** Builds and uploads all eight provider wasms: the five existing plus
+  `atomic_router_provider_atomic_mail.wasm`, `..._jev.wasm`, `..._jobs.wasm`.
+- **Binary job.** Explicit target matrix so every D152 asset is produced:
+  `ubuntu-latest` → `x86_64-unknown-linux-gnu`, `macos-latest` →
+  `aarch64-apple-darwin`, `macos-13` → `x86_64-apple-darwin`; each runs
+  `cargo build --release --target <target> -p atomic-router` and tars
+  `target/<target>/release/atomic-router` as
+  `atomic-router-<target>.tar.gz`. (Previously only one macOS asset depended on the
+  runner architecture.)
+- **Release job.** Checks out the repo, downloads all artifacts into `dist`, copies
+  `install.sh` to `dist/install.sh`, deletes any stale `dist/SHA256SUMS`, regenerates it
+  with `sha256sum` over every other file in `LC_ALL=C` glob order, lists `dist`, then on
+  a tag runs `gh release create` or `gh release upload --clobber` with `dist/*` (the
+  regenerated `SHA256SUMS` is clobbered with the rest). On `workflow_dispatch` the job
+  runs as a dry run: it prints the file list and `SHA256SUMS` and skips create/upload.
+  A release therefore carries 12 hashed files (8 wasms + 3 binaries + `install.sh`) plus
+  `SHA256SUMS`.
+- **CI.** `ci.yml` runs `shellcheck install.sh` (installs shellcheck via apt when the
+  runner lacks it), builds the ten wasm steps of the AGENTS.md verification sequence
+  (adds `atomic-mail`, `jev`, `jobs`, `test-dep-plugin`) and runs the seven provider
+  host-target unit-test lines (adds `atomic-mail`, `jev`, `jobs`).
+
+**Refs.** D152; `.github/workflows/release.yml`; `.github/workflows/ci.yml`.
+
+**Tests.** `shellcheck install.sh`; `cargo test -p atomic-router --test p13_distribution`;
+the `workflow_dispatch` dry run lists the 13 release files; the tag acceptance run
+happens in the final integration stream.
+
+---
+
+## D165 — `provider-atomic-mail` MCP client, snapshot and invoke details (Stream 4 of D149)
+
+*2026-12-24*
+
+**Decision.** Details left open by D149, fixed during implementation of
+`crates/provider-atomic-mail`.
+
+- **Client seam and request sequence.** The MCP JSON-RPC 2.0 client is a `Transport` trait
+  with one production impl over `host-api.http-fetch` and a scripted mock in unit tests;
+  every RPC is a stateless `POST` with `authorization: Bearer <api_key>`,
+  `content-type: application/json`, `accept: application/json, text/event-stream` (no
+  `mcp-session-id`). A sequence numbers its JSON-RPC `id`s from 1: `initialize` (params
+  `protocolVersion` `2025-06-18`, `capabilities: {}`, `clientInfo` name
+  `atomic-router-provider-atomic-mail` + crate version) is `id = 1`; `tools/list` pages
+  and `tools/call` continue from 2. Response parsing selects by `content-type`:
+  `application/json` (one JSON-RPC object, or a batch array holding the matching id) or
+  `text/event-stream` (per-event `data:` lines joined with `\n`, comments/keep-alives
+  ignored, the object whose `id` matches wins; number or string id accepted). A missing
+  or mismatched id is `provider-error{502, "upstream_error"}`; a JSON-RPC `error` maps to
+  `{502, "upstream_error", "MCP error <code>: <message>"}`; `error.string`/unstructured
+  uses its text. Non-2xx HTTP responses keep the upstream status, take `code` from
+  `error.code`/`error` string/`code` (else `default_error_code(status)`) and the message
+  from `error.message`/`message`/`detail` (else the body); transport errors map
+  `timeout` → `{504, "timeout"}`, else `{502, "upstream_error"}`. Messages are truncated
+  at 2048 chars (`…`).
+- **`tools/list` pagination.** `cursor` (`nextCursor`, non-empty string) pages up to 10
+  pages; when a cursor remains after page 10 the partial list is returned and a WARN is
+  logged. Tools without a non-empty `name` are skipped; duplicate names keep the first.
+  `inputSchema` is kept only when it is an object (else
+  `{"type":"object","additionalProperties":true}`); `outputSchema` is kept only when it
+  is an object.
+- **Snapshot.** `/data/catalog.json` is `{"version": 1, "tools": [ToolRecord]}` with the
+  normalized fields `name`, `description`, `input_schema`, `output_schema`; write is
+  temp (`catalog.json.tmp`) + rename and a write failure fails `sync()` (500 `internal`),
+  so the host keeps the previous snapshot and records `sync_error`. A missing, malformed
+  or foreign-version snapshot yields the empty catalog (`describe()` has no entries).
+  `sync()` with `api_key` unset returns `ok` with no network and leaves the snapshot; a
+  keyed sync with an empty tool list still writes the empty snapshot (replacing gone
+  entries).
+- **Invoke.** Missing `api_key` returns `provider-error{400, "missing_setting",
+  "api_key"}` — the same module-side code as the other provider modules, which the
+  router maps to `configuration_error` 400. Unknown entry checks: the entry must be
+  `mail_<tool>` with a non-empty tool name; when a non-empty snapshot is present the tool
+  must be in it (a keyless/no-snapshot invocation checks the format only) — otherwise
+  `{400, "invalid_request"}`. Non-`tool` surfaces → `{400, "unsupported_surface"}`; a
+  payload without `schema = atomic-router.opaque.request/v1` or with non-object
+  `arguments` → `{400, "invalid_request"}`; absent/null `arguments` is `{}`. The
+  `tools/call` result `content` is passed verbatim (absent/null → `[]`, non-array →
+  `{502, "upstream_error"}`), `isError` is `false` when absent, and usage is always
+  `{"measures": {"calls": 1}}` with no `usd`.
+- **Skill path.** The bundled skill lives at `skills/atomic-mail/SKILL.md` (repo-root
+  `skills/`, D149 refs) and is embedded with `include_str!`; the implementation-plan
+  manifest line is corrected accordingly.
+
+**Refs.** D147, D149, D67, D81, D90; `crates/provider-atomic-mail/{src/{lib,mcp,catalog}.rs}`;
+`skills/atomic-mail/SKILL.md`; `spec/provider-contract.md` §§tool/media, validation.
+
+**Tests.** `cargo test -p atomic-router-provider-atomic-mail --lib` — JSON-RPC
+build/parse (JSON + SSE, id matching, JSON-RPC error → provider error, HTTP error
+mapping and truncation), paginated `tools/list` + 10-page cap, schema fallback, snapshot
+round-trip/atomicity/tolerance, keyless sync no-op, keyed sync write, sync failure keeps
+the snapshot, `isError` → `is_error`, entry naming/ordering/tags/price, opaque invoke
+mapping and rejections, descriptor and skill contents.
+
+---
+
+## D166 — `provider-atomic-mail` live smoke record (Stream 4 of D149)
+
+*2026-12-24*
+
+**Result.** Live smoke against `https://mcp.atomicmail.ai/mcp` with the dev-vault
+`ATOMIC_MAIL_API_KEY` (never committed), on a temporary `atomic-router` instance (fresh
+temp managed dir/database, ephemeral loopback ports, `plugins.default = []`,
+`catalog_check_interval_s = 0`), with the locally built `atomic_router_provider_atomic_mail.wasm`:
+
+- `POST /api/v1/admin/plugins` (local wasm, `settings.api_key`) → 200 `active`,
+  `catalog_ttl_s = 86400`, install-time `sync()` populated the snapshot
+  (`/data/catalog.json` version 1, 14 tools), `sync_error = null`; admin `tools` listed
+  14 `mail_*` entries (all `kind = tool`, price `calls` 0.0 USD per 1).
+  `POST …/plugins/local%3Aatomic_router_provider_atomic_mail/refresh` → 200 `active`,
+  `sync_error = null`.
+- MCP `tools/call` `mail_help` → ok (overview text); `mail_list_agents` → `test-agent@atomicmail.ai`;
+  `mail_read_inbox` → ok (1 welcome message, free); `mail_read_message` → ok (free).
+- One self-send: `mail_send_email` to `test-agent@atomicmail.ai` (subject
+  "atomic-router provider-atomic-mail smoke test") → `{"status":"sent",
+  "message_id":"Mfca3455c9102cac4a6bd431e"}` (`isError: false`); the inbox then held 2
+  messages (self-send copy `M23933c7ac2127f4d0a0d3d30`).
+- Records: all six attempts `status = ok`, `usage = {"measures":{"calls":1}}`,
+  `cost_usd = 0.0` — total cost **$0.00** (free per call; uses 1 of the 100 messages/day
+  inbox quota).
+- Conformance kit on the keyless wasm: `golden_fixtures`, `describe`, `contract`,
+  `descriptor`, `sync` (3 ms, budget 180000 ms), `install`, `budgets` ok;
+  `chat_stream`/`opaque_tool_call`/`error_return` skipped (no entries without a key —
+  the kit's empty-catalog behaviour). The keyed catalog path is covered by the live smoke
+  and the crate's unit tests.
+
+**Refs.** D149, D147, D165; `crates/provider-atomic-mail/*`;
+`target/wasm32-wasip2/release/atomic_router_provider_atomic_mail.wasm`.
+
+---
+
+## D167 — `provider-jev` implementation: System One request/response mapping, assets, errors, catalog and pricing (Stream 5, D150)
+
+*2026-12-24*
+
+**Decision.** `crates/provider-jev` implements D150 against
+`https://api.typesafe.ai` (`POST /v1/systemone`, `GET /v1/models`; `base_url` is the
+origin, default `https://api.typesafe.ai`).
+
+- **Request mapping.** Questions become `questions[id] = {type, instructions: prompt,
+  criteria?}`: `choice` (default when `type` is omitted or null) maps
+  `options[{value, description?}]` to `criteria[value] = description ?? null` — the same
+  mapping as aimlapi's decision module for the pre-D150 shape; `noul` passes an optional
+  `criteria` object with only `true`/`false` keys (string/JSON values) and omits it when
+  absent/null; `score` requires an ordered `criteria` array of 1–10 string/JSON values;
+  `box` sends `{type, instructions}` only. `state` (string/object/array) passes through,
+  omitted when null; duplicate question ids, missing ids/prompts/options, unknown types,
+  bad criteria and bad state/asset shapes are 400 `invalid_request`.
+- **Assets and the Danger-Zone header.** Top-level `assets[placeholder] = {mime:
+  "image/png"|"image/jpeg", data_base64}` maps to `assets[placeholder] = {type: "image",
+  format: "png"|"jpg", data_base64}`; unknown mime/missing data → 400 `invalid_request`.
+  Whenever the request carries any asset the module sends `TypeSafe-Danger-Zone-Images:
+  true` (the OpenAPI requires it for assets **and** box questions), and it also sends it
+  for a box question without assets. Unknown top-level client fields in
+  `normalized.extensions` are forwarded to the upstream body; mapped fields win (D103).
+- **Response mapping.** `answers[id]` maps by `type`: `choice` → `choice`,
+  `confidence`, `probabilities` (defaults null/0.0/{} like aimlapi); `noul` → `noul`;
+  `score` → `score`, `confidence`, `legend`, `probabilities`; `box` → `box`,
+  `confidence` (nullable, as the OpenAPI returns it). Missing `answers`, missing/unknown
+  answer type or malformed answers are 502 `upstream_error`. `usage` is exactly
+  `{input_tokens, output_tokens, cached_input_tokens: 0, measures: {requests: 1}}`.
+- **Errors.** HTTP 400/422 → `provider-error{400, "invalid_request", detail}` (string
+  `detail`; FastAPI validation arrays as `loc: msg; …`; object serialized); 401/403 →
+  `{401, "unauthorized"}`; 429 → `{429, "rate_limited"}`; other non-2xx →
+  `{502, "upstream_error", bounded body}` (500 chars); transport failure →
+  `{502, "upstream_error"}`; missing/blank key → `provider-error{400, "missing_setting",
+  "api_key"}` (the router's `configuration_error`, data-shapes §4). `install()` validates
+  `api_key` non-empty when set and `base_url` as an http(s) URL, and warns when the key is
+  unset. `invoke()` rejects surfaces other than `decision` with 400 `invalid_request`.
+- **Catalog and sync.** `describe()` returns the static baseline `jev-1.16.0`,
+  `jev-1.14.0`, `jev-1.13.0` followed by the `/data/catalog.json` snapshot's live names
+  (deduplicated, sorted) — keyless/no-snapshot describe never uses the network.
+  `catalog_ttl_s = 86400`; the snapshot is JSON
+  `{"schema":"atomic-router.jev.catalog/v1","models":[{name, description, release_date}]}`,
+  written atomically (temp + rename). `sync()` fetches `GET /v1/models`, writes the
+  snapshot, and returns `ok` without network/without touching the snapshot when the key is
+  unset. Live rows without a valid name (non-empty, ≤ 128 chars) are skipped and the live
+  list is capped so the merged descriptor stays ≤ 8192 models; a malformed snapshot falls
+  back to the static baseline. Capabilities: `["vision"]` on `jev-1.16.0`, `jev-1.14.0`
+  and aliases (`jev-latest`, `jev-preview`), `[]` on `jev-1.13.0`; for any other name,
+  versioned `jev-<major>.<minor>.*` gets vision from minor 14, aliases/unversioned names
+  get vision.
+- **Pricing.** Every model's rules are `input_tokens` 0.042/1M, `output_tokens` 0.0/1M,
+  `requests` 0.0/1 (`sort_price` 0 for the decision canonical usage `{requests: 1}`); the
+  list price is used (the 50% intro through 2026-12-31 is noted in `docs/keys-needed.md`;
+  an operator can override with `admin_models_set_price`).
+- **Tests and live smoke.** Unit tests: choice parity fixture with aimlapi, noul/score/box
+  request and answer mapping, assets + header, error mapping, snapshot merge/fallback,
+  pricing/capabilities, descriptor limits, keyless sync no-op, settings validation.
+  Conformance on the built wasm: `describe`, `contract`, `descriptor`, `sync`, `install`
+  pass (the kit currently has no decision-surface or chat check for a decision-only
+  plugin; `error_return` is skipped for lack of chat/opaque entries). Live smoke
+  (dev-vault `JEV_API_KEY`, 2026-12-24): install + set key + refresh → 5 model names
+  (`jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0`, `jev-latest`, `jev-preview`) written to
+  `/data/catalog.json`; `POST /v1/decisions` with `jev-latest` noul (`billing`: 0.99;
+  315 input / 20 output tokens, $0.00001323); `POST /v1/decisions` with `jev-1.16.0`
+  default choice (`tone`: `calm`, confidence 1.0; 349 input / 42 output tokens,
+  $0.000014658); total $0.000027888 (< $0.001).
+
+**Refs.** D147, D150, D155; `crates/provider-jev/*`; `spec/provider-contract.md`;
+`spec/data-shapes.md` §§3, 5; `spec/L3-flows/standardized-surfaces.md`;
+`docs/keys-needed.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jev --lib` (19 tests);
+`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev`;
+conformance on `target/wasm32-wasip2/release/atomic_router_provider_jev.wasm`.
+
+---
+
+## D168 — Decision envelope `assets` in `translation::decisions` (Stream 5, D150)
+
+*2026-12-24*
+
+**Decision.** `translation::decisions::DECISION_TOP_LEVEL` includes `assets` alongside
+`model`, `state` and `questions`, so `assets` is no longer treated as an unknown client
+extension. `decode_decision_request` copies a non-null, non-empty `assets` object into
+the normalized `atomic-router.decision.request/v1` envelope verbatim (omitted when absent,
+null or `{}`), matching the "optional and omitted when empty" rule of
+`spec/provider-contract.md`; typed questions (`noul`/`score`/`box` and their `criteria`)
+already pass through `questions` verbatim. Responses stay pass-through (encoded with
+`schema` stripped and the request's top-level extensions re-emitted). aimlapi's decision
+module keeps accepting default choice questions and rejects new types with 400
+`invalid_request` unchanged (it is not edited by this stream).
+
+**Refs.** D88, D92, D103, D150; `crates/translation/src/decisions.rs`;
+`spec/provider-contract.md`; `spec/data-shapes.md` §5;
+`spec/L3-flows/standardized-surfaces.md`.
+
+**Tests.** `cargo test -p atomic-router-translation --lib` (assets normalized and not an
+extension; empty/absent assets omitted; typed questions preserved verbatim).
+
+---
+
+## D156 — `provider-openrouter` dynamic catalog: 489 chat + 43 embedding models, public listing, capability/price mapping (Stream 2a)
+
+*2026-12-24*
+
+**Decision.** Implements the D147 best practice for `crates/provider-openrouter` while
+keeping the D125 chat/embedding behavior and settings unchanged.
+
+- **Sync and listing.** `sync()` reads the `base_url` (default
+  `https://openrouter.ai/api/v1`), the optional attribution settings, and calls
+  `GET {base_url}/models` then `GET {base_url}/embeddings/models`. The listing requests
+  are sent **without `Authorization`**: `GET /api/v1/models` is public and the
+  authenticated response is account-filtered (measured 2026-12-24: 489 public chat models
+  vs 457 with the dev key); `HTTP-Referer`/`X-Title` are forwarded when set. A missing
+  required `api_key` is still a no-op `ok` without network (D147); the key is used by
+  `invoke()`, not by catalog listing. Every 2xx `data` array is required; a non-2xx or
+  missing `data` is a sync failure (previous snapshot kept). Hosts stay `["openrouter.ai"]`
+  and there are no new settings.
+- **Mapping.** Chat items (`surface = chat`) map per-token USD strings (`prompt`,
+  `input_cache_read`, `completion`) to per-1M-token rules rounded to 1e-9 per 1M
+  (`input_tokens`, `cached_input_tokens`, `output_tokens`); a missing, negative (`-1`,
+  variable router models) or non-finite value omits that rule, so a model with no fixed
+  price is `{"currency":"USD","rules":[]}` (D147, 9 models today). Free models keep
+  zero-rate rules. Capabilities are derived into the closed set: `streaming` always;
+  `tools` when `supported_parameters` contains `tools`; `vision` when
+  `architecture.input_modalities` (or the modality input half) contains `image`;
+  `reasoning` when `supported_parameters` contains `reasoning`/`include_reasoning`/
+  `reasoning_effort` or the `reasoning` object is non-null; `audio_in`/`audio_out` from
+  the input/output modalities. Embedding items (`surface = embedding`) map `prompt` to
+  `input_tokens` only and carry no capabilities (matching D125's baseline). Items with an
+  empty or > 128-char `id` are skipped; `(surface, declared_name)` is deduped, sorted by
+  surface then name, and capped at `MAX_MODELS = 8192` (measured 489 + 43 = 532).
+- **Snapshot and describe.** Snapshot `/data/catalog.json`,
+  `{"schema_version":1,"models":[{declared_name,surface,capabilities,price{rules}}]}`,
+  written atomically (`.tmp` + rename), `catalog_ttl_s = 86400`. `describe()` returns the
+  snapshot's models when a valid non-empty snapshot exists (the live list is
+  authoritative, so removed models vanish) and falls back to D125's 16 static baseline
+  models on a missing, malformed, wrong-version or empty snapshot; the static descriptor
+  keeps settings, hosts and entries unchanged.
+- **Tests and smoke.** Unit tests cover snapshot round-trip, capability/price mapping
+  (vision/tools/reasoning/audio, free, `-1` empty rules, embedding), malformed/absent
+  snapshot fallback, 8192 caps, public listing headers and keyless no-op. Live read-only
+  smoke through `admin_plugins_install` (keyless: 16 baseline models) +
+  `admin_settings_set` + `admin_plugins_refresh`: 0.84 s → 532 models (489 chat, 43
+  embedding), `/v1/models` 532 entries, snapshot 157,643 bytes, `openrouter/auto` pricing
+  `rules: []` with `null` token rates. Cost $0 (listing only). Conformance kit passes on
+  the wasm.
+
+**Refs.** D125, D147, D154, D155; `crates/provider-openrouter/src/lib.rs`.
+
+---
+
+## D157 — `provider-fal` dynamic catalog: 1,493 dynamic media entries + 8 curated + `fal_schema`, pricing prose, catalog base-URL settings (Stream 2a)
+
+*2026-12-24*
+
+**Decision.** Implements the D147 best practice for `crates/provider-fal`, keeping the
+eight curated media entries and their static estimates and the Queue opaque behavior.
+
+- **Sync and listing.** `sync()` walks all `GET {api_base_url}/v1/models?limit=100` cursor
+  pages (`has_more`/`next_cursor`, cursor percent-encoded, repeated cursor/page-limit
+  guards) — measured 2026-12-24: 15 pages, 1,500 unique endpoints, ~11.7 s. The endpoint
+  accepts unauthenticated listing but rate-limits after the first page (HTTP 429
+  measured), so with the required `api_key` present the listing sends
+  `Authorization: Key <key>`; a missing `api_key` is a no-op `ok` without network (D147).
+  The seven curated endpoint ids (unique across the eight curated entries: flux/schnell,
+  ideogram/v4.6/edit, pixverse/v6/text-to-video, heygen-voice/turbo, cohere-transcribe,
+  esrgan, imageutils/rembg) are skipped from the dynamic set. The static `fal_schema`
+  tool entry is added alongside the eight curated entries; dynamic entries are capped to
+  `8192 - 9 = 8183` so the total descriptor entries stay ≤ 8192.
+- **Pricing prose merge (best effort).** After the listing, `sync()` fetches
+  `{fal_base_url}/api/models?page=N` (37 pages of 40, ~26 s; 1,449 items, 918 with
+  `pricingInfoOverride`/`billingMessage`) and appends the prose as `Pricing: …` to the
+  matching dynamic entry's description (newlines flattened, description bounded to 2,400
+  chars). Pricing failures log WARN and keep the listing; the endpoint's price stays
+  `{"currency":"USD","rules":[]}` (D147 unknown price). Total measured refresh ~38 s
+  (inside `sync_ms = 180000`).
+- **Entries.** Dynamic entry name `fal_<slug>` where `slug` is the endpoint id lowercased
+  with runs outside `[a-z0-9-]` replaced by `_` (no collisions across 1,500 endpoints;
+  longest name 66 chars). Kind `media`, generic permissive `input_schema`
+  `{"type":"object","properties":{},"additionalProperties":true,"description":…}`,
+  `output_schema: null`, empty price rules. Description: `display_name — description`
+  (falling back to the endpoint id) plus `(fal endpoint <id>; model_url: <url>)` and the
+  optional pricing prose. Tags: `fal`, `media`, category and metadata tags, deduped,
+  capped at 16. Invoking a dynamic media entry resolves its name back to the
+  `endpoint_id` from the snapshot and submits through the generic Queue path with no
+  required-field checks and no `measures.usd` (unknown price reports cost 0).
+- **`fal_schema` static tool.** Kind `tool`, name `fal_schema`, price `calls = 0.0`
+  (free), required `endpoint_id` in its input schema, invoked on `surface = tool` through
+  the opaque envelope (no `api_key` needed): `GET
+  {fal_base_url}/api/openapi/queue/openapi.json?endpoint_id=<percent-encoded>` and returns
+  the raw JSON text in an opaque response with `measures.calls = 1` and no `usd`.
+  Upstream non-2xx maps through `upstream_http_error`.
+- **Snapshot and describe.** `/data/catalog.json`,
+  `{"schema_version":1,"entries":[{name,endpoint_id,description,tags}]}`, atomic
+  `.tmp` + rename, `catalog_ttl_s = 86400`; missing/malformed snapshot yields the 9
+  static entries (8 curated + `fal_schema`). Valid snapshots append deduped dynamic media
+  entries after the static ones; removed endpoints vanish. Measured snapshot 853,170 bytes
+  for 1,493 entries.
+- **Settings and hosts.** Settings add optional `api_base_url` (url, default
+  `https://api.fal.ai`, model listing base) and `fal_base_url` (url, default
+  `https://fal.ai`, pricing prose + OpenAPI base) after the existing four; both are
+  validated as http(s) URLs when present and exist so the conformance kit (which rewrites
+  every `url` setting to its loopback stub) and tests can point them at a stub. Hosts add
+  `api.fal.ai` and `fal.ai` alongside `queue.fal.run`.
+- **Conformance stub touch (cross-stream).** Because the kit's opaque check invokes the
+  first tool entry (`fal_schema`), `crates/conformance/src/matrix.rs` (Stream 3's file)
+  gains three canned path-stub routes — `api/openapi/queue/openapi.json`, `api/models`,
+  `v1/models` — so the kit never calls the real fal.ai/api.fal.ai. This is the only edit
+  outside the two provider crates and docs.
+- **Tests and smoke.** Unit tests cover snapshot round-trip, endpoint mapping (generic
+  schema, empty rules, description/model_url/pricing prose, bounded description),
+  curated-endpoint skip + dedupe, malformed/absent snapshot fallback, 8192 caps, optional
+  URL validation, keyless no-op and hosts. Live read-only smoke through
+  `admin_plugins_install` (keyless: 9 entries incl. `fal_schema`) +
+  `admin_settings_set` + `admin_plugins_refresh`: 38.58 s (second 37.83 s) → 1,502 entries
+  (1,493 dynamic + 8 curated + `fal_schema`), 912 dynamic entries with pricing prose,
+  curated `fal-ai/flux/schnell` skipped (`fal_fal-ai_flux_schnell` absent), snapshot
+  853,170 bytes; MCP `tools/call` of `fal_schema` for `fal-ai/flux/schnell` returned the
+  8,366-char OpenAPI JSON. Cost $0 (listing + OpenAPI only). Conformance kit passes.
+
+**Refs.** D126, D147, D154, D155; `crates/provider-fal/src/{lib,opaque}.rs`;
+`crates/conformance/src/matrix.rs`.
+
+---
+
+## D158 — `provider-aimlapi` dynamic catalog: models/tools mapping, pricing derivation and snapshot (Stream 2b of D147)
+
+*2026-12-24*
+
+**Decision.** Implements D147 for `provider-aimlapi`: `catalog_ttl_s = 86_400`; `sync()`
+fetches `GET {base_url}/models?include=pricing` and `GET {tools_base_url}/v1/tools` and
+writes `/data/catalog.json` atomically (temp file in `/data` + rename, `schema_version: 1`);
+`describe()` returns the existing static baseline plus the last snapshot (missing or
+malformed snapshot → static baseline, never an error). A missing/blank `api_key` makes
+`sync()` a no-op `ok` without network, leaving the snapshot unchanged; both upstream
+requests must succeed before the snapshot is replaced.
+
+- **Models.** Live measurement 2026-12-24: 1,511 rows / 793 unique ids. Row `type` maps to
+  the standardized model surfaces: `openai/chat-completions`, `anthropic/messages`,
+  `openai/responses/submit`, `anthropic/batches*` → `chat`; `openai/embeddings` →
+  `embedding`; `internal/decisions` → `decision`; `internal/text-to-speech` → `audio_tts`;
+  `internal/speech-to-text/submit` → `audio_stt`; `realtime/*` → `realtime`. Media-only
+  rows (image/video/audio-generation/OCR; 346 ids) have no standardized model surface and
+  stay covered by the six static media entries (each accepts a `model` argument), so the
+  catalog exposes **448 models over 447 ids** (one id has both `chat` and `decision` rows;
+  the 12 static baseline models are all present live and win the `(surface, declared_name)`
+  dedupe). The row-type table is `row_surface`; representative row order per id prefers
+  `openai/chat-completions`, `anthropic/messages`, `openai/responses/submit`.
+- **Prices.**
+  - `chat`: `input_tokens` (token, `provided`/`user`/`inference`), `cached_input_tokens`
+    (`cached`), `output_tokens` (`generated`/`inference`, else any `generated`), each at
+    the upstream `price`/`per` verbatim (per 1M).
+  - `embedding`: `input_tokens` from the provided token rate.
+  - `decision`: `requests` = input token rate × 50 tokens, matching the static baseline's
+    `liquid/d1.2` ($0.02/M → $0.000001/request); `scaledown/classify` $0 stays 0.
+  - `audio_tts`: `seconds` from a `second` unit, else the input token rate × 6 text tokens
+    per audio second (static `openai/tts-1` $0.015/1k → $0.00009/s).
+  - `audio_stt`: `seconds` from a `second` unit, else the input token rate × 6 (the three
+    token-priced STT rows).
+  - `realtime`: `seconds` from a `second` unit (per 60), else (highest provided + highest
+    generated token rate) × 30 tokens/s as a blended estimate.
+  - No matching rate → `{"currency":"USD","rules":[]}` (D147 unknown price).
+- **Capabilities (chat only).** `streaming` always; `tools` when the description mentions
+  tool calls/function calling/tools; `vision` when it mentions vision/image input/image
+  understanding; `reasoning` when it mentions reasoning/thinking.
+- **Agent Tools.** 979 tools → `aimlapi_tools_<slug>` `tool` entries (slug = tool `id`
+  lowercased with non-alphanumerics → `_`); description keeps the tool text (capped) plus
+  the Agent Tools id and price text (`$0.013 per call`, `from $… (tiered)`, or pricing
+  passthrough); tags `aimlapi`/`tools`/`agent-tools` plus provider and capabilities;
+  price `calls` 0 + `usd` 1 (same as `tools_run`). Schema is the `tools_run` schema minus
+  `tool` (`required: ["input"]`); `invoke` resolves the `tool_id` from the snapshot and
+  forces it into the POST `/v1/tools/run` body, so the entry pins the tool.
+  Entries = 8 static + 979 dynamic = **987**.
+- **Hosts/settings unchanged** (`api.aimlapi.com`, `tools.aimlapi.com`; `api_key`,
+  `base_url`, `tools_base_url`). All existing surfaces/mappings/behavior stay.
+- **Measurements (live smoke via `admin_plugins_install` + `admin_settings_set` +
+  `admin_plugins_refresh`, 2026-12-24, $0 listing calls).** Keyless descriptor = static
+  baseline (12 models / 8 entries). Keyed refresh: 2.84–3.53 s (sync ~2.4 s; sync budget
+  180 s); 448 models / 987 entries after; descriptor 0.93 MiB (cap 16 MiB); snapshot
+  453,468 bytes; keyless refresh with snapshot 0.43 s (two describes + two ingests, so
+  describe ≈0.15 s, well under `describe_ms` 5 s). Removing one snapshot entry and
+  refreshing (keyless) drops it from `admin_tools_list` (987 → 986); a keyed refresh
+  restores it.
+
+**Why.** The static 12-model table and 8 opaque entries covered a sliver of aimlapi's live
+catalog; the snapshot is the D147 rule and needs no host change.
+
+**Cost.** Snapshot ~0.45 MB per plugin data dir; descriptor ~0.93 MiB on every
+describe/refresh; decisions use an approximate per-request conversion and realtime a
+blended tokens/s estimate; media-only model ids are advertised through the static media
+entries' `model` arguments rather than as model rows.
+
+**Refs.** D117, D121, D122, D147, D155; `crates/provider-aimlapi/src/{lib,catalog,opaque}.rs`;
+`README.md`; `docs/architecture.md`; `skills/atomic-router-plugins/SKILL.md`;
+`spec/implementation-plan.md`.
+
+**Tests.** `crates/provider-aimlapi/src/catalog.rs`: row→surface/price mapping (chat caps,
+embedding, decision, tts, stt, realtime, media-only skip), tool→`aimlapi_tools_*` entry
+mapping and schema, snapshot round-trip + atomic writer + absent/malformed fallback,
+keyless no-op sync; `opaque.rs` dynamic entry acceptance and `tools_run_body` tool
+override; existing descriptor contract-limit test (448 models / 987 entries ≤ 8192 via
+live smoke); conformance kit on the wasm (generous budgets, keyless static baseline).
+
+---
+
+## D159 — `provider-monid` dynamic endpoint catalog, `provider-hirebase` static no-op (Stream 2b of D147)
+
+*2026-12-24*
+
+**Decision.** Implements D147 for `provider-monid` and finishes `provider-hirebase`.
+
+- **Monid mapping.** `catalog_ttl_s = 86_400`; `sync()` pages
+  `GET {base_url}/public/v1/endpoints?limit=50` with the returned `cursor` (50 is the API
+  maximum; 5,202 endpoints = 105 pages, checked against a 500-page bound), maps every
+  endpoint to a `tool` entry `monid_{provider}_{endpoint}` (provider and endpoint parts
+  lowercased, non-alphanumerics → `_`; names over 128 chars become the first 119 chars +
+  `_` + `sha256(name)[..8]`, 2 live names hit this), writes `/data/catalog.json` atomically
+  (`schema_version: 1`), and keeps the 8 static entries (static names win any dedupe;
+  entries = 8 + 5,202 = **5,210**). Each dynamic entry uses the generic `monid_run`
+  composite input schema without `provider`/`endpoint` (the same `input`
+  `{body, queryParams, pathParams}` plus `max_cost_usd`/`tag`/`wait_ms`), price
+  `calls` 0 + `usd` 1 (actual cost in `measures.usd`), description = display name +
+  display description + `(Monid <provider> <endpoint>; <price text>.)` (price text for
+  PER_CALL/PER_RESULT/PER_UNIT/TIERED/PER_UNIT_MATRIX; capped at 1200 chars), tags `monid`/
+  `tools`/provider + categories + endpoint tags. `invoke` resolves `(provider, endpoint)`
+  from the snapshot entry and pins them into the `monid_run` request (`input` and cost
+  arguments come from the caller). Missing/blank `api_key` → no-op `ok` sync; a failed page
+  keeps the previous snapshot; missing/malformed snapshot → static 8 entries.
+- **Measurements (live smoke 2026-12-24, $0 public listing).** Keyless descriptor = 8
+  entries. Keyed refresh: **62.93 s** first run (cold, ~0.6 s/page) and **22.14 s** second
+  run (~0.2 s/page), both well under `sync_ms` 180 s, so no config raise and no persisted
+  cross-sync cursor are needed. Descriptor = **5,210 entries**, compact JSON **7.68 MiB**
+  (cap 16 MiB), snapshot 1,909,796 bytes; keyless refresh with the snapshot took 0.73 s
+  for two describes + two ingests (describe ≈0.3 s, well under `describe_ms` 5 s; host
+  `admin_tools_list`/`tools/list` handle 5,210 entries, `tools/list` 53 pages). No change
+  to `sync_ms`, `describe_ms` or `MAX_DESCRIPTOR_BYTES`.
+- **Hirebase.** Contract 0.2.0 no-op `sync()`, 15 static tools, `catalog_ttl_s = 0` (the
+  provider has no listing endpoint); descriptor unchanged; added a unit test asserting
+  `sync()` returns `ok` and the descriptor stays static (15 tools, TTL 0). `SKILL.md`
+  untouched (Stream 6 owns the rename).
+- **Docs truth.** `README.md`, `docs/architecture.md`, `skills/atomic-router-plugins/
+  SKILL.md` and `spec/implementation-plan.md` now state aimlapi's 1,511 rows / 793 ids →
+  448 models + 979 Agent Tools, monid's 5,202-endpoint dynamic catalog, the static
+  12-model aimlapi baseline, and the two new `catalog.rs` files.
+
+**Why.** Monid's hand-picked 8 of 5,202 endpoints and aimlapi's curated slice were the
+reason for D147; monid's structured catalog lists description and price text that fit a
+generic per-endpoint tool with the existing `monid_run` semantics. Hirebase has no listing
+API, so it stays static by declaration (`catalog_ttl_s = 0`).
+
+**Cost.** Monid snapshots (~1.9 MB) and descriptors (~7.7 MiB) are the largest per-plugin
+payloads; every describe re-parses the snapshot in the guest (~0.3 s) and the host stores
+5,210 catalog rows; dynamic entries rely on `monid_inspect` for per-endpoint input
+schemas; sync spends 22–63 s of background time per TTL expiry.
+
+**Refs.** D127, D130, D147, D151, D155; `crates/provider-monid/src/{lib,catalog,opaque}.rs`;
+`crates/provider-monid/Cargo.toml` (`sha2`);
+`crates/provider-hirebase/src/lib.rs`; `README.md`; `docs/architecture.md`;
+`skills/atomic-router-plugins/SKILL.md`; `spec/implementation-plan.md`.
+
+**Tests.** `crates/provider-monid/src/catalog.rs`: entry-name normalization and >128-char
+hash suffix, endpoint mapping (description/price text/tags), `monid_run` composite schema
+parity, cursor page parsing, snapshot round-trip + atomic writer + malformed fallback,
+keyless no-op sync; `crates/provider-hirebase/src/lib.rs`: static 15-tool descriptor,
+TTL 0 and no-op `sync()`; conformance kit on both wasms (generous budgets); live smoke
+counts 5,210 monid entries and 15 hirebase entries.
+
+---
+
+## D160 — `call-plugin` host details and nested attempt attribution (Stream 3 of D148)
+
+*2026-12-24*
+
+**Decision.** Implements the D148 host `call-plugin` import in `provider-host`.
+
+- **Call context.** `HostInvocation` carries a `CallContext {request_id,
+  attempt_counter, depth, outer_deadline, telemetry_sink}` (`Arc<AtomicU64>` counter,
+  shared per request). Every `invoke` caps the context's `outer_deadline` to its own
+  `attempt_deadline` (min of the two) so nested calls cannot outlive the outer attempt.
+  `ProviderHost` keeps `DependencyProvider` (declared ids, installed row, entry/model
+  price lookup, wasm bytes, data dir) and surface deadlines (`HostConfig` gains
+  `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `total_ms`).
+  `StoreDependencyProvider` (`control::plugins`) backs it over the store; the conformance
+  kit has its own map-backed implementation.
+- **Semantics.** Declared match by id string or key form → else `400
+  dependency_not_declared`; `realtime` → `400 unsupported_surface`; nesting > 8 → `502
+  dependency_depth`; missing or `incompatible` dependency → `502 dependency_unavailable`
+  (`error` is callable); opaque entry lookup by `manifest.name` + matching kind → `404
+  unknown_entry`; standardized model lookup → `404 unknown_model`. The nested call uses
+  the dependency's wasm, settings snapshot, hosts and `/data`, with deadline
+  `min(now + surface deadline, remaining outer deadline)`. The dependency's
+  `provider-error` is returned verbatim; host timeouts become `{504, timeout}`; trap is
+  `{502, wasm_trap}`; protocol errors `{502, dependency_error}`. Nested streams are
+  drained and returned as a host `StreamReader<Vec<u8>>` (the attempt is recorded with
+  the response usage scanned from its `usage` event).
+- **Attribution.** `AttemptDraft` gains an explicit `attempt_index`; every request
+  recorder allocates outer attempt indices from the shared context counter before the
+  call, so nested calls take subsequent indices in occurrence order and `build_record`
+  sorts attempts by index. Nested attempts are emitted through an `AttemptSink` into a
+  per-request `telemetry::AttemptBuffer` while the outer call is running and drained into
+  the request draft before `Telemetry::record` (the `requests` row is written in the
+  same transaction; `Db::insert_attempts` is the standalone nested-insert helper). Cost
+  uses the dependency's effective price and normalized usage, so `requests.*` sums, the
+  budget, `by_plugin` and CSV include nested cost unchanged. A failed nested call still
+  emits its attempt row (status/error code/http status) and does not fail the outer call
+  by itself.
+- **Setup.** `telemetry` now depends on `provider-host` (the `AttemptSink` trait) — the
+  allowlist test and `spec/implementation-plan.md` table are updated.
+
+**Refs.** D148, D154; `crates/provider-host/src/{lib,invoke,host_api,pool,realtime}.rs`;
+`crates/telemetry/**`; `crates/store/src/records.rs`; `crates/control/src/plugins.rs`;
+`crates/ingress/src/{attempts,surfaces,tool_loop,images,realtime}.rs`;
+`crates/mcp/src/{tools,server}.rs`.
+
+**Tests.** `p12_dependencies.rs` call-plugin paths and attribution; provider-host,
+telemetry, ingress and mcp unit tests.
+
+---
+
+## D161 — Dependency install resolution, cycle validation and boot repair (Stream 3)
+
+*2026-12-24*
+
+**Decision.** `control::install_source` and boot `Control::install_bytes` share the D148
+resolver before any catalog/module write for the dependent.
+
+- **Closure first.** After the pre-hook `describe()` exposes `dependencies`, the resolver
+  builds the missing closure recursively: already-installed keys satisfy the dependency
+  (one version per key); a missing pinned id resolves to itself; a missing key form
+  resolves to the dependent's own tag when the dependent is a GitHub install in the same
+  `<org>/<repo>`, else `github_latest_tag` (`/releases/latest` redirect); a missing
+  `local:<stem>` is `400 invalid_request` `details.field = "dependencies"`. Each missing
+  dependency is fetched and described in a scratch `/data` dir; the graph is checked for a
+  cycle (installed plugins + pending nodes) before anything is written → `400
+  invalid_descriptor` (`details.errors` names the cycle).
+- **Install order and failures.** Missing nodes install in topological order, each as its
+  own atomic install (record, catalog, module, hook, dynamic sync). On any failure the
+  already-installed dependencies stay installed and the dependent fails with `install_failed`
+  `details.stage = "dependency"` and `details.dependency = <declared id>` (502).
+- **Cycle validation on refresh.** `catalog::validate_descriptor` now also checks
+  `shared::validate::dependency_cycle` across installed plugins with the candidate's edges
+  replaced, so `apply_descriptor` (install, refresh, sync) rejects a cycle with
+  `invalid_descriptor {errors}`. `shared::validate::dependency_cycle` is the pure DFS used
+  by both the catalog and the install closure.
+- **Boot.** `Control::repair_dependencies` replaces the D154 stub: after boot defaults,
+  every active plugin's missing dependencies are resolved/installed with the same rules;
+  failures (including missing local deps) warn and leave the plugin active with the
+  dependency in `missing_dependencies`. Boot defaults resolve dependencies transitively
+  through `install_bytes`.
+- **Settings.** Dependencies install with no settings; the operator sets their keys as
+  usual; a dependency's `get-setting` reads its own snapshot (`settings.snapshot(key)`).
+
+**Refs.** D148; `crates/control/src/{plugins,lib}.rs`; `crates/catalog/src/{ingest,lib,refresh}.rs`;
+`crates/shared/src/validate.rs`; `crates/atomic-router/src/lib.rs`.
+
+**Tests.** `p12_dependencies.rs` pinned/key/latest/installed/missing/failure/cycle/boot
+repair; `catalog::ingest` cycle unit test; `shared::validate` cycle unit test.
+
+---
+
+## D162 — Remove guard, admin args, conformance dependency map and fixtures (Stream 3)
+
+*2026-12-24*
+
+**Decision.** Finishes the admin and conformance half of D148.
+
+- **Remove guard.** `admin_plugins_remove` takes `force` (`DELETE /plugins/{id}?force=true`,
+  MCP flat `force`); without `force`, a plugin that is a declared dependency (by key) of
+  any installed plugin returns `409 conflict` with `details.dependents = [installed ids]`.
+  Forced removal leaves dependents active with the dependency in `missing_dependencies`;
+  calls answer `502 dependency_unavailable`. `Plugin` already carries `dependencies`,
+  `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error` (D154).
+- **Conformance.** `run_with_dependencies` + `--dep <declared-id>=<wasm>` build a
+  map-backed dependency resolver by describing each mapped wasm; settings snapshots and
+  loopback hosts are built per dependency. Checks: `dependencies` (ids, duplicates, self,
+  cycles, map coverage) and `call_plugin` (uses the `call_dep`/`call_undeclared` fixture
+  tools when present: round-trip envelope, dependency provider-error propagation,
+  undeclared rejection). Both print `skipped: no dependencies` for plain plugins; combo
+  plugins without the fixture tools report the resolved dependency count.
+- **Fixtures.** `test-dep-plugin` exposes `dep_echo` (price `$0.25/call`; `message =
+  "fail"` returns `provider_error{400, dep_error}`, `message = "timeout"` spins) and the
+  `dep_slow` media entry (spins). `test-plugin` gains `dep-caller` (`call_dep`,
+  `call_undeclared`, and a forwarding `dep_echo` for chain depth tests; optional
+  `fail`/`slow`/`missing_entry`/`missing_model` fixture arguments), `dep-failure`
+  (two GitHub key-form dependencies, one failing asset) and `install-fail` (install hook
+  error) features, keeping `dynamic`/`incompatible` intact.
+
+**Refs.** D148; `crates/control/src/plugins.rs`; `crates/conformance/src/{lib,main,matrix}.rs`;
+`crates/test-plugin/**`; `crates/test-dep-plugin/**`; `spec/data-shapes.md`
+(details shapes for `dependency`/`dependents`).
+
+**Tests.** `crates/atomic-router/tests/p12_dependencies.rs` (8 tests);
+`cargo test -p atomic-router-conformance`; conformance CLI on the dep-caller fixture with
+`--dep` and on the plain test-plugin (skipped).
+
+---
+
+## D174 — Admin UI dependency and sync views (Stream 7 of D147/D148)
+
+*2026-12-24*
+
+**Decision.** The admin SPA (`ui/src`, committed `ui/dist`) reads the D147/D148 plugin
+fields without new admin ops.
+
+- **Client types and API.** `Plugin` gains `dependencies`, `missing_dependencies`,
+  `catalog_ttl_s`, `synced_at`, `sync_error`. `adminApi.plugins.remove(id, force?)` sends
+  `DELETE /plugins/{id}?force=true` only when `force` is true; `errorDependents(error)`
+  extracts `details.dependents` from a 409 remove-guard envelope.
+- **Plugins list.** Dependency ids render as installed (green) / missing (amber) badges
+  under the plugin name (`DependencyBadges`). A Catalog column shows a `static` badge or a
+  `dynamic` badge with human TTL (`formatTtl`), last sync relative time (full timestamp in
+  the tooltip) or `never synced`, and a truncated `sync_error` with an alert icon. The
+  refresh button tooltip states static vs dynamic (dynamic runs `sync()` and may take a
+  while); the refresh toast reports a returned `sync_error`.
+- **Plugin detail.** The record card adds Dependencies (badges), Catalog (dynamic + TTL in
+  seconds), Last sync and Sync error rows; a warning banner shows `sync_error`; the refresh
+  tooltip matches the list and a dynamic sync failure toasts `Sync failed: …`.
+- **Remove dialog (`RemovePluginDialog`, shared by list and detail).** Dependents are
+  computed client-side from the installed plugin list using the same key-form rule as
+  `shared::validate::dependency_plugin_key` (a pinned GitHub id → its key form, `local:` →
+  itself) and listed with a `force = true` checkbox that unlocks the destructive action
+  (the button stays disabled while dependents are listed and force is unchecked). A 409
+  `details.dependents` response updates the list, shows the error envelope and keeps the
+  dialog open.
+- **Tests.** `p7_admin_ui.rs` adds a committed-bundle content check (dependency badges,
+  dynamic-catalog metadata, force remove present in `ui/dist`) and an admin JSON check of
+  the five fields on install/list/get.
+
+**Refs.** D131, D147, D148; `ui/src/lib/{types,api,format,status}.ts`;
+`ui/src/components/{DependencyBadges,RemovePluginDialog}.tsx`;
+`ui/src/pages/{Plugins,PluginDetail}.tsx`; `crates/atomic-router/tests/p7_admin_ui.rs`.
+
+**Tests.** `cd ui && npm ci && npm run build && npm run typecheck`;
+`cargo test -p atomic-router --test p7_admin_ui` (5 tests).
+
+---
+
+## D171 — `provider-jobs` implementation: six workflow tools, `/data` state, confirmation, duplicate guard and dependency attribution (Stream 6 of D151)
+
+*2026-12-24*
+
+**Decision.** `crates/provider-jobs` implements the D151 combo plugin as a contract-0.2.0
+guest with no settings, no hosts, `catalog_ttl_s = 0`, static catalog, and the three D151
+dependencies (`hirebase`, `atomic-mail`, `jev` key-form GitHub ids). The bundled `jobs`
+skill lives at `skills/jobs/SKILL.md` (matching `skills/atomic-mail/SKILL.md`);
+`spec/implementation-plan.md`'s manifest line is corrected to that path. All six tools are
+`kind = tool` with price `{"calls": 0.0}`, use `atomic-router.opaque.request/v1` /
+`.response/v1` with `usage.measures.calls = 1`, and every external action is a declared
+`call-plugin` call:
+- `jobs_profile`: `/data/profile.json` skeleton + fixed 15-field missing list (10 top
+  fields, `preferences` as 5 subfields) with templated `next_question`; `set` validates
+  known fields/types (400 `invalid_request`) and shallow-merges top-level fields (one
+  extra level for `preferences`); `ingest` requires `consent_upload:true` (else opaque
+  `is_error:true` privacy prompt), validates PDF/DOCX/text mime and the 5 MB decoded
+  limit, calls `hirebase_embed_resume`, maps the parsed resume to profile-shaped
+  suggestions in `/data/profile_suggestions.json`, returns `{parsed, applied:false}`;
+  `set` with `apply:true` merges those suggestions (plus an optional corrective `patch`)
+  and clears them; `reset` removes profile/suggestions.
+- `jobs_create_resume`: deterministic `brief` (profile, target, 5 required sections,
+  anti-slop rules/banned phrases); `validate` emits `missing_heading` (name/contact,
+  summary, experience, skills, education), `banned_phrase`, `first_person`,
+  `long_bullet` (>220 chars), `missing_marker`, `missing_dates`, `no_metric`; `save`
+  refuses while warnings remain (`is_error:true`, nothing written), otherwise writes
+  `/data/resume.md` and `/data/resumes/<job_id>.md` atomically (safe `[A-Za-z0-9._-]`
+  `job_id`); `embed:true` needs `consent_upload:true`, calls `hirebase_embed_resume`,
+  writes `/data/resume_embedding.json`; `get` returns the saved text.
+- `jobs_find_companies`: maps `filters` to Hirebase arguments (`locations` →
+  `geo_locations`, `work_arrangement` → `location_types`, `seniority` → `experience`
+  canonical Entry/Junior/Mid/Senior/Executive, `industry`, `job_category`, `salary_min` →
+  `salary.min`, `days_ago`); `estimate:true` calls free `hirebase_estimate`; otherwise
+  `hirebase_neural_search` with `query`, the saved resume embedding (`vectors`) or
+  resume/profile summary (`query`), or `hirebase_search_jobs` for filters only; groups
+  `open_roles` by company sorted by `job_count` desc then name; optional
+  `include_company_profiles` calls `hirebase_search_companies` (limit 1) per company.
+- `jobs_get_contacts`: resolves `company`/`company_slug` to one open job with
+  `hirebase_search_jobs` (limit 1, $0.005) when `job_id` is absent; maps `roles` to
+  `relationships` or `functions`; submits `hirebase_contacts` and polls
+  `hirebase_task_status` with 1 s → 3 s backoff inside `wait_ms` (0–55 s, default 30 s);
+  returns `{pending:true, task_id}` when not terminal and resumes with `task_id`;
+  `enrich:true` submits one `hirebase_contacts` `linkedin_url` reveal per top contact
+  that has a `linkedin_url` and persists pending reveal groups in
+  `/data/contacts_tasks.json` so a later `task_id` call merges the reveals. Failed tasks
+  return `is_error:true` with `{error_code, error, retryable}`; costs stay 0 at submit
+  (settled by Hirebase when the task finishes) and the `costs.note` states the pricing.
+- `jobs_match`: loads `/data/resume.md` or `resume`; takes `jobs` objects and/or fetches
+  `job_ids` with `hirebase_get_job`; dedupes, caps at 8 jobs; builds one
+  `atomic-router.decision.request/v1` with state `{resume, jobs:[{id,title,company,
+  description,requirements}]}` (requirements from `requirements`, `requirements_summary`
+  or up to 4 `skills`), one `score` question `fit_<job_id>` with criteria `no fit`…
+  `excellent` and up to 4 `noul` `must_<job_id>_<n>` questions with true/false criteria;
+  ranks by score desc then confidence desc then input order.
+- `jobs_send_resume`: builds the exact preview (recipient validation, ≤ 50 recipients,
+  1 MB attachment, resume attachment from `/data/resume.md` or explicit base64, SHA-256
+  `resume_hash`); without `confirm:true` returns `is_error:true` with the preview and
+  "show this to the user and call again with confirm:true" and sends nothing; with
+  `confirm:true` checks `/data/applications.jsonl` for the same
+  `(job_id|company, to, resume_hash)` within 24 h (`resend:true` bypasses), calls
+  `mail_send_email`, appends `{job_id?, company?, to, subject, resume_hash, filename,
+  sent_at, result}` atomically, and returns `{sent, to, subject, message_id?, result}`.
+
+Costs are reported as `{total_usd, items:[{plugin, entry, usd}]}` (Jev estimated from
+input tokens at $0.042/Mtok, rounded to 9 decimals; Hirebase from `measures.usd`; Atomic
+Mail 0) and the router records the real nested attempts on the same request.
+
+**Why.** The design's deterministic-tools / agent-writes-prose split needs the plugin to
+own state, validation, composition and attribution; a generic `Deps` trait over
+`call-plugin`/clock/sleep keeps every handler unit-testable without a wasm host (25 tests
+with a stub dependency).
+
+**Refs.** D148, D149, D150, D151; `crates/provider-jobs/*`; `skills/jobs/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jobs --lib` (25 tests: profile
+merge/validate/missing/next_question/ingest/apply, resume anti-slop checks, find_companies
+filter mapping/grouping/costs, contacts polling/pending/resume/enrich/failure, match
+envelope/ranking, send preview/confirm/duplicate/resend, atomic `/data` writes,
+descriptor/skill).
+
+---
+
+## D172 — Live Hirebase contacts contract: `hirebase_contacts` tool (`/v2/jobs/contacts`, `/v2/contacts/reveal`) and the `hirebase` skill rename (Stream 6 of D151, risk 3)
+
+*2026-12-24*
+
+**Decision.** The live Hirebase API does **not** dispatch contacts through
+`hirebase_insights` + `task_type`: `POST /v2/jobs/insights` rejects `task_type` with 422
+`extra_forbidden` (verified live 2026-12-24), and the docs define the Hiring Manager API
+at `POST /v2/jobs/contacts` with required `job_id` (plus optional `functions`,
+`relationships`, `exclude`, `reveal_email`, `reveal_phone`) returning a
+`contacts_extraction` task, and Reveal Contact at `POST /v2/contacts/reveal` with
+required `linkedin_url` (plus `name`, `reveal_email` default true, `reveal_phone`)
+returning an `enrich_contact` task. Per D151 risk 3, `provider-hirebase` gains a
+sixteenth tool **`hirebase_contacts`** (input validates the union of both shapes, routes
+`job_id` → `/v2/jobs/contacts` and `linkedin_url` → `/v2/contacts/reveal`; submits post
+`measures.usd = 0.0` because pricing settles when the task finishes; output is the task
+object with `id`/`type`/`state`). `jobs_get_contacts` calls `hirebase_contacts` and
+polls `hirebase_task_status`; `enrich:true` calls `hirebase_contacts` with
+`linkedin_url` + `reveal_email:true` per top contact (an `enrich_contact` task), not a
+non-existent `enrich_contact` endpoint on insights. Live pricing (docs, confirmed by the
+Free account's `hiring_manager_free_lookups` counter): Free accounts get **5 free
+lookups**; paid plans use included Hiring Manager runs then **$0.30** per run that finds
+at least one contact; work-email reveal **$0.05** each and phone reveal **$0.40** each
+when found; no contact found or failed task costs nothing. The D151 "$0.01 insights call"
+assumption is superseded. The same decision also renames the Hirebase bundled skill
+`jobs` → `hirebase` (`crates/provider-hirebase/SKILL.md` trimmed to the sixteen tools,
+meters/costs and privacy/error rules; the job-hunt workflow now lives only in the combo's
+`jobs` skill) and updates the descriptor/entry/skill tests and docs to 16 tools.
+
+**Why.** Keys and hosts stay in the Hirebase dependency (the combo has none), and the
+live endpoint/task-type split matches Hirebase's published API; keeping one tool with two
+documented modes avoids two near-duplicate catalog entries for the same Hiring Manager
+meter.
+
+**Refs.** D130, D151, D171; `crates/provider-hirebase/src/{lib,tools}.rs`;
+`crates/provider-hirebase/SKILL.md`; `docs/keys-needed.md`; `spec/glossary.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-hirebase --lib` (29 tests, including
+`contacts_request_routes_job_and_reveal_modes`: both modes, defaults, validation errors);
+`cargo test -p atomic-router-provider-jobs --lib` contacts tests.
+
+---
+
+## D173 — `provider-jobs` live smoke record (Stream 6 of D151)
+
+*2026-12-24*
+
+**Result.** Live smoke on a temporary router instance (fresh temp managed dir/database,
+ephemeral loopback ports, `plugins.default = []`, `catalog_check_interval_s = 0`,
+`ATOMIC_ROUTER_GITHUB_BASE_URL` pointing at a loopback GitHub stub that redirects
+`/aimlapi/atomic-router/releases/latest` to `v0.1.0` and serves the locally built wasms).
+Installing `atomic_router_provider_jobs.wasm` as a local wasm resolved its three key-form
+GitHub dependencies transitively as `github:aimlapi/atomic-router:v0.1.0:*` (all
+`active`, `missing_dependencies = []`). Keys were set per dependency plugin and
+`atomic-mail`/`jev` refreshed (mail 14 entries, jev includes `jev-latest`):
+
+- `jobs_profile {"action":"get"}` → `is_error:false`, empty skeleton, 15 missing fields,
+  `next_question` "What is your full name?" (free).
+- `jobs_find_companies {"estimate":true,"filters":{"work_arrangement":"Remote",
+  "locations":[{"country":"Germany"}]},"limit":5}` → `estimate = {would_bill:5,
+  usd:0.025, matching_jobs:null}`, `costs.total_usd = 0.0` (free `hirebase_estimate`).
+- `jobs_create_resume {"action":"save", ...}` → valid synthetic resume saved to
+  `/data/resume.md` + `/data/resumes/smoke-job.md` (free).
+- `jobs_send_resume` without `confirm` → `is_error:true` preview `{to:
+  "test-agent@atomicmail.ai", subject:"atomic-router provider-jobs smoke test",
+  attachment:{filename:"resume.md",bytes:333}, resume_hash:d16c6d5c…}`; with
+  `confirm:true` → `{"status":"sent","message_id":"M3a9f81ec6a76842b7f1df2f0","to":
+  ["test-agent@atomicmail.ai"]}`, `costs.total_usd = 0.0` (1 Atomic Mail message, free);
+  a second identical call returned `is_error:true` `duplicate:true` with the previous
+  send and sent nothing.
+- `jobs_match` (one job object `smoke-job` + resume, model `jev-latest`) → one Jev
+  decision call: `fit_smoke-job` score 1.84 (confidence 0.82), `must_smoke-job_1` Rust
+  0.64, `must_smoke-job_2` Distributed systems 0.08; usage 615 input / 62 output tokens;
+  record `cost_usd = 0.00002583` (< $0.001).
+- `jobs_find_companies {"query":"rust backend engineer","limit":1}` → 1 job
+  (`6b291b8a382dd767c3aef3c9`, Crossing Hurdles, Backend Developer), `cost_usd = 0.005`.
+- `jobs_get_contacts {"job_id":"6b291b8a382dd767c3aef3c9","wait_ms":50000}` →
+  `hirebase_contacts` task `610ada9d-24b5-4727-bed0-388014266601` (contacts_extraction)
+  finished with 3 contacts (Founder/hiring_manager, two recruiters; LinkedIn URLs,
+  relationship, function, reason); cached re-submit returned in 2.9 s; 1 of the 5 Free
+  Hiring Manager lookups used (`free_lookups_left = 4`), `cost_usd = 0.0` (the D151
+  `$0.01` insights charge did not apply; see D172). Nested attempts were recorded on the
+  same request (e.g. `jobs_get_contacts` attempt 0 + `hirebase_contacts`/`hirebase_task_status`
+  attempts 1..n).
+- Live spend: Hirebase 1 job **$0.005** (jobs meter 26→27/1,000), Jev 615 input tokens
+  **$0.00002583**, Atomic Mail self-send **$0.00** (1 of 100/day), Hiring Manager
+  **$0.00** (1 of 5 free lookups); total **$0.00502583**. A first pass with unrefreshed
+  `atomic-mail`/`jev` produced `unknown_entry` and `unknown_model` errors and no charge.
+
+**Refs.** D148, D151, D171, D172; `crates/provider-jobs/*`;
+`crates/provider-hirebase/*`; `skills/jobs/SKILL.md`.
+
+**Tests.** Conformance on the jobs wasm with the three `--dep` local wasm mappings:
+`golden_fixtures`, `describe` (1054 ms), `contract`, `descriptor`, `sync`, `install`,
+`opaque_tool_call: entry=jobs_profile` (7 ms), `error_return`, `dependencies` (3 resolved),
+`call_plugin`, `budgets` all pass.
+
+
+---
+
+## D175 — Four bundled router skills embedded: MCP instructions and default system prompt (Stream 9 of D153)
+
+*2026-12-24*
+
+**Decision.** `crates/mcp/src/skills.rs` embeds the four router-bundled `SKILL.md` files
+under owner `router` (not `skills` rows, D104): `atomic-router`,
+`atomic-router-plugins`, `atomic-router-security` and `add-a-plugin` — 32,856 bytes total
+(≤ 40 KiB, asserted by unit test), four unique frontmatter names, URIs
+`skill://router/<name>/SKILL.md`. The MCP `instructions` (`crates/mcp/src/server.rs`) name
+the four skills and `search_tool`; the default system prompt
+(`crates/config/src/schema.rs::default_system_prompt_text`, 388 chars ≤ the 400-char test)
+names all four, the `skill://router/<name>/SKILL.md` URI shape and `search_tool`.
+Integration tests `p4_mcp_skills` and `p6_bundled_skills` now expect 5 skills/5 resources
+(the four bundled plus the fixture plugin skill) and read the two new bundled skills over
+MCP (`resources/read`).
+
+Content drift fixed in the same change: `skills/atomic-router/SKILL.md`'s plugin-skill URI
+example now uses the renamed `hirebase` skill (`skill://local_atomic_router_provider_hirebase/hirebase/SKILL.md`);
+`skills/atomic-router-plugins/SKILL.md` and `skills/add-a-plugin/SKILL.md` say sixteen
+static Hirebase tools (D172), not fifteen.
+
+**Why.** D153's four-skill budget and prompt/instructions mention is the last piece of the
+design that lived only in the docs; embedding the files makes `skills/list` return the
+four guides every connection sees.
+
+**Refs.** D41, D47, D104, D153, D172; `crates/mcp/src/{skills,server}.rs`;
+`crates/config/src/schema.rs`; `skills/*/SKILL.md`; `spec/data-shapes.md` §7.
+
+**Tests.** `cargo test -p atomic-router-mcp -p atomic-router-config --lib` (bundled count 4,
+URIs, unique names, ≤ 40 KiB; default prompt names the four + `search_tool`);
+`cargo test -p atomic-router --test p4_mcp_admin --test p6_lifecycle`.
+
+---
+
+## D176 — Final truth pass: ADR bounds, ledger references, conformance network coverage and store test cleanup (Stream 9)
+
+*2026-12-24*
+
+**Decision.** Closing documentation pass over the merged tree: ADR upper bounds in
+`docs/architecture.md`, `docs/vision.md`, `README.md` and `llms.txt` move to D1–D178 and
+`spec/data-shapes.md` to D79–D178; `spec/implementation-plan.md`'s header records the
+implementation streams (D154–D174) and final integration (D175–D178); stale "closed
+(Q1–Q80)" ledger wording in `docs/vision.md`, `spec/README.md` and `AGENTS.md` becomes
+Q1–Q87 answered; `spec/implementation-plan.md`'s conformance note matches the test
+(eight shipped plugin wasms, `run_with_dependencies` with the `jobs` dependency map).
+`crates/conformance/tests/run_network_plugins.rs` now runs the kit over all eight shipped
+provider wasms (adds `atomic-mail`, `jev`, `jobs` to the previous five) with the jobs
+dependency map. `crates/store/src/plugins.rs` tests drop the unused
+`AtomicU64`/`Ordering` imports and dead `COUNTER` static so `clippy -D warnings` is green.
+No provider behavior changed.
+
+**Why.** After nine parallel streams, the docs' bounds and the conformance test's plugin
+list were the remaining cross-stream drift; the gate must run on the same inputs it
+describes.
+
+**Refs.** D147–D174; `docs/{architecture,vision,decisions}.md`; `spec/{data-shapes,implementation-plan,README}.md`;
+`AGENTS.md`; `README.md`; `llms.txt`; `crates/store/src/plugins.rs`;
+`crates/conformance/tests/run_network_plugins.rs`; `skills/*/SKILL.md`.
+
+**Tests.** The full sequence in D177.
+
+---
+
+## D177 — Final integration gate: full verification sequence green (Stream 9)
+
+*2026-12-24*
+
+**Result.** From this tree (base `d76ed6a` plus D175–D178 commits):
+`cargo fmt --check` clean; `cargo clippy --workspace <11 guest exclusions> -- -D warnings`
+clean; `cargo check --workspace --all-targets <exclusions>` clean; all ten
+`wasm32-wasip2` release builds succeeded — `atomic_router_test_plugin.wasm` 279,535 B,
+`atomic_router_test_dep_plugin.wasm` 206,206 B, `atomic_router_provider_aimlapi.wasm`
+861,134 B, `_openrouter.wasm` 494,168 B, `_fal.wasm` 542,019 B, `_monid.wasm` 501,696 B,
+`_hirebase.wasm` 909,631 B, `_atomic_mail.wasm` 431,008 B, `_jev.wasm` 392,837 B,
+`_jobs.wasm` 895,834 B.
+
+Provider host unit tests (7 lines): openrouter 23, fal 24, monid 33, hirebase 29,
+atomic-mail 25, jev 19, jobs 25 — 178 passed, 0 failed. Workspace tests (host crates):
+283 passed, 0 failed across 51 test binaries (p0 6, p1 11, p2 14, p3 17, p4 14, p5 19,
+p6 5, p7_system_prompt 9, p7_admin_ui 5, p8 14, p9 7, p10 4, p11 7, p12 8, p13 9,
+workspace_deps 1, plus unit tests and the conformance crate's two integration tests).
+`cargo test -p atomic-router-conformance`: 5 unit + `run_network_plugins` 1 (all eight
+shipped wasms, ~19 s) + `run_test_plugin` 1 = 7 passed, 0 failed. UI:
+`cd ui && npm ci && npm run build && npm run typecheck` clean; `ui/dist` rebuilt
+byte-identically to the committed output (no diff).
+
+**Why.** The acceptance gate for the public tag: every command in AGENTS.md is the
+sequence in `spec/implementation-plan.md`, run in order from the merged tree.
+
+**Refs.** `spec/implementation-plan.md` "Verification commands"; `AGENTS.md`.
+
+---
+
+## D178 — Live smoke on the v0.1.0 default plugin list (Stream 9)
+
+*2026-12-24*
+
+**Result.** Router built from this tree (`target/release/atomic-router`), temporary managed
+dir/database, loopback ports 19787/19788/19789, `catalog_check_interval_s = 0`,
+`ATOMIC_ROUTER_GITHUB_BASE_URL=http://127.0.0.1:18990` pointing at a loopback release stub
+serving `/aimlapi/atomic-router/releases/download/v0.1.0/<asset>` from
+`target/wasm32-wasip2/release`, `[plugins] default` = the eight GitHub ids at `v0.1.0`
+(D152) — no real GitHub tag exists yet.
+
+- **Boot:** 8 asset fetches; `admin_plugins_list` → 8 `active`, contract
+  `atomic-router:provider@0.2.0`; `catalog_ttl_s` 86400 for aimlapi, openrouter, fal,
+  monid, atomic-mail, jev and 0 for hirebase and jobs; jobs declares three dependencies
+  (`hirebase`, `atomic-mail`, `jev`), `missing_dependencies: []`, `sync_error: null`.
+- **Keys + dynamic catalogs** (`admin_settings_set` with dev-vault keys, then
+  `admin_plugins_refresh`; all free read-only listing syncs, `status = active`,
+  `sync_error = null`): atomic-mail 0.89 s → 14 `mail_*` entries; jev 0.44 s → 5 models
+  (2 aliases + 3 versioned ids); aimlapi 2.67 s → 448 models + 987 entries (8 static +
+  979 `aimlapi_tools_*`); openrouter 0.83 s → 532 models (489 chat + 43 embedding); fal
+  39.66 s → 1,504 entries (8 curated + `fal_schema` + 1,495 dynamic; the live list grew
+  by 2 endpoints since D157's 1,493); monid 110.5 s → 5,210 entries (8 static + 5,202
+  dynamic). Total catalog: **985 models** (chat 852, embedding 58, audio_tts 24,
+  audio_stt 24, decision 17, realtime 10) and **7,737 tool/media entries** (aimlapi 987,
+  monid 5,210, fal 1,504, hirebase 16, atomic-mail 14, jobs 6; kinds tool 6,228 / media
+  1,509).
+- **MCP:** `initialize` instructions name the four bundled skills and `search_tool`;
+  `skills/list` → **8 skills**: the four router-bundled (`skill://router/atomic-router`,
+  `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`) plus plugin-owned
+  `atomic-mail`, `hirebase`, `jobs`, `monid`; `search_tool` finds the six `jobs_*` tools.
+- **Calls:** `jobs_profile {"action":"get"}` → ok, empty skeleton, 15 missing fields,
+  `next_question` "What is your full name?", record `01a2a94a-a94b-73e4-a98d-d1f700d34c78`,
+  cost **$0.00**. Jev noul: `POST /v1/decisions` with model `jev-latest`, one `noul`
+  question `must_smoke_1` → `{"answers":[{"noul":0.98,"question_id":"must_smoke_1",
+  "type":"noul"}],"usage":{"input_tokens":352,"output_tokens":24,"cached_input_tokens":0,
+  "measures":{"requests":1}}}`, record `01a2a94a-a9f4-7059-9e29-4b735b12d83a`,
+  `cost_usd = 0.000014784` ($0.042/M × 352 input tokens; < $0.001). Atomic Mail self-send:
+  `mail_send_email` to `test-agent@atomicmail.ai`, subject "atomic-router v0.1.0 final
+  smoke" → `{"status":"sent","message_id":"Mdf77575dd2d6a4a71c0fdc15","to":
+  ["test-agent@atomicmail.ai"]}`, record `01a2a94b-1b05-7395-b4c9-f43a047c0ed2`, cost
+  **$0.00** (1 of the 100/day quota). Optional Hirebase upload: `hirebase_embed_resume
+  {"text": …}` → MCP `isError: true`, `{"error":{"code":"limit_exceeded","message":
+  "You've reached your plan's included usage of 0 for this period. Upgrade at
+  /v2/billing/portal to continue."}}` (the Free plan includes 0 resume embeds, D151);
+  record `01a2a94b-343f-7516-a2c7-4195d3f8d24f`, status `error`, cost **$0.00**.
+- **Live spend: $0.000014784 total.** Records summary: 4 requests, tokens_in 352,
+  tokens_out 24, `cost_usd = 0.000014784`; by plugin: jobs 1/$0, jev 1/$0.000014784,
+  atomic-mail 1/$0, hirebase 1/$0. Router and stub stopped afterwards.
+
+**What still blocks the public tag** (manager actions): flip `aimlapi/atomic-router` from
+private to public; run the release workflow so the `v0.1.0` assets exist (8 wasms, 3
+binaries, `install.sh`, `SHA256SUMS`); commit/tag `v0.1.0` and push; then run the real
+one-liner `curl … install.sh | sh` acceptance against the public release (not runnable at
+this tree because no tag or public release exists yet).
+
+**Refs.** D147–D153, D154–D174; `config/default.toml`; `crates/provider-*`; `skills/*/SKILL.md`.
+
+**Tests.** Live smoke (never in CI); the hermetic versions are `p11_dynamic_catalogs`,
+`p12_dependencies`, `p13_distribution` and the conformance network-plugin test (D177).

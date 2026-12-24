@@ -88,14 +88,16 @@ pub fn tool_matches_request(tool: &CatalogTool, request_text: &str) -> bool {
 }
 
 /// Merges catalog entries into a normalized chat request's `tools` under `mode` (D88,
-/// D140): every selected entry whose `mcp_name` is not already among the client-declared
-/// tools, in `mcp_name` ascending order, as `{name, description, parameters}`; the
-/// client's own tools are never altered; returns the number of catalog entries added.
+/// D140, D147): every selected entry whose `mcp_name` is not already among the
+/// client-declared tools, in `mcp_name` ascending order, capped at `merge_max` merged
+/// entries (`0` = uncapped), as `{name, description, parameters}`; the client's own tools
+/// are never altered; returns the number of catalog entries added.
 pub fn merge_catalog_tools_with_mode(
     request: &mut Value,
     catalog: &[CatalogTool],
     mode: CatalogToolMode,
     request_text: &str,
+    merge_max: usize,
 ) -> usize {
     if mode == CatalogToolMode::Off {
         return 0;
@@ -117,6 +119,9 @@ pub fn merge_catalog_tools_with_mode(
         .collect();
     let mut added = 0;
     for entry in sorted {
+        if merge_max > 0 && added >= merge_max {
+            break;
+        }
         if existing.contains(&entry.mcp_name) {
             continue;
         }
@@ -135,7 +140,7 @@ pub fn merge_catalog_tools_with_mode(
 
 /// Merges every catalog entry into a normalized chat request's `tools` (D88; mode `all`).
 pub fn merge_catalog_tools(request: &mut Value, catalog: &[CatalogTool]) {
-    merge_catalog_tools_with_mode(request, catalog, CatalogToolMode::All, "");
+    merge_catalog_tools_with_mode(request, catalog, CatalogToolMode::All, "", 0);
 }
 
 /// Serializes a parsed tool-call arguments value back to the normalized string form.
@@ -433,12 +438,13 @@ mod tests {
             &[tool("echo")],
             CatalogToolMode::Off,
             "please echo image",
+            0,
         );
         assert_eq!(added, 0);
         assert_eq!(request["tools"].as_array().unwrap().len(), 1);
         assert_eq!(request["tools"][0]["name"], "client");
         let mut empty = json!({"schema": "atomic-router.chat.request/v1"});
-        merge_catalog_tools_with_mode(&mut empty, &[tool("echo")], CatalogToolMode::Off, "echo");
+        merge_catalog_tools_with_mode(&mut empty, &[tool("echo")], CatalogToolMode::Off, "echo", 0);
         assert!(empty.get("tools").is_none());
     }
 
@@ -474,7 +480,8 @@ mod tests {
                 &mut say_hi,
                 &catalog,
                 CatalogToolMode::Matching,
-                "say hi"
+                "say hi",
+                0
             ),
             0
         );
@@ -487,7 +494,8 @@ mod tests {
                 &mut image,
                 &catalog,
                 CatalogToolMode::Matching,
-                "make images of a cat"
+                "make images of a cat",
+                0
             ),
             1
         );
@@ -505,7 +513,8 @@ mod tests {
                 &mut echo,
                 &catalog,
                 CatalogToolMode::Matching,
-                "echo this back"
+                "echo this back",
+                0
             ),
             1
         );
@@ -603,5 +612,61 @@ mod tests {
             opaque_request(json!({"a": 1}))["schema"],
             "atomic-router.opaque.request/v1"
         );
+    }
+
+    #[test]
+    fn merge_max_caps_after_filtering_in_mcp_name_order() {
+        let catalog = vec![tool("d"), tool("a"), tool("c"), tool("b")];
+        let mut all = json!({"messages": []});
+        let added = merge_catalog_tools_with_mode(&mut all, &catalog, CatalogToolMode::All, "", 2);
+        assert_eq!(added, 2);
+        let names: Vec<&str> = all["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["a", "b"]);
+
+        // merge_max = 0 is uncapped.
+        let mut uncapped = json!({"messages": []});
+        assert_eq!(
+            merge_catalog_tools_with_mode(&mut uncapped, &catalog, CatalogToolMode::All, "", 0),
+            4
+        );
+
+        // A client-declared same-name tool is skipped before the cap counts merged entries.
+        let mut client = json!({
+            "tools": [{"name": "a", "description": "client", "parameters": {"type": "object"}}]
+        });
+        let added =
+            merge_catalog_tools_with_mode(&mut client, &catalog, CatalogToolMode::All, "", 2);
+        assert_eq!(added, 2);
+        let names: Vec<&str> = client["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["a", "b", "c"]);
+
+        // matching + merge_max caps the matched set too (keywords need >= 2 chars).
+        let named = vec![tool("dd"), tool("aa"), tool("cc"), tool("bb")];
+        let mut matching = json!({"messages": []});
+        let added = merge_catalog_tools_with_mode(
+            &mut matching,
+            &named,
+            CatalogToolMode::Matching,
+            "aa bb cc dd",
+            3,
+        );
+        assert_eq!(added, 3);
+        let names: Vec<&str> = matching["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["aa", "bb", "cc"]);
     }
 }

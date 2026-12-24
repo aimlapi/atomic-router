@@ -36,7 +36,7 @@ sequenceDiagram
 
     Ad->>Ctl: plugins_install(source)
     Ctl->>Ctl: fetch GitHub asset (≤64 MiB) or copy local .wasm · sha256
-    Ctl->>H: instantiate (component type atomic-router:provider@0.1.0 exact) · describe() (describe_ms)
+    Ctl->>H: instantiate (component type atomic-router:provider@0.2.0 exact) · describe() (describe_ms)
     H->>P: describe()
     P-->>H: descriptor
     alt wrong contract / type
@@ -66,7 +66,7 @@ sequenceDiagram
 ## Failure paths
 
 - **Wrong contract (package version or `describe().contract` not exactly
-  `atomic-router:provider@0.1.0`, D84)**: install copies the module, persists a plugin record
+  `atomic-router:provider@0.2.0`, D84, D147)**: install copies the module, persists a plugin record
   with `status = 'incompatible'`, `status_error` set, `hosts = '[]'`, `described_at = 0`,
   no catalog rows, `install()` not run; reinstall (update) replaces it. **Invalid
   descriptor/skill**: 400 `invalid_descriptor` / `invalid_skill` (`details.errors`), or 409
@@ -86,3 +86,47 @@ sequenceDiagram
   by `admin_plugins_install` (D77).
 - **Remove**: unload from `provider_host`, delete record/catalog rows and the plugin's
   `plugins/<slug>/` directory including data (D63, D77).
+
+
+## Dynamic catalogs and dependencies (D147, D148)
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Loop as catalog_sync_loop (composition root)
+    participant Ctl as control
+    participant H as provider_host
+    participant P as dynamic plugin (wasm)
+    participant D as dependency plugin (wasm)
+    participant Cat as catalog
+    participant S as store
+
+    Note over Ctl: install: resolve dependencies first (topological, each atomic); a dependency failure → install_failed stage=dependency, dependent rolled back (D148)
+    Note over Ctl: install with catalog_ttl_s > 0 after install(): sync() → describe() → re-ingest; sync failure keeps catalog, sets sync_error, plugin stays active (D147)
+    Loop->>S: active plugins where catalog_ttl_s > 0 and now − synced_at ≥ ttl·1000
+    Loop->>Ctl: refresh_plugin (single flight)
+    Ctl->>H: describe() (snapshot) → sync() (sync_ms) → describe()
+    H->>P: sync(); describe()
+    P-->>H: ok / provider-error; descriptor (snapshot entries)
+    Ctl->>Cat: validate · replace rows (gone rows dropped) · synced_at / sync_error
+    Ctl->>S: plugin row
+    Note over P: invoke → call-plugin(plugin, surface, model?, entry?, payload)
+    P->>H: call-plugin (async import)
+    H->>H: dependency declared? installed? entry/model in dependency catalog? depth ≤ 8?
+    H->>D: nested invoke (dependency settings/hosts//data/deadline)
+    D-->>H: response envelope / provider-error
+    H-->>P: call-result / provider-error
+    H->>S: nested request_attempts row on the caller's request (plugin_id = dependency, usage, cost)
+```
+
+- **Sync**: `sync()` runs under `sync_ms` with the standard CPU/memory budget; missing
+  required settings → `ok`, snapshot unchanged. Admin refresh and the background loop call
+  it; boot and lazy lookup-miss refresh read the snapshot only.
+- **Errors**: dependency not declared `400 dependency_not_declared`; dependency not
+  installed/incompatible `502 dependency_unavailable`; missing entry/model
+  `404 unknown_entry` / `unknown_model`; `realtime` nested `400 unsupported_surface`; depth
+  `502 dependency_depth`; host timeout `504 timeout`; the dependency's own `provider-error`
+  passes through. A failed nested call records a failed attempt row and returns the error to
+  the caller, which decides.
+- **Remove**: 409 `conflict` with `details.dependents` unless `force=true`; forced removal
+  leaves dependents installed with `missing_dependencies`.

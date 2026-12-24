@@ -111,7 +111,7 @@ async fn p1_install_local_test_plugin() {
     assert_eq!(body["source_ref"], source);
     assert!(body["version"].is_null());
     assert_eq!(body["sha256"], sha256_hex(&wasm));
-    assert_eq!(body["contract"], "atomic-router:provider@0.1.0");
+    assert_eq!(body["contract"], "atomic-router:provider@0.2.0");
     assert_eq!(body["hosts"], json!(["127.0.0.1"]));
     assert!(body["status_error"].is_null());
     assert!(body["described_at"].as_i64().unwrap() > 0);
@@ -124,7 +124,7 @@ async fn p1_install_local_test_plugin() {
     assert_eq!(get["plugin"]["id"], plugin_id);
     assert_eq!(get["plugin"]["status"], "active");
     let descriptor = &get["descriptor"];
-    assert_eq!(descriptor["contract"], "atomic-router:provider@0.1.0");
+    assert_eq!(descriptor["contract"], "atomic-router:provider@0.2.0");
     assert_eq!(descriptor["hosts"], json!(["127.0.0.1"]));
     let models = descriptor["models"].as_array().unwrap();
     assert_eq!(models.len(), 6);
@@ -313,14 +313,17 @@ async fn p1_install_incompatible_record() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "incompatible");
-    assert_eq!(body["contract"], "atomic-router:provider@0.2.0");
+    assert_eq!(body["contract"], "");
     assert_eq!(body["described_at"], 0);
     assert_eq!(body["hosts"], json!([]));
     assert_eq!(body["plugin_key"], "local:incompatible");
     assert_eq!(body["slug"], "local_incompatible");
     assert_eq!(body["sha256"], sha256_hex(&fixture_bytes));
     assert!(body["status_error"].is_string());
-    assert!(body["status_error"].as_str().unwrap().contains("0.2.0"));
+    assert!(
+        !body["status_error"].as_str().unwrap().is_empty(),
+        "type-check failure records a message: {body}"
+    );
 
     // Module copied, no data dir, no catalog rows, no setting descriptors.
     let dir_slug = h.managed_dir.join("plugins/local_incompatible");
@@ -359,7 +362,7 @@ async fn p1_install_incompatible_record() {
     assert_eq!(body["status"], "active");
     assert_eq!(body["id"], "local:incompatible");
     assert_eq!(body["plugin_key"], "local:incompatible");
-    assert_eq!(body["contract"], "atomic-router:provider@0.1.0");
+    assert_eq!(body["contract"], "atomic-router:provider@0.2.0");
     assert_eq!(body["hosts"], json!(["127.0.0.1"]));
     assert!(body["described_at"].as_i64().unwrap() > 0);
     assert!(body["status_error"].is_null());
@@ -690,7 +693,7 @@ async fn p1_remove_deletes_all() {
 
 fn valid_descriptor() -> Value {
     json!({
-        "contract": "atomic-router:provider@0.1.0",
+        "contract": "atomic-router:provider@0.2.0",
         "models": [{
             "declared_name": "claude-sonnet-5.5",
             "surface": "chat",
@@ -720,7 +723,9 @@ fn valid_descriptor() -> Value {
             "default": null,
             "description": "key"
         }],
-        "hosts": ["127.0.0.1"]
+        "hosts": ["127.0.0.1"],
+        "dependencies": [],
+        "catalog_ttl_s": 0
     })
 }
 
@@ -759,10 +764,11 @@ fn p1_descriptor_validation() {
     // A valid descriptor passes.
     assert_eq!(validate("local:demo", &valid_descriptor()), Ok(()));
 
-    // Counts: <= 256 models, <= 1024 entries, <= 64 settings, <= 64 hosts, <= 16 skills.
+    // Counts: <= 8192 models, <= 8192 entries, <= 64 settings, <= 64 hosts, <= 16 skills
+    // (D147 raised the model/entry caps).
     let mut d = valid_descriptor();
     d["models"] = Value::Array(
-        (0..257)
+        (0..8193)
             .map(|index| {
                 json!({
                     "declared_name": format!("m{index}"),
@@ -777,7 +783,7 @@ fn p1_descriptor_validation() {
 
     let mut d = valid_descriptor();
     d["entries"] = Value::Array(
-        (0..1025)
+        (0..8193)
             .map(|index| {
                 json!({
                     "kind": "tool",
@@ -1285,5 +1291,5 @@ async fn p1_admin_plugins_refresh() {
         admin_post(&h, "/plugins/local%3Aincompatible/refresh", json!({})).await;
     assert_eq!(status, 200, "{refreshed}");
     assert_eq!(refreshed["status"], "incompatible");
-    assert_eq!(refreshed["contract"], "atomic-router:provider@0.2.0");
+    assert_eq!(refreshed["contract"], "");
 }
