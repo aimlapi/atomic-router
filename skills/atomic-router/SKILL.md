@@ -30,16 +30,39 @@ required on the data or MCP plane; the admin REST plane needs
 
 Opaque tools and media entries are MCP tools, not `/v1/models` rows:
 - `search_tool` with `{"query": "..."}` (optional `limit`, 1..50) searches the catalog;
-  `results[].name` is the registered tool name to pass to `tools/call`.
-- `tools/call` with `{"name": "<registered name>", "arguments": {...}}` runs the entry.
+  `results[].name` is the registered tool name.
+- `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
 - `tools/list` lists all catalog tools plus `search_tool` and the 19 `admin_*` tools.
+
+**Tool names.** A plugin entry's declared `manifest.name` (for example `hirebase_estimate`)
+is registered as a composite MCP name:
+- local install `/abs/atomic_router_provider_hirebase.wasm` → `local_atomic_router_provider_hirebase__hirebase_estimate`
+- GitHub install `github:org/repo:tag:asset.wasm` → `<org>_<repo>__<asset>__<declared name>`
+
+Registered names are lowercase, chars outside `[a-z0-9_-]` become `_`, and names over 64
+chars are truncated to 55 chars + `_` + 8 hex chars of sha256. `tools/list`, `search_tool`
+and the chat `tools` merge return the **registered** name. `tools/call` resolves, in
+order: the exact (or normalized) registered name, then the declared plugin-local name
+(`hirebase_estimate`, `monid_run`, `arxiv_search`) when exactly one installed entry has
+it. An ambiguous declared name returns an error listing every candidate registered name;
+an unknown name suggests the closest registered names. `search_tool` with a partial name
+is the reliable way to discover tools.
+
+**Plugin skills.** Provider plugins bring their own skills at
+`skill://<plugin-slug>/<skill>/SKILL.md`; the owner slug is `local_<wasm file stem>` for
+a local install (for example `skill://local_atomic_router_provider_hirebase/jobs/SKILL.md`)
+and `github_<org>_<repo>__<asset>` for a GitHub install. `skills/list` shows the exact
+canonical URI.
 
 ## Skills
 
 The router serves Agent Skills over the MCP Skills extension: `skills/list` lists every
-skill as `skill://<owner>/<skill>/SKILL.md`, `skills/get` takes that URI and returns the
-manifest, and `resources/read` on the same URI returns the file text. Provider plugins
-bring their own skills under `skill://<plugin-slug>/<skill>/SKILL.md`.
+skill as `skill://<owner>/<skill>/SKILL.md` (owner `router` for the bundled skills), and
+`skills/get` plus `resources/read` take that URI. Both also accept the short
+`skill://<skill>/SKILL.md` (for example `skill://jobs/SKILL.md`) when exactly one owner
+has that skill; an ambiguous short URI lists the candidate canonical URIs, and an unknown
+URI suggests available ones. `skills/get` returns the manifest and `resources/read`
+returns the file text.
 
 Read `add-a-plugin` when you need to build or install a provider module.
 

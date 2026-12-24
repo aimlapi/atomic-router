@@ -8,7 +8,28 @@ install `settings` map) or in the process environment when calling an upstream d
 
 | Key | Why | Where to get it |
 | --- | --- | --- |
-| `HIREBASE_API_KEY` | Hirebase plugin (`crates/provider-hirebase`, D130): job search, neural search, salary benchmark, insights, companies, resume embed | <https://app.hirebase.org/user/settings?section=api> — obtained (kept in the local dev vault, not in the repo); Free plan allowance in use |
+| `HIREBASE_API_KEY` | Hirebase plugin (`crates/provider-hirebase`, D130): job search, neural search, salary benchmark, insights, companies, resume embed, usage summary | <https://app.hirebase.org/user/settings?section=api> — obtained (kept in the local dev vault, not in the repo); Free plan allowance in use |
+
+### Hirebase Free plan (single source of truth)
+
+`hirebase_usage` (`GET /v2/billing/usage/summary`, free) returns the account's live
+per-meter `used` / `included` / `remaining`; the published Free-plan included usage
+(verified live 2026-12-24, lifetime) is:
+
+| meter | `event_name` | included |
+| --- | --- | --- |
+| jobs | `m_jobs_api_calls` | 1,000 |
+| companies | `m_company_api_calls` | 100 |
+| insights | `m_insights_calls` | 25 |
+| salary benchmarks | `m_salary_benchmarks` | 5 |
+| resume embeds | `m_resume_embeds` | 0 (needs a pay-as-you-go balance) |
+
+Free accounts can call `hirebase_estimate` 20 times per 24h (then `429`
+`X-Billing-Code: free_estimate_limit`); paid plans have no daily estimate limit.
+`hirebase_estimate`, `hirebase_usage`, `hirebase_task_status`, `hirebase_job_categories`
+and `hirebase_industries` spend no allowance. The `jobs` skill
+(`crates/provider-hirebase/SKILL.md`) and the plugin tool descriptions use these numbers;
+`hirebase_usage` is the live truth for the account.
 
 ## Needed for real application submission
 

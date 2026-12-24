@@ -50,6 +50,69 @@ the token convention: `input_tokens` is uncached input, `cached_input_tokens` ca
 input, `output_tokens` includes reasoning; decision, audio, tool/media and realtime use
 `measures` (`requests`, `seconds`, `calls`). Report the usage the surface requires.
 
+### Opaque tool call: request → invoke → response (worked example)
+
+An entry manifest's `name` is plugin-local (here `echo`):
+
+```json
+{
+  "kind": "tool",
+  "manifest": {
+    "name": "echo",
+    "description": "Echo a message",
+    "input_schema": {
+      "type": "object",
+      "properties": { "message": { "type": "string" } },
+      "required": ["message"]
+    },
+    "price": { "currency": "USD", "rules": [{ "measure": "calls", "rate": 0.01, "per": 1 }] }
+  }
+}
+```
+
+1. MCP client calls `tools/call` with
+   `{"name": "echo", "arguments": {"message": "hi"}}` (the name is declared `echo` or the
+   registered name — see below).
+2. The router sets `invocation.entry = "echo"` and passes these UTF-8 JSON bytes as
+   `invocation.payload`:
+
+```json
+{"schema":"atomic-router.opaque.request/v1","arguments":{"message":"hi"}}
+```
+
+3. The guest returns `CallResult::complete` with these bytes:
+
+```json
+{"schema":"atomic-router.opaque.response/v1","content":[{"type":"text","text":"echo: hi"}],"is_error":false,"usage":{"measures":{"calls":1}}}
+```
+
+The router lifts `content` blocks into MCP `content` and `is_error` into `isError`;
+`usage.measures.calls = 1` is required (add `usage.measures.usd` for list-price cost).
+`is_error: true` with an explanatory text block is a tool-level error result. The router
+does not validate `arguments` against `input_schema` — reject missing or wrong fields in
+`invoke` with `provider-error{status: 400, code: "invalid_request", message: …}` (or an
+`is_error: true` response). The response `schema` must be exactly
+`atomic-router.opaque.response/v1`; anything else is a protocol failure.
+
+### Registered tool names and skill URIs
+
+`manifest.name` is declared, not registered. The router registers each entry as
+`naming::mcp_name(plugin_key, name)`:
+- local install `/abs/atomic_router_provider_arxiv.wasm` → plugin key
+  `local:atomic_router_provider_arxiv`, slug `local_atomic_router_provider_arxiv`;
+  declared `arxiv_search` registers as
+  `local_atomic_router_provider_arxiv__arxiv_search`.
+- GitHub install `github:org/repo:tag:asset.wasm` → `<org>_<repo>__<asset>__<declared name>`.
+
+The registered name is lowercased, every char outside `[a-z0-9_-]` becomes `_`, and names
+over 64 chars become `raw[..55] + "_" + sha256_hex(raw)[..8]`. Reserved names:
+`search_tool`, `admin_*`. `tools/list`, `search_tool`, and the chat `tools` merge expose
+the registered name; `tools/call` also accepts the declared name when exactly one
+installed entry has it (an ambiguous short name errors with the candidate list). Skills
+are served at `skill://<plugin-slug>/<skill>/SKILL.md` (local slug
+`local_<wasm-stem>`); the short `skill://<skill>/SKILL.md` also resolves when exactly one
+owner declares that skill name. `skills/list` shows the canonical URIs.
+
 ## Install and configure
 
 Install the module with the admin API (bearer token) or the MCP `admin_plugins_install`
@@ -77,6 +140,14 @@ tool:
 double. Run the provider conformance kit against a built module:
 `cargo run -p atomic-router-conformance -- <plugin.wasm>` (also
 `cargo test -p atomic-router-conformance` for the test plugin).
+
+The opaque-tool check derives a valid arguments object from the first tool entry's
+`input_schema` required fields and sends it; when the schema has required fields it also
+sends `{}` and prints `correctly rejected invalid input (...)` when the plugin rejects
+the missing field (a 400/422 `provider-error` or an `is_error: true` response). `FAIL
+opaque_tool_call` means the valid call failed, returned `is_error: true`, or rejected
+empty arguments with a non-4xx error; an ambiguous "accepted empty arguments despite
+required fields" note means the plugin does not validate its input.
 
 ## Ship it in this repository
 

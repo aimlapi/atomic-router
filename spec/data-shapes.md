@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D132). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D139). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -630,7 +630,8 @@ content JSON `{"results":[{"name","description","plugin_id","score"}]}`. Query h
 `"` inside a term), AND them; empty/whitespace query → `{"results":[]}`; `limit` default
 10, values outside 1..50 clamped. Ranked by `bm25(entries_fts)` ascending (lower is
 better; `score` = the raw bm25 value); ties by `mcp_name` ascending. `name` is the
-registered `mcp_name` — the value `tools/call` takes.
+registered `mcp_name` (D137: `tools/call` also accepts the declared plugin-local name when
+no other installed entry has it).
 
 ## 7. MCP server (D32, D41, D63, D64, D70, D75, D104)
 
@@ -676,10 +677,15 @@ registered `mcp_name` — the value `tools/call` takes.
   order is `name` ascending byte order) and lists every catalog entry by registered MCP
   name with its manifest's `description` and `inputSchema` (object, parsed from the stored
   JSON text), plus `search_tool` and the 19 `admin_*` tools. `tools/call` resolves an entry
-  by `mcp_name` and runs it (`surface = entry.kind`, `entry = manifest.name`, full opaque
-  envelope, D90); unknown name → one lazy refresh when eligible (`described_at` older than
-  `refresh_min_interval_ms`, single flight, D99) and retry once, then JSON-RPC `-32602`;
-  `tools/list` and `search_tool` never refresh. Admin tool calls → `control` (D79).
+  by registered `mcp_name`, else a normalized registered name, else the declared
+  plugin-local `manifest.name` when exactly one installed entry has it (D137), and runs it
+  (`surface = entry.kind`, `entry = manifest.name`, full opaque envelope, D90). An
+  ambiguous declared name → JSON-RPC `-32602` listing the candidate registered names; no
+  match → one lazy refresh when eligible (`described_at` older than
+  `refresh_min_interval_ms`, single flight, D99) and retry once, then JSON-RPC `-32602`
+  `unknown tool: <name>` with the closest registered names (message `did you mean: …`,
+  data `candidates`); `tools/list` and `search_tool` never refresh. Admin tool calls →
+  `control` (D79).
 - **Router-owned tool names contain no `__`**: `search_tool`, `admin_<resource>_<verb>`;
   plugin tool names always contain `__` (D64), except that hash truncation may drop it
   (D86; collisions are caught by the `mcp_name` UNIQUE key + `conflict`).
@@ -691,14 +697,21 @@ registered `mcp_name` — the value `tools/call` takes.
   {"uri","frontmatter":{"name","description",…},"resources":[{"uri","digest","size"}]}`
   with `digest` = `sha256:` + 64 hex chars. Other files are resources at
   `skill://<owner>/<skill>/<path>` (percent-encoded path); `resources/read` reads any file;
-  `resources/list` lists one `SKILL.md` resource per skill. A non-`.../SKILL.md` or unknown
-  URI on `skills/get` → JSON-RPC `-32602` `unknown skill`. rmcp validates the manifest: the
-  URI is the `SKILL.md` URI, the frontmatter name matches the skill segment, and the file
-  list contains that exact `SKILL.md` URI (plugin skills failing validation are skipped with
-  a WARN). `<owner>` is `router` (bundled) or the plugin slug. Skill names are unique per
-  owner (`skills(plugin_key, name)`); two owners may share a name. Bundled skills:
-  `atomic-router`, `add-a-plugin` — embedded in the binary, not rows in `skills` (D104);
-  `skills.plugin_key` holds plugin skills only.
+  `resources/list` lists one `SKILL.md` resource per skill. Both `skills/get` and
+  `resources/read` also resolve the short `skill://<skill>/<path>` when exactly one owner
+  has that skill (D137): `skills/get` returns the requested short URI for the skill,
+  `resources/read` returns the canonical content URI. Two owners with the skill name →
+  JSON-RPC `-32602` listing the candidate canonical `SKILL.md` URIs; unknown URI/path → an
+  error whose message suggests the available canonical `SKILL.md` URIs; a missing path in
+  `resources/read` suggests that skill's files, and a non-`.../SKILL.md` path on
+  `skills/get` → JSON-RPC `-32602` `unknown skill` suggesting the skill's `SKILL.md` URI. rmcp validates the manifest: the URI is the
+  `SKILL.md` URI, the frontmatter name matches the skill segment, and the file list
+  contains that exact `SKILL.md` URI (plugin skills failing validation are skipped with a
+  WARN). `<owner>` is `router` (bundled) or the plugin slug (`local_<wasm-stem>` or
+  `github_<org>_<repo>__<asset>`). Skill names are unique per owner (`skills(plugin_key,
+  name)`); two owners may share a name. Bundled skills: `atomic-router`, `add-a-plugin` —
+  embedded in the binary, not rows in `skills` (D104); `skills.plugin_key` holds plugin
+  skills only.
 
 ## 8. Request record shape (D68, D85, D105)
 
@@ -731,6 +744,7 @@ start; D55, D89, D109).
 | limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 5000, `memory_mib` 256, `refresh_min_interval_ms` 10000 | D59, D61, D77, D82 |
 | retention | 30 days | D68 |
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
+| tool/skill name resolution | registered `mcp_name`; unique declared name; unique `skill://<skill>/SKILL.md` | D137 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill | D65 |
 | admin ops | 19 | D63 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |

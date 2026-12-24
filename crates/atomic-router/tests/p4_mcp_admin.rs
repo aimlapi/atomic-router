@@ -1939,6 +1939,150 @@ async fn p4_mcp_skills() {
 }
 
 #[tokio::test]
+async fn p4_mcp_short_tool_names_and_skill_uris_resolve() {
+    let h = Harness::start();
+    let (plugin_id, _) = install_plugin(&h, "skills", "skills1").await;
+    set_setting(&h, &plugin_id, "api_key", json!("k")).await;
+    let canonical_tool = naming::mcp_name("local:skills", "echo");
+    let canonical_skill = "skill://local_skills/test-skill/SKILL.md";
+
+    // skills/list lists the canonical URI for the local plugin.
+    let (status, _, list) = mcp_rpc(&h, "skills/list", json!({})).await;
+    assert_eq!(status, 200, "{list}");
+    assert!(
+        list["result"]["skills"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|skill| skill["uri"] == canonical_skill),
+        "{list}"
+    );
+
+    // Short skill URIs resolve when exactly one owner has that skill, returning the
+    // canonical URI.
+    let (status, _, read) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{read}");
+    let contents = &read["result"]["contents"][0];
+    assert_eq!(contents["uri"], canonical_skill);
+    assert!(
+        contents["text"]
+            .as_str()
+            .unwrap()
+            .contains("Test skill body.")
+    );
+    let (status, _, get) = mcp_rpc(
+        &h,
+        "skills/get",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{get}");
+    assert_eq!(
+        get["result"]["skill"]["uri"], "skill://test-skill/SKILL.md",
+        "{get}"
+    );
+    assert_eq!(
+        get["result"]["skill"]["resources"][0]["uri"], "skill://test-skill/SKILL.md",
+        "{get}"
+    );
+    let (status, _, read) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{read}");
+
+    // Short declared tool name and exact registered name both call the entry.
+    for name in ["echo", canonical_tool.as_str()] {
+        let (status, _, response) = mcp_tools_call(&h, name, json!({})).await;
+        assert_eq!(status, 200, "{name}: {response}");
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "{name}: {response}"
+        );
+        assert_eq!(
+            response["result"]["content"][0],
+            json!({"type": "text", "text": "ok"}),
+            "{name}: {response}"
+        );
+    }
+
+    // Unknown tool suggests the closest registered name; unknown skill resource lists
+    // candidates; missing file inside a known skill suggests its files.
+    let (_, _, unknown_tool) = mcp_tools_call(&h, "local_skills__ecoh", json!({})).await;
+    assert_eq!(unknown_tool["error"]["code"], -32602, "{unknown_tool}");
+    let message = unknown_tool["error"]["message"].as_str().unwrap();
+    assert!(message.contains("did you mean"), "{unknown_tool}");
+    assert!(message.contains(&canonical_tool), "{unknown_tool}");
+
+    let (_, _, unknown_skill) =
+        mcp_rpc(&h, "skills/get", json!({"uri": "skill://nope/SKILL.md"})).await;
+    assert_eq!(unknown_skill["error"]["code"], -32602, "{unknown_skill}");
+    let message = unknown_skill["error"]["message"].as_str().unwrap();
+    assert!(message.contains(canonical_skill), "{unknown_skill}");
+    assert!(
+        message.contains("skill://router/atomic-router/SKILL.md"),
+        "{unknown_skill}"
+    );
+
+    let (_, _, missing_file) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://local_skills/test-skill/NOPE.md"}),
+    )
+    .await;
+    assert_eq!(missing_file["error"]["code"], -32602, "{missing_file}");
+    let message = missing_file["error"]["message"].as_str().unwrap();
+    assert!(message.contains("did you mean"), "{missing_file}");
+    assert!(message.contains(canonical_skill), "{missing_file}");
+
+    // A second owner with the same declared tool and skill name makes the short forms
+    // ambiguous; the error lists both registered names / canonical URIs.
+    let (second_id, _) = install_plugin(&h, "skills2", "skills2").await;
+    set_setting(&h, &second_id, "api_key", json!("k")).await;
+    let second_tool = naming::mcp_name("local:skills2", "echo");
+    let (_, _, ambiguous_tool) = mcp_tools_call(&h, "echo", json!({})).await;
+    assert_eq!(ambiguous_tool["error"]["code"], -32602, "{ambiguous_tool}");
+    let message = ambiguous_tool["error"]["message"].as_str().unwrap();
+    assert!(message.contains("ambiguous tool"), "{ambiguous_tool}");
+    assert!(message.contains(&canonical_tool), "{ambiguous_tool}");
+    assert!(message.contains(&second_tool), "{ambiguous_tool}");
+    let (_, _, ambiguous_skill) = mcp_rpc(
+        &h,
+        "resources/read",
+        json!({"uri": "skill://test-skill/SKILL.md"}),
+    )
+    .await;
+    assert_eq!(
+        ambiguous_skill["error"]["code"], -32602,
+        "{ambiguous_skill}"
+    );
+    let message = ambiguous_skill["error"]["message"].as_str().unwrap();
+    assert!(message.contains("ambiguous skill"), "{ambiguous_skill}");
+    assert!(message.contains(canonical_skill), "{ambiguous_skill}");
+    assert!(
+        message.contains("skill://local_skills2/test-skill/SKILL.md"),
+        "{ambiguous_skill}"
+    );
+    // Exact registered names and full skill URIs still work.
+    for name in [canonical_tool.as_str(), second_tool.as_str()] {
+        let (_, _, response) = mcp_tools_call(&h, name, json!({})).await;
+        assert_eq!(
+            response["result"]["isError"],
+            json!(false),
+            "{name}: {response}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn p4_mcp_lazy_refresh() {
     // refresh_min_interval_ms = 0: a miss triggers one lazy refresh, retries once.
     let h = Harness::start_with("[limits]\nrefresh_min_interval_ms = 0\n");

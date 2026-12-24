@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D136. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D139. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -222,7 +222,7 @@ each is an opaque entry routed **synchronously, single request in → single res
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
 (D30, D64). A whole workflow can be one plugin: `provider-hirebase` (D130) bundles
-fourteen `hirebase_*` tools over Hirebase's live job index and a `jobs` skill that chains
+fifteen `hirebase_*` tools over Hirebase's live job index and a `jobs` skill that chains
 them (interview → profile → resume → estimate → search → details → salary/insights →
 tailor → application package) — the Jobs API workflow (D130, superseding the removed D128 plugin).
 
@@ -247,11 +247,14 @@ tailor → application package) — the Jobs API workflow (D130, superseding the
 - **Skills** — Agent Skills (`SKILL.md`) over the MCP Skills extension
   (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`, `skills/get`,
   `resources/read` (D41). A skill's URI is its `SKILL.md` URI
-  `skill://<owner>/<skill>/SKILL.md`; `skills/get` takes that URI, and `skills/list` /
+  `skill://<owner>/<skill>/SKILL.md`; `skills/get` takes that URI (or the short
+  `skill://<skill>/SKILL.md` when one owner has the skill, D137), and `skills/list` /
   `skills/get` return rmcp 3.17's `Skill {uri, frontmatter{name,description}, resources}`
   shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
   `atomic-router` and `add-a-plugin`; plugins bundle theirs in the descriptor (D65). The
-  `instructions` field points agents at the router's skills (D47).
+  `instructions` field points agents at the router's skills (D47). `tools/call` resolves a
+  registered `mcp_name` first and an unambiguous declared plugin-local tool name second;
+  errors list candidates (D137).
 - **System-prompt injection** (D129): with `[system_prompt] enabled` (the default),
   `ingress` prepends a short router instruction as the first system message of every chat
   request — the MCP endpoint (derived from the bound `[listen].mcp` listener, wildcard

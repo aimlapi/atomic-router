@@ -97,7 +97,7 @@ allowlist. Five ship in this repo:
 | openrouter | `crates/provider-openrouter` | chat, embedding |
 | fal | `crates/provider-fal` | media (8 entries) |
 | monid | `crates/provider-monid` | tools (8 entries) + `monid` skill |
-| hirebase | `crates/provider-hirebase` | tools (14 entries) + `jobs` skill |
+| hirebase | `crates/provider-hirebase` | tools (15 entries) + `jobs` skill |
 
 Install a plugin from a local `.wasm` file (`/abs/path/module.wasm`) or a GitHub release
 asset (`github:org/repo:tag:asset`), then read or edit its settings with
@@ -105,7 +105,7 @@ asset (`github:org/repo:tag:asset`), then read or edit its settings with
 database and are masked in admin responses. Keys and credentials each workflow needs are
 tracked in [`docs/keys-needed.md`](./docs/keys-needed.md).
 
-The Hirebase plugin wraps `https://api.hirebase.org` (14 `hirebase_*` tools) and bundles the
+The Hirebase plugin wraps `https://api.hirebase.org` (15 `hirebase_*` tools) and bundles the
 `jobs` skill: interview → profile → truthful resume → estimate → search → details →
 salary/insights → tailor → application package. The Monid plugin exposes 8 `monid_*` tools
 and its `monid` skill. Another plugin is a dropped-in `.wasm`, not a PR to this repo.
@@ -152,7 +152,7 @@ Start here: [`docs/vision.md`](./docs/vision.md) · [`docs/architecture.md`](./d
 [`spec/provider-contract.md`](./spec/provider-contract.md) ·
 [`spec/data-shapes.md`](./spec/data-shapes.md) ·
 [`spec/security.md`](./spec/security.md) ·
-[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D136).
+[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D139).
 
 ## Write your own plugin
 
@@ -182,7 +182,10 @@ skill [`skills/add-a-plugin/SKILL.md`](./skills/add-a-plugin/SKILL.md); the cont
   non-negotiables, map of the docs, the exact verification sequence.
 - [`llms.txt`](./llms.txt) — a compact, LLM-friendly index of every document here.
 - [`skills/`](./skills/) — the `atomic-router` and `add-a-plugin` skills the router also
-  serves over MCP (`skill://router/<name>/SKILL.md`).
+  serves over MCP (`skill://router/<name>/SKILL.md`). `skills/list` shows canonical
+  `skill://<owner>/<skill>/SKILL.md` URIs; `skill://<skill>/SKILL.md` also resolves when one
+  owner has that skill, and `tools/call` accepts the registered `mcp_name` or an
+  unambiguous declared tool name (D137).
 - Every chat request carries the injected router instruction, and the MCP server advertises
   `instructions` plus skills so a connected agent can discover the router on its own.
 

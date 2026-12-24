@@ -342,7 +342,9 @@ async fn run_plugin(wasm: &[u8]) -> Report {
 
     // opaque tool call
     let tool_result = match first_entry(&descriptor, "tool") {
-        Some((name, _)) => opaque_tool_check(&kit_host, wasm, &data_dir, &hosts, &name).await,
+        Some((name, manifest)) => {
+            opaque_tool_check(&kit_host, wasm, &data_dir, &hosts, &name, &manifest).await
+        }
         None => Err("no tool entry in descriptor".to_string()),
     };
     report.push("opaque_tool_call", tool_result);
@@ -532,14 +534,295 @@ async fn chat_stream_check(
     ))
 }
 
-async fn opaque_tool_check(
+fn sample_number(schema: &serde_json::Map<String, Value>, integer: bool) -> Option<Value> {
+    let minimum = schema.get("minimum").and_then(Value::as_f64);
+    let exclusive_min = schema
+        .get("exclusiveMinimum")
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::Bool(true) => minimum,
+            _ => None,
+        });
+    let maximum = schema.get("maximum").and_then(Value::as_f64);
+    let exclusive_max = schema
+        .get("exclusiveMaximum")
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::Bool(true) => maximum,
+            _ => None,
+        });
+    let lower = match (minimum, exclusive_min) {
+        (Some(min), Some(exclusive)) if exclusive == min => min + 1.0,
+        (Some(min), Some(exclusive)) => min.max(exclusive + 1.0),
+        (Some(min), None) => min,
+        (None, Some(exclusive)) => exclusive + 1.0,
+        (None, None) => 1.0,
+    };
+    let mut value = lower;
+    if integer {
+        value = value.ceil();
+    }
+    if let Some(max) = maximum
+        && value > max
+    {
+        return None;
+    }
+    if let Some(exclusive) = exclusive_max
+        && value >= exclusive
+    {
+        value = if integer {
+            (exclusive - 1.0).floor()
+        } else {
+            exclusive - 0.5
+        };
+    }
+    if let Some(min) = minimum
+        && value < min
+    {
+        return None;
+    }
+    if let Some(exclusive) = exclusive_min
+        && value <= exclusive
+    {
+        return None;
+    }
+    if let Some(max) = maximum
+        && value > max
+    {
+        return None;
+    }
+    if let Some(exclusive) = exclusive_max
+        && value >= exclusive
+    {
+        return None;
+    }
+    Some(if value.fract() == 0.0 {
+        json!(value as i64)
+    } else {
+        json!(value)
+    })
+}
+
+fn sample_value(schema: &Value, depth: usize) -> Option<Value> {
+    if depth > 8 {
+        return None;
+    }
+    let object = schema.as_object()?;
+    if let Some(value) = object.get("const") {
+        return Some(value.clone());
+    }
+    if let Some(values) = object.get("enum").and_then(Value::as_array) {
+        return values.first().cloned();
+    }
+    // Constraints the synthesizer cannot guarantee: let the caller fall back to the
+    // invalid-input probe instead of guessing a value that may fail plugin validation.
+    if object.contains_key("pattern")
+        || object.contains_key("format")
+        || object.contains_key("allOf")
+    {
+        return None;
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(branches) = object.get(key).and_then(Value::as_array) {
+            for branch in branches {
+                if let Some(value) = sample_value(branch, depth + 1) {
+                    return Some(value);
+                }
+            }
+            return None;
+        }
+    }
+    let kind = match object.get("type") {
+        Some(Value::String(kind)) => kind.as_str(),
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).next()?,
+        _ => {
+            if object.get("properties").is_some() || object.get("required").is_some() {
+                "object"
+            } else {
+                return None;
+            }
+        }
+    };
+    match kind {
+        "string" => {
+            let minimum = object
+                .get("minLength")
+                .and_then(Value::as_u64)
+                .unwrap_or(1)
+                .max(1) as usize;
+            let mut text = if minimum > "conformance".len() {
+                "x".repeat(minimum)
+            } else {
+                "conformance".to_string()
+            };
+            if let Some(maximum) = object.get("maxLength").and_then(Value::as_u64)
+                && text.len() > maximum as usize
+            {
+                text.truncate(maximum as usize);
+            }
+            Some(Value::String(text))
+        }
+        "integer" => sample_number(object, true),
+        "number" => sample_number(object, false),
+        "boolean" => Some(Value::Bool(true)),
+        "null" => Some(Value::Null),
+        "array" => {
+            let min_items = object.get("minItems").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let items = object.get("items");
+            if min_items == 0 {
+                return Some(json!([]));
+            }
+            let item = sample_value(items?, depth + 1)?;
+            Some(Value::Array(vec![item; min_items]))
+        }
+        "object" => sample_object(schema, depth),
+        _ => None,
+    }
+}
+
+fn sample_object(schema: &Value, depth: usize) -> Option<Value> {
+    let object = schema.as_object()?;
+    let required = object
+        .get("required")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    if required.is_empty() {
+        return Some(json!({}));
+    }
+    let properties = object.get("properties").and_then(Value::as_object)?;
+    let mut out = serde_json::Map::new();
+    for key in required {
+        let key = key.as_str()?;
+        let property = properties.get(key)?;
+        out.insert(key.to_string(), sample_value(property, depth + 1)?);
+    }
+    Some(Value::Object(out))
+}
+
+fn schema_has_required(schema: &Value) -> bool {
+    if schema
+        .get("required")
+        .and_then(Value::as_array)
+        .is_some_and(|required| !required.is_empty())
+    {
+        return true;
+    }
+    for key in ["anyOf", "oneOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array)
+            && branches.iter().any(schema_has_required)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Synthesizes an arguments object that satisfies `schema`'s required properties when
+/// every required property has a synthesizable simple type (D138). `None` when no valid
+/// arguments can be derived (the kit then falls back to the invalid-input probe).
+fn sample_arguments(schema: &Value) -> Option<Value> {
+    let object = schema.as_object()?;
+    for key in ["anyOf", "oneOf"] {
+        if let Some(branches) = object.get(key).and_then(Value::as_array) {
+            let mut base_required: Vec<Value> = object
+                .get("required")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let base_properties = object
+                .get("properties")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            for branch in branches {
+                let Some(branch) = branch.as_object() else {
+                    continue;
+                };
+                let mut required = base_required.clone();
+                if let Some(branch_required) = branch.get("required").and_then(Value::as_array) {
+                    required.extend(branch_required.iter().cloned());
+                }
+                let mut properties = base_properties.clone();
+                if let Some(branch_properties) = branch.get("properties").and_then(Value::as_object)
+                {
+                    for (name, value) in branch_properties {
+                        properties.insert(name.clone(), value.clone());
+                    }
+                }
+                let mut merged = serde_json::Map::new();
+                merged.insert("type".to_string(), json!("object"));
+                merged.insert("properties".to_string(), Value::Object(properties));
+                if !required.is_empty() {
+                    merged.insert("required".to_string(), Value::Array(required.clone()));
+                }
+                if let Some(value) = sample_object(&Value::Object(merged), 0) {
+                    base_required.clear();
+                    return Some(value);
+                }
+            }
+            return if base_required.is_empty() {
+                Some(json!({}))
+            } else {
+                None
+            };
+        }
+    }
+    sample_object(schema, 0)
+}
+
+enum OpaqueProbe {
+    Response {
+        response: Value,
+        elapsed: Duration,
+    },
+    ProviderError {
+        status: u16,
+        code: String,
+        message: String,
+    },
+}
+
+fn opaque_response(bytes: &[u8]) -> Result<Value, String> {
+    let response: Value = serde_json::from_slice(bytes)
+        .map_err(|error| format!("opaque response is not JSON: {error}"))?;
+    if response.get("schema").and_then(Value::as_str) != Some("atomic-router.opaque.response/v1") {
+        return Err("opaque response schema mismatch".to_string());
+    }
+    if !response.get("content").is_some_and(Value::is_array) {
+        return Err("opaque response content is not an array".to_string());
+    }
+    if !response.get("is_error").is_some_and(Value::is_boolean) {
+        return Err("opaque response is_error is not a bool".to_string());
+    }
+    Ok(response)
+}
+
+fn response_summary(response: &Value) -> String {
+    let text = response
+        .get("content")
+        .and_then(Value::as_array)
+        .and_then(|blocks| blocks.first())
+        .and_then(|block| block.get("text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let text: String = text.chars().take(120).collect();
+    if text.is_empty() {
+        format!("is_error={}", response["is_error"])
+    } else {
+        format!("is_error={} text={text:?}", response["is_error"])
+    }
+}
+
+async fn call_opaque(
     host: &ProviderHost,
     wasm: &[u8],
     data_dir: &Path,
     hosts: &[String],
     entry_name: &str,
-) -> Result<String, String> {
-    let request = opaque_request(json!({}));
+    arguments: Value,
+) -> Result<OpaqueProbe, String> {
+    let request = opaque_request(arguments);
     let payload = serde_json::to_vec(&request).map_err(|error| error.to_string())?;
     let invocation = HostInvocation {
         surface: Surface::Tool,
@@ -565,25 +848,158 @@ async fn opaque_tool_check(
         Ok(outcome) => outcome,
         Err(_) => return Err(format!("tool invoke exceeded {TOOL_RUN_MS} ms")),
     };
-    let bytes = match outcome {
-        Ok(CallOutcome::Complete(bytes)) => bytes,
+    match outcome {
+        Ok(CallOutcome::Complete(bytes)) => Ok(OpaqueProbe::Response {
+            response: opaque_response(&bytes)?,
+            elapsed,
+        }),
         Ok(CallOutcome::Stream(_)) | Ok(CallOutcome::Session(_)) => {
-            return Err("tool invoke returned a non-complete result".to_string());
+            Err("tool invoke returned a non-complete result".to_string())
         }
-        Err(error) => return Err(error.to_string()),
-    };
-    let response: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("opaque response is not JSON: {error}"))?;
-    if response.get("schema").and_then(Value::as_str) != Some("atomic-router.opaque.response/v1") {
-        return Err("opaque response schema mismatch".to_string());
+        Err(HostError::Provider {
+            status,
+            code,
+            message,
+        }) => Ok(OpaqueProbe::ProviderError {
+            status,
+            code,
+            message,
+        }),
+        Err(error) => Err(error.to_string()),
     }
-    if !response.get("content").is_some_and(Value::is_array) {
-        return Err("opaque response content is not an array".to_string());
+}
+
+fn is_invalid_input_rejection(probe: &OpaqueProbe) -> Option<String> {
+    match probe {
+        OpaqueProbe::Response { response, .. }
+            if response.get("is_error").and_then(Value::as_bool) == Some(true) =>
+        {
+            Some(format!(
+                "correctly rejected invalid input ({} )",
+                response_summary(response)
+            ))
+        }
+        OpaqueProbe::ProviderError {
+            status,
+            code,
+            message,
+        } if *status == 400 || *status == 422 => Some(format!(
+            "correctly rejected invalid input (provider-error {status} {code}: {message})"
+        )),
+        _ => None,
     }
-    if !response.get("is_error").is_some_and(Value::is_boolean) {
-        return Err("opaque response is_error is not a bool".to_string());
+}
+
+async fn opaque_tool_check(
+    host: &ProviderHost,
+    wasm: &[u8],
+    data_dir: &Path,
+    hosts: &[String],
+    entry_name: &str,
+    manifest: &Value,
+) -> Result<String, String> {
+    let schema = manifest.get("input_schema").cloned().unwrap_or(Value::Null);
+    let has_required = schema_has_required(&schema);
+    let sample = sample_arguments(&schema);
+    if has_required && let Some(sample) = sample {
+        let probe = call_opaque(host, wasm, data_dir, hosts, entry_name, json!({})).await?;
+        let invalid_verdict = match is_invalid_input_rejection(&probe) {
+            Some(verdict) => verdict,
+            None => match &probe {
+                OpaqueProbe::Response { response, .. } => format!(
+                    "accepted empty arguments despite required fields ({})",
+                    response_summary(response)
+                ),
+                OpaqueProbe::ProviderError {
+                    status,
+                    code,
+                    message,
+                } => {
+                    return Err(format!(
+                        "invalid-input probe failed: provider-error {status} {code}: {message}"
+                    ));
+                }
+            },
+        };
+        let probe = call_opaque(host, wasm, data_dir, hosts, entry_name, sample).await?;
+        let (response, elapsed) = match probe {
+            OpaqueProbe::Response { response, elapsed } => (response, elapsed),
+            OpaqueProbe::ProviderError {
+                status,
+                code,
+                message,
+            } => {
+                return Err(format!(
+                    "valid arguments (from input_schema) failed: provider-error {status} {code}: {message}"
+                ));
+            }
+        };
+        if response.get("is_error").and_then(Value::as_bool) == Some(true) {
+            return Err(format!(
+                "valid arguments (from input_schema) returned an error: {}",
+                response_summary(&response)
+            ));
+        }
+        return Ok(format!(
+            "entry={entry_name} valid arguments ok in {} ms; {invalid_verdict}",
+            elapsed.as_millis()
+        ));
     }
-    Ok(format!("entry={entry_name} in {} ms", elapsed.as_millis()))
+    let probe = call_opaque(host, wasm, data_dir, hosts, entry_name, json!({})).await?;
+    match probe {
+        OpaqueProbe::Response { response, elapsed } => {
+            let is_error = response.get("is_error").and_then(Value::as_bool) == Some(true);
+            let detail = response_summary(&response);
+            if has_required {
+                if is_error {
+                    Ok(format!(
+                        "entry={entry_name} in {} ms; correctly rejected invalid input ({detail}; could not synthesize valid arguments from input_schema)",
+                        elapsed.as_millis()
+                    ))
+                } else {
+                    Ok(format!(
+                        "entry={entry_name} in {} ms; accepted empty arguments despite required fields ({detail}; could not synthesize valid arguments from input_schema)",
+                        elapsed.as_millis()
+                    ))
+                }
+            } else {
+                let note = if is_error {
+                    format!(" ({detail})")
+                } else {
+                    String::new()
+                };
+                Ok(format!(
+                    "entry={entry_name} in {} ms{note}",
+                    elapsed.as_millis()
+                ))
+            }
+        }
+        OpaqueProbe::ProviderError {
+            status,
+            code,
+            message,
+        } => {
+            let probe = OpaqueProbe::ProviderError {
+                status,
+                code: code.clone(),
+                message: message.clone(),
+            };
+            if has_required {
+                match is_invalid_input_rejection(&probe) {
+                    Some(verdict) => Ok(format!(
+                        "entry={entry_name} {verdict} (could not synthesize valid arguments from input_schema)"
+                    )),
+                    None => Err(format!(
+                        "invalid-input probe failed: provider-error {status} {code}: {message}"
+                    )),
+                }
+            } else {
+                Err(format!(
+                    "empty arguments are valid for input_schema but failed: provider-error {status} {code}: {message}"
+                ))
+            }
+        }
+    }
 }
 
 async fn error_return_check(
@@ -761,4 +1177,146 @@ async fn surface_stub(AxumPath(surface): AxumPath<String>) -> impl IntoResponse 
         _ => json!({"error": {"code": "not_found", "message": "unknown surface"}}),
     };
     axum::Json(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_arguments_derives_required_values() {
+        assert_eq!(
+            sample_arguments(&json!({"type": "object"})),
+            Some(json!({}))
+        );
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {
+                    "keywords": {"type": "string", "minLength": 3},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "flag": {"type": "boolean"}
+                },
+                "required": ["keywords", "limit", "flag"]
+            })),
+            Some(json!({"keywords": "conformance", "limit": 1, "flag": true}))
+        );
+        // anyOf required branch merges with parent properties.
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {
+                    "public_url": {"type": "string"},
+                    "job_title": {"type": "string"}
+                },
+                "anyOf": [{"required": ["public_url"]}, {"required": ["job_title"]}]
+            })),
+            Some(json!({"public_url": "conformance"}))
+        );
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {"x": {"type": "object", "additionalProperties": true}},
+                "required": ["x"]
+            })),
+            Some(json!({"x": {}}))
+        );
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {"x": {"type": "string"}},
+                "required": []
+            })),
+            Some(json!({}))
+        );
+        // An unsupported required property yields None instead of guessing.
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {"x": {"type": "weird"}},
+                "required": ["x"]
+            })),
+            None
+        );
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {"x": {"type": "string", "format": "uuid"}},
+                "required": ["x"]
+            })),
+            None
+        );
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {"x": {"type": "string", "pattern": "^[a-z]+$"}},
+                "required": ["x"]
+            })),
+            None
+        );
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {"n": {"type": "integer", "exclusiveMinimum": 5}},
+                "required": ["n"]
+            })),
+            Some(json!({"n": 6}))
+        );
+        assert_eq!(
+            sample_arguments(&json!({
+                "type": "object",
+                "properties": {"n": {"type": "number", "exclusiveMaximum": 1}},
+                "required": ["n"]
+            })),
+            Some(json!({"n": 0.5}))
+        );
+        assert!(schema_has_required(&json!({
+            "type": "object",
+            "anyOf": [{"required": ["public_url"]}, {"required": ["job_title"]}]
+        })));
+        assert!(!schema_has_required(&json!({"type": "object"})));
+    }
+
+    #[test]
+    fn invalid_input_verdict_classifies_rejections() {
+        let response = json!({
+            "schema": "atomic-router.opaque.response/v1",
+            "content": [{"type": "text", "text": "message required"}],
+            "is_error": true,
+            "usage": {"measures": {"calls": 1}}
+        });
+        let rejection = is_invalid_input_rejection(&OpaqueProbe::Response {
+            response,
+            elapsed: Duration::from_millis(1),
+        })
+        .expect("is_error rejection");
+        assert!(rejection.contains("correctly rejected invalid input"));
+        assert!(rejection.contains("message required"));
+
+        let provider = is_invalid_input_rejection(&OpaqueProbe::ProviderError {
+            status: 400,
+            code: "invalid_request".to_string(),
+            message: "keywords field required".to_string(),
+        })
+        .expect("provider-error rejection");
+        assert!(provider.contains("correctly rejected invalid input"));
+        assert!(provider.contains("400 invalid_request"));
+
+        let accepted = is_invalid_input_rejection(&OpaqueProbe::Response {
+            response: json!({
+                "schema": "atomic-router.opaque.response/v1",
+                "content": [],
+                "is_error": false,
+                "usage": {"measures": {"calls": 1}}
+            }),
+            elapsed: Duration::from_millis(1),
+        });
+        assert!(accepted.is_none());
+        let server_error = is_invalid_input_rejection(&OpaqueProbe::ProviderError {
+            status: 500,
+            code: "upstream_error".to_string(),
+            message: "boom".to_string(),
+        });
+        assert!(server_error.is_none());
+    }
 }

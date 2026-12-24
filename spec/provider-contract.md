@@ -2,7 +2,7 @@
 
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
 versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
-D105, D108, D109, D118, D119, D123, D124, D127, D128, D129, D130; provider module notes: aimlapi D117/D121,
+D105, D108, D109, D118, D119, D123, D124, D127, D128, D129, D130, D137, D138, D139; provider module notes: aimlapi D117/D121,
 OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`). The normative file is `wit/provider.wit` (the
 block below is that file verbatim).
 
@@ -357,6 +357,52 @@ Both are **complete-only** in v1 (D85): no stream result.
   camelCase spelling — the sole exception to D95 (D105).
 - Invocation addressing (D90): `surface = entry.kind` (`tool` → `tool_run_ms` deadline;
   `media` → `media_ms`), `model = none`, `entry = manifest.name` (plugin-local).
+
+**Worked opaque call (D138).** Manifest entry `{"kind":"tool","manifest":{"name":"echo",
+"description":"Echo a message","input_schema":{"type":"object","properties":{"message":
+{"type":"string"}},"required":["message"]},"price":{"currency":"USD","rules":[
+{"measure":"calls","rate":0.01,"per":1}]}}}`. MCP `tools/call` with
+`{"name":"echo","arguments":{"message":"hi"}}` (or the registered name) sets
+`invocation.entry = "echo"`, `surface = tool` and payload bytes:
+
+```json
+{"schema":"atomic-router.opaque.request/v1","arguments":{"message":"hi"}}
+```
+
+The guest returns `complete`:
+
+```json
+{"schema":"atomic-router.opaque.response/v1","content":[{"type":"text","text":"echo: hi"}],"is_error":false,"usage":{"measures":{"calls":1}}}
+```
+
+The router lifts `content` blocks into MCP `content`, `is_error` into `isError`, and
+records `measures.calls` (plus `usd` when reported) on the attempt. The router does not
+validate `arguments` against `input_schema`: reject missing or wrong fields in `invoke`
+with `provider-error{status: 400, code: "invalid_request", message: …}` or an
+`is_error: true` opaque response. A response whose `schema` is not
+`atomic-router.opaque.response/v1` is a protocol failure. The conformance kit (D138)
+derives a valid arguments object from the first tool entry's `input_schema` required
+fields and calls with it; when the schema has required fields it also calls with `{}` and
+reports `correctly rejected invalid input (...)` for a 400/422 `provider-error` or an
+`is_error: true` response, versus `FAIL opaque_tool_call` for a broken valid call.
+
+### Registered tool names and skill URIs (D137)
+
+`manifest.name` is plugin-local; the registered MCP name is
+`naming::mcp_name(plugin_key, manifest.name)`: local `local:<stem>` →
+`local_<stem>__<name>`; GitHub `github:<org>/<repo>:<asset>` →
+`<org>_<repo>__<asset>__<name>`, lowercased with chars outside `[a-z0-9_-]` replaced by
+`_`, and over 64 chars truncated to `raw[..55] + "_" + sha256_hex(raw)[..8]` (D64, D86).
+`search_tool` and `admin_*` are reserved. `tools/list`, `search_tool`, and the chat
+`tools` merge expose the registered name; `tools/call` resolves an exact (or normalized)
+registered name first, then the declared plugin-local `manifest.name` when exactly one
+installed entry has it — ambiguous → JSON-RPC `-32602` listing candidate registered
+names, unknown → `-32602` with the closest names. Skill URIs are
+`skill://<owner>/<skill>/SKILL.md` (`owner` = `router` for bundled skills, the plugin slug
+`local_<stem>` or `github_<org>_<repo>__<asset>` otherwise); `skills/get` and
+`resources/read` also resolve the short `skill://<skill>/<path>` when exactly one owner
+has that skill — ambiguous lists candidate canonical URIs, unknown suggests available
+URIs.
 
 ## Install hook (D48, D57, D77, D87)
 

@@ -50,7 +50,7 @@ Shipped provider modules: `provider-aimlapi` (D117, D121 — all surfaces plus o
 entries), `provider-openrouter` (D125 — chat, embedding), `provider-fal` (D126 — eight
 `media` entries on the fal Queue API, `https://queue.fal.run`), `provider-monid` (D127 —
 eight `tool` entries and a bundled `monid` skill on the Monid API, `https://api.monid.ai`;
-run cost as `measures.usd`) and `provider-hirebase` (D130 — fourteen `tool` entries and
+run cost as `measures.usd`) and `provider-hirebase` (D130 — fifteen `tool` entries and
 the bundled `jobs` skill, the Jobs API workflow: Hirebase job search, neural search,
 lookup, companies, salary benchmark, insights and resume embed on
 `https://api.hirebase.org`; cost as `measures.usd`; supersedes the removed D128

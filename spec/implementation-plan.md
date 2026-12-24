@@ -5,7 +5,7 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132)); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139)); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -39,7 +39,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-openrouter` | `atomic-router-provider-openrouter` | OpenRouter wasm provider module (`openrouter`): chat (streaming, tools, extensions, usage/cost), embedding, curated static model table with live-snapshot prices, settings (`api_key`, `base_url`, `http_referer`, `title`), host `openrouter.ai` | provider module |
 | `crates/provider-fal` | `atomic-router-provider-fal` | fal.ai wasm provider module (`fal`): eight `media` entries on the fal Queue API (`image_generate`, `image_edit`, `video_generate`, `video_get`, `audio_tts`, `audio_stt`, `upscale`, `background_remove`), static per-call price estimates, settings (`api_key`, `base_url`, `start_timeout_s`, `poll_ms`), host `queue.fal.run` | provider module |
 | `crates/provider-monid` | `atomic-router-provider-monid` | Monid wasm tool-provider module (`monid`): eight `tool` entries (`monid_discover`, `monid_inspect`, `monid_run`, `monid_run_get`, `monid_run_stop`, `monid_balance`, `monid_catalog`, `monid_whoami`) on the Monid API, bundled `monid` skill, run cost as `measures.usd`, settings (`api_key`, `base_url`, `max_cost_usd`, `tag`), host `api.monid.ai` | provider module |
-| `crates/provider-hirebase` | `atomic-router-provider-hirebase` | Hirebase wasm tool-provider module (`hirebase`): fourteen `tool` entries (`hirebase_estimate`, `hirebase_search_jobs`, `hirebase_neural_search`, `hirebase_get_job`, `hirebase_lookup_jobs`, `hirebase_insights`, `hirebase_salary_benchmark`, `hirebase_task_status`, `hirebase_search_companies`, `hirebase_get_company`, `hirebase_company_jobs`, `hirebase_embed_resume`, `hirebase_job_categories`, `hirebase_industries`) on the Hirebase API (`https://api.hirebase.org`), bundled `jobs` skill (the Jobs API workflow), cost as `measures.usd`, settings (`api_key`, `base_url`), host `api.hirebase.org` | provider module |
+| `crates/provider-hirebase` | `atomic-router-provider-hirebase` | Hirebase wasm tool-provider module (`hirebase`): fifteen `tool` entries (`hirebase_estimate`, `hirebase_usage`, `hirebase_search_jobs`, `hirebase_neural_search`, `hirebase_get_job`, `hirebase_lookup_jobs`, `hirebase_insights`, `hirebase_salary_benchmark`, `hirebase_task_status`, `hirebase_search_companies`, `hirebase_get_company`, `hirebase_company_jobs`, `hirebase_embed_resume`, `hirebase_job_categories`, `hirebase_industries`) on the Hirebase API (`https://api.hirebase.org`), bundled `jobs` skill (the Jobs API workflow), cost as `measures.usd`, settings (`api_key`, `base_url`), host `api.hirebase.org` | provider module |
 | `crates/admin-ui` | `atomic-router-admin-ui` | the embedded admin SPA (`include_dir!` of committed `ui/dist`, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with cache headers (D132) | `admin_ui` |
 
 ### File manifest (repository-relative, exact)
@@ -456,7 +456,10 @@ settings (required `url`-kind settings stay pointed at the stub). The stub serve
 plugin's `hosts: ["127.0.0.1"]` allows it). Checks: a chat stream for a fixed
 `atomic-router.chat.request/v1` (one user message, `stream: true`) whose events are valid
 `chat.event/v1` and end in `finish` (fixtures compared via `translation`); an opaque tool
-call (`surface = tool`, `entry` = the first tool entry's manifest name, arguments `{}`);
+call (`surface = tool`, `entry` = the first tool entry's manifest name; arguments are
+synthesized from its `input_schema` required fields when possible, else `{}`, and when
+required fields exist `{}` is also probed and reported as `correctly rejected invalid
+input` for a 400/422 `provider-error` or `is_error: true` response, D138);
 an error return — a chat invoke with every required non-`url` setting omitted from the
 snapshot → `provider-error` (the test plugin returns `missing_setting`; a plugin with no
 required non-`url` settings passes on a valid result); budgets (`describe_ms`, `install_ms`,

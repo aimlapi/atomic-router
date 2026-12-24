@@ -4432,3 +4432,142 @@ the file falls back to the boot token until restart.
 `crates/mcp/src/lib.rs`; `crates/admin-ui/src/lib.rs`; `crates/shared/src/auth.rs`;
 `crates/config/src/schema.rs`; `config/default.toml`; `docs/self-hosting.md`;
 `spec/security.md`; `spec/data-shapes.md`; tests `p8_security_ops.rs`.
+
+---
+
+## D137 — MCP tool and skill name resolution (short names and URIs)
+
+*2026-12-24*
+
+**Decision.** `tools/call` keeps the registered `mcp_name` canonical and adds resolution:
+1. exact registered `mcp_name` (or its `naming::normalize_mcp_name` form, case/separator
+   tolerant — unique in the catalog);
+2. else the declared plugin-local `manifest.name`, normalized the same way, when exactly
+   one installed catalog entry has it (`hirebase_estimate`, `monid_run`, `arxiv_search`);
+3. an ambiguous declared name → JSON-RPC `-32602` listing every candidate registered name
+   (message `` ambiguous tool `x`: matches a, b; use the registered name ``, data
+   `candidates`);
+4. no match → the existing lazy-refresh-and-retry once path, then `-32602` `unknown tool:
+   <name>` with the closest registered names (`did you mean: …`, data `candidates`), or a
+   `search_tool`/`tools/list` hint when none is close. Exact registered names behave as
+   before. `tools/list`, `search_tool`, and the chat `tools` merge still expose the
+   registered name only.
+
+Skills: `skills/get` and `resources/read` resolve the canonical
+`skill://<owner>/<skill>/<path>` (owner = `router` or plugin slug) first, then the short
+`skill://<skill>/<path>` when exactly one owner has that skill name (for example
+`skill://jobs/SKILL.md`). `resources/read` returns the canonical content URI for a short
+read; `skills/get` rebinds the returned skill's URI (and file resource URIs) to the
+requested URI because rmcp requires `result.skill.uri == request.uri`. Ambiguous short
+skill URI → `-32602` listing candidate canonical URIs; unknown skill URI → an error whose
+message suggests available canonical `SKILL.md` URIs; `resources/read` on a missing path
+inside a known skill suggests that skill's files (a non-`SKILL.md` path on `skills/get`
+suggests the skill's `SKILL.md` URI).
+
+The bundled `atomic-router` skill documents the registered-name and slug rules
+(`local_<stem>__<name>`, `<org>_<repo>__<asset>__<name>`, normalization and 64-char hash
+truncation, skill owner `local_<stem>`/`github_<org>_<repo>__<asset>`); the provider skills
+keep using their declared short names, which now work verbatim on a fresh local install.
+`spec/provider-contract.md`, `spec/data-shapes.md` §6/§7, `spec/L3-flows/mcp-skills.md`,
+`docs/architecture.md` and the MCP `instructions` state both forms.
+
+**Why.** Issue #11: two tryout personas hit `unknown tool: hirebase_estimate` /
+`unknown tool: arxiv_search` and `-32002` for `skill://hirebase/jobs/SKILL.md` after a
+local install, because registered names carry the plugin prefix (`local_<wasm-stem>__`) and
+skill owners are slugs. Short names are what plugin authors and bundled skills naturally
+write; resolving an unambiguous short name keeps the registry prefix authoritative while
+making both forms work. Suggesting candidates turns a dead end into one corrected call.
+
+**Cost.** A short declared name is ambiguous when two plugins declare it — the error lists
+candidates and the registered name is required; the exact-name fast path stays indexed and
+the catalog is scanned only for a declared short name or a miss (small rows); error
+messages gain candidate text; `skills/get` changes the returned short
+URI rather than canonicalizing it. No schema or database change.
+
+**Refs.** Issue #11; `crates/catalog/src/lib.rs` (`ToolResolution`, `Catalog::resolve_tool`);
+`crates/mcp/src/server.rs`; `crates/mcp/src/skills.rs`; `skills/atomic-router/SKILL.md`;
+`spec/provider-contract.md`; `spec/data-shapes.md` §6, §7; `spec/L3-flows/mcp-skills.md`;
+`spec/L3-flows/mcp-tool-call.md`;
+`crates/atomic-router/tests/p4_mcp_admin.rs` (`p4_mcp_short_tool_names_and_skill_uris_resolve`);
+`crates/provider-hirebase/src/lib.rs`, `crates/provider-monid/src/lib.rs` skill schema tests.
+
+---
+
+## D138 — Opaque-tool authoring example, name rule and conformance verdict
+
+*2026-12-24*
+
+**Decision.** `skills/add-a-plugin/SKILL.md` and `spec/provider-contract.md` now show a
+complete opaque-tool call: manifest entry with a required `message` field, MCP `tools/call`
+arguments, the exact `atomic-router.opaque.request/v1` bytes (`arguments` object inserted
+verbatim), the `atomic-router.opaque.response/v1` bytes with `content`, `is_error` and
+`measures.calls = 1`, the mapping to MCP `content`/`isError`, argument validation (the
+router does not validate against `input_schema`; the guest returns 400/422
+`provider-error` or `is_error: true`), and the registered-name rule from D137.
+
+The conformance kit's `opaque_tool_call` check synthesizes a valid arguments object from
+the first tool entry's `input_schema` required fields (simple JSON Schema types, enums,
+min/max, arrays, objects, `anyOf`/`oneOf` required branches). When the schema has required
+fields it also sends `{}`: a 400/422 `provider-error` or an `is_error: true` response is
+reported as `correctly rejected invalid input (...)`; accepting `{}` is noted; a 5xx/other
+error on the invalid probe is a failure. The valid-arguments call must return a valid
+opaque envelope with `is_error: false`; `FAIL opaque_tool_call` now means that call failed
+or the plugin rejected empty arguments with a non-4xx error when no valid arguments could
+be synthesized. Unit tests cover the argument synthesizer.
+
+**Why.** Issue #13: a new plugin author guessed the opaque payload shape wrong (first live
+call failed `"keywords field (string) required"`), had to read SQLite to learn the
+`local_...__` registered name, and saw `FAIL opaque_tool_call` when their plugin correctly
+rejected the kit's empty arguments.
+
+**Cost.** The synthesizer handles simple required fields only; an unsupported required
+schema falls back to the `{}` probe and reports the rejection as expected rather than
+proving the valid path; only the first tool entry is probed.
+
+**Refs.** Issue #13; `skills/add-a-plugin/SKILL.md`; `spec/provider-contract.md`;
+`spec/implementation-plan.md` (conformance kit); `crates/conformance/src/matrix.rs` (including
+`sample_arguments_derives_required_values` and `invalid_input_verdict_classifies_rejections`).
+
+---
+
+## D139 — Hirebase `usage` tool, self-describing estimate and `jobs` skill accuracy
+
+*2026-12-24*
+
+**Decision.** The Hirebase provider (`crates/provider-hirebase`) gains its fifteenth tool,
+`hirebase_usage` (`GET /v2/billing/usage/summary`, free, `measures.usd = 0`), returning the
+account's per-meter `used` / `included` / `remaining` (jobs, companies, insights, salary
+benchmarks, resume embeds), billing source, plan keys and period; verified live against the
+API and OpenAPI 2.0.0 (`UsageSummaryOut`). `hirebase_estimate` now returns a
+self-describing object keeping upstream `cost` plus `would_bill` (jobs, not dollars),
+`usd` (`would_bill × $0.005`), `limit` (sent value or 10), `matching_jobs` (total when
+known — `limit: 0` or `cost < limit` — else `null`) and `note`; its description says what
+it returns and the 20-estimates/24h Free limit.
+
+The bundled `jobs` skill is corrected to the live payload: `_id`, `job_title`,
+`company_name`, `location_raw`, `location_type`, `salary_range` (usually null), `_id` and
+`application_link`; `location_types` is work arrangement and `geo_locations.country` is
+geography (Berlin remote example: `{"location_types":["Remote"],"geo_locations":
+[{"country":"Germany"}]}`); `hirebase_estimate` / `hirebase_usage` semantics; one Free-plan
+source of truth in `docs/keys-needed.md` (lifetime 1,000 jobs / 100 companies / 25 insights
+/ 5 salary benchmarks / 0 resume embeds; 20 estimates per 24h) referenced by the skill and
+used in tool descriptions; explicit privacy/consent note before `hirebase_embed_resume`
+saves the CV at Hirebase; save-large-output-to-disk guidance. A provider unit test checks
+every backticked `hirebase_*` tool and every backticked snake_case field in `SKILL.md`
+against the descriptor's entry names and input/output schema keys.
+
+**Why.** Issue #14: the skill named fields that do not exist, returned US jobs for a naive
+remote search, left `{"cost":242}` unexplained, had conflicting Free numbers and no
+remaining-allowance tool, and lacked privacy/save-to-disk guidance. The usage endpoint is
+free and returns exact allowances, so an agent can check before spending.
+
+**Cost.** `hirebase_estimate` wraps the upstream body instead of passing it through (the raw
+`cost` is kept; future upstream fields beyond `cost` are not forwarded); `hirebase_usage`
+adds one more manifest entry and tool description to the merged catalog; the Free-plan
+table in `docs/keys-needed.md` is a snapshot verified 2026-12-24 and `hirebase_usage` is the
+live truth if Hirebase changes plans.
+
+**Refs.** Issue #14; `crates/provider-hirebase/src/{lib,tools}.rs`;
+`crates/provider-hirebase/SKILL.md`; `docs/keys-needed.md`; `docs/vision.md`;
+`docs/architecture.md`; `spec/glossary.md`; `spec/L4-tech.md`;
+`spec/implementation-plan.md`; `README.md`.
