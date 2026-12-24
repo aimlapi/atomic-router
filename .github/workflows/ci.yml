@@ -16,6 +16,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
   EXCLUDES: >-
     --exclude atomic-router-provider-sdk
     --exclude atomic-router-test-plugin
@@ -32,6 +34,13 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/dotnet \
+            /usr/local/lib/android /usr/local/share/boost /usr/share/swift || true
+          df -h /
 
       - name: Install Rust toolchain and wasm target
         run: |
