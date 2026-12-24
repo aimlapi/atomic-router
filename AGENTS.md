@@ -26,7 +26,7 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | `docs/decisions.md` | ADR log, append-only (`D1`, `D2`, …). |
 | `docs/research/` | Dated research notes; `README.md` is the index. |
 | `spec/` | Layered notes + Mermaid diagrams (L0–L4, flows) — best-effort, kept up to date (D51). Start at `spec/README.md`. |
-| `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>` (closed 2026-12-23, Q1–Q80 answered; new gaps get the next number). |
+| `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>` (Q1–Q87 answered; new gaps get the next number). |
 | `spec/provider-contract.md` | Provider-module contract: WIT world, descriptor, payloads, install hook. |
 | `spec/data-shapes.md` | SQLite DDL, boot config, admin ops, error envelopes, MCP specifics, pricing, defaults. |
 | `spec/security.md` | Threat model and security posture (D69). |

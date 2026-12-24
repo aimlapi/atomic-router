@@ -35,12 +35,14 @@ use crate::{McpRequestId, McpState, skills};
 /// Static server instructions (D47): the router's skills come first, then `search_tool`.
 pub const INSTRUCTIONS: &str = "\
 atomic-router is a local router for LLM, tool, media and realtime providers. \
-The router bundles two skills: `atomic-router` (endpoints, models, search_tool and the admin \
-tools) and `add-a-plugin` (build and install a provider module), and installed plugins may \
-declare their own (listed by `skills/list` under `skill://<owner>/<skill>/SKILL.md`; the \
-short `skill://<skill>/SKILL.md` also resolves when one owner has it). Read the relevant \
-skills with `skills/get` and `resources/read` before using the router. Use `search_tool` to \
-find catalog tools and media entries, then `tools/call` with the registered name (or the \
+The router bundles four skills: `atomic-router` (endpoints, models, search_tool and the admin \
+tools), `atomic-router-plugins` (install, catalogs, sync, dependencies), \
+`atomic-router-security` (caveats, secrets, what leaves the machine) and `add-a-plugin` \
+(build and install a provider module), and installed plugins may declare their own (listed \
+by `skills/list` under `skill://<owner>/<skill>/SKILL.md`; the short \
+`skill://<skill>/SKILL.md` also resolves when one owner has it). Read the relevant skills \
+with `skills/get` and `resources/read` before using the router. Use `search_tool` to find \
+catalog tools and media entries, then `tools/call` with the registered name (or the \
 declared short name when it is unambiguous).";
 
 /// The MCP server handler: one cheap cloneable handle over the shared state.

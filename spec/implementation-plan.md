@@ -5,7 +5,7 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -510,10 +510,11 @@ one line per check and exits 0 when all pass, 1 otherwise; the CLI budgets can b
 overridden with `ATOMIC_ROUTER_CONFORMANCE_DESCRIBE_MS`,
 `ATOMIC_ROUTER_CONFORMANCE_INSTALL_MS` and `ATOMIC_ROUTER_CONFORMANCE_FIRST_EVENT_MS`
 (integer milliseconds). `tests/run_test_plugin.rs` calls `run` on the built test-plugin
-wasm (default budgets) and `tests/run_network_plugins.rs` calls `run_with` with generous
-budgets (120 s each) on the five built provider plugin wasms, because that test checks
-contract/surface conformance rather than host speed and a cold wasmtime compile on a slow
-CI runner can exceed the defaults.
+wasm (default budgets) and `tests/run_network_plugins.rs` calls `run_with_dependencies`
+with generous budgets (120 s each) and the `jobs` dependency map (D148) on the eight
+shipped provider plugin wasms (D175), because that test checks contract/surface
+conformance rather than host speed and a cold wasmtime compile on a slow CI runner can
+exceed the defaults.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 

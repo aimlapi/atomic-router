@@ -102,7 +102,7 @@ is the reliable way to discover tools.
 
 **Plugin skills.** Provider plugins bring their own skills at
 `skill://<plugin-slug>/<skill>/SKILL.md`; the owner slug is `local_<wasm file stem>` for
-a local install (for example `skill://local_atomic_router_provider_hirebase/jobs/SKILL.md`)
+a local install (for example `skill://local_atomic_router_provider_hirebase/hirebase/SKILL.md`)
 and `github_<org>_<repo>__<asset>` for a GitHub install. `skills/list` shows the exact
 canonical URI.
 

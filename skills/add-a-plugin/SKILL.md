@@ -17,7 +17,7 @@ tools, media, pricing — must be synced from the provider: `sync()` fetches the
 writes a JSON snapshot atomically under `/data`, and `describe()` returns that snapshot
 (static descriptor + snapshot entries). Set `catalog_ttl_s > 0` so the host calls `sync()`
 after install, on `admin_plugins_refresh` and from the background loop when the TTL
-expires. Static lists are only for fixed protocol surfaces (e.g. Hirebase's 15 API tools).
+expires. Static lists are only for fixed protocol surfaces (e.g. Hirebase's 16 API tools).
 A new model/tool/price on an existing surface needs **no new plugin version**; only a new
 API surface or protocol shape does. Keep the snapshot format versioned and tolerate a
 missing/corrupt snapshot (describe returns the static descriptor); `sync()` with a required

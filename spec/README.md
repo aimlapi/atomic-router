@@ -21,7 +21,7 @@ described here, update the layer.
 | [`security.md`](./security.md) | Threat model and security posture (D69) |
 | [`implementation-plan.md`](./implementation-plan.md) | Workspace, phases, test plan, verification (D78) |
 | [`glossary.md`](./glossary.md) | The code's names (D54) |
-| [`open-questions.md`](./open-questions.md) | The gap ledger — closed 2026-12-23 (Q1–Q80 answered) |
+| [`open-questions.md`](./open-questions.md) | The gap ledger — closed 2026-12-23 (Q1–Q80 answered), Q81–Q87 answered 2026-12-24 |
 
 ## Rules
 

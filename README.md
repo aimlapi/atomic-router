@@ -11,7 +11,7 @@ everything an agent needs. It speaks the wire formats agents already use, expose
 as MCP tools, keeps your keys and usage records local, and extends by dropping in a wasm
 plugin — no fork, no release, no glue service.
 
-> **Status:** implemented (P0–P6) + contract 0.2.0 design (D147–D153) — a 26-crate workspace shipping the `atomic-router`
+> **Status:** implemented (P0–P6) + contract 0.2.0 design (D147–D153) and implementation (D154–D174) — a 26-crate workspace shipping the `atomic-router`
 > binary, wasm provider host and guest SDK, Switchyard translation, routing, catalog,
 > ingress, MCP server, admin REST/MCP API, embedded admin UI and conformance kit
 > ([`spec/implementation-plan.md`](./spec/implementation-plan.md)).
@@ -265,7 +265,7 @@ Start here: [`docs/vision.md`](./docs/vision.md) · [`docs/architecture.md`](./d
 [`spec/provider-contract.md`](./spec/provider-contract.md) ·
 [`spec/data-shapes.md`](./spec/data-shapes.md) ·
 [`spec/security.md`](./spec/security.md) ·
-[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D144).
+[`docs/decisions.md`](./docs/decisions.md) (the ADR log, D1–D178).
 
 ## Write your own plugin
 

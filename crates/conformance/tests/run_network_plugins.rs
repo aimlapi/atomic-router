@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use atomic_router_conformance::{Budgets, DependencyMap};
 
-const PLUGINS: [(&str, &str); 5] = [
+const PLUGINS: [(&str, &str); 8] = [
     (
         "atomic-router-provider-hirebase",
         "atomic_router_provider_hirebase.wasm",
@@ -31,6 +31,18 @@ const PLUGINS: [(&str, &str); 5] = [
         "atomic-router-provider-aimlapi",
         "atomic_router_provider_aimlapi.wasm",
     ),
+    (
+        "atomic-router-provider-atomic-mail",
+        "atomic_router_provider_atomic_mail.wasm",
+    ),
+    (
+        "atomic-router-provider-jev",
+        "atomic_router_provider_jev.wasm",
+    ),
+    (
+        "atomic-router-provider-jobs",
+        "atomic_router_provider_jobs.wasm",
+    ),
 ];
 
 /// Generous budgets for the real network-plugin wasms on a cold runner (2 minutes each).
@@ -41,8 +53,8 @@ const NETWORK_BUDGETS: Budgets = Budgets {
 };
 
 /// The `jobs` combo plugin's three declared dependencies mapped to their local wasm builds
-/// (D151). Stream 3's `call_plugin` checks consume this map; passing it now is compile-only
-/// plumbing for the kit's dependency API.
+/// (D148, D151); the kit's `dependencies`/`call_plugin` checks consume this map (other
+/// plugins ignore it).
 fn jobs_dependency_map() -> DependencyMap {
     [
         (

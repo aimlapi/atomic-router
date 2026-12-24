@@ -616,10 +616,6 @@ fn replace_entries_preserving_operator(
 mod tests {
     use super::*;
     use atomic_router_shared::surface::{PluginSource, PluginStatus};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
     fn temp_db() -> (tempfile::TempDir, Db) {
         let dir = tempfile::tempdir().expect("tempdir");
         let db = Db::open(&dir.path().join("router.sqlite3")).expect("open");

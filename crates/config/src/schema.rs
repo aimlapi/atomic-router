@@ -315,9 +315,10 @@ impl Default for SystemPromptConfig {
 pub fn default_system_prompt_text(mcp_url: &str) -> String {
     format!(
         "This request is routed through atomic-router. The router exposes an MCP server at \
-         {mcp_url} with tools and skills: read the atomic-router skill \
-         (skill://router/atomic-router/SKILL.md) and use search_tool to discover tools, models \
-         and how to use them."
+         {mcp_url} with tools and skills: the four bundled skills are atomic-router, \
+         atomic-router-plugins, atomic-router-security and add-a-plugin (each at \
+         skill://router/<name>/SKILL.md), plus plugin skills. Read the relevant one, and use \
+         search_tool to discover tools, models and how to use them."
     )
 }
 
@@ -918,10 +919,15 @@ mod tests {
         assert_eq!(config.effective_mcp_url(bound), "http://127.0.0.1:8788/mcp");
         let text = config.effective_text(bound).unwrap();
         assert!(text.contains("http://127.0.0.1:8788/mcp"), "{text}");
-        assert!(
-            text.contains("skill://router/atomic-router/SKILL.md"),
-            "{text}"
-        );
+        for name in [
+            "atomic-router",
+            "atomic-router-plugins",
+            "atomic-router-security",
+            "add-a-plugin",
+        ] {
+            assert!(text.contains(name), "default text missing {name}: {text}");
+        }
+        assert!(text.contains("skill://router/<name>/SKILL.md"), "{text}");
         assert!(text.contains("search_tool"), "{text}");
         assert!(
             text.chars().count() <= 400,

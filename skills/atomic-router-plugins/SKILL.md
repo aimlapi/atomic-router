@@ -47,7 +47,7 @@ protocol shape needs one.
   operator price edits on surviving rows are kept.
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
   dependencies, ≤ 16 MiB descriptor. Measured: fal 1,500 endpoints, aimlapi 1,511 rows / 793 ids →
-  448 models + 979 Agent Tools, openrouter 489 models, monid 5,202 endpoints, hirebase 15
+  448 models + 979 Agent Tools, openrouter 489 models, monid 5,202 endpoints, hirebase 16
   static tools, Atomic Mail 14 MCP tools, Jev 2 aliases + 3 versioned ids.
 - Large catalogs: `tools/list` is 100 per page (53 pages for monid); `search_tool` picks
   one entry. Chat tool merge defaults to `[tools] merge = "matching"` with

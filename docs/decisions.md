@@ -6861,3 +6861,159 @@ GitHub dependencies transitively as `github:aimlapi/atomic-router:v0.1.0:*` (all
 `golden_fixtures`, `describe` (1054 ms), `contract`, `descriptor`, `sync`, `install`,
 `opaque_tool_call: entry=jobs_profile` (7 ms), `error_return`, `dependencies` (3 resolved),
 `call_plugin`, `budgets` all pass.
+
+
+---
+
+## D175 — Four bundled router skills embedded: MCP instructions and default system prompt (Stream 9 of D153)
+
+*2026-12-24*
+
+**Decision.** `crates/mcp/src/skills.rs` embeds the four router-bundled `SKILL.md` files
+under owner `router` (not `skills` rows, D104): `atomic-router`,
+`atomic-router-plugins`, `atomic-router-security` and `add-a-plugin` — 32,856 bytes total
+(≤ 40 KiB, asserted by unit test), four unique frontmatter names, URIs
+`skill://router/<name>/SKILL.md`. The MCP `instructions` (`crates/mcp/src/server.rs`) name
+the four skills and `search_tool`; the default system prompt
+(`crates/config/src/schema.rs::default_system_prompt_text`, 388 chars ≤ the 400-char test)
+names all four, the `skill://router/<name>/SKILL.md` URI shape and `search_tool`.
+Integration tests `p4_mcp_skills` and `p6_bundled_skills` now expect 5 skills/5 resources
+(the four bundled plus the fixture plugin skill) and read the two new bundled skills over
+MCP (`resources/read`).
+
+Content drift fixed in the same change: `skills/atomic-router/SKILL.md`'s plugin-skill URI
+example now uses the renamed `hirebase` skill (`skill://local_atomic_router_provider_hirebase/hirebase/SKILL.md`);
+`skills/atomic-router-plugins/SKILL.md` and `skills/add-a-plugin/SKILL.md` say sixteen
+static Hirebase tools (D172), not fifteen.
+
+**Why.** D153's four-skill budget and prompt/instructions mention is the last piece of the
+design that lived only in the docs; embedding the files makes `skills/list` return the
+four guides every connection sees.
+
+**Refs.** D41, D47, D104, D153, D172; `crates/mcp/src/{skills,server}.rs`;
+`crates/config/src/schema.rs`; `skills/*/SKILL.md`; `spec/data-shapes.md` §7.
+
+**Tests.** `cargo test -p atomic-router-mcp -p atomic-router-config --lib` (bundled count 4,
+URIs, unique names, ≤ 40 KiB; default prompt names the four + `search_tool`);
+`cargo test -p atomic-router --test p4_mcp_admin --test p6_lifecycle`.
+
+---
+
+## D176 — Final truth pass: ADR bounds, ledger references, conformance network coverage and store test cleanup (Stream 9)
+
+*2026-12-24*
+
+**Decision.** Closing documentation pass over the merged tree: ADR upper bounds in
+`docs/architecture.md`, `docs/vision.md`, `README.md` and `llms.txt` move to D1–D178 and
+`spec/data-shapes.md` to D79–D178; `spec/implementation-plan.md`'s header records the
+implementation streams (D154–D174) and final integration (D175–D178); stale "closed
+(Q1–Q80)" ledger wording in `docs/vision.md`, `spec/README.md` and `AGENTS.md` becomes
+Q1–Q87 answered; `spec/implementation-plan.md`'s conformance note matches the test
+(eight shipped plugin wasms, `run_with_dependencies` with the `jobs` dependency map).
+`crates/conformance/tests/run_network_plugins.rs` now runs the kit over all eight shipped
+provider wasms (adds `atomic-mail`, `jev`, `jobs` to the previous five) with the jobs
+dependency map. `crates/store/src/plugins.rs` tests drop the unused
+`AtomicU64`/`Ordering` imports and dead `COUNTER` static so `clippy -D warnings` is green.
+No provider behavior changed.
+
+**Why.** After nine parallel streams, the docs' bounds and the conformance test's plugin
+list were the remaining cross-stream drift; the gate must run on the same inputs it
+describes.
+
+**Refs.** D147–D174; `docs/{architecture,vision,decisions}.md`; `spec/{data-shapes,implementation-plan,README}.md`;
+`AGENTS.md`; `README.md`; `llms.txt`; `crates/store/src/plugins.rs`;
+`crates/conformance/tests/run_network_plugins.rs`; `skills/*/SKILL.md`.
+
+**Tests.** The full sequence in D177.
+
+---
+
+## D177 — Final integration gate: full verification sequence green (Stream 9)
+
+*2026-12-24*
+
+**Result.** From this tree (base `d76ed6a` plus D175–D178 commits):
+`cargo fmt --check` clean; `cargo clippy --workspace <11 guest exclusions> -- -D warnings`
+clean; `cargo check --workspace --all-targets <exclusions>` clean; all ten
+`wasm32-wasip2` release builds succeeded — `atomic_router_test_plugin.wasm` 279,535 B,
+`atomic_router_test_dep_plugin.wasm` 206,206 B, `atomic_router_provider_aimlapi.wasm`
+861,134 B, `_openrouter.wasm` 494,168 B, `_fal.wasm` 542,019 B, `_monid.wasm` 501,696 B,
+`_hirebase.wasm` 909,631 B, `_atomic_mail.wasm` 431,008 B, `_jev.wasm` 392,837 B,
+`_jobs.wasm` 895,834 B.
+
+Provider host unit tests (7 lines): openrouter 23, fal 24, monid 33, hirebase 29,
+atomic-mail 25, jev 19, jobs 25 — 178 passed, 0 failed. Workspace tests (host crates):
+283 passed, 0 failed across 51 test binaries (p0 6, p1 11, p2 14, p3 17, p4 14, p5 19,
+p6 5, p7_system_prompt 9, p7_admin_ui 5, p8 14, p9 7, p10 4, p11 7, p12 8, p13 9,
+workspace_deps 1, plus unit tests and the conformance crate's two integration tests).
+`cargo test -p atomic-router-conformance`: 5 unit + `run_network_plugins` 1 (all eight
+shipped wasms, ~19 s) + `run_test_plugin` 1 = 7 passed, 0 failed. UI:
+`cd ui && npm ci && npm run build && npm run typecheck` clean; `ui/dist` rebuilt
+byte-identically to the committed output (no diff).
+
+**Why.** The acceptance gate for the public tag: every command in AGENTS.md is the
+sequence in `spec/implementation-plan.md`, run in order from the merged tree.
+
+**Refs.** `spec/implementation-plan.md` "Verification commands"; `AGENTS.md`.
+
+---
+
+## D178 — Live smoke on the v0.1.0 default plugin list (Stream 9)
+
+*2026-12-24*
+
+**Result.** Router built from this tree (`target/release/atomic-router`), temporary managed
+dir/database, loopback ports 19787/19788/19789, `catalog_check_interval_s = 0`,
+`ATOMIC_ROUTER_GITHUB_BASE_URL=http://127.0.0.1:18990` pointing at a loopback release stub
+serving `/aimlapi/atomic-router/releases/download/v0.1.0/<asset>` from
+`target/wasm32-wasip2/release`, `[plugins] default` = the eight GitHub ids at `v0.1.0`
+(D152) — no real GitHub tag exists yet.
+
+- **Boot:** 8 asset fetches; `admin_plugins_list` → 8 `active`, contract
+  `atomic-router:provider@0.2.0`; `catalog_ttl_s` 86400 for aimlapi, openrouter, fal,
+  monid, atomic-mail, jev and 0 for hirebase and jobs; jobs declares three dependencies
+  (`hirebase`, `atomic-mail`, `jev`), `missing_dependencies: []`, `sync_error: null`.
+- **Keys + dynamic catalogs** (`admin_settings_set` with dev-vault keys, then
+  `admin_plugins_refresh`; all free read-only listing syncs, `status = active`,
+  `sync_error = null`): atomic-mail 0.89 s → 14 `mail_*` entries; jev 0.44 s → 5 models
+  (2 aliases + 3 versioned ids); aimlapi 2.67 s → 448 models + 987 entries (8 static +
+  979 `aimlapi_tools_*`); openrouter 0.83 s → 532 models (489 chat + 43 embedding); fal
+  39.66 s → 1,504 entries (8 curated + `fal_schema` + 1,495 dynamic; the live list grew
+  by 2 endpoints since D157's 1,493); monid 110.5 s → 5,210 entries (8 static + 5,202
+  dynamic). Total catalog: **985 models** (chat 852, embedding 58, audio_tts 24,
+  audio_stt 24, decision 17, realtime 10) and **7,737 tool/media entries** (aimlapi 987,
+  monid 5,210, fal 1,504, hirebase 16, atomic-mail 14, jobs 6; kinds tool 6,228 / media
+  1,509).
+- **MCP:** `initialize` instructions name the four bundled skills and `search_tool`;
+  `skills/list` → **8 skills**: the four router-bundled (`skill://router/atomic-router`,
+  `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`) plus plugin-owned
+  `atomic-mail`, `hirebase`, `jobs`, `monid`; `search_tool` finds the six `jobs_*` tools.
+- **Calls:** `jobs_profile {"action":"get"}` → ok, empty skeleton, 15 missing fields,
+  `next_question` "What is your full name?", record `01a2a94a-a94b-73e4-a98d-d1f700d34c78`,
+  cost **$0.00**. Jev noul: `POST /v1/decisions` with model `jev-latest`, one `noul`
+  question `must_smoke_1` → `{"answers":[{"noul":0.98,"question_id":"must_smoke_1",
+  "type":"noul"}],"usage":{"input_tokens":352,"output_tokens":24,"cached_input_tokens":0,
+  "measures":{"requests":1}}}`, record `01a2a94a-a9f4-7059-9e29-4b735b12d83a`,
+  `cost_usd = 0.000014784` ($0.042/M × 352 input tokens; < $0.001). Atomic Mail self-send:
+  `mail_send_email` to `test-agent@atomicmail.ai`, subject "atomic-router v0.1.0 final
+  smoke" → `{"status":"sent","message_id":"Mdf77575dd2d6a4a71c0fdc15","to":
+  ["test-agent@atomicmail.ai"]}`, record `01a2a94b-1b05-7395-b4c9-f43a047c0ed2`, cost
+  **$0.00** (1 of the 100/day quota). Optional Hirebase upload: `hirebase_embed_resume
+  {"text": …}` → MCP `isError: true`, `{"error":{"code":"limit_exceeded","message":
+  "You've reached your plan's included usage of 0 for this period. Upgrade at
+  /v2/billing/portal to continue."}}` (the Free plan includes 0 resume embeds, D151);
+  record `01a2a94b-343f-7516-a2c7-4195d3f8d24f`, status `error`, cost **$0.00**.
+- **Live spend: $0.000014784 total.** Records summary: 4 requests, tokens_in 352,
+  tokens_out 24, `cost_usd = 0.000014784`; by plugin: jobs 1/$0, jev 1/$0.000014784,
+  atomic-mail 1/$0, hirebase 1/$0. Router and stub stopped afterwards.
+
+**What still blocks the public tag** (manager actions): flip `aimlapi/atomic-router` from
+private to public; run the release workflow so the `v0.1.0` assets exist (8 wasms, 3
+binaries, `install.sh`, `SHA256SUMS`); commit/tag `v0.1.0` and push; then run the real
+one-liner `curl … install.sh | sh` acceptance against the public release (not runnable at
+this tree because no tag or public release exists yet).
+
+**Refs.** D147–D153, D154–D174; `config/default.toml`; `crates/provider-*`; `skills/*/SKILL.md`.
+
+**Tests.** Live smoke (never in CI); the hermetic versions are `p11_dynamic_catalogs`,
+`p12_dependencies`, `p13_distribution` and the conformance network-plugin test (D177).
