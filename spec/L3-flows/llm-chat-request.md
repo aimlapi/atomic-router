@@ -47,6 +47,20 @@ sequenceDiagram
     Tel->>Tel: compute cost (D62), write async (D68)
 ```
 
+## Aliases and chain composition (D72, D187)
+
+`plan` applies the single-step alias map once before building the chain: a request for
+`alias` resolves to `target`, and every `models` row's canonical `name` is
+`alias(declared_name)` else `declared_name`, recomputed in the same transaction on
+`admin_aliases_set` / `admin_aliases_remove` (no refresh needed). Shadowing a real model
+name is legal — the alias wins for requests, and the shadowed model's rows are renamed to
+the target, so provider rows declared under either name join one `(surface, target)` chain,
+ordered by `sort_price` (D62). A request for the target then fails over across provider
+plugins/families before commit (D56); removing the alias restores the shadowed names and
+splits the chains immediately. `aliases_set` requires an existing canonical target that is
+not itself an alias key and `alias != target`; dangling aliases stay stored and resolve to
+`unknown_model` 404 (D105).
+
 ## System-prompt injection (D129)
 
 When `[system_prompt] enabled` (the default, `spec/data-shapes.md` §2), `ingress` prepends
@@ -103,13 +117,16 @@ or wrong-type required field is a local 400 `invalid_request` naming the field
 ## Failure paths
 
 - **Before the commit point** (nothing written to the client yet): an upstream error,
-  `provider-error`, timeout (`first_event_ms`), wasm trap, `cpu_budget`, or missing required
-  setting discards the attempt (cancelled in `provider_host`, D59) and moves to the next
-  target in the chain (D56). No retries within a provider (D22). Queue wait counts only
-  against `total_ms`, not against `first_event_ms` (D82).
+  `provider-error`, a provider stream whose first event is `finish` with `reason = "error"`
+  (the attempt row records the event's code/message, `http_status` NULL, D188), timeout
+  (`first_event_ms`), wasm trap, `cpu_budget`, or missing required setting discards the
+  attempt (cancelled in `provider_host`, D59) and moves to the next target in the chain
+  (D56). No retries within a provider (D22). Queue wait counts only against `total_ms`, not
+  against `first_event_ms` (D82).
 - **Chain exhausted before commit — last-failure-wins (D81)**: the client receives the last
-  attempt's failure in its own kind — provider error → `provider_error` (provider status,
-  code and message unchanged), deadline → `timeout` 504, trap/`cpu_budget`/memory →
+  attempt's failure in its own kind — provider error → `provider_error` (provider status
+  when the provider returned one, else 502 for an in-band pre-commit stream error; code and
+  message unchanged), deadline → `timeout` 504, trap/`cpu_budget`/memory →
   `wasm_trap` 502, missing setting → `configuration_error` 400, module protocol failure →
   `chain_exhausted` 502 only when no more specific kind applies. `total_ms` expiry before
   commit is `timeout` 504 (`RouterError.details.deadline = "total_ms"`; the data-plane
