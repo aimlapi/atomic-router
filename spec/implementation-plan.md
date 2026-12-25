@@ -5,9 +5,7 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179;
-installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service
-mode, D180–D183); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -445,7 +443,11 @@ with token; unknown `/api/v1/admin/*` 404 admin envelope still bearer-gated; wro
 405; unknown `/api/...` paths stay JSON 404/405, never `index.html`);
 `p7_admin_ui_embedded_dist_matches_disk` (every committed file under `ui/dist` is served
 byte-identical to disk; embedded index equals `ui/dist/index.html`; referenced assets
-exist on disk).
+exist on disk); `p7_admin_ui_bundle_covers_dependency_and_sync_views` (D147, D148, D184,
+D186 UI strings in the committed bundle); `p7_admin_ui_plugin_json_carries_dependency_and_sync_fields`
+(Plugin JSON carries D147/D148/D184/D186 fields: `dependencies`, `missing_dependencies`,
+`catalog_ttl_s`, `synced_at`, `sync_error`, `missing_settings`, `models_count`,
+`entries_count`).
 
 **P7** `p7_system_prompt_every_client_format_stream_and_non_stream` (all three chat routes ×
 stream/non-stream: the fake upstream sees the injected instruction as `messages[0]`, before
@@ -532,10 +534,13 @@ exceed the defaults.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 
-**D147–D153** `p11_dynamic_catalogs` (test-plugin dynamic fixture: static before sync,
-snapshot entries after, install/admin-refresh/background TTL sync, sync failure keeps the
-snapshot and sets `sync_error`, missing settings no-op; caps 8192/8192/16 MiB; merge
-default `matching`, `merge_max` cap and `merged_tools`; empty price rules null pricing);
+**D147–D153, D184–D186** `p11_dynamic_catalogs` (test-plugin dynamic fixture: static
+before sync, snapshot entries after, install/admin-refresh/background TTL sync, sync
+failure keeps the snapshot and sets `sync_error`, missing settings no-op leaves
+`synced_at = 0` and lists `missing_settings`, setting the key wakes the loop immediately
+(3600 s tick) and fills the catalog without `admin_plugins_refresh`, `admin_plugins_refresh`
+still syncs; caps 8192/8192/16 MiB; merge default `matching`, `merge_max` cap and
+`merged_tools`; empty price rules null pricing);
 `p12_dependencies` (closure over the loopback GitHub stub: pinned id, same-repo key → same
 tag, `/releases/latest` redirect, already installed, missing local dep, dependency failure
 `stage = dependency`; `call-plugin` success/undeclared/unavailable/unknown entry/depth/

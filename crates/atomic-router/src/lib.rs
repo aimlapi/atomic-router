@@ -243,9 +243,12 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
 
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
 
-    // D147: the background dynamic-catalog sync loop starts right after the readiness line
-    // (first pass immediately, then every `catalog_check_interval_s`; 0 disables it).
+    // D147, D185: the background dynamic-catalog sync loop starts right after the readiness
+    // line (first pass immediately, then every `catalog_check_interval_s`; 0 disables it).
+    // `admin_settings_set` wakes it for an immediate pass on a setting change.
     let catalog_check_interval_s = limits.catalog_check_interval_s.max(0) as u64;
+    let catalog_wake = Arc::new(tokio::sync::Notify::new());
+    control.set_catalog_wake(catalog_wake.clone());
     if catalog_check_interval_s > 0 {
         atomic_router_catalog::refresh::spawn_catalog_sync_loop(
             db.clone(),
@@ -253,6 +256,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             resolved.managed_dir.clone(),
             catalog_check_interval_s,
             control.lifecycle_handle(),
+            catalog_wake,
         );
     }
 

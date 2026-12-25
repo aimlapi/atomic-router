@@ -384,6 +384,14 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "Client API key",
         "Get started",
         "Connect a client",
+        "missing_settings",
+        "models_count",
+        "entries_count",
+        "set the key to sync the full catalog",
+        "Open settings",
+        "Sync now",
+        "Syncing catalog",
+        "Sync started for",
     ] {
         assert!(
             js.contains(needle),
@@ -425,6 +433,14 @@ async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
         assert_eq!(body["catalog_ttl_s"], 0, "{body}");
         assert_eq!(body["synced_at"], 0, "{body}");
         assert_eq!(body["sync_error"], Value::Null, "{body}");
+        // D184/D186: required setting unset is reported; catalog counts are the static rows.
+        assert_eq!(
+            body["missing_settings"],
+            serde_json::json!(["api_key"]),
+            "{body}"
+        );
+        assert_eq!(body["models_count"], 6, "{body}");
+        assert_eq!(body["entries_count"], 2, "{body}");
     }
     let list: Value = client
         .get(h.admin_url("/api/v1/admin/plugins"))
@@ -445,6 +461,13 @@ async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
     assert_eq!(item["catalog_ttl_s"], 0, "{list}");
     assert_eq!(item["synced_at"], 0, "{list}");
     assert_eq!(item["sync_error"], Value::Null, "{list}");
+    assert_eq!(
+        item["missing_settings"],
+        serde_json::json!(["api_key"]),
+        "{list}"
+    );
+    assert_eq!(item["models_count"], 6, "{list}");
+    assert_eq!(item["entries_count"], 2, "{list}");
     let detail: Value = client
         .get(h.admin_url(&format!(
             "/api/v1/admin/plugins/{}",
@@ -470,4 +493,11 @@ async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
     assert_eq!(detail["plugin"]["catalog_ttl_s"], 0, "{detail}");
     assert_eq!(detail["plugin"]["synced_at"], 0, "{detail}");
     assert_eq!(detail["plugin"]["sync_error"], Value::Null, "{detail}");
+    assert_eq!(
+        detail["plugin"]["missing_settings"],
+        serde_json::json!(["api_key"]),
+        "{detail}"
+    );
+    assert_eq!(detail["plugin"]["models_count"], 6, "{detail}");
+    assert_eq!(detail["plugin"]["entries_count"], 2, "{detail}");
 }

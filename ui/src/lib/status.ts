@@ -70,6 +70,36 @@ export function refreshTooltip(plugin: Plugin): string {
     : 'Describe the module again and refresh the catalog (static catalog — no sync)';
 }
 
+export type CatalogState = 'static' | 'needs-settings' | 'failed' | 'syncing' | 'synced';
+
+/** Dynamic-catalog UI state: a missing required setting cannot sync (D184, D186). */
+export function catalogState(plugin: Plugin): CatalogState {
+  if (plugin.catalog_ttl_s <= 0) return 'static';
+  if (plugin.missing_settings.length > 0) return 'needs-settings';
+  if (plugin.sync_error) return 'failed';
+  if (plugin.synced_at === 0) return 'syncing';
+  return 'synced';
+}
+
+/** "Needs api_key — set the key to sync the full catalog" (D186). */
+export function needsSettingsMessage(plugin: Plugin): string {
+  const names = plugin.missing_settings.join(', ');
+  const hasKey = plugin.missing_settings.some((name) => name.toLowerCase().includes('key'));
+  return hasKey
+    ? `Needs ${names} — set the key to sync the full catalog`
+    : `Needs ${names} — set ${names} to sync the full catalog`;
+}
+
+/** Catalog counts summary: "448 models · 987 entries" (D186). */
+export function catalogCountsLabel(plugin: Plugin): string {
+  const models = `${plugin.models_count} ${plugin.models_count === 1 ? 'model' : 'models'}`;
+  const entries = `${plugin.entries_count} ${plugin.entries_count === 1 ? 'entry' : 'entries'}`;
+  return `${models} · ${entries}`;
+}
+
+/** Poll interval while a dynamic catalog is syncing (D186). */
+export const SYNC_POLL_MS = 1500;
+
 export function surfaceColor(surface: string): BadgeColor {
   switch (surface) {
     case 'chat':

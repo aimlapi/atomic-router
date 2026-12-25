@@ -258,15 +258,29 @@ async fn p11_dynamic_keyless_noop_then_background_ttl_sync() {
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "active");
     assert_eq!(body["sync_error"], Value::Null);
-    assert!(body["synced_at"].as_i64().unwrap() > 0);
+    // D184: the keyless no-op sync does not advance synced_at, so the plugin stays due.
+    assert_eq!(body["synced_at"], 0, "{body}");
+    assert_eq!(body["missing_settings"], json!(["api_key"]), "{body}");
     let plugin_id = body["id"].as_str().unwrap().to_string();
     assert_eq!(tool_local_names(&h).await, vec!["echo", "image"]);
 
-    // Setting the key marks the catalog due; the background loop syncs within one tick.
+    // Setting the key marks the catalog due, wakes the loop and the background sync fills
+    // the catalog within one tick (the person's paste-key → full-catalog flow, no refresh).
     let (status, body) = set_setting(&h, &plugin_id, "api_key", "k").await;
     assert_eq!(status, 200, "{body}");
     let tools = wait_for_tools(&h, |names| names.contains(&"dyn_alpha".to_string())).await;
     assert_eq!(tools, vec!["dyn_alpha", "echo", "image"], "{tools:?}");
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        &format!("/plugins/{}", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["plugin"]["missing_settings"], json!([]), "{body}");
+    assert_eq!(body["plugin"]["sync_error"], Value::Null, "{body}");
+    assert!(body["plugin"]["synced_at"].as_i64().unwrap() > 0, "{body}");
 
     // A later snapshot change replaces the dynamic entries on the next tick.
     let second = snapshot(&[("dyn_beta", "Beta")]);
@@ -276,6 +290,91 @@ async fn p11_dynamic_keyless_noop_then_background_ttl_sync() {
         names.contains(&"dyn_beta".to_string()) && !names.contains(&"dyn_alpha".to_string())
     })
     .await;
+    assert_eq!(tools, vec!["dyn_beta", "echo", "image"], "{tools:?}");
+}
+
+#[tokio::test]
+async fn p11_dynamic_setting_change_wakes_sync_and_refresh_still_works() {
+    support::set_install_status("dyn4", 200);
+    let base = support::base("dyn4");
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_dynamic_wasm(dir.path(), "dynwake");
+    // The tick interval is far above the test timeout, so entries can only appear if the
+    // setting change wakes the background loop immediately (D185).
+    let h = Harness::start_with("[limits]\ncatalog_check_interval_s = 3600\n");
+    let first = snapshot(&[("dyn_alpha", "Alpha")]);
+    let (status, body) = install(
+        &h,
+        &source,
+        json!({
+            "upstream_url": base,
+            "catalog_json": first,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["synced_at"], 0, "{body}");
+    assert_eq!(body["sync_error"], Value::Null, "{body}");
+    assert_eq!(body["missing_settings"], json!(["api_key"]), "{body}");
+    let plugin_id = body["id"].as_str().unwrap().to_string();
+    assert_eq!(tool_local_names(&h).await, vec!["echo", "image"]);
+
+    // Refresh with the key still missing is a 200 no-op: still due, no sync_error.
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::POST,
+        &format!("/plugins/{}/refresh", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["synced_at"], 0, "{body}");
+    assert_eq!(body["sync_error"], Value::Null, "{body}");
+    assert_eq!(body["missing_settings"], json!(["api_key"]), "{body}");
+    assert_eq!(tool_local_names(&h).await, vec!["echo", "image"]);
+
+    // Setting the key wakes the loop immediately: full catalog without refresh, long
+    // before the 3600 s tick.
+    let started = Instant::now();
+    let (status, body) = set_setting(&h, &plugin_id, "api_key", "k").await;
+    assert_eq!(status, 200, "{body}");
+    let tools = wait_for_tools(&h, |names| names.contains(&"dyn_alpha".to_string())).await;
+    assert_eq!(tools, vec!["dyn_alpha", "echo", "image"], "{tools:?}");
+    let wake = started.elapsed();
+    assert!(
+        wake < Duration::from_secs(20),
+        "setting change wake took {wake:?}"
+    );
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        &format!("/plugins/{}", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["plugin"]["missing_settings"], json!([]), "{body}");
+    assert_eq!(body["plugin"]["entries_count"], 3, "{body}");
+    assert!(body["plugin"]["synced_at"].as_i64().unwrap() > 0, "{body}");
+
+    // `admin_plugins_refresh` remains the explicit "Sync now" path for every dynamic plugin.
+    let second = snapshot(&[("dyn_beta", "Beta")]);
+    let (status, body) = set_setting(&h, &plugin_id, "catalog_json", &second).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::POST,
+        &format!("/plugins/{}/refresh", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["sync_error"], Value::Null, "{body}");
+    assert!(body["synced_at"].as_i64().unwrap() > 0, "{body}");
+    let tools = tool_local_names(&h).await;
     assert_eq!(tools, vec!["dyn_beta", "echo", "image"], "{tools:?}");
 }
 
