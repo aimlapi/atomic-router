@@ -1,54 +1,73 @@
 ---
 name: atomic-router-security
-description: atomic-router caveats and risks — client key rule (any key unless data_tokens), any-key MCP equals admin, loopback defaults, secrets and 0600 state, service logs, plugin sandbox and dependencies, what data leaves the machine per plugin, confirmation-before-send, budgets, unsigned plugins.
+description: atomic-router caveats and risks — client key rule (any key unless data_tokens / [mcp] require_token), MCP equals admin, LAN bind warning, 0700/0600 state and backups, service logs, plugin sandbox and hosts allowlist, what leaves the machine per plugin, confirmation-before-send, budgets and retention, unsigned plugins.
 ---
 
 # atomic-router security, caveats and risks
 
-- **Client key rule: any key, no key.** The data plane (`:8787`) and MCP plane
-  (`:8788/mcp`) accept any key or none (D15) — clients paste the non-secret sample
-  `atomic-router-local`. Setting `[auth] data_tokens` (each ≥ 8 chars) switches the data
-  plane to required mode: every data-plane request must carry `Authorization: Bearer
-  <token>` or `x-api-key: <token>` matching one configured entry; MCP stays any-key. Only
-  the admin REST plane (`:8789/api/v1/admin`) requires the bearer token from
-  `<managed_dir>/admin.token` (mode 0600, rotate live with
-  `atomic-router rotate-admin-token`). The Connect page, `atomic-router connect` and
-  `admin_connect_info` (`GET /connect`) report the mode, the sample key and the token
-  path — never the admin token or `data_tokens` values (only a count).
+- **Client key rule: any key, no key, or a data token.** The data plane (`:8787`) and MCP
+  plane (`:8788/mcp`) accept any key or none (D15) — clients paste the non-secret sample
+  `atomic-router-local`. Setting `[auth] data_tokens` (each ≥ 8 ASCII graphic chars)
+  switches the data plane to required mode: every data-plane request must carry
+  `Authorization: Bearer <token>` or `x-api-key: <token>` matching one configured entry.
+  `[mcp] require_token = true` (it requires non-empty `[auth] data_tokens`, else boot
+  config error `mcp.require_token`) also requires one of those tokens on **every** `/mcp`
+  request, `initialize` included (401 `unauthorized` otherwise); a matching token still
+  grants all 20 `admin_*` tools and the same token list is the data-plane scope. Only the
+  admin REST plane (`:8789/api/v1/admin`) requires the bearer token from
+  `<managed_dir>/admin.token` (0600, rotate live with `atomic-router rotate-admin-token`).
+  The Connect page, `atomic-router connect` and `admin_connect_info` (`GET /connect`)
+  report the mode, `client_key.sample` (`atomic-router-local` or the `<your data_token>`
+  placeholder), `required_keys_count`, `mcp_requires_token` and the token path — never the
+  admin token or `data_tokens` values.
 - **Anything reaching `/mcp` is admin.** All 20 `admin_*` tools (including
-  `admin_connect_info`) are callable over MCP, so a local process or web page that can
-  POST to `/mcp` can read settings (secrets masked; plaintext `reveal=true` only with the
-  admin bearer on the request or `[mcp] reveal_secrets = true`) and change configuration
+  `admin_connect_info`) are callable over MCP; a local process or web page that can POST
+  to `/mcp` can read settings (secrets masked; plaintext `reveal=true` only with the admin
+  bearer on the request or `[mcp] reveal_secrets = true`) and change configuration
   (install/remove plugins, prices, aliases). Bind loopback (default; non-loopback logs a
-  WARN), use `[mcp] allowed_hosts` and `[auth] data_tokens` + `[limits] rate_limit_rpm` +
-  `[cors] allowed_origins` when exposing the router. `atomic-router connect` and the
-  Connect page fall back to configured URLs when the router is down; that is display
-  only, no auth bypass.
-- **Secrets and state.** Secrets live in `~/.atomic-router/router.sqlite3` (plus `-wal`/
-  `-shm`, mode 0600) — no encryption at rest; `admin.token` and the first-boot
-  `config.toml` are 0600 too. Keys never appear in records, error messages or logs;
-  `/metrics` carries aggregate counters only. The login service
+  WARN) or set `[mcp] require_token = true` with `[auth] data_tokens`; also use `[mcp]
+  allowed_hosts`, `[limits] rate_limit_rpm`, `[cors] allowed_origins` when exposing the
+  router, and set `[system_prompt] mcp_url` to the URL agents use on a wildcard bind (the
+  derived URL maps `0.0.0.0`/`::` to loopback). **A LAN MCP bind (`0.0.0.0:8788`) without
+  `require_token` exposes all 20 admin tools to the network.** `connect` and the Connect
+  page fall back to configured URLs when the router is down; that is display only.
+- **Private state and backups.** Secrets live in `~/.atomic-router/router.sqlite3` (+
+  `-wal`/`-shm`) — no encryption at rest. The router sets `umask(0o077)`; dirs
+  `managed_dir`, `plugins/`, each `plugins/<slug>/` + `data/`, `models/`, `logs/` are
+  0700; files `config.toml` (can hold `[auth] data_tokens`), `admin.token`, `run.json`
+  (no secrets), `router.sqlite3` + sidecars, `module.wasm`, plugin `/data` files (jobs
+  profile/resume/applications) and service logs are 0600, tightened at boot (D199). The
+  backup set is `router.sqlite3` (SQLite `.backup`), `admin.token`, `config.toml` and
+  `plugins/` incl. `data/` — keep it 0600 in a 0700 dir, restore while stopped; a
+  database-only restore self-heals missing plugin modules from their recorded source id
+  (GitHub ids need network; failed heal → plugin `status = "error"`). The login service
   (`atomic-router service install`, started by `install.sh` unless
-  `ATOMIC_ROUTER_NO_SERVICE=1`) runs as your user and writes stdout/stderr to
-  `~/.atomic-router/logs/` — admin op audit lines land there (no secret values); rotate
-  the admin token or stop the service with `atomic-router service uninstall`.
+  `ATOMIC_ROUTER_NO_SERVICE=1`) runs as your user with install-time `HOME`, `Umask 0077`,
+  and writes stdout/stderr to `~/.atomic-router/logs/` (0700 dir, 0600 files; admin op
+  audit lines, no secret values). `curl … | sh` runs a remote script: pin
+  `ATOMIC_ROUTER_VERSION` or read `install.sh` first (it verifies `SHA256SUMS`).
 - **Plugins are unsigned.** The trust anchor is the GitHub tag you install; sha256 is
   recorded and shown by `admin_plugins_get`. A plugin runs sandboxed: default-deny WASI
   with one preopen `/data` (its own directory), no env/stdio/sockets, outbound HTTP/WS only
-  to the descriptor's `hosts`, CPU budget 5 s and 256 MiB per instance, deadlines on every
-  call. A combo plugin can call only its declared dependencies through `call-plugin`
-  (host validates the entry/model, dependency's own sandbox and settings, depth ≤ 8) and
-  inherits their trust (D148).
+  to the descriptor's `hosts` (exact host or `host:port`; no port = any port on that host;
+  checked for both `http-fetch` and `ws-connect`, any path), CPU budget 5 s and 256 MiB
+  per instance, deadlines on every call. A combo plugin can call only its declared
+  dependencies through `call-plugin` (host validates the entry/model, dependency's own
+  sandbox and settings, depth ≤ 8) and inherits their trust (D148); key-form cross-repo
+  dependencies resolve to the repository's latest release via `/releases/latest`.
 - **What leaves the machine** (the operator sets each key; skills state the flow):
   - `hirebase`: job queries/filters and, with consent, resume text or file
     (`hirebase_embed_resume`, $0.002; `jobs_create_resume`/`jobs_profile` `ingest` require
-    `consent_upload: true`) to `api.hirebase.org`.
+    `consent_upload: true`) to `api.hirebase.org`. On a Free plan (0 resume embeds) a text
+    resume parses locally (`parsed_locally: true`), a file returns `embed_failed` with the
+    top-up portal.
   - `atomic-mail`: email content and attachments (≤ 1 MB, ≤ 50 recipients) to
     `mcp.atomicmail.ai`. **Sending is an external side effect:** never call `send_email`,
     `reply_to_message` or `send_invite` without showing the user the exact recipient,
     subject, body and attachment and getting explicit confirmation. The `jobs` combo
-    enforces this with `confirm: true` (exact preview, 24 h duplicate check, `resend`
-    required to repeat). Free inbox: 100 messages/day, 100 MB storage.
+    enforces this with `confirm: true` after a non-error preview (exact recipient/subject/
+    body/attachment, `no attachment` warning, 24 h duplicate check, `resend` to repeat).
+    Free inbox: 100 messages/day, 100 MB storage.
   - `jev`: `state` (e.g. resume + job text) and optional images to `api.typesafe.ai`;
     $0.042/Mtok input (intro $0.021 through 2026-12-31), output free.
   - `fal` / `aimlapi` / `openrouter` / `monid`: prompts, inputs and images to their APIs;
@@ -56,14 +75,19 @@ description: atomic-router caveats and risks — client key rule (any key unless
     per-endpoint price up to `max_cost_usd`.
   - Dynamic catalogs fetch model/tool lists from the provider (fal and openrouter listing
     endpoints are unauthenticated).
-- **Costs and budgets.** Every model/tool invocation is recorded (requests +
+- **Costs, budgets and retention.** Every model/tool invocation is recorded (requests +
   request_attempts; nested dependency calls are attempt rows on the same request). Set
   `[limits] budget_usd` + `budget_period` (`day`/`month`/`total`, 0 = unlimited) to cap
-  spend (429 `budget_exceeded` before upstream); `admin_records_list` shows spend counts
-  and remaining budget. Unknown price (`rules: []`) costs 0 unless the plugin reports
-  `measures.usd`.
+  spend (429 `budget_exceeded` before upstream, after model validation); `admin_records_list`
+  shows spend counts and remaining budget. `budget_period = "total"` sums retained records
+  only, so `[telemetry] retention_days` (default 30) bounds the total window. Unknown
+  price (`rules: []`) costs 0 unless the plugin reports `measures.usd`. Rate limiting
+  returns 429 `rate_limited` with `Retry-After`; an upstream error carries
+  `X-Atomic-Router-Provider: <plugin_id>` and `details.provider` (D203).
 - **Prompt size.** Dynamic catalogs can hold thousands of entries. `[tools] merge` defaults
-  to `matching` with `merge_max = 64`; `all` without `merge_max` can flood chat prompts.
+  to `matching` (whole request words ≥ 3 chars, stopwords dropped) with `merge_max = 32`;
+  `X-Atomic-Router-Merged-Tools` reports the count added; `all` without `merge_max` can
+  flood chat prompts.
 - **Local scale.** One developer's machine, one SQLite file, instance pool 64
   (16 GiB memory ceiling), `max_realtime_sessions` 16, 30-day record retention.
 - Full threat model: `spec/security.md` in the repository; keys: `docs/keys-needed.md`.

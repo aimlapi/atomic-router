@@ -163,8 +163,8 @@ fn jobs_find_companies_input() -> Value {
             "query": {"type": "string", "description": "Natural-language or resume-summary query for Hirebase neural search."},
             "use_resume": {"type": "boolean", "description": "Match with the saved resume embedding or resume/profile summary."},
             "filters": company_filters_schema(),
-            "limit": {"type": "integer", "minimum": 1, "maximum": 25, "default": 10},
-            "estimate": {"type": "boolean", "description": "Free estimate only (hirebase_estimate): billable job count and USD, no spend."},
+            "limit": {"type": "integer", "minimum": 0, "maximum": 25, "default": 10, "description": "Max jobs to return (1-25, default 10). In estimate mode 0 returns the total match count without spending."},
+            "estimate": {"type": "boolean", "description": "Free estimate only (hirebase_estimate): billable job count and USD (limit 0 returns the total match count), no spend."},
             "include_company_profiles": {"type": "boolean", "description": "Fetch Hirebase company profiles (1 company each, $0.01 per company)."}
         },
         "additionalProperties": false
@@ -182,7 +182,9 @@ fn open_role_output() -> Value {
             "location_type": {"type": ["string", "null"]},
             "salary_range": {"type": ["object", "null"]},
             "application_link": {"type": ["string", "null"]},
-            "date_posted": {"type": ["string", "null"]}
+            "date_posted": {"type": ["string", "null"]},
+            "description": {"type": ["string", "null"], "description": "Compact job description when the upstream record includes it (up to 6000 chars); pass the role object to jobs_match to avoid a refetch."},
+            "requirements": {"type": "array", "items": {"type": "string"}}
         },
         "additionalProperties": true
     })
@@ -207,6 +209,7 @@ fn jobs_find_companies_output() -> Value {
                 }
             },
             "estimate": {"type": ["object", "null"]},
+            "total_matches": {"type": ["integer", "null"], "description": "Total matching jobs when Hirebase knows it (estimate with limit 0, or estimate cost < limit); null when capped at limit."},
             "costs": {"type": "object"}
         },
         "required": ["companies", "costs"],
@@ -274,7 +277,7 @@ fn jobs_match_input() -> Value {
         "type": "object",
         "properties": {
             "job_ids": {"type": "array", "items": {"type": "string"}, "description": "Hirebase job _ids to fetch (each bills 1 job, $0.005)."},
-            "jobs": {"type": "array", "items": {"type": "object"}, "description": "Job objects from a previous search result (avoids refetching)."},
+            "jobs": {"type": "array", "items": {"type": "object"}, "description": "Job objects from a previous result. Objects carrying job text (description and requirements) are used as-is; objects without job text are refetched with hirebase_get_job ($0.005 each, listed in costs and refetched_job_ids)."},
             "resume": {"type": "string", "description": "Resume text; defaults to the saved /data/resume.md."},
             "model": {"type": "string", "default": "jev-latest"},
             "include_must_haves": {"type": "boolean", "default": true}
@@ -368,6 +371,8 @@ fn jobs_send_resume_output() -> Value {
         "type": "object",
         "properties": {
             "sent": {"type": "boolean"},
+            "needs_confirmation": {"type": "boolean"},
+            "warnings": {"type": "array", "items": {"type": "string"}},
             "to": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
             "subject": {"type": "string"},
             "message_id": {"type": ["string", "null"]},
@@ -390,7 +395,7 @@ struct EntrySpec {
 const ENTRY_SPECS: &[EntrySpec] = &[
     EntrySpec {
         name: "jobs_profile",
-        description: "Read, update, reset or ingest the job-hunt profile (/data/profile.json): get returns {profile, complete, missing[], next_question}; set type-checks and shallow-merges patch (unknown/bad values 400 invalid_request) or merges ingest suggestions with apply:true; reset clears; ingest parses an old resume (text or file_base64+filename+mime_type, PDF/DOCX/text <= 5 MB) through Hirebase hirebase_embed_resume ($0.002; requires consent_upload:true because the resume is uploaded to Hirebase) and returns {parsed, applied:false}.",
+        description: "Read, update, reset or ingest the job-hunt profile (/data/profile.json): get returns {profile, complete, missing[], next_question} (links is optional and never missing); set type-checks and shallow-merges patch (unknown/bad values 400 invalid_request; seniority Entry/Junior/Mid/Senior/Executive, work_arrangement Remote/Hybrid/In-Person, salary_floor a number >= 0) or merges ingest suggestions with apply:true; reset clears; ingest parses an old resume (text or file_base64+filename+mime_type, PDF/DOCX/text <= 5 MB) through Hirebase hirebase_embed_resume ($0.002; requires consent_upload:true because the resume is uploaded to Hirebase) and returns {parsed, applied:false}. On a Free plan (0 resume embeds) a text resume is parsed locally into {parsed, applied:false, note} without uploading; a file ingest returns an actionable error suggesting jobs_profile set.",
         tags: &["jobs", "profile", "interview", "tools"],
         input_schema: jobs_profile_input,
         output_schema: empty_output,
@@ -404,7 +409,7 @@ const ENTRY_SPECS: &[EntrySpec] = &[
     },
     EntrySpec {
         name: "jobs_find_companies",
-        description: "Find companies hiring with open roles for the candidate, grouped by company. estimate:true calls free hirebase_estimate and returns {estimate} without spending. Otherwise uses hirebase_neural_search with query or the saved resume/profile (use_resume, reuses the saved embedding when present) plus lexical filters, or hirebase_search_jobs with filters only; each job returned costs 1 Hirebase job ($0.005). include_company_profiles fetches hirebase_search_companies ($0.01 per company). Returns {companies:[{name, job_count, open_roles[]}], estimate?, costs}.",
+        description: "Find companies hiring with open roles for the candidate, grouped by company. estimate:true calls free hirebase_estimate and returns {estimate, total_matches} without spending; limit 0 in estimate mode returns the total match count in total_matches/estimate.matching_jobs. Otherwise limit is 1-25 and each job returned costs 1 Hirebase job ($0.005), via hirebase_neural_search with query or the saved resume/profile (use_resume, reuses the saved embedding when present) plus lexical filters, or hirebase_search_jobs with filters only. Each open_role carries job_id, job_title, company_name, location_raw, location_type, salary_range, application_link, date_posted plus compact description and requirements when the upstream record has them (pass the role object to jobs_match to avoid a refetch). include_company_profiles fetches hirebase_search_companies ($0.01 per company). Returns {companies:[{name, job_count, open_roles[]}], estimate?, total_matches?, costs}.",
         tags: &["jobs", "companies", "search", "tools"],
         input_schema: jobs_find_companies_input,
         output_schema: jobs_find_companies_output,
@@ -418,14 +423,14 @@ const ENTRY_SPECS: &[EntrySpec] = &[
     },
     EntrySpec {
         name: "jobs_match",
-        description: "Score the resume against 1-8 jobs with one Jev decision call (call-plugin decision surface, model default jev-latest): per job a score question fit_<job_id> (0 no fit .. 4 excellent) and up to 4 noul questions must_<job_id>_<n> (resume satisfies requirement?). job_ids are fetched with hirebase_get_job ($0.005 each, or pass jobs objects from a previous result). Returns {matches sorted by score then confidence with rank, must_haves, model, usage, costs}. The resume and job text leave the machine to TypeSafe (Jev): about $0.042/Mtok input, typically < $0.001 per batch.",
+        description: "Score the resume against 1-8 jobs with one Jev decision call (call-plugin decision surface, model default jev-latest): per job a score question fit_<job_id> (0 no fit .. 4 excellent) and up to 4 noul questions must_<job_id>_<n> (resume satisfies requirement?). job_ids are fetched with hirebase_get_job ($0.005 each); jobs objects from a previous result are used as-is when they carry job text (description and requirements) and refetched with hirebase_get_job ($0.005 each, listed in costs and refetched_job_ids) when they lack it, so both paths score the same job text. Returns {matches sorted by score then confidence with rank, must_haves, model, usage, refetched_job_ids, costs}. The resume and job text leave the machine to TypeSafe (Jev): about $0.042/Mtok input, typically < $0.001 per batch.",
         tags: &["jobs", "match", "decision", "tools"],
         input_schema: jobs_match_input,
         output_schema: jobs_match_output,
     },
     EntrySpec {
         name: "jobs_send_resume",
-        description: "Send an application email through Atomic Mail (mail_send_email). Without confirm:true nothing is sent: returns is_error:true with the exact preview {to, subject, body, attachment{filename, bytes}, resume_hash, job_id?} and asks to show it and call again with confirm:true. With confirm:true checks /data/applications.jsonl for the same (job_id|company, to, resume_hash) within 24 h (is_error:true with the previous send unless resend:true), calls mail_send_email with optional attachment (explicit filename/content_type/data_base64 or resume:true with format markdown|text, max 1 MB, <= 50 recipients) and appends the send to /data/applications.jsonl. Returns {sent:true, to, subject, message_id?, result}.",
+        description: "Send an application email through Atomic Mail (mail_send_email). Recipients (to, reply_to) must be valid local@domain.tld addresses (400 invalid_request otherwise). Without confirm:true nothing is sent: returns a normal (is_error:false) confirmation result {sent:false, needs_confirmation:true, preview:{to, subject, body, attachment{filename, bytes}|null, resume_hash, job_id?}, warnings:[...], message} and asks to show it and call again with confirm:true; a preview without an attachment carries a warning. With confirm:true checks /data/applications.jsonl for the same (job_id|company, to, resume_hash) within 24 h (is_error:true with the previous send unless resend:true), calls mail_send_email with optional attachment (explicit filename/content_type/data_base64 or resume:true with format markdown|text, max 1 MB, <= 50 recipients) and appends the send to /data/applications.jsonl. Returns {sent:true, to, subject, message_id?, result}.",
         tags: &["jobs", "mail", "apply", "tools"],
         input_schema: jobs_send_resume_input,
         output_schema: jobs_send_resume_output,
@@ -717,29 +722,11 @@ fn read_data_file(dir: &Path, file: &str) -> Option<String> {
 }
 
 fn ensure_dir(dir: &Path) -> Result<(), ProviderError> {
-    std::fs::create_dir_all(dir)
-        .map_err(|error| internal(format!("create data directory: {error}")))
+    crate::fsutil::ensure_private_dir(dir)
 }
 
 fn write_bytes_atomic(dir: &Path, file: &str, bytes: &[u8]) -> Result<(), ProviderError> {
-    ensure_dir(dir)?;
-    let path = dir.join(file);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| internal(format!("create data directory: {error}")))?;
-    }
-    let tmp = dir.join(format!(
-        "{}.tmp",
-        path.file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("data")
-    ));
-    std::fs::write(&tmp, bytes).map_err(|error| internal(format!("write {file}: {error}")))?;
-    if let Err(error) = std::fs::rename(&tmp, &path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(internal(format!("replace {file}: {error}")));
-    }
-    Ok(())
+    crate::fsutil::write_bytes_atomic(dir, file, bytes)
 }
 
 fn safe_job_id(job_id: &str) -> Result<String, ProviderError> {
@@ -773,8 +760,56 @@ fn sha256_hex(bytes: &[u8]) -> String {
 fn consent_prompt() -> ToolOutcome {
     ToolOutcome::error(json!({
         "error": "consent_required",
-        "message": "Your resume text or file will be uploaded to and stored at Hirebase (a third party) to parse it and create an embedding. Ask the user for explicit permission, then call again with consent_upload:true."
+        "message": "Your resume text or file will be uploaded to and stored at Hirebase (a third party) to parse it and create an embedding; if the embed is unavailable for your plan, plain text is parsed locally instead. Ask the user for explicit permission, then call again with consent_upload:true."
     }))
+}
+
+fn embed_help_message(original: &str) -> String {
+    format!(
+        "Hirebase's Free plan includes 0 resume embeds (meter m_resume_embeds), so hirebase_embed_resume ($0.002) needs pay-as-you-go balance: top up at https://api.hirebase.org/v2/billing/portal and retry with consent_upload:true. Alternatively fill the profile directly with jobs_profile {{\"action\":\"set\",\"patch\":{{...}}}}; `ingest` with `text` parses a plain-text resume locally when the embed is unavailable. Original error: {original}"
+    )
+}
+
+fn embed_failure_outcome(
+    dir: &Path,
+    text: Option<&str>,
+    status: u16,
+    code: &str,
+    message: &str,
+    costs: &Costs,
+) -> Result<ToolOutcome, ProviderError> {
+    let original = if message.trim().is_empty() {
+        code.to_string()
+    } else {
+        format!("{code}: {message}")
+    };
+    let help = embed_help_message(&original);
+    if let Some(resume_text) = text {
+        let suggestions = profile::suggestions_from_text(resume_text);
+        profile::save_suggestions(dir, &suggestions)?;
+        return Ok(ToolOutcome::ok(json!({
+            "parsed": suggestions,
+            "applied": false,
+            "parsed_locally": true,
+            "uploaded": false,
+            "note": format!("Hirebase resume embed is unavailable, so the text was parsed locally without uploading. Review `parsed` and call jobs_profile {{\"action\":\"set\",\"apply\":true}}, or retry ingest after topping up: {help}"),
+            "embed_error": {"status": status, "code": code, "message": message},
+            "costs": costs.to_value(),
+        })));
+    }
+    Ok(ToolOutcome::error(json!({
+        "error": "embed_failed",
+        "code": code,
+        "status": status,
+        "message": help,
+        "hint": help,
+        "alternative": "jobs_profile {\"action\":\"set\",\"patch\":{...}}",
+        "parsed": null,
+        "applied": false,
+        "note": "No PDF/DOCX parser is bundled; fill the profile with jobs_profile set, or retry ingest after topping up Hirebase.",
+        "embed_error": {"status": status, "code": code, "message": message},
+        "costs": costs.to_value(),
+    })))
 }
 
 // ---------------------------------------------------------------------------------------
@@ -913,21 +948,54 @@ async fn jobs_profile<D: Deps>(
                 (Some(_), Some(_)) => unreachable!(),
             }
             let mut costs = Costs::default();
-            let response = deps
+            let response = match deps
                 .call_tool(
                     HIREBASE_DEP,
                     "hirebase_embed_resume",
-                    Value::Object(dep_args),
+                    Value::Object(dep_args.clone()),
                 )
-                .await?;
-            costs.add_tool(HIREBASE_DEP, "hirebase_embed_resume", response.usd);
-            if response.is_error {
-                return Ok(ToolOutcome::error(json!({
-                    "error": "embed_failed",
-                    "result": response.value,
-                    "costs": costs.to_value(),
-                })));
-            }
+                .await
+            {
+                Ok(response) => {
+                    costs.add_tool(HIREBASE_DEP, "hirebase_embed_resume", response.usd);
+                    if response.is_error {
+                        let code = response
+                            .value
+                            .get("error")
+                            .and_then(|error| error.get("code"))
+                            .or_else(|| response.value.get("code"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("embed_failed");
+                        let message = response
+                            .value
+                            .get("error")
+                            .and_then(|error| error.get("message"))
+                            .or_else(|| response.value.get("message"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                            .unwrap_or_else(|| response.value.to_string());
+                        return embed_failure_outcome(
+                            dir,
+                            dep_args.get("text").and_then(Value::as_str),
+                            502,
+                            code,
+                            &message,
+                            &costs,
+                        );
+                    }
+                    response
+                }
+                Err(error) => {
+                    return embed_failure_outcome(
+                        dir,
+                        dep_args.get("text").and_then(Value::as_str),
+                        error.status,
+                        &error.code,
+                        &error.message,
+                        &costs,
+                    );
+                }
+            };
             let suggestions = profile::suggestions_from_embed(&response.value);
             profile::save_suggestions(dir, &suggestions)?;
             Ok(ToolOutcome::ok(json!({
@@ -998,22 +1066,63 @@ async fn jobs_create_resume<D: Deps>(
                 write_bytes_atomic(dir, &relative, text.as_bytes())?;
                 job_path = Some(format!("/data/{relative}"));
             }
+            let mut out = json!({
+                "ok": true,
+                "warnings": [],
+                "saved": true,
+                "path": "/data/resume.md",
+                "warnings_count": 0,
+            });
+            if let Some(job_path) = job_path {
+                out["job_path"] = Value::String(job_path);
+            }
             let mut costs = Costs::default();
             let mut embedded = false;
             if embed {
-                let response = deps
+                let embed_note = |code: &str, message: &str| {
+                    format!(
+                        "Resume saved, but Hirebase resume embed is unavailable ({code}: {message}). {}",
+                        embed_help_message("")
+                    )
+                };
+                let response = match deps
                     .call_tool(HIREBASE_DEP, "hirebase_embed_resume", json!({"text": text}))
-                    .await?;
-                costs.add_tool(HIREBASE_DEP, "hirebase_embed_resume", response.usd);
-                if response.is_error {
-                    return Ok(ToolOutcome::error(json!({
-                        "ok": true,
-                        "saved": true,
-                        "embedded": false,
-                        "result": response.value,
-                        "costs": costs.to_value(),
-                    })));
-                }
+                    .await
+                {
+                    Ok(response) => {
+                        costs.add_tool(HIREBASE_DEP, "hirebase_embed_resume", response.usd);
+                        if response.is_error {
+                            let code = response
+                                .value
+                                .get("error")
+                                .and_then(|error| error.get("code"))
+                                .or_else(|| response.value.get("code"))
+                                .and_then(Value::as_str)
+                                .unwrap_or("embed_failed");
+                            let message = response
+                                .value
+                                .get("error")
+                                .and_then(|error| error.get("message"))
+                                .or_else(|| response.value.get("message"))
+                                .and_then(Value::as_str)
+                                .map(str::to_string)
+                                .unwrap_or_else(|| response.value.to_string());
+                            out["embedded"] = Value::Bool(false);
+                            out["embed_error"] = json!({"code": code, "message": message});
+                            out["note"] = Value::String(embed_note(code, &message));
+                            out["costs"] = costs.to_value();
+                            return Ok(ToolOutcome::ok(out));
+                        }
+                        response
+                    }
+                    Err(error) => {
+                        out["embedded"] = Value::Bool(false);
+                        out["embed_error"] = json!({"status": error.status, "code": error.code, "message": error.message});
+                        out["note"] = Value::String(embed_note(&error.code, &error.message));
+                        out["costs"] = costs.to_value();
+                        return Ok(ToolOutcome::ok(out));
+                    }
+                };
                 let embedding = response
                     .value
                     .get("embedding")
@@ -1026,16 +1135,6 @@ async fn jobs_create_resume<D: Deps>(
                         .map_err(|error| internal(format!("serialize embedding: {error}")))?,
                 )?;
                 embedded = true;
-            }
-            let mut out = json!({
-                "ok": true,
-                "warnings": [],
-                "saved": true,
-                "path": "/data/resume.md",
-                "warnings_count": 0,
-            });
-            if let Some(job_path) = job_path {
-                out["job_path"] = Value::String(job_path);
             }
             if embed {
                 out["embedded"] = Value::Bool(embedded);
@@ -1278,7 +1377,25 @@ fn optional_field(job: &Value, keys: &[&str]) -> Value {
     Value::Null
 }
 
+const MATCH_DESCRIPTION_CHARS: usize = 6_000;
+
+/// The job text used for matching: `description` first (the same cleaned summary a
+/// search result carries), then `description_markdown`, then `description_raw` (D206).
+fn job_description(job: &Value) -> String {
+    for key in ["description", "description_markdown", "description_raw"] {
+        if let Some(text) = job
+            .get(key)
+            .and_then(Value::as_str)
+            .filter(|text| !text.trim().is_empty())
+        {
+            return text.to_string();
+        }
+    }
+    String::new()
+}
+
 fn open_role(job: &Value) -> Value {
+    let description = job_description(job);
     json!({
         "job_id": optional_field(job, &["_id", "job_id", "id"]),
         "job_title": optional_field(job, &["job_title", "title"]),
@@ -1288,6 +1405,12 @@ fn open_role(job: &Value) -> Value {
         "salary_range": optional_field(job, &["salary_range"]),
         "application_link": optional_field(job, &["application_link"]),
         "date_posted": optional_field(job, &["date_posted"]),
+        "description": if description.trim().is_empty() {
+            Value::Null
+        } else {
+            Value::String(truncate_chars(&description, MATCH_DESCRIPTION_CHARS))
+        },
+        "requirements": job_requirements(job),
     })
 }
 
@@ -1335,8 +1458,14 @@ async fn jobs_find_companies<D: Deps>(
     dir: &Path,
     args: &Map<String, Value>,
 ) -> Result<ToolOutcome, ProviderError> {
-    let limit = u64_arg(args, "limit", 1, 25, 10)?;
     let estimate = bool_arg(args, "estimate", false)?;
+    let (min_limit, max_limit) = if estimate { (0, 25) } else { (1, 25) };
+    let limit = u64_arg(args, "limit", min_limit, max_limit, 10)?;
+    if !estimate && limit == 0 {
+        return Err(invalid(
+            "`limit` must be between 1 and 25 (0 is allowed only with estimate:true)",
+        ));
+    }
     let include_profiles = bool_arg(args, "include_company_profiles", false)?;
     let use_resume = bool_arg(args, "use_resume", false)?;
     let query = nonempty_string_arg(args, "query")?;
@@ -1353,12 +1482,20 @@ async fn jobs_find_companies<D: Deps>(
             return Ok(ToolOutcome::error(json!({
                 "companies": [],
                 "estimate": response.value,
+                "total_matches": null,
                 "costs": costs.to_value(),
             })));
         }
+        let total_matches = response
+            .value
+            .get("matching_jobs")
+            .filter(|value| value.is_number())
+            .cloned()
+            .unwrap_or(Value::Null);
         return Ok(ToolOutcome::ok(json!({
             "companies": [],
             "estimate": response.value,
+            "total_matches": total_matches,
             "costs": costs.to_value(),
         })));
     }
@@ -2141,10 +2278,7 @@ fn job_requirements(job: &Value) -> Vec<String> {
             .filter(|text| !text.is_empty())
     {
         for line in summary.split(['\n', ';', '•']) {
-            let text = line
-                .trim()
-                .trim_start_matches(|c: char| matches!(c, '-' | '*' | ' '))
-                .trim();
+            let text = line.trim().trim_start_matches(['-', '*', ' ']).trim();
             if !text.is_empty() {
                 out.push(text.to_string());
             }
@@ -2189,27 +2323,12 @@ fn normalized_job(raw: &Value, index: usize) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let description = raw
-        .get("description_markdown")
-        .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-        .or_else(|| {
-            raw.get("description")
-                .and_then(Value::as_str)
-                .filter(|text| !text.trim().is_empty())
-        })
-        .or_else(|| {
-            raw.get("description_raw")
-                .and_then(Value::as_str)
-                .filter(|text| !text.trim().is_empty())
-        })
-        .unwrap_or("")
-        .to_string();
+    let description = job_description(raw);
     json!({
         "id": id,
         "title": title,
         "company": company,
-        "description": truncate_chars(&description, 6_000),
+        "description": truncate_chars(&description, MATCH_DESCRIPTION_CHARS),
         "requirements": job_requirements(raw),
     })
 }
@@ -2245,6 +2364,31 @@ fn must_have_question(job: &MatchJob, number: usize, requirement: &str) -> Value
     })
 }
 
+fn job_object_id(job: &Value) -> Option<String> {
+    job.get("_id")
+        .or_else(|| job.get("job_id"))
+        .or_else(|| job.get("id"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string)
+}
+
+/// An object has usable job text when it carries a non-empty description and a
+/// requirements-bearing field (open_role emits both `description` and `requirements`).
+fn job_has_text(job: &Value) -> bool {
+    let has_description = job
+        .get("description")
+        .or_else(|| job.get("description_markdown"))
+        .or_else(|| job.get("description_raw"))
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.trim().is_empty());
+    let has_requirements = job.get("requirements").is_some()
+        || job.get("requirements_summary").is_some()
+        || job.get("skills").is_some();
+    has_description && has_requirements
+}
+
 async fn jobs_match<D: Deps>(
     deps: &D,
     dir: &Path,
@@ -2270,10 +2414,46 @@ async fn jobs_match<D: Deps>(
     if job_ids.as_ref().is_none_or(Vec::is_empty) && jobs_arg.as_ref().is_none_or(Vec::is_empty) {
         return Err(invalid("provide `job_ids` or `jobs` (1-8 jobs)"));
     }
+    let requested_jobs =
+        job_ids.as_ref().map_or(0, Vec::len) + jobs_arg.as_ref().map_or(0, Vec::len);
+    if requested_jobs > MAX_MATCH_JOBS {
+        return Err(invalid(format!(
+            "at most {MAX_MATCH_JOBS} jobs per jobs_match call, got {requested_jobs}"
+        )));
+    }
     let mut costs = Costs::default();
     let mut raw_jobs: Vec<Value> = Vec::new();
+    let mut refetched_job_ids: Vec<String> = Vec::new();
     if let Some(jobs) = jobs_arg {
-        raw_jobs.extend(jobs);
+        for (index, job) in jobs.into_iter().enumerate() {
+            if job_has_text(&job) {
+                raw_jobs.push(job);
+                continue;
+            }
+            let Some(job_id) = job_object_id(&job) else {
+                return Err(invalid(format!(
+                    "`jobs[{index}]` has no job text (description/requirements) and no job_id to refetch; pass a role object from jobs_find_companies or `job_ids`"
+                )));
+            };
+            let response = deps
+                .call_tool(
+                    HIREBASE_DEP,
+                    "hirebase_get_job",
+                    json!({"job_id": job_id, "return_markdown_description": true}),
+                )
+                .await?;
+            costs.add_tool(HIREBASE_DEP, "hirebase_get_job", response.usd);
+            if response.is_error {
+                return Ok(ToolOutcome::error(json!({
+                    "matches": [],
+                    "model": model,
+                    "result": response.value,
+                    "costs": costs.to_value(),
+                })));
+            }
+            refetched_job_ids.push(job_id);
+            raw_jobs.push(response.value);
+        }
     }
     if let Some(job_ids) = job_ids {
         for job_id in job_ids {
@@ -2299,6 +2479,12 @@ async fn jobs_match<D: Deps>(
             }
             raw_jobs.push(response.value);
         }
+    }
+    if !refetched_job_ids.is_empty() {
+        costs.add_note(format!(
+            "{} job object(s) lacked job text and were refetched with hirebase_get_job ($0.005 each)",
+            refetched_job_ids.len()
+        ));
     }
     let mut seen = Vec::new();
     let mut match_jobs: Vec<MatchJob> = Vec::new();
@@ -2450,6 +2636,7 @@ async fn jobs_match<D: Deps>(
         "matches": matches,
         "model": model,
         "usage": usage,
+        "refetched_job_ids": refetched_job_ids,
         "costs": costs.to_value(),
     })))
 }
@@ -2492,22 +2679,57 @@ fn parse_recipients(args: &Map<String, Value>) -> Result<(Value, Vec<String>), P
         )));
     }
     for recipient in &recipients {
-        let Some((local, domain)) = recipient.split_once('@') else {
+        if !valid_email(recipient) {
             return Err(invalid(format!(
-                "`to` recipient `{recipient}` is not an email address"
-            )));
-        };
-        if local.is_empty()
-            || domain.is_empty()
-            || domain.contains('@')
-            || recipient.chars().any(char::is_whitespace)
-        {
-            return Err(invalid(format!(
-                "`to` recipient `{recipient}` is not an email address"
+                "`to` recipient `{recipient}` is not a valid email address (expected local@domain.tld)"
             )));
         }
     }
     Ok((original, recipients))
+}
+
+/// `local@domain.tld` syntax check for recipients and `reply_to` (D207).
+fn valid_email(address: &str) -> bool {
+    if address.is_empty()
+        || address.len() > 254
+        || address.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return false;
+    }
+    let Some((local, domain)) = address.split_once('@') else {
+        return false;
+    };
+    if domain.contains('@')
+        || local.is_empty()
+        || local.len() > 64
+        || local.starts_with('.')
+        || local.ends_with('.')
+        || local.contains("..")
+        || !local
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+/=?^_`{|}~.-".contains(c))
+    {
+        return false;
+    }
+    if domain.is_empty() || domain.len() > 253 || !domain.contains('.') {
+        return false;
+    }
+    let labels: Vec<&str> = domain.split('.').collect();
+    if labels.len() < 2 {
+        return false;
+    }
+    for label in &labels {
+        if label.is_empty()
+            || label.len() > 63
+            || label.starts_with('-')
+            || label.ends_with('-')
+            || !label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return false;
+        }
+    }
+    let tld = labels.last().copied().unwrap_or("");
+    tld.len() >= 2 && tld.chars().all(|c| c.is_ascii_alphabetic())
 }
 
 fn parse_attachment(
@@ -2682,6 +2904,13 @@ async fn jobs_send_resume<D: Deps>(
     let confirm = bool_arg(args, "confirm", false)?;
     let resend = bool_arg(args, "resend", false)?;
     let reply_to = nonempty_string_arg(args, "reply_to")?;
+    if let Some(reply_to) = &reply_to
+        && !valid_email(reply_to)
+    {
+        return Err(invalid(format!(
+            "`reply_to` `{reply_to}` is not a valid email address (expected local@domain.tld)"
+        )));
+    }
     let attachment = parse_attachment(dir, args)?;
 
     let resume_hash = match &attachment {
@@ -2717,8 +2946,17 @@ async fn jobs_send_resume<D: Deps>(
         if let Some(company) = &company {
             preview.insert("company".to_string(), Value::String(company.clone()));
         }
-        return Ok(ToolOutcome::error(json!({
+        let mut warnings: Vec<String> = Vec::new();
+        if attachment.is_none() {
+            warnings.push(
+                "no attachment: the email will be sent without a resume; pass attachment:{\"resume\":true} to attach /data/resume.md or an explicit attachment".to_string(),
+            );
+        }
+        return Ok(ToolOutcome::ok(json!({
+            "sent": false,
+            "needs_confirmation": true,
             "preview": preview,
+            "warnings": warnings,
             "message": "show this to the user and call again with confirm:true",
         })));
     }
@@ -2847,6 +3085,10 @@ mod tests {
     impl Stub {
         fn tool(&self, response: DependencyResponse) {
             self.tool_responses.borrow_mut().push_back(Ok(response));
+        }
+
+        fn tool_error(&self, error: ProviderError) {
+            self.tool_responses.borrow_mut().push_back(Err(error));
         }
 
         fn decision(&self, response: Value) {
@@ -3335,6 +3577,7 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(estimate["estimate"]["would_bill"], 7);
+        assert!(estimate["total_matches"].is_null());
         assert_eq!(estimate["costs"]["total_usd"], 0.0);
         let calls = stub.calls();
         assert_eq!(calls.len(), 1);
@@ -3353,11 +3596,45 @@ mod tests {
             })
         );
 
+        // Estimate with limit 0 returns the total match count; a capped estimate surfaces
+        // matching_jobs as total_matches when Hirebase knows it.
+        stub.tool(ok_response(
+            json!({"cost": 0, "would_bill": 0, "usd": 0.0, "limit": 0, "matching_jobs": 42, "note": "total"}),
+            0.0,
+        ));
+        let total = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_find_companies",
+                object(json!({"estimate": true, "limit": 0, "filters": {"work_arrangement": "Remote"}})),
+            ))
+            .expect("estimate total"),
+        );
+        assert_eq!(total["total_matches"], 42);
+        assert_eq!(total["estimate"]["matching_jobs"], 42);
+        let calls = stub.calls();
+        assert_eq!(calls[1].2["limit"], 0);
+        stub.tool(ok_response(
+            json!({"cost": 3, "would_bill": 3, "usd": 0.015, "limit": 7, "matching_jobs": 3, "note": "x"}),
+            0.0,
+        ));
+        let known = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_find_companies",
+                object(json!({"estimate": true, "limit": 7, "filters": {"work_arrangement": "Remote"}})),
+            ))
+            .expect("estimate known"),
+        );
+        assert_eq!(known["total_matches"], 3);
+
         // Grouping and open_role mapping from neural search.
         stub.tool(ok_response(
             json!({
                 "jobs": [
-                    {"_id": "j1", "job_title": "Backend Engineer", "company_name": "Acme", "location_raw": "Berlin", "location_type": "Remote", "salary_range": {"min": 100000}, "application_link": "https://acme.test/j1", "date_posted": "2026-12-01"},
+                    {"_id": "j1", "job_title": "Backend Engineer", "company_name": "Acme", "location_raw": "Berlin", "location_type": "Remote", "salary_range": {"min": 100000}, "application_link": "https://acme.test/j1", "date_posted": "2026-12-01", "description": "Build Rust services.", "requirements_summary": "Rust; PostgreSQL"},
                     {"_id": "j2", "job_title": "Platform Engineer", "company_name": "Acme", "location_raw": null, "location_type": "Hybrid", "salary_range": null, "application_link": "https://acme.test/j2", "date_posted": "2026-12-02"},
                     {"_id": "j3", "job_title": "Rust Engineer", "company_name": "Beta", "location_raw": "Munich", "location_type": "In-Person", "salary_range": null, "application_link": "https://beta.test/j3", "date_posted": "2026-12-03"}
                 ]
@@ -3385,14 +3662,28 @@ mod tests {
         assert_eq!(companies[0]["open_roles"][0]["job_id"], "j1");
         assert_eq!(companies[0]["open_roles"][0]["location_raw"], "Berlin");
         assert_eq!(
+            companies[0]["open_roles"][0]["description"],
+            "Build Rust services."
+        );
+        assert_eq!(
+            companies[0]["open_roles"][0]["requirements"],
+            json!(["Rust", "PostgreSQL"])
+        );
+        assert!(
+            companies[0]["open_roles"][1]["description"]
+                .as_str()
+                .is_none()
+        );
+        assert_eq!(companies[0]["open_roles"][1]["requirements"], json!([]));
+        assert_eq!(
             companies[0]["open_roles"][1]["job_title"],
             "Platform Engineer"
         );
         assert_eq!(companies[1]["name"], "Beta");
         let calls = stub.calls();
-        assert_eq!(calls[1].1, "hirebase_neural_search");
+        assert_eq!(calls[3].1, "hirebase_neural_search");
         assert_eq!(
-            calls[1].2,
+            calls[3].2,
             json!({
                 "vector": {"query": "backend rust engineer"},
                 "limit": 3,
@@ -3428,9 +3719,9 @@ mod tests {
         );
         assert_eq!(with_profile["costs"]["total_usd"], 0.015);
         let calls = stub.calls();
-        assert_eq!(calls[2].1, "hirebase_search_jobs");
-        assert_eq!(calls[3].1, "hirebase_search_companies");
-        assert_eq!(calls[3].2["company_name"], "Acme");
+        assert_eq!(calls[4].1, "hirebase_search_jobs");
+        assert_eq!(calls[5].1, "hirebase_search_companies");
+        assert_eq!(calls[5].2["company_name"], "Acme");
 
         // use_resume uses the saved resume as the vector query when no embedding exists.
         std::fs::write(dir.join(RESUME_FILE), good_resume()).expect("resume");
@@ -3443,7 +3734,7 @@ mod tests {
         ))
         .expect("use_resume");
         let calls = stub.calls();
-        let vector = &calls[4].2["vector"];
+        let vector = &calls[6].2["vector"];
         assert!(
             vector["query"]
                 .as_str()
@@ -3466,7 +3757,7 @@ mod tests {
         ))
         .expect("use_resume embedding");
         let calls = stub.calls();
-        assert_eq!(calls[5].2["vector"], json!({"vectors": [[0.1, 0.2]]}));
+        assert_eq!(calls[7].2["vector"], json!({"vectors": [[0.1, 0.2]]}));
 
         // Validation errors.
         for bad in [
@@ -3474,6 +3765,7 @@ mod tests {
             json!({"estimate": true, "filters": {"seniority": "Principal"}}),
             json!({"estimate": true, "filters": {"bogus": 1}}),
             json!({"estimate": true, "limit": 26}),
+            json!({"limit": 0, "filters": {"work_arrangement": "Remote"}}),
             json!({}),
         ] {
             let error = block_on(dispatch(&stub, &dir, "jobs_find_companies", object(bad)))
@@ -3904,7 +4196,7 @@ mod tests {
             "company": "Acme"
         });
 
-        // Without confirm: nothing is sent, exact preview returned with is_error.
+        // Without confirm: nothing is sent; the preview is a normal (non-error) result.
         let preview_outcome = block_on(dispatch(
             &stub,
             &dir,
@@ -3912,8 +4204,11 @@ mod tests {
             object(send_args.clone()),
         ))
         .expect("preview");
-        assert!(preview_outcome.is_error);
+        assert!(!preview_outcome.is_error);
         let preview = parse_outcome(&preview_outcome);
+        assert_eq!(preview["sent"], false);
+        assert_eq!(preview["needs_confirmation"], true);
+        assert_eq!(preview["warnings"], json!([]));
         assert_eq!(
             preview["message"],
             "show this to the user and call again with confirm:true"
@@ -4101,16 +4396,60 @@ mod tests {
         ))
         .expect_err("too big");
         assert!(error.message.contains("1 MB"));
+        for bad_email in [
+            "not-an-email",
+            "test-agent@atomicmail",
+            "a@b",
+            "a@b..com",
+            "a @b.com",
+        ] {
+            let error = block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(json!({
+                    "to": bad_email, "subject": "Hi", "body": "B"
+                })),
+            ))
+            .expect_err("email");
+            assert_eq!(error.code, "invalid_request");
+            assert!(
+                error.message.contains("local@domain.tld"),
+                "{}",
+                error.message
+            );
+        }
         let error = block_on(dispatch(
             &stub,
             &dir,
             "jobs_send_resume",
             object(json!({
-                "to": "not-an-email", "subject": "Hi", "body": "B"
+                "to": "a@example.com", "reply_to": "nope@x", "subject": "Hi", "body": "B"
             })),
         ))
-        .expect_err("email");
+        .expect_err("reply_to");
         assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("reply_to"));
+
+        // A preview with no attachment warns and leaves attachment null.
+        let bare = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(json!({"to": "a@example.com", "subject": "Hi", "body": "B"})),
+            ))
+            .expect("bare preview"),
+        );
+        assert_eq!(bare["sent"], false);
+        assert_eq!(bare["needs_confirmation"], true);
+        assert!(bare["preview"]["attachment"].is_null());
+        assert!(
+            bare["warnings"][0]
+                .as_str()
+                .expect("warning")
+                .contains("no attachment")
+        );
         let many: Vec<String> = (0..51).map(|i| format!("u{i}@example.com")).collect();
         let error = block_on(dispatch(
             &stub,
@@ -4141,5 +4480,327 @@ mod tests {
         corrupted.push_str("not json\n");
         std::fs::write(dir.join(APPLICATIONS_FILE), corrupted).expect("corrupt");
         assert_eq!(load_applications(&dir).len(), 2);
+    }
+
+    fn match_answers() -> Value {
+        json!({
+            "schema": "atomic-router.decision.response/v1",
+            "answers": [
+                {"question_id": "fit_j1", "type": "score", "score": 2.5, "confidence": 0.8, "legend": {"2": "partial"}, "probabilities": {"2": 0.5}},
+                {"question_id": "must_j1_1", "type": "noul", "noul": 0.9},
+                {"question_id": "must_j1_2", "type": "noul", "noul": 0.3}
+            ],
+            "usage": {"input_tokens": 1000, "output_tokens": 0}
+        })
+    }
+
+    #[test]
+    fn match_object_input_and_job_ids_score_the_same_job_text() {
+        let stub = Stub::default();
+        let dir = temp_dir("match-equivalent");
+        std::fs::write(dir.join(RESUME_FILE), good_resume()).expect("resume");
+        let job = json!({
+            "_id": "j1",
+            "job_title": "Backend Engineer",
+            "company_name": "Acme",
+            "description": "Build Rust services and PostgreSQL pipelines.",
+            "requirements_summary": "Rust; PostgreSQL"
+        });
+
+        // A search result role object carries compact description + requirements.
+        stub.tool(ok_response(json!({"jobs": [job.clone()]}), 0.005));
+        let found = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_find_companies",
+                object(json!({"query": "backend engineer", "limit": 1})),
+            ))
+            .expect("search"),
+        );
+        let role = found["companies"][0]["open_roles"][0].clone();
+        assert_eq!(role["description"], job["description"]);
+        assert_eq!(role["requirements"], json!(["Rust", "PostgreSQL"]));
+
+        // Object path: no refetch, one decision call.
+        stub.decision(match_answers());
+        let via_object = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_match",
+                object(json!({"jobs": [role.clone()]})),
+            ))
+            .expect("match object"),
+        );
+        assert_eq!(via_object["refetched_job_ids"], json!([]));
+        assert_eq!(via_object["costs"]["total_usd"], 0.000042);
+        assert_eq!(
+            via_object["costs"]["items"]
+                .as_array()
+                .expect("items")
+                .len(),
+            1
+        );
+        let after_object = stub.calls();
+        assert_eq!(after_object.len(), 1, "object path must not refetch");
+
+        // job_ids path: one get_job refetch, same decision state and scores.
+        stub.tool(ok_response(job.clone(), 0.005));
+        stub.decision(match_answers());
+        let via_ids = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_match",
+                object(json!({"job_ids": ["j1"]})),
+            ))
+            .expect("match ids"),
+        );
+        assert_eq!(
+            via_ids["matches"][0]["score"],
+            via_object["matches"][0]["score"]
+        );
+        assert_eq!(
+            via_ids["matches"][0]["must_haves"],
+            via_object["matches"][0]["must_haves"]
+        );
+        assert_eq!(via_ids["refetched_job_ids"], json!([]));
+        assert_eq!(via_ids["costs"]["total_usd"], 0.005042);
+        let decisions = stub.decision_calls();
+        assert_eq!(decisions.len(), 2);
+        assert_eq!(
+            decisions[0].2["state"]["jobs"],
+            decisions[1].2["state"]["jobs"]
+        );
+        assert_eq!(decisions[0].2["questions"], decisions[1].2["questions"]);
+
+        // An object lacking job text is refetched (cost + note + refetched_job_ids).
+        stub.tool(ok_response(job.clone(), 0.005));
+        stub.decision(match_answers());
+        let legacy = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_match",
+                object(json!({"jobs": [{"_id": "j1", "job_title": "Backend Engineer", "company_name": "Acme"}]})),
+            ))
+            .expect("legacy object"),
+        );
+        assert_eq!(legacy["refetched_job_ids"], json!(["j1"]));
+        assert_eq!(legacy["costs"]["total_usd"], 0.005042);
+        assert!(
+            legacy["costs"]["note"]
+                .as_str()
+                .expect("note")
+                .contains("hirebase_get_job")
+        );
+        assert_eq!(
+            stub.decision_calls()[2].2["state"]["jobs"],
+            decisions[0].2["state"]["jobs"]
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.last().expect("last call").1, "hirebase_get_job");
+
+        // An object with neither text nor id cannot be scored.
+        let error = block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_match",
+            object(json!({"jobs": [{"job_title": "No id"}]})),
+        ))
+        .expect_err("no id");
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("no job text"));
+    }
+
+    #[test]
+    fn ingest_falls_back_to_local_text_parse_and_reports_embed_quota() {
+        let stub = Stub::default();
+        let dir = temp_dir("ingest-quota");
+        let quota = || {
+            provider_error(
+                429,
+                "limit_exceeded",
+                "You've reached your plan's included usage of 0 for this period. Upgrade at /v2/billing/portal to continue.",
+            )
+        };
+        // Text ingest on a Free plan: local parse, no upload, suggestions saved.
+        stub.tool_error(quota());
+        let outcome = block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_profile",
+            object(json!({"action": "ingest", "text": good_resume(), "consent_upload": true})),
+        ))
+        .expect("ingest text");
+        assert!(!outcome.is_error);
+        let value = parse_outcome(&outcome);
+        assert_eq!(value["parsed_locally"], true);
+        assert_eq!(value["uploaded"], false);
+        assert_eq!(value["applied"], false);
+        assert_eq!(value["parsed"]["full_name"], "Ada Lovelace");
+        assert_eq!(value["parsed"]["email"], "ada@example.com");
+        assert_eq!(value["parsed"]["phone"], "+44 20 7946 0958");
+        assert_eq!(
+            value["parsed"]["skills"],
+            json!(["Rust", "Python", "Algorithms"])
+        );
+        let note = value["note"].as_str().expect("note");
+        for needle in [
+            "0 resume embeds",
+            "m_resume_embeds",
+            "https://api.hirebase.org/v2/billing/portal",
+            "jobs_profile",
+        ] {
+            assert!(note.contains(needle), "note missing {needle}: {note}");
+        }
+        assert_eq!(value["embed_error"]["code"], "limit_exceeded");
+        assert_eq!(value["costs"]["total_usd"], 0.0);
+        assert!(dir.join("profile_suggestions.json").exists());
+
+        // Suggestions are still applicable with set apply:true.
+        let applied = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_profile",
+                object(json!({"action": "set", "apply": true})),
+            ))
+            .expect("apply local"),
+        );
+        assert_eq!(applied["profile"]["email"], "ada@example.com");
+
+        // File ingest on a Free plan: actionable error with the set alternative.
+        stub.tool_error(quota());
+        let file = block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_profile",
+            object(json!({
+                "action": "ingest", "consent_upload": true,
+                "file_base64": "aGk=", "filename": "cv.pdf", "mime_type": "application/pdf"
+            })),
+        ))
+        .expect("ingest file");
+        assert!(file.is_error);
+        let value = parse_outcome(&file);
+        assert_eq!(value["error"], "embed_failed");
+        assert_eq!(value["code"], "limit_exceeded");
+        assert!(value["parsed"].is_null());
+        assert_eq!(value["applied"], false);
+        let message = value["message"].as_str().expect("message");
+        for needle in [
+            "0 resume embeds",
+            "m_resume_embeds",
+            "https://api.hirebase.org/v2/billing/portal",
+            "jobs_profile",
+        ] {
+            assert!(
+                message.contains(needle),
+                "message missing {needle}: {message}"
+            );
+        }
+        assert!(
+            value["note"]
+                .as_str()
+                .expect("note")
+                .contains("jobs_profile set")
+        );
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].1, "hirebase_embed_resume");
+
+        // Resume save embed on a Free plan still saves and explains the failed embed.
+        let embed_dir = temp_dir("ingest-embed-quota");
+        stub.tool_error(quota());
+        let saved = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &embed_dir,
+                "jobs_create_resume",
+                object(json!({
+                    "action": "save", "resume": good_resume(),
+                    "embed": true, "consent_upload": true
+                })),
+            ))
+            .expect("save embed quota"),
+        );
+        assert_eq!(saved["ok"], true);
+        assert_eq!(saved["saved"], true);
+        assert_eq!(saved["embedded"], false);
+        assert_eq!(saved["embed_error"]["code"], "limit_exceeded");
+        assert!(
+            saved["note"]
+                .as_str()
+                .expect("note")
+                .contains("0 resume embeds")
+        );
+        assert!(!embed_dir.join(RESUME_EMBEDDING_FILE).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn data_files_are_0600_inside_0700_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |path: &Path| -> u32 {
+            std::fs::metadata(path)
+                .unwrap_or_else(|error| panic!("metadata {}: {error}", path.display()))
+                .permissions()
+                .mode()
+                & 0o777
+        };
+        let stub = Stub::default();
+        let dir = temp_dir("perms");
+        block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_profile",
+            object(json!({"action": "set", "patch": {"full_name": "Ada Lovelace"}})),
+        ))
+        .expect("profile");
+        assert_eq!(mode(&dir), 0o700);
+        assert_eq!(mode(&dir.join("profile.json")), 0o600);
+        block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_create_resume",
+            object(json!({"action": "save", "resume": good_resume(), "job_id": "job1"})),
+        ))
+        .expect("resume");
+        assert_eq!(mode(&dir.join(RESUME_FILE)), 0o600);
+        assert_eq!(mode(&dir.join("resumes")), 0o700);
+        assert_eq!(mode(&dir.join("resumes/job1.md")), 0o600);
+        block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_profile",
+            object(json!({"action": "ingest", "text": good_resume(), "consent_upload": true})),
+        ))
+        .expect("consent prompt");
+        stub.tool_error(provider_error(429, "limit_exceeded", "quota"));
+        block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_profile",
+            object(json!({"action": "ingest", "text": good_resume(), "consent_upload": true})),
+        ))
+        .expect("ingest");
+        assert_eq!(mode(&dir.join("profile_suggestions.json")), 0o600);
+        stub.tool(ok_response(
+            json!({"status": "sent", "message_id": "m1"}),
+            0.0,
+        ));
+        block_on(dispatch(
+            &stub,
+            &dir,
+            "jobs_send_resume",
+            object(json!({
+                "to": "a@example.com", "subject": "Hi", "body": "B",
+                "attachment": {"resume": true}, "confirm": true
+            })),
+        ))
+        .expect("send");
+        assert_eq!(mode(&dir.join(APPLICATIONS_FILE)), 0o600);
     }
 }

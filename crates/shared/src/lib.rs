@@ -9,6 +9,7 @@ pub mod naming;
 pub mod price;
 pub mod settings;
 pub mod surface;
+pub mod text;
 pub mod validate;
 
 pub use budget::{BudgetPeriod, window_start_ms};

@@ -9,9 +9,11 @@
 //! (`profile.json`, `resume.md`, `applications.jsonl`, plus private caches).
 //! `jobs_send_resume` never sends without `confirm:true`; `jobs_profile` ingest and
 //! `jobs_create_resume` embed upload to Hirebase only with `consent_upload:true`.
+//! `/data` PII files are written 0600 inside 0700 directories on unix (D207).
 
 #![recursion_limit = "256"]
 
+mod fsutil;
 mod profile;
 mod resume;
 mod tools;
@@ -330,5 +332,15 @@ mod tests {
         assert!(contents.contains("$0.042/Mtok"));
         assert!(contents.contains("100 messages/day"));
         assert!(contents.contains("$0.005"));
+        for needle in [
+            "needs_confirmation",
+            "refetched_job_ids",
+            "total_matches",
+            "parsed_locally",
+            "local@domain.tld",
+            "https://api.hirebase.org/v2/billing/portal",
+        ] {
+            assert!(contents.contains(needle), "jobs skill missing {needle}");
+        }
     }
 }

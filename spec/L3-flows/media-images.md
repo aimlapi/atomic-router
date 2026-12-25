@@ -18,7 +18,7 @@ sequenceDiagram
 
     C->>I: POST /v1/images/generations {model, prompt, n?, size?, response_format?}
     I->>I: request id (UUIDv7) · Content-Type check · required fields
-    I->>Cat: resolve_tool(model) — registered mcp_name or unique declared entry name
+    I->>Cat: resolve_tool(model) — registered mcp_name, <short>:<local_name> (e.g. fal:image_generate) or unique declared entry name
     Cat-->>I: media entry (one lazy refresh on a miss)
     I->>I: map prompt; n → n|num_images; size → image_size {width,height}; response_format=url
     I->>H: invoke(surface=media, entry=manifest.name, opaque request envelope)
@@ -35,7 +35,10 @@ sequenceDiagram
 ## Notes
 
 - `model` must resolve to a `media` entry; a tool entry or unknown name is 400
-  `invalid_request` / 404 `unknown_model`. `response_format` only `"url"`.
+  `invalid_request` / 404 `unknown_model`. An ambiguous declared name lists the candidates
+  (priced/curated first) and a resolvable provider-qualified example; missing/unknown/
+  not-media messages use a resolvable example from the installed media entries (D201).
+  `response_format` only `"url"`.
 - The entry runs on the media invoke path (`media_ms`, `surface = media`, one attempt row
   kind `media`); there is no fallback chain across media entries. Host failures and opaque
   `is_error` results map to the OpenAI error envelope, last-failure-wins as elsewhere

@@ -39,6 +39,7 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | `.agents/skills/` | Repo skills (canonical); symlinked from `.claude/skills/`. |
 | `.agents/skills/interview/SKILL.md` | Gap interview flow. |
 | `.agents/skills/change/SKILL.md` | Change flow. |
+| `.agents/skills/housekeeping/SKILL.md` | Cleanup after builds, tests, tryouts, releases and worktrees. |
 
 ## Change flow (short form)
 
@@ -48,6 +49,10 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 4. Update `spec/open-questions.md` — close what is answered, add what opened.
 
 Full flow: `.agents/skills/change/SKILL.md`.
+
+After builds, tests, tryouts or worktree work, clean up build artifacts and temp state per
+`.agents/skills/housekeeping/SKILL.md` (D214): no `target/` dirs, merged worktrees, temp
+HOMEs, coverage output or background/test services left behind.
 
 ## Commands
 

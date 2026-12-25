@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
-use atomic_router_shared::price::Price;
+use atomic_router_shared::price::{Price, SORT_PRICE_NONE};
 use atomic_router_shared::surface::{EntryKind, PriceSource, Surface};
 use atomic_router_store::Db;
 use serde_json::Value;
@@ -73,15 +73,32 @@ pub struct ToolEntry {
     pub price: Price,
 }
 
-/// The outcome of resolving a requested MCP tool name (D137): the exact or normalized
-/// registered `mcp_name`, else the declared plugin-local `manifest.name` when exactly one
-/// catalog entry has it. Ambiguous carries the candidate registered names; not-found
-/// carries the closest registered names (may be empty).
+/// The outcome of resolving a requested MCP tool name (D137, D201): the exact or
+/// normalized registered `mcp_name`, a provider-qualified `<short>:<local_name>` (e.g.
+/// `fal:image_generate`), else the declared plugin-local `manifest.name` when exactly one
+/// catalog entry has it. Ambiguous carries the candidate registered names (priced/curated
+/// first) plus a resolvable example name; not-found carries the closest registered names
+/// (may be empty).
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToolResolution {
     Found(ToolEntry),
-    Ambiguous(Vec<String>),
+    Ambiguous {
+        candidates: Vec<String>,
+        example: String,
+    },
     NotFound(Vec<String>),
+}
+
+/// Ranking for suggestion/ambiguity lists (D201): entries with a known price (`sort_price`
+/// below the unknown sentinel) come first, cheapest first, ties by `mcp_name`.
+fn compare_rank(
+    left: &atomic_router_store::rows::EntryRow,
+    right: &atomic_router_store::rows::EntryRow,
+) -> std::cmp::Ordering {
+    (left.sort_price >= SORT_PRICE_NONE)
+        .cmp(&(right.sort_price >= SORT_PRICE_NONE))
+        .then_with(|| left.sort_price.total_cmp(&right.sort_price))
+        .then_with(|| left.mcp_name.cmp(&right.mcp_name))
 }
 
 fn edit_distance(left: &str, right: &str) -> usize {
@@ -104,20 +121,21 @@ fn edit_distance(left: &str, right: &str) -> usize {
 
 fn suggest_tool_names(query: &str, entries: &[atomic_router_store::rows::EntryRow]) -> Vec<String> {
     let threshold = (query.chars().count() / 3).max(2);
-    let mut scored: Vec<(usize, &str)> = entries
+    let mut scored: Vec<(usize, &atomic_router_store::rows::EntryRow)> = entries
         .iter()
         .map(|entry| {
             let local = naming::normalize_mcp_name(&entry.local_name);
             let distance = edit_distance(query, &entry.mcp_name).min(edit_distance(query, &local));
-            (distance, entry.mcp_name.as_str())
+            (distance, entry)
         })
         .filter(|(distance, _)| *distance <= threshold)
         .collect();
-    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    // Closest match first; among equal distances prefer priced/curated entries (D201).
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| compare_rank(a.1, b.1)));
     scored
         .into_iter()
         .take(5)
-        .map(|(_, name)| name.to_string())
+        .map(|(_, entry)| entry.mcp_name.clone())
         .collect()
 }
 
@@ -285,13 +303,55 @@ impl Catalog {
         self.tool_entry_from_row(entry)
     }
 
-    /// Resolves a requested tool name (D137): exact registered `mcp_name`, else a
-    /// normalized registered name, else the declared plugin-local `manifest.name` when
-    /// exactly one entry has it. Ambiguous local names return every candidate registered
-    /// name; a miss returns the closest registered names for "did you mean" errors.
+    /// A resolvable example name for an entry (D201): provider-qualified
+    /// `<short>:<local_name>` when the plugin short name is unique among installed plugins,
+    /// else the registered `mcp_name` (which always resolves exactly).
+    fn resolvable_example(
+        &self,
+        entry: &atomic_router_store::rows::EntryRow,
+    ) -> Result<String, RouterError> {
+        let Some(short) = naming::short_plugin_name(&entry.plugin_key) else {
+            return Ok(entry.mcp_name.clone());
+        };
+        let plugins = self.db.list_plugins().map_err(internal)?;
+        let same_short = plugins
+            .iter()
+            .filter(|plugin| {
+                naming::short_plugin_name(&plugin.plugin_key)
+                    .is_some_and(|name| name.eq_ignore_ascii_case(&short))
+            })
+            .count();
+        if same_short == 1 {
+            Ok(format!("{short}:{}", entry.local_name))
+        } else {
+            Ok(entry.mcp_name.clone())
+        }
+    }
+
+    /// A resolvable provider-qualified example for a media entry (the cheapest priced
+    /// media entry first), or `None` when no media entry is registered (D201).
+    pub fn media_example(&self) -> Result<Option<String>, RouterError> {
+        let entries = self.db.list_entries().map_err(internal)?;
+        let mut media: Vec<&atomic_router_store::rows::EntryRow> = entries
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::Media)
+            .collect();
+        media.sort_by(|a, b| compare_rank(a, b));
+        match media.first() {
+            Some(entry) => Ok(Some(self.resolvable_example(entry)?)),
+            None => Ok(None),
+        }
+    }
+
+    /// Resolves a requested tool name (D137, D201): exact registered `mcp_name`, a
+    /// normalized registered name, a provider-qualified `<short>:<local_name>` or
+    /// `<plugin_key>:<local_name>` form, else the declared plugin-local `manifest.name`
+    /// when exactly one entry has it. Ambiguous local names return every candidate
+    /// registered name (priced/curated first) plus a resolvable example; a miss returns
+    /// the closest registered names for "did you mean" errors.
     pub fn resolve_tool(&self, name: &str) -> Result<ToolResolution, RouterError> {
         // Exact registered-name fast path (indexed); the full catalog scan is only needed
-        // for a declared short name or a miss.
+        // for a qualified name, declared short name or miss.
         if let Some(entry) = self.db.get_entry_by_mcp_name(name).map_err(internal)? {
             return Ok(match self.tool_entry_from_row(entry)? {
                 Some(entry) => ToolResolution::Found(entry),
@@ -308,6 +368,24 @@ impl Catalog {
             });
         }
         let entries = self.db.list_entries().map_err(internal)?;
+        // Provider-qualified form: `fal:image_generate` (short plugin name) or
+        // `<plugin_key>:<local_name>`.
+        if let Some((prefix, local)) = name.split_once(':') {
+            let wanted_local = naming::normalize_mcp_name(local);
+            let qualified = entries.iter().find(|entry| {
+                let short_matches = naming::short_plugin_name(&entry.plugin_key)
+                    .is_some_and(|short| short.eq_ignore_ascii_case(prefix));
+                let key_matches = entry.plugin_key == prefix;
+                (short_matches || key_matches)
+                    && naming::normalize_mcp_name(&entry.local_name) == wanted_local
+            });
+            if let Some(entry) = qualified {
+                return Ok(match self.tool_entry_from_row(entry.clone())? {
+                    Some(entry) => ToolResolution::Found(entry),
+                    None => ToolResolution::NotFound(Vec::new()),
+                });
+            }
+        }
         let declared: Vec<&atomic_router_store::rows::EntryRow> = entries
             .iter()
             .filter(|entry| naming::normalize_mcp_name(&entry.local_name) == wanted)
@@ -321,10 +399,15 @@ impl Catalog {
                 &wanted, &entries,
             ))),
             many => {
-                let mut candidates: Vec<String> =
-                    many.iter().map(|entry| entry.mcp_name.clone()).collect();
-                candidates.sort();
-                Ok(ToolResolution::Ambiguous(candidates))
+                let mut sorted: Vec<&atomic_router_store::rows::EntryRow> = many.to_vec();
+                sorted.sort_by(|a, b| compare_rank(a, b));
+                let candidates: Vec<String> =
+                    sorted.iter().map(|entry| entry.mcp_name.clone()).collect();
+                let example = self.resolvable_example(sorted[0])?;
+                Ok(ToolResolution::Ambiguous {
+                    candidates,
+                    example,
+                })
             }
         }
     }

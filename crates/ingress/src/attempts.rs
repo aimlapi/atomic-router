@@ -21,7 +21,11 @@ pub enum AttemptFailure {
     Protocol(String),
     /// In-band provider stream `finish` with `reason = "error"` before any response
     /// event was written to the client (no HTTP status was observed).
-    ProviderEvent { code: String, message: String },
+    ProviderEvent {
+        code: String,
+        message: String,
+        provider: Option<String>,
+    },
 }
 
 impl AttemptFailure {
@@ -39,14 +43,26 @@ impl AttemptFailure {
             }
             AttemptFailure::MissingSetting { plugin_id, setting } => RouterError::new(
                 ErrorKind::ConfigurationError,
-                format!("missing required setting `{setting}` for plugin {plugin_id}"),
+                format!(
+                    "missing required setting `{setting}` for plugin {plugin_id}; set it in the admin UI (Plugins) or call admin_settings_set (REST: PUT /api/v1/admin/settings/<plugin_id>/<name>)"
+                ),
             )
             .with_details(json!({ "plugin_id": plugin_id, "setting": setting })),
             AttemptFailure::Protocol(message) => {
                 RouterError::new(ErrorKind::ChainExhausted, message.clone())
             }
-            AttemptFailure::ProviderEvent { code, message } => {
-                RouterError::provider_error(502, code.clone(), message.clone())
+            AttemptFailure::ProviderEvent {
+                code,
+                message,
+                provider,
+            } => {
+                let error = RouterError::provider_error(502, code.clone(), message.clone());
+                match provider {
+                    Some(provider) if !provider.is_empty() => {
+                        error.with_details(json!({ "provider": provider }))
+                    }
+                    _ => error,
+                }
             }
         }
     }
@@ -107,7 +123,10 @@ pub fn classify_host_error(plugin_id: &str, error: HostError) -> AttemptFailure 
                     setting: message,
                 }
             } else {
-                AttemptFailure::Provider(RouterError::provider_error(status, code, message))
+                AttemptFailure::Provider(
+                    RouterError::provider_error(status, code, message)
+                        .with_details(json!({ "provider": plugin_id })),
+                )
             }
         }
         HostError::Protocol(message) | HostError::NotComponent(message) => {

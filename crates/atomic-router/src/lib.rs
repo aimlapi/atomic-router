@@ -1,6 +1,7 @@
 //! The composition root: boot order, the three listeners and the readiness line
 //! (data-shapes §2, D71, D82, D105, D180).
 
+pub mod runinfo;
 pub mod service;
 
 use std::io::Write;
@@ -46,6 +47,9 @@ pub async fn run(cli_config: Option<PathBuf>, overrides: ListenOverrides) -> any
 /// readiness line to stderr, then serve.
 pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let started = Instant::now();
+    // D199: tighten existing state directories/files (0700 dirs / 0600 files) before any
+    // component writes into them.
+    tighten_managed_permissions(&resolved.managed_dir, &resolved.config_path);
     let db =
         Arc::new(atomic_router_store::Db::open(&resolved.database_path).context("open database")?);
     db.rebuild_entries_fts().context("rebuild entries FTS")?;
@@ -164,6 +168,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
                 admin: admin_addr,
             },
             data_tokens_count,
+            resolved.config.mcp.require_token,
         ),
     );
     // Retention prune at boot and every 24 h (data-shapes §1, D68; dropped counter D89).
@@ -214,6 +219,10 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         )
     };
     boot_default_plugins(&resolved.config.plugins.default, &fetch, &control).await;
+    // Boot self-heal (D199): an active plugin whose `module.wasm` is missing (e.g. a
+    // database restored without `plugins/`) is re-fetched from its recorded source id and
+    // reinstalled; a failed reinstall marks it `status = "error"` with a WARN.
+    control.heal_missing_modules().await;
     // Boot: ensure every active plugin's declared dependencies are installed (D148,
     // data-shapes §2 boot order); failures warn and the plugin stays active.
     control.repair_dependencies().await;
@@ -241,6 +250,12 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         }
     }
 
+    // Tighten anything boot installs wrote (module.wasm 0600, data dirs 0700), then record
+    // the actual bound addresses in <managed_dir>/run.json (D196) before the readiness line.
+    tighten_managed_permissions(&resolved.managed_dir, &resolved.config_path);
+    let run_info = runinfo::RunInfo::current(data_addr, mcp_addr, admin_addr);
+    runinfo::write(&resolved.managed_dir, &run_info).context("write run.json")?;
+    let run_guard = runinfo::RunGuard::new(resolved.managed_dir.clone());
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
 
     // D147, D185: the background dynamic-catalog sync loop starts right after the readiness
@@ -273,6 +288,8 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
             reveal_secrets: resolved.config.mcp.reveal_secrets,
+            require_token: resolved.config.mcp.require_token,
+            data_tokens: resolved.config.auth.data_tokens.clone(),
             host_allowlist: mcp_allowlist,
         },
         managed_dir: resolved.managed_dir.clone(),
@@ -280,24 +297,73 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let mcp_router = atomic_router_mcp::router(mcp_state);
     let admin_router = atomic_router_admin_ui::admin_listener(control.clone(), started);
 
-    tokio::try_join!(
+    // D196: on SIGINT/SIGTERM stop serving and remove run.json (the RunGuard also removes
+    // it on any early return or serve error).
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+    let data_shutdown = shutdown_rx.clone();
+    let mcp_shutdown = shutdown_rx.clone();
+    let admin_shutdown = shutdown_rx;
+    let serve_result = tokio::try_join!(
         async {
             axum::serve(data_listener, data_router)
+                .with_graceful_shutdown(wait_shutdown(data_shutdown))
                 .await
                 .context("data listener")
         },
         async {
             axum::serve(mcp_listener, mcp_router)
+                .with_graceful_shutdown(wait_shutdown(mcp_shutdown))
                 .await
                 .context("mcp listener")
         },
         async {
             axum::serve(admin_listener, admin_router)
+                .with_graceful_shutdown(wait_shutdown(admin_shutdown))
                 .await
                 .context("admin listener")
         },
-    )?;
+    );
+    drop(run_guard);
+    serve_result?;
     Ok(())
+}
+
+/// Resolves when the shutdown watch flips to `true`.
+async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+}
+
+/// Waits for SIGINT (Ctrl-C) or SIGTERM (launchd/systemd stop).
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// Installs `[plugins] default` ids whose plugin key is absent (D43, D77, D99). `fetch`
@@ -510,72 +576,189 @@ pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> 
 
 /// `atomic-router connect`: prints a copy-pasteable connection summary (data/MCP/admin
 /// URLs, client API key guidance, admin token path, a snippet per client and the MCP
-/// skills URI; D192). Uses the running router's `GET /connect` (actual bound URLs and
-/// catalog counts) when the admin listener answers with the local token, else the
-/// config-derived URLs (port 0 is noted as OS-assigned).
-pub async fn connect(cli_config: Option<PathBuf>) -> anyhow::Result<()> {
+/// skills URI; D192). Reads the running router's `<managed_dir>/run.json` (D196) to report
+/// the ACTUAL bound addresses: when live it reads `GET /connect` from the recorded admin
+/// listener (or, if that fails, uses the recorded addresses); when `run.json` is absent or
+/// stale it tries the configured/overridden admin listener and otherwise falls back to the
+/// configured addresses with a note naming the log/readiness line and the admin UI. Never
+/// prints the false "not answering" note for a live router.
+pub async fn connect(
+    cli_config: Option<PathBuf>,
+    overrides: ListenOverrides,
+) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let mut resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    atomic_router_config::schema::apply_listen_overrides(
+        &mut resolved.config,
+        overrides.data.as_deref(),
+        overrides.mcp.as_deref(),
+        overrides.admin.as_deref(),
+    )?;
     let token_path = resolved.managed_dir.join("admin.token");
     let token = std::fs::read_to_string(&token_path)
         .ok()
         .map(|text| text.trim().to_string())
         .filter(|text| !text.is_empty());
-    let info = match fetch_connect_info(&resolved, token.as_deref()).await {
-        Some(info) => info,
-        None => {
-            let data_url =
-                atomic_router_control::connect::http_base_from_str(&resolved.config.listen.data);
-            let admin_base =
-                atomic_router_control::connect::http_base_from_str(&resolved.config.listen.admin);
-            let mcp_url = format!(
-                "{}/mcp",
-                atomic_router_control::connect::http_base_from_str(&resolved.config.listen.mcp)
-            );
-            let admin_url = format!("{admin_base}/api/v1/admin");
-            let ui_url = format!("{admin_base}/");
-            atomic_router_control::connect::connect_info_json(
-                &data_url,
-                &mcp_url,
-                &admin_url,
-                &ui_url,
-                &token_path.display().to_string(),
-                resolved.config.auth.data_tokens.len(),
-                serde_json::json!({}),
-                0,
-                0,
-            )
+    let state = runinfo::inspect(&resolved.managed_dir);
+    let (info, note) = match &state {
+        runinfo::RunState::Live(live) => {
+            match fetch_connect_info_at(&live.admin, token.as_deref()).await {
+                Some(info) => (info, None),
+                None => {
+                    let info = connect_info_from_addrs(
+                        &live.data,
+                        &live.mcp,
+                        &live.admin,
+                        &resolved,
+                        &token_path,
+                    );
+                    let note = format!(
+                        "Note: live bound addresses were read from {}; the admin `/connect` endpoint did not answer (missing admin token or a different token), so catalog counts are omitted.",
+                        resolved.managed_dir.join(runinfo::RUN_FILE_NAME).display()
+                    );
+                    (info, Some(note))
+                }
+            }
+        }
+        _ => {
+            // Not live via run.json: try the admin listeners we can name (CLI overrides
+            // first, then the config listener and a stale run.json's admin listener).
+            let mut candidates: Vec<String> = Vec::new();
+            let mut push_candidate = |addr: String| {
+                if !addr.is_empty() && !candidates.contains(&addr) {
+                    candidates.push(addr);
+                }
+            };
+            let listen = &resolved.config.listen;
+            push_candidate(listen.admin.clone());
+            if let Some(admin) = &overrides.admin {
+                push_candidate(admin.clone());
+            }
+            if let runinfo::RunState::Stale {
+                info: Some(stale), ..
+            } = &state
+            {
+                push_candidate(stale.admin.clone());
+            }
+            candidates.retain(|addr| addr.rsplit_once(':').is_some_and(|(_, port)| port != "0"));
+            let mut found = None;
+            for candidate in candidates {
+                if let Some(info) = fetch_connect_info_at(&candidate, token.as_deref()).await {
+                    found = Some(info);
+                    break;
+                }
+            }
+            match found {
+                Some(info) => (info, None),
+                None => {
+                    let data_url = atomic_router_control::connect::http_base_from_str(
+                        &overrides
+                            .data
+                            .clone()
+                            .unwrap_or_else(|| resolved.config.listen.data.clone()),
+                    );
+                    let admin_base = atomic_router_control::connect::http_base_from_str(
+                        &overrides
+                            .admin
+                            .clone()
+                            .unwrap_or_else(|| resolved.config.listen.admin.clone()),
+                    );
+                    let mcp_base = atomic_router_control::connect::http_base_from_str(
+                        &overrides
+                            .mcp
+                            .clone()
+                            .unwrap_or_else(|| resolved.config.listen.mcp.clone()),
+                    );
+                    let mcp_url = format!("{mcp_base}/mcp");
+                    let admin_url = format!("{admin_base}/api/v1/admin");
+                    let ui_url = format!("{admin_base}/");
+                    let info = atomic_router_control::connect::connect_info_json(
+                        &data_url,
+                        &mcp_url,
+                        &admin_url,
+                        &ui_url,
+                        &token_path.display().to_string(),
+                        resolved.config.auth.data_tokens.len(),
+                        resolved.config.mcp.require_token,
+                        serde_json::json!({}),
+                        0,
+                        0,
+                    );
+                    let log_hint = resolved
+                        .managed_dir
+                        .join("logs")
+                        .join("atomic-router.err.log");
+                    let note = match &state {
+                        runinfo::RunState::Absent => format!(
+                            "Note: these are the configured addresses — no live router is recorded in {} yet. Once the router is running, re-run `atomic-router connect` (it reads run.json), or look at the `listening data=<addr> mcp=<addr> admin=<addr>` readiness line on stderr / in the service log ({}) or the admin UI Connect page for the actual bound URLs.",
+                            resolved.managed_dir.join(runinfo::RUN_FILE_NAME).display(),
+                            log_hint.display()
+                        ),
+                        runinfo::RunState::Stale { reason, .. } => format!(
+                            "Note: these are the configured addresses — {} is stale ({reason}). Re-run `atomic-router connect` once the router answers, or read the `listening data=<addr> mcp=<addr> admin=<addr>` readiness line on stderr / in the service log ({}) or the admin UI Connect page.",
+                            resolved.managed_dir.join(runinfo::RUN_FILE_NAME).display(),
+                            log_hint.display()
+                        ),
+                        runinfo::RunState::Live(_) => String::new(),
+                    };
+                    (info, Some(note))
+                }
+            }
         }
     };
     print!(
         "{}",
         atomic_router_control::connect::render_connect_summary(&info)
     );
-    if info["models"]
-        .as_object()
-        .is_none_or(|models| models.is_empty())
+    if let Some(note) = note
+        && !note.is_empty()
     {
-        println!(
-            "\nNote: the router is not answering on the configured admin listener (or a port is 0); start it and re-run `atomic-router connect`, or open the admin UI Connect page, for live bound URLs and catalog counts."
-        );
+        println!("\n{note}");
     }
     Ok(())
 }
 
-/// Fetches `GET /api/v1/admin/connect` from the configured admin listener when it has a
-/// non-zero port and the local admin token is present; `None` otherwise (CLI fallback).
-async fn fetch_connect_info(
+/// Builds a `connect_info_json`-shaped value from bound listener addresses (live run.json
+/// fallback when the admin `/connect` endpoint did not answer).
+fn connect_info_from_addrs(
+    data: &str,
+    mcp: &str,
+    admin: &str,
     resolved: &ResolvedConfig,
-    token: Option<&str>,
-) -> Option<serde_json::Value> {
+    token_path: &Path,
+) -> serde_json::Value {
+    let data_url = atomic_router_control::connect::http_base_from_str(data);
+    let mcp_url = format!(
+        "{}/mcp",
+        atomic_router_control::connect::http_base_from_str(mcp)
+    );
+    let admin_base = atomic_router_control::connect::http_base_from_str(admin);
+    let admin_url = format!("{admin_base}/api/v1/admin");
+    let ui_url = format!("{admin_base}/");
+    atomic_router_control::connect::connect_info_json(
+        &data_url,
+        &mcp_url,
+        &admin_url,
+        &ui_url,
+        &token_path.display().to_string(),
+        resolved.config.auth.data_tokens.len(),
+        resolved.config.mcp.require_token,
+        serde_json::json!({}),
+        0,
+        0,
+    )
+}
+
+/// Fetches `GET /api/v1/admin/connect` from an admin listener address when a local admin
+/// token is present; `None` on any connect/auth/parse failure (CLI fallback).
+async fn fetch_connect_info_at(admin_addr: &str, token: Option<&str>) -> Option<serde_json::Value> {
     let token = token?;
-    let listen = &resolved.config.listen.admin;
-    if listen.rsplit_once(':').is_some_and(|(_, port)| port == "0") {
+    let base = atomic_router_control::connect::http_base_from_str(admin_addr);
+    if base.ends_with(":0") {
         return None;
     }
-    let base = atomic_router_control::connect::http_base_from_str(listen);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_millis(800))
         .build()
@@ -591,6 +774,91 @@ async fn fetch_connect_info(
     }
     response.json::<serde_json::Value>().await.ok()
 }
+
+/// D199: tightens the managed directory tree: `0700` for state/plugin/data directories and
+/// `0600` for files (`admin.token`, `config.toml`, `run.json`, `module.wasm`, plugin data,
+/// logs). Symlinks are skipped; failures log a WARN and boot continues.
+#[cfg(unix)]
+fn tighten_managed_permissions(managed_dir: &Path, config_path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    fn chmod(path: &Path, mode: u32) {
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return;
+        };
+        if meta.file_type().is_symlink() {
+            return;
+        }
+        if meta.permissions().mode() & 0o777 == mode {
+            return;
+        }
+        if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)) {
+            tracing::warn!(path = %path.display(), error = %error, "could not tighten permissions");
+        }
+    }
+
+    fn tighten_tree(dir: &Path, depth: usize) {
+        if depth > 4 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                chmod(&path, 0o700);
+                tighten_tree(&path, depth + 1);
+            } else if meta.is_file() {
+                chmod(&path, 0o600);
+            }
+        }
+    }
+
+    chmod(managed_dir, 0o700);
+    for sub in ["plugins", "models", "logs"] {
+        let path = managed_dir.join(sub);
+        if path.exists() {
+            chmod(&path, 0o700);
+        }
+    }
+    for file in ["admin.token", "run.json", "config.toml"] {
+        chmod(&managed_dir.join(file), 0o600);
+    }
+    chmod(config_path, 0o600);
+    let plugins = managed_dir.join("plugins");
+    if let Ok(entries) = std::fs::read_dir(&plugins) {
+        for entry in entries.flatten() {
+            let dir = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+                continue;
+            };
+            if !meta.is_dir() {
+                continue;
+            }
+            chmod(&dir, 0o700);
+            chmod(&dir.join("module.wasm"), 0o600);
+            let data = dir.join("data");
+            if data.exists() {
+                chmod(&data, 0o700);
+                tighten_tree(&data, 0);
+            }
+        }
+    }
+    let logs = managed_dir.join("logs");
+    if logs.is_dir() {
+        tighten_tree(&logs, 0);
+    }
+}
+
+#[cfg(not(unix))]
+fn tighten_managed_permissions(_managed_dir: &Path, _config_path: &Path) {}
 
 /// `atomic-router rotate-admin-token`: writes a fresh 32-byte hex token to
 /// `<managed_dir>/admin.token` (0600, atomic replace). A running router re-reads the file

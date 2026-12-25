@@ -79,7 +79,7 @@ async fn mcp_connect(h: &Harness) -> (Value, String) {
 }
 
 /// Asserts every URL and snippet uses the harness's actual bound ports (never port 0).
-fn assert_bound_urls(h: &Harness, info: &Value) {
+fn assert_bound_urls(h: &Harness, info: &Value, sample: &str) {
     let data = format!("http://{}", h.data_addr);
     let mcp = format!("http://{}/mcp", h.mcp_addr);
     let admin = format!("http://{}/api/v1/admin", h.admin_addr);
@@ -104,7 +104,7 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
     let snippets = &info["snippets"];
     let freehand = &snippets["freehand"];
     assert_eq!(freehand["api_base"], openai_base.as_str(), "{freehand}");
-    assert_eq!(freehand["api_key"], "atomic-router-local", "{freehand}");
+    assert_eq!(freehand["api_key"], sample, "{freehand}");
     assert_eq!(freehand["mcp_url"], mcp.as_str(), "{freehand}");
 
     let claude = &snippets["claude_code"];
@@ -113,10 +113,7 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
         data.as_str(),
         "{claude}"
     );
-    assert_eq!(
-        claude["env"]["ANTHROPIC_AUTH_TOKEN"], "atomic-router-local",
-        "{claude}"
-    );
+    assert_eq!(claude["env"]["ANTHROPIC_AUTH_TOKEN"], sample, "{claude}");
     assert!(
         claude["shell"]
             .as_str()
@@ -127,12 +124,12 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
 
     let cursor = &snippets["cursor"];
     assert_eq!(cursor["base_url"], openai_base.as_str(), "{cursor}");
-    assert_eq!(cursor["api_key"], "atomic-router-local", "{cursor}");
+    assert_eq!(cursor["api_key"], sample, "{cursor}");
     assert_eq!(cursor["mcp"]["url"], mcp.as_str(), "{cursor}");
 
     let sdk = &snippets["openai_sdk"];
     assert_eq!(sdk["base_url"], openai_base.as_str(), "{sdk}");
-    assert_eq!(sdk["api_key"], "atomic-router-local", "{sdk}");
+    assert_eq!(sdk["api_key"], sample, "{sdk}");
     assert!(
         sdk["python"].as_str().unwrap().contains(&openai_base),
         "{sdk}"
@@ -150,7 +147,7 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
     );
     assert_eq!(
         generic["config"]["mcpServers"]["atomic-router"]["headers"]["Authorization"],
-        "Bearer atomic-router-local",
+        format!("Bearer {sample}"),
         "{generic}"
     );
     assert!(
@@ -176,7 +173,7 @@ async fn p16_connect_rest_and_mcp_any_key_mode() {
 
     let (status, rest, rest_text) = admin_connect(&h, Some(&h.admin_token)).await;
     assert_eq!(status, 200, "{rest}");
-    assert_bound_urls(&h, &rest);
+    assert_bound_urls(&h, &rest, "atomic-router-local");
     assert_eq!(
         rest["client_key"],
         json!({
@@ -207,6 +204,7 @@ async fn p16_connect_rest_and_mcp_any_key_mode() {
             "fresh install {surface}: {rest}"
         );
     }
+    assert_eq!(rest["mcp_requires_token"], json!(false), "{rest}");
     assert_eq!(rest["counts"], json!({"plugins": 0, "tools": 0}));
     assert!(
         !rest_text.contains(&h.admin_token),
@@ -278,16 +276,33 @@ async fn p16_connect_required_data_tokens_mode() {
     let h = Harness::start_with("[auth]\ndata_tokens = [\"secret-token-1\", \"secret-token-2\"]\n");
     let (status, rest, rest_text) = admin_connect(&h, Some(&h.admin_token)).await;
     assert_eq!(status, 200, "{rest}");
-    assert_bound_urls(&h, &rest);
+    assert_bound_urls(&h, &rest, "<your data_token>");
     assert_eq!(rest["client_key"]["mode"], "required", "{rest}");
     assert_eq!(rest["client_key"]["required_keys_count"], 2, "{rest}");
-    assert_eq!(rest["client_key"]["sample"], "atomic-router-local");
+    // Required mode: snippets carry a placeholder instead of the any-key sample (D203).
+    assert_eq!(rest["client_key"]["sample"], "<your data_token>", "{rest}");
     assert!(
         rest["client_key"]["note"]
             .as_str()
             .unwrap()
             .contains("data_tokens"),
         "{rest}"
+    );
+    assert!(
+        rest["client_key"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("2 configured tokens"),
+        "{rest}"
+    );
+    assert_eq!(rest["snippets"]["freehand"]["api_key"], "<your data_token>");
+    assert_eq!(
+        rest["snippets"]["claude_code"]["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "<your data_token>"
+    );
+    assert_eq!(
+        rest["snippets"]["mcp"]["config"]["mcpServers"]["atomic-router"]["headers"]["Authorization"],
+        "Bearer <your data_token>"
     );
     // Configured data tokens never leak — only their count does.
     for secret in ["secret-token-1", "secret-token-2"] {
@@ -302,6 +317,60 @@ async fn p16_connect_required_data_tokens_mode() {
     for secret in ["secret-token-1", "secret-token-2", h.admin_token.as_str()] {
         assert!(!mcp_text.contains(secret), "MCP leaked {secret}");
     }
+}
+
+#[tokio::test]
+async fn p16_connect_mcp_requires_token_flag() {
+    let h = Harness::start_with(
+        "[mcp]\nrequire_token = true\n\n[auth]\ndata_tokens = [\"secret-token-1\"]\n",
+    );
+    let (status, rest, _) = admin_connect(&h, Some(&h.admin_token)).await;
+    assert_eq!(status, 200, "{rest}");
+    assert_eq!(rest["mcp_requires_token"], json!(true), "{rest}");
+    assert_eq!(rest["client_key"]["mode"], "required", "{rest}");
+    assert_eq!(rest["client_key"]["required_keys_count"], 1, "{rest}");
+
+    // Over MCP with require_token on, the connect op needs the configured data token.
+    let response = reqwest::Client::new()
+        .post(h.mcp_url("/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "admin_connect_info")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "admin_connect_info", "arguments": {}, "_meta": mcp_meta()},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let response = reqwest::Client::new()
+        .post(h.mcp_url("/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "admin_connect_info")
+        .bearer_auth("secret-token-1")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "admin_connect_info", "arguments": {}, "_meta": mcp_meta()},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = parse_jsonrpc(&response.text().await.unwrap());
+    let payload: Value =
+        serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload, rest, "REST/MCP connect parity");
+    assert_eq!(payload["mcp_requires_token"], json!(true));
 }
 
 fn free_port() -> u16 {
@@ -420,7 +489,18 @@ async fn p16_connect_cli_summary_live_and_fallback() {
         stdout.contains("Client API key (required mode)"),
         "{stdout}"
     );
-    assert!(stdout.contains("atomic-router-local"), "{stdout}");
-    assert!(stdout.contains("not answering"), "{stdout}");
+    assert!(stdout.contains("<your data_token>"), "{stdout}");
+    assert!(stdout.contains("1 configured token"), "{stdout}");
+    assert!(!stdout.contains("Bearer atomic-router-local"), "{stdout}");
+    // Accurate fallback note: names run.json, the readiness line and the Connect page; no
+    // false "not answering on the configured admin listener" claim.
+    assert!(stdout.contains("configured addresses"), "{stdout}");
+    assert!(stdout.contains("run.json"), "{stdout}");
+    assert!(stdout.contains("readiness line"), "{stdout}");
+    assert!(stdout.contains("Connect page"), "{stdout}");
+    assert!(
+        !stdout.contains("not answering on the configured admin listener"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("secret-token-1"), "{stdout}");
 }

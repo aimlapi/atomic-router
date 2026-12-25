@@ -75,6 +75,22 @@ pub fn slug(plugin_key: &str) -> String {
     normalize_chars(&raw, true)
 }
 
+/// Short provider reference for a plugin key, used by provider-qualified tool names
+/// (`fal:image_generate`) and short admin plugin references (D200, D201):
+/// `local:<stem>` → `<stem>`; `github:<org>/<repo>:<asset>` → the asset stem without
+/// `.wasm` and without a leading `atomic_router_provider_` (e.g. `fal`).
+pub fn short_plugin_name(plugin_key: &str) -> Option<String> {
+    if let Some(stem) = local_stem(plugin_key) {
+        return Some(stem.to_string());
+    }
+    if let Some((_org, _repo, asset)) = parse_github_key(plugin_key) {
+        let stem = asset.strip_suffix(".wasm").unwrap_or(asset);
+        let short = stem.strip_prefix("atomic_router_provider_").unwrap_or(stem);
+        return (!short.is_empty()).then(|| short.to_string());
+    }
+    None
+}
+
 /// Lowercase, replace anything outside `[a-z0-9_-]` with `_`, then truncate names over
 /// 64 chars to `raw[..55] + "_" + sha256_hex(raw)[..8]` (D64, D86).
 pub fn normalize_mcp_name(raw: &str) -> String {

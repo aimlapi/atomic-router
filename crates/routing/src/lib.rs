@@ -68,7 +68,9 @@ pub fn plan(facts: &dyn Facts, surface: Surface, model_name: &str) -> Result<Pla
     if targets.is_empty() {
         return Err(RouterError::new(
             ErrorKind::UnknownModel,
-            format!("unknown model `{model_name}` for surface {surface}"),
+            format!(
+                "unknown model `{model_name}` for surface {surface}; see /v1/models or call search_tool to list models"
+            ),
         )
         .with_details(json!({ "model": model_name, "surface": surface.as_str() })));
     }

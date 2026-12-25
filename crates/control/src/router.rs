@@ -238,10 +238,11 @@ fn coerce(text: &str, kind: ArgKind, field: &str) -> Result<Value, RouterError> 
 }
 
 /// Extracts one annotated op's `Args` from the request: percent-decoded path params, query
-/// parameters coerced by field kind, and the JSON body object. Admin POST/PUT require
-/// `Content-Type: application/json` (415 `unsupported_media_type` otherwise) and bodies are
-/// capped at `body_limit_bytes` (413 `payload_too_large`) (D93, D115); any other extraction
-/// failure is a 400 `invalid_request`.
+/// parameters coerced by field kind, and the JSON body object. Bodies are capped at
+/// `body_limit_bytes` (413 `payload_too_large`, D115); a non-empty POST/PUT/DELETE body
+/// requires `Content-Type: application/json` (415 `unsupported_media_type` otherwise,
+/// D203) while an empty body needs no Content-Type; any other extraction failure is a 400
+/// `invalid_request`.
 pub async fn extract_args<T: DeserializeOwned>(
     request: Request,
     template: &str,
@@ -255,7 +256,15 @@ pub async fn extract_args<T: DeserializeOwned>(
     let params = path_matches(template, &path)
         .ok_or_else(|| RouterError::new(ErrorKind::InvalidRequest, "path does not match"))?;
     let query_map = parse_query(&query);
-    if method == "POST" || method == "PUT" {
+    let body_bytes = axum::body::to_bytes(body, body_limit_bytes)
+        .await
+        .map_err(|_| {
+            RouterError::new(
+                ErrorKind::PayloadTooLarge,
+                format!("request body exceeds {body_limit_bytes} bytes"),
+            )
+        })?;
+    if matches!(method, "POST" | "PUT" | "DELETE") && !body_bytes.is_empty() {
         let content_type = parts
             .headers
             .get(axum::http::header::CONTENT_TYPE)
@@ -265,18 +274,10 @@ pub async fn extract_args<T: DeserializeOwned>(
         if !media_type.eq_ignore_ascii_case("application/json") {
             return Err(RouterError::new(
                 ErrorKind::UnsupportedMediaType,
-                "admin requests must use Content-Type: application/json",
+                "admin requests with a body must use Content-Type: application/json",
             ));
         }
     }
-    let body_bytes = axum::body::to_bytes(body, body_limit_bytes)
-        .await
-        .map_err(|_| {
-            RouterError::new(
-                ErrorKind::PayloadTooLarge,
-                format!("request body exceeds {body_limit_bytes} bytes"),
-            )
-        })?;
     let body_json: Option<Value> = if body_bytes.is_empty() {
         None
     } else {

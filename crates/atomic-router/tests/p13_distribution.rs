@@ -19,9 +19,42 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tempfile::TempDir;
 
-const FIXTURE_BIN: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.2.0\\n'\n  exit 0\nfi\nprintf 'atomic-router fixture\\n'\n";
+const FIXTURE_BIN: &str = r##"#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  printf 'atomic-router 0.2.1\n'
+  exit 0
+fi
+if [ "${1:-}" = "service" ] && [ "${2:-}" = "install" ]; then
+  mkdir -p "${HOME}/.atomic-router"
+  printf '[listen]\ndata = "127.0.0.1:8787"\nmcp = "127.0.0.1:8788"\nadmin = "127.0.0.1:8789"\n' > "${HOME}/.atomic-router/config.toml"
+  printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.2.1"}\n' > "${HOME}/.atomic-router/run.json"
+fi
+printf 'atomic-router fixture\n'
+"##;
 
-const FIXTURE_BIN_RECORDING: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.2.0\\n'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> \"${HOME}/atomic-router-calls.log\"\nif [ \"${1:-}\" = \"service\" ] && [ \"${2:-}\" = \"install\" ] && [ \"${FAKE_SERVICE_FAIL:-}\" = \"1\" ]; then\n  printf 'service install failed\\n' >&2\n  exit 1\nfi\nprintf 'atomic-router fixture\\n'\n";
+const FIXTURE_BIN_RECORDING: &str = r##"#!/bin/sh
+if [ "${1:-}" = "--version" ]; then
+  printf 'atomic-router 0.2.1\n'
+  exit 0
+fi
+printf '%s\n' "$*" >> "${HOME}/atomic-router-calls.log"
+if [ "${1:-}" = "service" ] && [ "${2:-}" = "install" ]; then
+  if [ "${FAKE_SERVICE_FAIL:-}" = "1" ]; then
+    printf 'service install failed\n' >&2
+    exit 1
+  fi
+  mkdir -p "${HOME}/.atomic-router"
+  printf '[listen]\ndata = "127.0.0.1:8787"\nmcp = "127.0.0.1:8788"\nadmin = "127.0.0.1:8789"\n' > "${HOME}/.atomic-router/config.toml"
+  if [ "${FAKE_SERVICE_NO_READY:-}" != "1" ]; then
+    if [ "${FAKE_FALLBACK:-}" = "1" ]; then
+      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:54833","mcp":"127.0.0.1:54834","admin":"127.0.0.1:54835","version":"0.2.1"}\n' > "${HOME}/.atomic-router/run.json"
+    else
+      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.2.1"}\n' > "${HOME}/.atomic-router/run.json"
+    fi
+  fi
+fi
+printf 'atomic-router fixture\n'
+"##;
 
 fn install_script_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh")
@@ -330,7 +363,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     assert!(
         out.contains(&format!(
-            "Installed atomic-router 0.2.0 to {}",
+            "Installed atomic-router 0.2.1 to {}",
             installed.display()
         )),
         "prints installed version and path:\n{out}"
@@ -372,7 +405,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     // Idempotent: a second run over the existing install succeeds and leaves no temp files.
     let again = run_install(shim.path(), home.path(), ("Linux", "x86_64"), &[]);
     assert_success(&again);
-    assert!(stdout(&again).contains("Installed atomic-router 0.2.0"));
+    assert!(stdout(&again).contains("Installed atomic-router 0.2.1"));
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     let names: Vec<String> = std::fs::read_dir(home.path().join(".local/bin"))
         .unwrap()
@@ -431,7 +464,7 @@ fn p13_install_pinned_version_platform_matrix_and_token() {
             "{os} {arch} installs to ATOMIC_ROUTER_INSTALL_DIR"
         );
         assert!(stdout(&output).contains(&format!(
-            "Installed atomic-router 0.2.0 to {}",
+            "Installed atomic-router 0.2.1 to {}",
             install_dir.join("atomic-router").display()
         )));
 
@@ -668,6 +701,14 @@ fn p13_install_reports_progress_steps_and_installs_service() {
         "Installing atomic-router to ".to_string(),
         "Starting service ...".to_string(),
         "Service installed and started".to_string(),
+        "Service is running — live addresses:".to_string(),
+        "Data plane:   http://127.0.0.1:8787".to_string(),
+        "MCP endpoint: http://127.0.0.1:8788/mcp".to_string(),
+        "Admin UI:     http://127.0.0.1:8789/".to_string(),
+        "Admin token:  ".to_string(),
+        "Client key:   any value, e.g. atomic-router-local — see `atomic-router connect`"
+            .to_string(),
+        "Connect a client:  atomic-router connect".to_string(),
         "Service status:".to_string(),
         "~/.atomic-router/logs/".to_string(),
         "service uninstall".to_string(),
@@ -682,6 +723,18 @@ fn p13_install_reports_progress_steps_and_installs_service() {
     let service = out.find("Starting service ...").expect("service step");
     assert!(
         download < verify && verify < install && install < service,
+        "{out}"
+    );
+
+    // The service is running: no stale "Start the router" next step, no fallback warning.
+    assert!(
+        !out.contains("Start the router:"),
+        "running service must not print the stale start step:\n{out}"
+    );
+    assert!(!out.contains("WARNING"), "{out}");
+    assert!(!out.contains("fell back"), "{out}");
+    assert!(
+        out.contains("Admin token:  ~/.atomic-router/admin.token"),
         "{out}"
     );
 
@@ -724,7 +777,7 @@ fn p13_install_no_service_env_skips_service_install() {
         out.contains("Skipping service installation (ATOMIC_ROUTER_NO_SERVICE=1)"),
         "skip line:\n{out}"
     );
-    assert!(out.contains("Installed atomic-router 0.2.0"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.2.1"), "{out}");
     assert!(!out.contains("Starting service ..."), "{out}");
     assert!(
         !home.path().join("atomic-router-calls.log").exists(),
@@ -734,7 +787,7 @@ fn p13_install_no_service_env_skips_service_install() {
 }
 
 #[test]
-fn p13_install_service_failure_prints_manual_command_and_continues() {
+fn p13_install_service_failure_prints_manual_command_and_exits_nonzero() {
     let asset = "atomic-router-x86_64-unknown-linux-gnu.tar.gz";
     let tarball = fixture_tarball(FIXTURE_BIN_RECORDING);
     let mut files = HashMap::new();
@@ -753,12 +806,23 @@ fn p13_install_service_failure_prints_manual_command_and_continues() {
         ("Linux", "x86_64"),
         &[("FAKE_SERVICE_FAIL", "1")],
     );
-    assert_success(&output);
+    assert!(
+        !output.status.success(),
+        "a failed service install must exit nonzero:\n{}",
+        stdout(&output)
+    );
+    assert_eq!(output.status.code(), Some(1));
     let out = stdout(&output);
     let bin = home.path().join(".local/bin/atomic-router");
-    assert!(out.contains("Installed atomic-router 0.2.0"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.2.1"), "{out}");
     assert!(out.contains("Service installation failed"), "{out}");
+    assert!(out.contains("the router is not running"), "{out}");
     assert!(out.contains("Starting service ..."), "{out}");
+    assert!(out.contains("Start the router:"), "{out}");
+    assert!(
+        out.contains("Client key:        any value, e.g. atomic-router-local"),
+        "{out}"
+    );
     assert!(
         out.contains(&format!("{} service install", bin.display())),
         "{out}"
@@ -780,4 +844,82 @@ fn p13_install_service_failure_prints_manual_command_and_continues() {
         calls.lines().any(|line| line == "service status"),
         "{calls}"
     );
+}
+
+#[test]
+fn p13_install_service_fallback_warns_and_prints_bound_urls() {
+    let asset = "atomic-router-x86_64-unknown-linux-gnu.tar.gz";
+    let tarball = fixture_tarball(FIXTURE_BIN_RECORDING);
+    let mut files = HashMap::new();
+    files.insert(asset.to_string(), tarball.clone());
+    files.insert(
+        "SHA256SUMS".to_string(),
+        sums_with(&[(&sha256_hex(&tarball), asset)]),
+    );
+    let stub = spawn_stub(files);
+    let shim = shim_dir(&stub.base);
+    let home = tempfile::tempdir().expect("temp home");
+
+    let output = run_install(
+        shim.path(),
+        home.path(),
+        ("Linux", "x86_64"),
+        &[("FAKE_FALLBACK", "1")],
+    );
+    assert_success(&output);
+    let out = stdout(&output);
+    // The installer prints the actual bound (fallback) URLs, never the configured ones.
+    for needle in [
+        "Service is running — live addresses:",
+        "Data plane:   http://127.0.0.1:54833",
+        "MCP endpoint: http://127.0.0.1:54834/mcp",
+        "Admin UI:     http://127.0.0.1:54835/",
+        "WARNING: configured data port 8787 was unavailable",
+        "WARNING: configured mcp port 8788 was unavailable",
+        "WARNING: configured admin port 8789 was unavailable",
+        "WARNING: a configured port was busy",
+    ] {
+        assert!(out.contains(needle), "missing {needle:?}:\n{out}");
+    }
+    assert!(
+        !out.contains("Admin UI:     http://127.0.0.1:8789/"),
+        "{out}"
+    );
+    assert!(!out.contains("Start the router:"), "{out}");
+}
+
+#[test]
+fn p13_install_service_not_ready_exits_nonzero_and_says_not_running() {
+    let asset = "atomic-router-x86_64-unknown-linux-gnu.tar.gz";
+    let tarball = fixture_tarball(FIXTURE_BIN_RECORDING);
+    let mut files = HashMap::new();
+    files.insert(asset.to_string(), tarball.clone());
+    files.insert(
+        "SHA256SUMS".to_string(),
+        sums_with(&[(&sha256_hex(&tarball), asset)]),
+    );
+    let stub = spawn_stub(files);
+    let shim = shim_dir(&stub.base);
+    let home = tempfile::tempdir().expect("temp home");
+
+    let output = run_install(
+        shim.path(),
+        home.path(),
+        ("Linux", "x86_64"),
+        &[
+            ("FAKE_SERVICE_NO_READY", "1"),
+            ("ATOMIC_ROUTER_START_TIMEOUT", "1"),
+        ],
+    );
+    assert!(
+        !output.status.success(),
+        "not-ready service must exit nonzero"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    let out = stdout(&output);
+    assert!(out.contains("not answering"), "{out}");
+    assert!(out.contains("service status"), "{out}");
+    assert!(out.contains(".err.log"), "{out}");
+    assert!(!out.contains("Service is running"), "{out}");
+    assert!(!out.contains("Start the router:"), "{out}");
 }

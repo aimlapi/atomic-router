@@ -13,8 +13,21 @@ plugin dependencies, the mail/jev/jobs plugins and distribution (D147–D153).
 
 **State 2026-12-25.** No new gaps: the D180–D192 fixes (port fallback, service mode,
 connect, sync triggers, alias chain merge, pre-commit stream-error failover) landed inside
-existing answers; the bundled-skills byte budget stays at 40 KiB after the D193 update
-(40,281 bytes).
+existing answers; the bundled-skills byte budget was 40 KiB after the D193 update
+(40,281 bytes); D212 raises it to 48 KiB for the D196–D210 coverage.
+
+**State 2026-12-25 (tryout2/API fixes).** No new gaps: the D200–D205 fixes (slash aliases,
+provider-qualified media/tool names, `/v1/models?surface=`, rate-limit/attribution/budget
+error rules, MCP polish, `search_tool` OR/prefix ranking, merge matching/default/header)
+landed inside existing answers.
+
+**State 2026-12-25 (fix E).** No new gaps: D196–D199 (runtime address file, service
+hardening, backup self-heal/status parity, permission hardening) fit inside existing
+answers (Q59, Q65, Q72, Q80).
+
+**State 2026-12-25 (Stream I, D211–D213).** No new gaps: `[mcp] require_token` (D211),
+the docs/spec/skills truth pass with the bundled-skills cap raised to 48 KiB (D212) and
+the v0.2.1 version bump (D213) extend Q72 and Q68/Q87 inside the existing answers.
 
 **Ranking rule.** Least specified × largest blast radius. A question whose answer can move a
 higher layer (L0–L2) comes before one that only moves L3 or L4. Within a layer, prefer the
@@ -96,11 +109,11 @@ the reason.
 | Q65 | Default plugins (D43): what does boot do when one cannot be fetched — fail, retry, skip? Does the list pin versions (release tags) and reconcile with what is installed? | `config`, plugin install (L2, L4) | answered — boot installs a default plugin only when its key is absent; failure logs a warning and boot continues (retried next boot or by admin_plugins_install) (D77); superseded 2026-12-23: a failed install rolls back — no `status error` row (D77, D84); updated 2026-12-24: the default list holds the 8 shipped plugins by GitHub id at the release tag; boot resolves dependencies transitively (D148, D152) |
 | Q66 | The full set of boot settings: besides listen addresses, database path and default plugins (D43, D45) — what else lives in the boot config? | `config` (L4) | answered — full boot config schema: listen, database, paths.managed_dir, plugins.default, timeouts, limits, telemetry.retention_days (no embeddings in v1) (D71; data-shapes.md §2) |
 | Q67 | Default port numbers for the three listeners (data plane, MCP plane, admin API). | `config`, L1 (L4) | answered — data 8787, MCP 8788, admin 8789 on 127.0.0.1 (D71, D76) |
-| Q68 | The initial set of router-bundled skills: which ones exactly does the router ship? | skills (L4) | answered — two bundled skills: `atomic-router` and `add-a-plugin` (D65); updated 2026-12-24: four bundled skills `atomic-router`, `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`, total ≤ 40 KiB (D153) |
+| Q68 | The initial set of router-bundled skills: which ones exactly does the router ship? | skills (L4) | answered — two bundled skills: `atomic-router` and `add-a-plugin` (D65); updated 2026-12-24: four bundled skills `atomic-router`, `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`, total ≤ 40 KiB (D153), raised to ≤ 48 KiB (D212) |
 | Q69 | The install hook contract: what it receives (its data dir, its declared settings?), what it returns, and what happens if it fails (rollback, retry, broken plugin?). | provider contract (L2, L4) | answered — install() reads settings and /data via host calls; failure rolls the install back and returns install_failed (D57, D77) |
 | Q70 | Lazy refresh mechanics: on a lookup miss does the router call `describe()` on the module and retry once? Rate-limited how? | `catalog`, `provider_host` (L2, L4) | answered — on a lookup miss catalog calls describe() on active plugins older than refresh_min_interval_ms 10000, single-flight, retries the lookup once (D77); tool lookup misses included (D99); updated 2026-12-24: unchanged — describe only, and a describe now returns the plugin snapshot (D147) |
 | Q71 | Which MCP protocol revision and SDK does the router speak? | `mcp`, L4 | answered — MCP 2026-07-28 (stateless Streamable HTTP), `rmcp` 3.17.0, endpoint `/mcp` on :8788 (D75; research 2026-12-23) |
-| Q72 | How is the admin API authenticated? | `control`, security | answered — `Authorization: Bearer` token from `<managed_dir>/admin.token` (0600, generated at first boot); data and MCP accept any key (D69); token gates the REST admin listener only, MCP admin tools are any-key (D79); updated 2026-12-24: constant-time compare, min 32 chars, live rotation, MCP `reveal=true` gated by the admin bearer or `[mcp] reveal_secrets` (D135, D136); opt-in data-plane `[auth] data_tokens` (D136) |
+| Q72 | How is the admin API authenticated? | `control`, security | answered — `Authorization: Bearer` token from `<managed_dir>/admin.token` (0600, generated at first boot); data and MCP accept any key (D69); token gates the REST admin listener only, MCP admin tools are any-key (D79); updated 2026-12-24: constant-time compare, min 32 chars, live rotation, MCP `reveal=true` gated by the admin bearer or `[mcp] reveal_secrets` (D135, D136); opt-in data-plane `[auth] data_tokens` (D136); updated 2026-12-25: opt-in `[mcp] require_token = true` gates every `/mcp` request with `[auth] data_tokens` (401 `unauthorized`, `initialize` included; D211) |
 | Q73 | What error envelope and status codes does the router return on each listener? | `ingress`, `mcp`, `control` | answered — `RouterError` kinds and per-listener envelopes (OpenAI, Anthropic, Decisions, MCP, admin, mid-stream, realtime) (D67; data-shapes.md §4) |
 | Q74 | What counts as a request record, what identifies it, and how long is it kept? | `telemetry`, `store` | answered — one `requests` row per client operation that reaches a provider or runs a catalog tool + `request_attempts` per attempt; UUIDv7 (`X-Request-Id`); 30-day retention (D68) |
 | Q75 | Is semantic tool search (and the local embedding model) in v1? | `catalog`, search | answered — no: FTS5 only in v1; semantic search and the local embedding model are deferred (D70) |
@@ -114,5 +127,5 @@ the reason.
 | Q83 | Where and in what format does a plugin persist its dynamic catalog snapshot? | `provider contract`, `plugins` | answered — JSON file under the plugin's `/data`, atomic temp+rename, format plugin-private; no SQLite in the guest; host never reads it (D147) |
 | Q84 | What happens when a plugin with dependents is removed? | `control`, admin UI | answered — 409 `conflict` `details.dependents` unless `force=true`; forced removal leaves dependents with missing dependencies answering `dependency_unavailable`; admin shows `missing_dependencies` (D148) |
 | Q85 | How is an unknown or unavailable price represented, and what are the new catalog caps? | `shared`, `catalog` | answered — `{"currency":"USD","rules":[]}` is valid (cost 0 unless `measures.usd`, `sort_price` sentinel 1e30, `/v1/models` null rates); free services use a zero `calls` rule; caps 8192 models / 8192 entries / 16 MiB descriptor / 16 dependencies from measured catalogs (fal 1500, openrouter 489, aimlapi 1511+979, monid 5202, hirebase 16 static) (D147, D148) |
-| Q86 | What does a provider's dynamic catalog change do to the chat `tools` merge? | `translation`, `config` | answered — `[tools] merge` default `matching`, `merge_max = 64` cap after filtering (0 = uncapped); `tools/list` stays 100/page, `search_tool` unchanged (D147) |
-| Q87 | How are the repo's plugins distributed to users, and how do user docs reach the router? | `distribution`, `docs` | answered — repo public, release assets (8 wasms + binaries + `install.sh` + `SHA256SUMS`), `[plugins] default` lists the 8 GitHub ids, one-liner `install.sh` with checksum + `ATOMIC_ROUTER_GITHUB_TOKEN` for private forks, 4 router-bundled skills ≤ 40 KiB (D152, D153) |
+| Q86 | What does a provider's dynamic catalog change do to the chat `tools` merge? | `translation`, `config` | answered — `[tools] merge` default `matching`, `merge_max` cap after filtering (0 = uncapped; 64 in D147, default 32 since D205), `matching` matches whole words of 3+ chars and drops stopwords (D205), count in `X-Atomic-Router-Merged-Tools`; `tools/list` stays 100/page, `search_tool` unchanged (D147) |
+| Q87 | How are the repo's plugins distributed to users, and how do user docs reach the router? | `distribution`, `docs` | answered — repo public, release assets (8 wasms + binaries + `install.sh` + `SHA256SUMS`), `[plugins] default` lists the 8 GitHub ids, one-liner `install.sh` with checksum + `ATOMIC_ROUTER_GITHUB_TOKEN` for private forks, 4 router-bundled skills ≤ 48 KiB (D152, D153, D212) |

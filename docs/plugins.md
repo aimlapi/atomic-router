@@ -27,12 +27,23 @@ default` in `config/default.toml` at first boot, and ship as release assets:
 Catalog sizes drift with the upstream; the admin UI shows live counts. Keys and
 credentials each workflow needs are tracked in [`keys-needed.md`](./keys-needed.md).
 The `jobs` combo chains Hirebase job data, Atomic Mail and Jev: interview → profile →
-anti-slop resume → estimate → search → match → contacts → confirmed send.
+anti-slop resume → estimate → search → match → contacts → confirmed send. Its tools
+were hardened in D206–D208: `jobs_find_companies` accepts `estimate: true` with
+`limit: 0` and returns `total_matches`; `jobs_match` scores the same job text from role
+objects (`description`/`requirements` included) or `job_ids` and refetches a text-less
+object with `hirebase_get_job` ($0.005, listed in `costs`/`refetched_job_ids`);
+`jobs_profile set` validates `seniority`/`work_arrangement`/`salary_floor` and treats
+`links` as optional (14 required fields); on a Free plan (0 resume embeds) `ingest`
+parses a text resume locally (`parsed_locally: true`) or returns an actionable
+`embed_failed` for a file; `jobs_send_resume` validates recipients, returns the dry-run
+preview as a normal result with a `no attachment` warning, and requires `confirm: true`
+to send. All jobs `/data` files are 0600 in 0700 dirs.
 
 ## Install, update, remove
 
 - **GitHub id:** `github:<org>/<repo>:<tag>:<asset>` downloads the release asset at
-  `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`.
+  `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`. The released
+  tag's assets are what `[plugins] default` names (v0.2.1 in this tree).
 - **Local `.wasm`** (`/abs/file.wasm`): for developing or testing your own plugin.
 - REST `POST /api/v1/admin/plugins` (bearer token from `<managed_dir>/admin.token`) or MCP
   `admin_plugins_install`; an optional `settings` map sets values in the same call.
@@ -45,6 +56,19 @@ anti-slop resume → estimate → search → match → contacts → confirmed se
   their calls answer `dependency_unavailable`).
 - Private forks: set `ATOMIC_ROUTER_GITHUB_TOKEN` for the router process (asset fetch and
   latest-tag lookup); a tokenless 404 names the env var.
+- **Short plugin references.** Admin routes (`admin_plugins_get`,
+  `admin_settings_list?plugin_id=`, `admin_settings_set`) accept a unique short reference
+  in place of the full id: plugin key, unique slug, unique short provider name or asset
+  stem (`fal`, `atomic_router_provider_fal`); an ambiguous reference is 409 `conflict`
+  with `details.candidates`, an unknown one 404 `not_found` with `details.candidates`.
+- **Backup / restore (D198).** The backup set includes the whole `plugins/` directory
+  (every `module.wasm` and `data/`). A database-only restore self-heals: boot re-fetches
+  each active plugin's `module.wasm` from its recorded source id (GitHub ids need
+  network; local `.wasm` installs need the file restored) and reinstalls it keeping
+  settings and operator prices; a failed re-fetch marks the plugin `status = "error"`
+  with `status_error`, and `admin_plugins_list` / `admin_plugins_get` report the same
+  effective status. Files are 0600 (`module.wasm`, `/data` files) in 0700 directories
+  (`plugins/`, `plugins/<slug>/`, `data/`).
 
 ## Settings and keys
 
@@ -79,16 +103,26 @@ the background sync loop immediately (D185) — no `admin_plugins_refresh` neede
   operator price edits on surviving rows are kept.
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
   dependencies, ≤ 16 MiB descriptor.
-- Large catalogs: `tools/list` is 100 per page; `search_tool` picks one entry. Chat tool
-  merge defaults to `[tools] merge = "matching"` with `merge_max = 64`; `all`/`off` and
-  `merge_max` are in `config.toml` (D140, D147).
+- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 20 admin
+  tools sorted by name, then catalog entries sorted by `mcp_name`, D204); `search_tool`
+  splits the query into OR-ed prefix terms, drops stopwords and ranks known-price entries
+  first, then bm25, then price, then name, with a `hint` on zero results. Chat tool merge
+  defaults to `[tools] merge = "matching"` (whole words ≥ 3 chars, stopwords dropped) with
+  `merge_max = 32`; the number merged is returned in `X-Atomic-Router-Merged-Tools`;
+  `all`/`off` and `merge_max` are in `config.toml` (D140, D147, D205).
+- **Tool name qualification.** The provider short name is the `local:<stem>` stem or the
+  GitHub asset stem without `.wasm` and without a leading `atomic_router_provider_`
+  (e.g. `fal`, `aimlapi`, `monid`); `tools/call` and `/v1/images/generations` accept
+  `<short>:<local_name>` such as `fal:image_generate` to disambiguate (D201). Ambiguous
+  names list priced/curated candidates first and a resolvable example.
 
 ## Dependencies and combo plugins
 
 - `descriptor.dependencies` lists plugin ids (`github:<org>/<repo>:<tag>:<asset>`,
   `github:<org>/<repo>:<asset>`, or `local:<stem>`); ≤ 16, no self, no cycles.
 - Install resolves missing dependencies recursively (key form: same repo → the dependent's
-  tag, else the repository's latest release) and installs them first; if one fails the
+  tag, else that repository's latest release via `/releases/latest`) and installs them
+  first; if one fails the
   dependent is rolled back with `install_failed` (`details.stage = "dependency"`,
   `details.dependency`) while already-installed dependencies stay. A missing `local:<stem>`
   is 400 `invalid_request` (`details.field = "dependencies"`).
@@ -131,6 +165,10 @@ through `POST /api/v1/admin/plugins` as above. The complete walkthrough is the a
   on every call).
 - A combo plugin inherits its dependencies' trust (D148); it can call only its declared
   dependencies, and the host validates the entry/model.
+- **MCP is admin** unless `[mcp] require_token = true` (D211): anything reaching `/mcp`
+  can call all 20 `admin_*` tools; see [`self-hosting.md`](./self-hosting.md#exposing-beyond-loopback).
+- Plugin `/data` files are private: 0700 data dirs, 0600 files (created under the
+  router's `umask 0o077`; the jobs crate also writes 0600 explicitly).
 - What data leaves the machine per plugin and the confirmation rules for email sending:
   [`self-hosting.md`](./self-hosting.md) and
   `skill://router/atomic-router-security/SKILL.md`.

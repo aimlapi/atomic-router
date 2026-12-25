@@ -109,7 +109,12 @@ struct Prepared {
     client_tools: HashSet<String>,
     canonical_model: String,
     prompt_breakdown: PromptBreakdown,
+    merged_tools_count: usize,
 }
+
+/// Response header carrying the number of catalog tools merged into this chat request
+/// (D205).
+pub const MERGED_TOOLS_HEADER: &str = "x-atomic-router-merged-tools";
 
 async fn prepare(
     state: &std::sync::Arc<IngressState>,
@@ -183,7 +188,7 @@ async fn prepare(
             tags: tool.tags,
         })
         .collect();
-    merge_catalog_tools_with_mode(
+    let merged_tools_count = merge_catalog_tools_with_mode(
         &mut normalized,
         &catalog_tools,
         state.config.tools_merge,
@@ -262,6 +267,7 @@ async fn prepare(
         client_tools,
         canonical_model,
         prompt_breakdown,
+        merged_tools_count,
     })
 }
 
@@ -274,7 +280,8 @@ async fn run(
     total_deadline: tokio::time::Instant,
 ) -> Result<Response, RouterError> {
     let prepared = prepare(&state, request, wire_format, total_deadline).await?;
-    if prepared.stream {
+    let merged_tools = prepared.merged_tools_count;
+    let response = if prepared.stream {
         run_stream(
             state,
             request_id,
@@ -283,7 +290,7 @@ async fn run(
             started_at,
             total_deadline,
         )
-        .await
+        .await?
     } else {
         run_complete(
             state,
@@ -293,8 +300,15 @@ async fn run(
             started_at,
             total_deadline,
         )
-        .await
+        .await?
+    };
+    let mut response = response;
+    if let Ok(value) = header::HeaderValue::from_str(&merged_tools.to_string()) {
+        response
+            .headers_mut()
+            .insert(header::HeaderName::from_static(MERGED_TOOLS_HEADER), value);
     }
+    Ok(response)
 }
 
 /// An attempt that started but has not produced its final attempt row yet.
@@ -1588,7 +1602,15 @@ impl ChatSession {
             if !self.committed {
                 // Nothing reached the client yet: a provider error event is a pre-commit
                 // failure, so discard the attempt and fail over (D56, D188).
-                self.round_attempt_failure(AttemptFailure::ProviderEvent { code, message });
+                let provider = self
+                    .current_meta
+                    .as_ref()
+                    .map(|meta| meta.plugin_id.clone());
+                self.round_attempt_failure(AttemptFailure::ProviderEvent {
+                    code,
+                    message,
+                    provider,
+                });
                 return;
             }
             self.stream = None;

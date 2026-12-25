@@ -1,4 +1,4 @@
-//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 19
+//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 20
 //! admin tools), skills/resources, instructions (data-shapes §6/§7, D41, D47, D63, D64,
 //! D66, D70, D90, D99, D104, D105).
 
@@ -117,7 +117,13 @@ impl McpServer {
             .catalog
             .search_tool(&query, limit)
             .map_err(internal)?;
-        let text = search_results_json(&rows).to_string();
+        let mut value = search_results_json(&rows);
+        if rows.is_empty() {
+            value["hint"] = json!(format!(
+                "no catalog tool matched {query:?}; try fewer or broader words (for example \"image\" or \"search\"), or call tools/list"
+            ));
+        }
+        let text = value.to_string();
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
@@ -421,13 +427,13 @@ fn unknown_tool_error(name: &str, suggestions: Vec<String>) -> McpError {
     )
 }
 
-fn ambiguous_tool_error(name: &str, candidates: Vec<String>) -> McpError {
+fn ambiguous_tool_error(name: &str, candidates: Vec<String>, example: String) -> McpError {
     McpError::invalid_params(
         format!(
-            "ambiguous tool `{name}`: matches {}; use the registered name",
+            "ambiguous tool `{name}`: matches {}; use a provider-qualified name such as `{example}` or one of the registered names",
             candidates.join(", ")
         ),
-        Some(json!({ "candidates": candidates })),
+        Some(json!({ "candidates": candidates, "example": example })),
     )
 }
 
@@ -557,8 +563,11 @@ impl ServerHandler for McpServer {
             tokio::time::Instant::now() + Duration::from_millis(self.state.config.total_ms.max(1));
         let entry = match self.state.catalog.resolve_tool(&name).map_err(internal)? {
             ToolResolution::Found(entry) => entry,
-            ToolResolution::Ambiguous(candidates) => {
-                return Err(ambiguous_tool_error(&name, candidates));
+            ToolResolution::Ambiguous {
+                candidates,
+                example,
+            } => {
+                return Err(ambiguous_tool_error(&name, candidates, example));
             }
             ToolResolution::NotFound(_) => {
                 let refreshed = tokio::time::timeout_at(
@@ -590,8 +599,11 @@ impl ServerHandler for McpServer {
                 }
                 match self.state.catalog.resolve_tool(&name).map_err(internal)? {
                     ToolResolution::Found(entry) => entry,
-                    ToolResolution::Ambiguous(candidates) => {
-                        return Err(ambiguous_tool_error(&name, candidates));
+                    ToolResolution::Ambiguous {
+                        candidates,
+                        example,
+                    } => {
+                        return Err(ambiguous_tool_error(&name, candidates, example));
                     }
                     ToolResolution::NotFound(suggestions) => {
                         return Err(unknown_tool_error(&name, suggestions));

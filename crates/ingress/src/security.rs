@@ -34,8 +34,9 @@ impl RateLimiter {
         Self::default()
     }
 
-    /// Counts one request for `key` in the current minute; false when `limit` is exceeded.
-    pub fn check(&mut self, key: &str, limit: u64, now_ms: i64) -> bool {
+    /// Counts one request for `key` in the current minute; `Err(retry_after_s)` when
+    /// `limit` is exceeded, with the seconds until the next fixed window starts (D203).
+    pub fn check(&mut self, key: &str, limit: u64, now_ms: i64) -> Result<(), u64> {
         let window = now_ms.div_euclid(60_000);
         if window != self.window {
             self.window = window;
@@ -43,10 +44,12 @@ impl RateLimiter {
         }
         let count = self.counts.entry(key.to_string()).or_insert(0);
         if *count >= limit {
-            false
+            let window_end_ms = (window + 1) * 60_000;
+            let remaining_ms = (window_end_ms - now_ms).max(1);
+            Err(((remaining_ms + 999) / 1000).max(1) as u64)
         } else {
             *count += 1;
-            true
+            Ok(())
         }
     }
 }
@@ -117,11 +120,13 @@ mod tests {
     #[test]
     fn rate_limiter_counts_per_key_and_window() {
         let mut limiter = RateLimiter::new();
-        assert!(limiter.check("a", 2, 0));
-        assert!(limiter.check("a", 2, 1));
-        assert!(!limiter.check("a", 2, 2));
-        assert!(limiter.check("b", 2, 2));
-        assert!(limiter.check("a", 2, 60_000));
+        assert!(limiter.check("a", 2, 0).is_ok());
+        assert!(limiter.check("a", 2, 1).is_ok());
+        assert_eq!(limiter.check("a", 2, 2), Err(60));
+        assert!(limiter.check("b", 2, 2).is_ok());
+        assert!(limiter.check("a", 2, 60_000).is_ok());
+        assert_eq!(limiter.check("a", 1, 60_500), Err(60));
+        assert_eq!(limiter.check("c", 0, 60_500), Err(60));
     }
 
     #[test]

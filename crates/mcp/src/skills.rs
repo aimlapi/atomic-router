@@ -588,14 +588,14 @@ mod tests {
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].uri, skill.uri);
         }
-        // D153 byte budget: the four embedded SKILL.md files total ≤ 40 KiB.
+        // D153/D212 byte budget: the four embedded SKILL.md files total ≤ 48 KiB.
         let total: usize = BUNDLED_SKILLS
             .iter()
             .map(|(_, contents)| contents.len())
             .sum();
         assert!(
-            total <= 40 * 1024,
-            "bundled skills total {total} bytes > 40 KiB"
+            total <= 48 * 1024,
+            "bundled skills total {total} bytes > 48 KiB"
         );
         for (fallback_name, contents) in BUNDLED_SKILLS {
             let (name, _) = parse_frontmatter(contents).expect("frontmatter");

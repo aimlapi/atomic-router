@@ -74,7 +74,7 @@ flowchart LR
 - **One developer, one workstation (D10).** A local daemon for a single operator on the machine
   where the agents run. The operator's doors: the embedded admin UI SPA (D131, D132), the local
   admin HTTP API (D19) and the MCP admin tools (D27); the REST admin API needs the bearer token
-  from `<managed_dir>/admin.token` (D69, D79); the MCP admin tools are any-key.
+  from `<managed_dir>/admin.token` (D69, D79); the MCP admin tools are any-key unless `[mcp] require_token = true` (D211).
 - **Upstream surfaces** — semantics from aimlapi
   ([research](../docs/research/2026-12-21-aimlapi-surface-map.md)), D11–D12:
   - **Decision models** — System One-style models answering typed questions with calibrated

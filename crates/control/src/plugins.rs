@@ -87,14 +87,40 @@ fn catalog_counts_by_plugin(db: &Db) -> (HashMap<String, usize>, HashMap<String,
     (models, entries)
 }
 
+/// D199: the status both `admin_plugins_list` and `admin_plugins_get` report. An active
+/// plugin whose `module.wasm` is missing on disk is `error` (never `active` for an
+/// undescribable plugin) with the read error as `status_error`; stored non-active states
+/// keep their stored `status_error`.
+pub(crate) fn effective_status(
+    managed_dir: &std::path::Path,
+    plugin: &PluginRow,
+) -> (PluginStatus, Option<String>) {
+    if plugin.status == PluginStatus::Active {
+        let module_path = managed_dir
+            .join("plugins")
+            .join(&plugin.slug)
+            .join("module.wasm");
+        if !module_path.is_file() {
+            let message = match std::fs::metadata(&module_path) {
+                Err(error) => format!("read {}: {error}", module_path.display()),
+                Ok(_) => format!("read {}: not a file", module_path.display()),
+            };
+            return (PluginStatus::Error, Some(message));
+        }
+    }
+    (plugin.status, plugin.status_error.clone())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plugin_json(
+    managed_dir: &std::path::Path,
     plugin: &PluginRow,
     all: &[PluginRow],
     missing_settings: Vec<String>,
     models_count: usize,
     entries_count: usize,
 ) -> Value {
+    let (status, status_error) = effective_status(managed_dir, plugin);
     json!({
         "id": plugin.id,
         "plugin_key": plugin.plugin_key,
@@ -103,8 +129,8 @@ pub(crate) fn plugin_json(
         "source_ref": plugin.source_ref,
         "version": plugin.version,
         "sha256": plugin.sha256,
-        "status": plugin.status.as_str(),
-        "status_error": plugin.status_error,
+        "status": status.as_str(),
+        "status_error": status_error,
         "contract": plugin.contract,
         "hosts": plugin.hosts,
         "installed_at": plugin.installed_at,
@@ -121,13 +147,18 @@ pub(crate) fn plugin_json(
     })
 }
 
-pub(crate) fn plugin_json_single(db: &Db, plugin: &PluginRow) -> Value {
+pub(crate) fn plugin_json_single(
+    db: &Db,
+    managed_dir: &std::path::Path,
+    plugin: &PluginRow,
+) -> Value {
     let all = db.list_plugins().unwrap_or_default();
     let missing_settings = missing_settings_by_plugin(db)
         .remove(&plugin.plugin_key)
         .unwrap_or_default();
     let (mut models, mut entries) = catalog_counts_by_plugin(db);
     plugin_json(
+        managed_dir,
         plugin,
         &all,
         missing_settings,
@@ -163,6 +194,77 @@ fn hosts_from(descriptor: &Value) -> Vec<String> {
 #[admin_args]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PluginsListArgs {}
+
+/// The plugin's asset stem (`atomic_router_provider_fal` for a GitHub asset, the local
+/// stem for `local:<stem>`) — a short-reference candidate next to the slug (D203).
+fn plugin_asset_stem(plugin: &PluginRow) -> Option<String> {
+    if let Some(stem) = atomic_router_shared::naming::local_stem(&plugin.plugin_key) {
+        return Some(stem.to_string());
+    }
+    let asset = atomic_router_shared::naming::parse_github_key(&plugin.plugin_key)?.2;
+    Some(asset.strip_suffix(".wasm").unwrap_or(asset).to_string())
+}
+
+/// The short reference candidates of one plugin (its unique short name, else its key).
+fn plugin_candidate(plugin: &PluginRow) -> String {
+    atomic_router_shared::naming::short_plugin_name(&plugin.plugin_key)
+        .unwrap_or_else(|| plugin.plugin_key.clone())
+}
+
+impl Control {
+    /// Resolves a plugin reference (D203): exact `plugins.id` or `plugins.plugin_key`,
+    /// else a unique slug, asset stem / short provider name (`fal`,
+    /// `atomic_router_provider_fal`). An unknown reference is 404 `not_found` with the
+    /// accepted candidate short references in `details.candidates`; an ambiguous short
+    /// reference is 409 `conflict` with `details.candidates`.
+    pub(crate) fn resolve_plugin_ref(&self, reference: &str) -> Result<PluginRow, RouterError> {
+        if let Some(plugin) = self.db.get_plugin(reference).map_err(store_internal)? {
+            return Ok(plugin);
+        }
+        let plugins = self.db.list_plugins().map_err(store_internal)?;
+        let wanted = reference.to_ascii_lowercase();
+        let matches: Vec<&PluginRow> = plugins
+            .iter()
+            .filter(|plugin| {
+                plugin.slug.eq_ignore_ascii_case(&wanted)
+                    || plugin_asset_stem(plugin).is_some_and(|stem| {
+                        stem.eq_ignore_ascii_case(&wanted)
+                            || stem
+                                .strip_prefix("atomic_router_provider_")
+                                .is_some_and(|short| short.eq_ignore_ascii_case(&wanted))
+                    })
+            })
+            .collect();
+        match matches.as_slice() {
+            [plugin] => Ok((*plugin).clone()),
+            [] => {
+                let mut candidates: Vec<String> = plugins.iter().map(plugin_candidate).collect();
+                candidates.sort();
+                candidates.dedup();
+                let mut error = RouterError::not_found("plugin", reference);
+                error.details = Some(json!({
+                    "resource": "plugin",
+                    "id": reference,
+                    "candidates": candidates,
+                }));
+                Err(error)
+            }
+            many => {
+                let mut candidates: Vec<String> =
+                    many.iter().map(|plugin| plugin_candidate(plugin)).collect();
+                candidates.sort();
+                Err(RouterError::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "plugin reference {reference:?} is ambiguous: matches {}",
+                        candidates.join(", ")
+                    ),
+                )
+                .with_details(json!({ "candidates": candidates })))
+            }
+        }
+    }
+}
 
 #[admin_args]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -772,14 +874,14 @@ impl Control {
                 let _ = std::fs::remove_dir_all(&plugin_dir);
             }
         };
-        if let Err(error) = std::fs::create_dir_all(&data_dir) {
+        if let Err(error) = crate::create_private_dir(&data_dir) {
             return Err(RouterError::install_failed(
                 "dependency",
                 format!("create {}: {error}", data_dir.display()),
             ));
         }
         if let Some(parent) = module_path.parent()
-            && let Err(error) = std::fs::create_dir_all(parent)
+            && let Err(error) = crate::create_private_dir(parent)
         {
             cleanup();
             return Err(RouterError::install_failed(
@@ -787,7 +889,7 @@ impl Control {
                 format!("create plugin dir: {error}"),
             ));
         }
-        if let Err(error) = std::fs::write(&module_path, &node.bytes) {
+        if let Err(error) = crate::write_private_file(&module_path, &node.bytes) {
             cleanup();
             return Err(RouterError::install_failed(
                 "dependency",
@@ -815,6 +917,7 @@ impl Control {
             .await
         {
             Ok(()) => {
+                crate::tighten_dir_tree(&data_dir);
                 if plugin.catalog_ttl_s > 0
                     && let Err(error) = catalog::refresh::sync_and_ingest(
                         &self.db,
@@ -934,6 +1037,74 @@ impl Control {
         }
     }
 
+    /// Boot self-heal (D199): for every active plugin whose `module.wasm` is missing
+    /// (e.g. a database restored without `plugins/`), re-fetch the wasm from its recorded
+    /// source id and reinstall it, keeping settings and operator prices. A failed
+    /// fetch/reinstall marks the plugin `status = "error"` with `status_error` and logs a
+    /// WARN; boot continues. Silent when every module is present.
+    pub async fn heal_missing_modules(&self) {
+        let plugins = match self.db.list_plugins() {
+            Ok(plugins) => plugins,
+            Err(error) => {
+                tracing::warn!(error = %error, "boot module self-heal: list plugins failed");
+                return;
+            }
+        };
+        for plugin in plugins
+            .into_iter()
+            .filter(|plugin| plugin.status == PluginStatus::Active)
+        {
+            let module_path = self
+                .managed_dir
+                .join("plugins")
+                .join(&plugin.slug)
+                .join("module.wasm");
+            if module_path.is_file() {
+                continue;
+            }
+            let source = if plugin.source_ref.starts_with("github:") {
+                plugin.source_ref.clone()
+            } else if plugin.id.starts_with("github:") {
+                plugin.id.clone()
+            } else {
+                plugin.source_ref.clone()
+            };
+            match self.install_source(&source, None).await {
+                Ok(_) => {
+                    tracing::info!(
+                        plugin = %plugin.id,
+                        source = %source,
+                        "boot restored missing plugin module"
+                    );
+                }
+                Err(error) => {
+                    let message = format!(
+                        "module.wasm is missing and reinstalling from {source} failed: {}",
+                        error.message
+                    );
+                    let now = now_ms();
+                    let mut updated = plugin.clone();
+                    updated.status = PluginStatus::Error;
+                    updated.status_error = Some(message.clone());
+                    updated.updated_at = now;
+                    if let Err(store_error) = self.db.upsert_plugin(&updated) {
+                        tracing::warn!(
+                            plugin = %plugin.id,
+                            error = %store_error,
+                            "boot module self-heal: store error"
+                        );
+                    }
+                    tracing::warn!(
+                        plugin = %plugin.id,
+                        source = %source,
+                        status_error = %message,
+                        "boot plugin module is missing and reinstall failed; marked plugin error"
+                    );
+                }
+            }
+        }
+    }
+
     async fn fetch_plugin(
         &self,
         parsed: &ParsedSource,
@@ -1012,6 +1183,7 @@ impl Control {
             "items": plugins
                 .iter()
                 .map(|plugin| plugin_json(
+                    &self.managed_dir,
                     plugin,
                     &plugins,
                     missing.remove(&plugin.plugin_key).unwrap_or_default(),
@@ -1029,11 +1201,7 @@ impl Control {
     )]
     /// Returns one plugin with its descriptor view and setting descriptors.
     async fn plugins_get(&self, args: PluginIdArgs) -> Result<Value, RouterError> {
-        let plugin = self
-            .db
-            .get_plugin(&args.plugin_id)
-            .map_err(store_internal)?
-            .ok_or_else(|| RouterError::not_found("plugin", &args.plugin_id))?;
+        let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
         let descriptor = if plugin.status == PluginStatus::Incompatible {
             Value::Null
         } else {
@@ -1047,7 +1215,7 @@ impl Control {
             .map(setting_desc_json)
             .collect();
         Ok(json!({
-            "plugin": plugin_json_single(&self.db, &plugin),
+            "plugin": plugin_json_single(&self.db, &self.managed_dir, &plugin),
             "descriptor": descriptor,
             "settings": settings,
         }))
@@ -1107,7 +1275,7 @@ impl Control {
         let module_path = plugin_dir.join("module.wasm");
         let plugin_dir_existed = plugin_dir.exists();
         let data_existed = data_dir.exists();
-        if let Err(error) = std::fs::create_dir_all(&data_dir) {
+        if let Err(error) = crate::create_private_dir(&data_dir) {
             return Err(RouterError::install_failed(
                 "fetch",
                 format!("create {}: {error}", data_dir.display()),
@@ -1149,9 +1317,9 @@ impl Control {
             }
             Ok(DescribeResult::Incompatible { contract, message }) => {
                 if let Some(parent) = module_path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
+                    let _ = crate::create_private_dir(parent);
                 }
-                std::fs::write(&module_path, &bytes).map_err(|error| {
+                crate::write_private_file(&module_path, &bytes).map_err(|error| {
                     RouterError::install_failed("fetch", format!("write module: {error}"))
                 })?;
                 if !data_existed {
@@ -1180,7 +1348,7 @@ impl Control {
                 self.db
                     .apply_plugin_incompatible(&plugin)
                     .map_err(store_internal)?;
-                Ok(plugin_json_single(&self.db, &plugin))
+                Ok(plugin_json_single(&self.db, &self.managed_dir, &plugin))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
                 if let Err(error) = self
@@ -1245,11 +1413,11 @@ impl Control {
                     None
                 };
                 if let Some(parent) = module_path.parent() {
-                    std::fs::create_dir_all(parent).map_err(|error| {
+                    crate::create_private_dir(parent).map_err(|error| {
                         RouterError::install_failed("fetch", format!("create plugin dir: {error}"))
                     })?;
                 }
-                if let Err(error) = std::fs::write(&module_path, &bytes) {
+                if let Err(error) = crate::write_private_file(&module_path, &bytes) {
                     cleanup_new_data(data_existed);
                     return Err(RouterError::install_failed(
                         "fetch",
@@ -1268,7 +1436,7 @@ impl Control {
                     cleanup_new_data(data_existed);
                     match &previous_module {
                         Some(bytes) => {
-                            let _ = std::fs::write(&module_path, bytes);
+                            let _ = crate::write_private_file(&module_path, bytes);
                         }
                         None => {
                             let _ = std::fs::remove_file(&module_path);
@@ -1283,6 +1451,7 @@ impl Control {
                     .await
                 {
                     Ok(()) => {
+                        crate::tighten_dir_tree(&data_dir);
                         if plugin.catalog_ttl_s > 0 {
                             if let Err(error) = catalog::refresh::sync_and_ingest(
                                 &self.db,
@@ -1304,9 +1473,9 @@ impl Control {
                                 .get_plugin(&key)
                                 .map_err(store_internal)?
                                 .unwrap_or(plugin);
-                            Ok(plugin_json_single(&self.db, &current))
+                            Ok(plugin_json_single(&self.db, &self.managed_dir, &current))
                         } else {
-                            Ok(plugin_json_single(&self.db, &plugin))
+                            Ok(plugin_json_single(&self.db, &self.managed_dir, &plugin))
                         }
                     }
                     Err(error) => {
@@ -1431,21 +1600,28 @@ impl Control {
             .map_err(store_internal)?
             .ok_or_else(|| RouterError::not_found("plugin", plugin_id))?;
         if plugin.status == PluginStatus::Incompatible {
-            return Ok(plugin_json_single(&self.db, &plugin));
+            return Ok(plugin_json_single(&self.db, &self.managed_dir, &plugin));
         }
         let module_path = self
             .managed_dir
             .join("plugins")
             .join(&plugin.slug)
             .join("module.wasm");
-        let wasm = std::fs::read(&module_path).map_err(|error| {
-            RouterError::new(
-                ErrorKind::Internal,
-                format!("read {}: {error}", module_path.display()),
-            )
-        })?;
+        let wasm = match std::fs::read(&module_path) {
+            Ok(wasm) => wasm,
+            Err(error) => {
+                let message = format!("read {}: {error}", module_path.display());
+                let _ = self.mark_plugin_error(&plugin, &message, now);
+                let current = self
+                    .db
+                    .get_plugin(&plugin.plugin_key)
+                    .map_err(store_internal)?
+                    .unwrap_or(plugin);
+                return Ok(plugin_json_single(&self.db, &self.managed_dir, &current));
+            }
+        };
         let data_dir = atomic_router_provider_host::data_dir(&self.managed_dir, &plugin.slug);
-        let _ = std::fs::create_dir_all(&data_dir);
+        let _ = crate::create_private_dir(&data_dir);
         match self
             .host
             .describe(&plugin.plugin_key, &wasm, &data_dir, &plugin.hosts)
@@ -1472,7 +1648,9 @@ impl Control {
                             )
                             .await
                             {
-                                Ok(row) => Ok(plugin_json_single(&self.db, &row)),
+                                Ok(row) => {
+                                    Ok(plugin_json_single(&self.db, &self.managed_dir, &row))
+                                }
                                 Err(error) => {
                                     tracing::warn!(
                                         plugin = %updated.id,
@@ -1484,11 +1662,11 @@ impl Control {
                                         .get_plugin(&updated.plugin_key)
                                         .map_err(store_internal)?
                                         .unwrap_or(updated);
-                                    Ok(plugin_json_single(&self.db, &current))
+                                    Ok(plugin_json_single(&self.db, &self.managed_dir, &current))
                                 }
                             }
                         } else {
-                            Ok(plugin_json_single(&self.db, &updated))
+                            Ok(plugin_json_single(&self.db, &self.managed_dir, &updated))
                         }
                     }
                     Err(error) => {
@@ -1501,6 +1679,7 @@ impl Control {
                 self.mark_plugin_error(&plugin, &format!("contract mismatch: {message}"), now)?;
                 Ok(plugin_json_single(
                     &self.db,
+                    &self.managed_dir,
                     &self
                         .db
                         .get_plugin(&plugin.plugin_key)
@@ -1512,6 +1691,7 @@ impl Control {
                 self.mark_plugin_error(&plugin, &error.to_string(), now)?;
                 Ok(plugin_json_single(
                     &self.db,
+                    &self.managed_dir,
                     &self
                         .db
                         .get_plugin(&plugin.plugin_key)

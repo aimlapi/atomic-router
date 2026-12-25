@@ -83,8 +83,10 @@ and are not injected.
 case-insensitive alphanumeric word of the client message text (excluding the injected
 instruction) or that word plus a plural `s`; `all` every catalog entry not already
 client-declared; `off` nothing (no `tools` field when the client sent none). After
-filtering, at most `[tools] merge_max = 64` entries are merged (first in `mcp_name` order;
-0 = uncapped), so thousand-entry dynamic catalogs stay bounded. The merge runs once in
+filtering, at most `[tools] merge_max = 32` entries are merged (first in `mcp_name` order;
+0 = uncapped), so thousand-entry dynamic catalogs stay bounded; `matching` ignores request
+stopwords and 1–2 character words (D205). The response carries
+`X-Atomic-Router-Merged-Tools: <n>`. The merge runs once in
 `prepare`, shared by every tool-loop round and all three chat wire formats. Each chat
 request record stores the estimated `prompt_breakdown` (`router_prompt` = injected system
 message, `merged_tools` = catalog-added tools, `client` = decoded request before router

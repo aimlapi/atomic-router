@@ -491,6 +491,8 @@ mod tests {
         assert!(contents.contains("1 MB"));
         assert!(contents.contains("100 MB"));
         assert!(contents.contains("custom-domain"));
+        assert!(contents.contains("verbatim"));
+        assert!(contents.contains("methodResponses"));
     }
 
     #[test]

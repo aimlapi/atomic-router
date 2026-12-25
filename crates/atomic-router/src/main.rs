@@ -19,30 +19,39 @@ LISTENERS
     admin = "127.0.0.1:8789"   admin REST /api/v1/admin + admin UI
   Port 0 binds an OS-assigned free port. When a configured port is busy (or cannot be
   bound), atomic-router logs a WARN and binds the same host on an OS-assigned port (:0);
-  the actual addresses appear in the readiness line and are used everywhere the router
-  refers to itself (the injected system-prompt MCP URL, the MCP Host allowlist).
+  the actual addresses appear in the readiness line, are written to <managed_dir>/run.json
+  (mode 0600, removed on clean shutdown) and are used everywhere the router refers to
+  itself (the injected system-prompt MCP URL, the MCP Host allowlist).
   Override a listener for one run with --data-addr, --mcp-addr or --admin-addr
   (host:port, validated like [listen]; not written back to the config file).
 
 READINESS
   When boot finishes (database, admin token, listeners, default plugins), atomic-router
-  prints one INFO readiness line to stderr:
+  writes <managed_dir>/run.json and prints one INFO readiness line to stderr:
     listening data=<addr> mcp=<addr> admin=<addr>
   The addresses are the real bound ones (use them when a port was 0 or fell back).
+  `atomic-router connect` and `atomic-router service status` read run.json (verifying the
+  pid is alive and /healthz answers) to report the live bound URLs; when it is absent or
+  stale they fall back to the configured addresses with a note.
 
 SERVICE
   atomic-router service install     install the login service and start it now (runs on
                                     every login; writes the default config if missing)
   atomic-router service uninstall   stop it and remove the unit (config and data stay)
-  atomic-router service status      print installed/running, unit path and log directory
+  atomic-router service status      print installed/loaded/running (run.json + /healthz),
+                                    unit path, live addresses and log directory
   atomic-router service start | stop | restart
-  macOS: LaunchAgent ~/Library/LaunchAgents/com.aimlapi.atomic-router.plist managed with
-  launchctl (Label com.aimlapi.atomic-router, RunAtLoad, KeepAlive).
+  macOS: LaunchAgent ~/Library/LaunchAgents/<label>.plist managed with launchctl, where
+  <label> is com.aimlapi.atomic-router.<8 hex chars of the canonical config path> so
+  parallel installs/HOMEs coexist; RunAtLoad, KeepAlive, Umask 0077, and
+  EnvironmentVariables HOME=<install-time HOME> + PATH=/usr/bin:/bin:/usr/sbin:/sbin so
+  `~` paths resolve to the real config/data. install is idempotent (bootout, wait, bootstrap,
+  kickstart with backoff) and restores a previously running job on failure.
   Linux: systemd user unit ~/.config/systemd/user/atomic-router.service managed with
-  systemctl --user (Restart=on-failure, WantedBy=default.target); run
-  `loginctl enable-linger $USER` to keep it running without logging in.
-  The unit runs `atomic-router --config <absolute config path>`; logs go to
-  ~/.atomic-router/logs/. Other operating systems report a clear error.
+  systemctl --user (Restart=on-failure, UMask=0077, Environment HOME/PATH,
+  WantedBy=default.target); run `loginctl enable-linger $USER` to keep it running without
+  logging in. The unit runs `atomic-router --config <absolute config path>`; logs (0600)
+  go to ~/.atomic-router/logs/. Other operating systems report a clear error.
 
 EXAMPLES
   atomic-router                                   # first run writes the default config, serves
@@ -135,6 +144,12 @@ impl From<ServiceAction> for ServiceActionImpl {
 
 #[tokio::main]
 async fn main() {
+    // D199: every state file, plugin data file and log the router writes is private to the
+    // user (0600 files / 0700 directories) regardless of the caller's umask.
+    #[cfg(unix)]
+    unsafe {
+        libc::umask(0o077);
+    }
     let cli = Cli::parse();
     let overrides = ListenOverrides {
         data: cli.data_addr,
@@ -144,7 +159,7 @@ async fn main() {
     let result = match cli.command {
         None => atomic_router::run(cli.config, overrides).await,
         Some(Command::RotateAdminToken) => atomic_router::rotate_admin_token(cli.config).await,
-        Some(Command::Connect) => atomic_router::connect(cli.config).await,
+        Some(Command::Connect) => atomic_router::connect(cli.config, overrides).await,
         Some(Command::Service { action }) => atomic_router::service::run(action.into(), cli.config),
     };
     if let Err(error) = result {

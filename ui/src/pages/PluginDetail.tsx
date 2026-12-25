@@ -2,6 +2,7 @@ import { A, useNavigate, useParams } from '@solidjs/router';
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from 'solid-js';
 import { DependencyBadges } from '../components/DependencyBadges';
 import { PageHeader } from '../components/PageHeader';
+import { PluginHelpCard } from '../components/PluginHelpCard';
 import { RemovePluginDialog } from '../components/RemovePluginDialog';
 import { SettingEditorDialog } from '../components/SettingEditor';
 import { Badge } from '../components/ui/Badge';
@@ -15,6 +16,7 @@ import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
 import { Tabs } from '../components/ui/Tabs';
 import { adminApi, errorDependents, errorMessage } from '../lib/api';
 import { formatPrice, formatRelative, formatTimestamp, formatTtl, prettyJson } from '../lib/format';
+import { pluginHelp, pluginLabel } from '../lib/pluginHelp';
 import { surfaceColor } from '../lib/status';
 import { toast } from '../lib/toast';
 import type { Setting } from '../lib/types';
@@ -172,10 +174,11 @@ export function PluginDetail() {
           const entries = () => descriptor()?.entries ?? [];
           const skills = () => descriptor()?.skills ?? [];
           const settingRows = () => detail().settingRows;
+          const help = () => pluginHelp(plugin());
           return (
             <>
               <PageHeader
-                title={plugin().slug}
+                title={pluginLabel(plugin())}
                 eyebrow={
                   <div class="mb-1 flex flex-wrap items-center gap-2">
                     <Badge color={pluginStatusColor(plugin().status)}>{plugin().status}</Badge>
@@ -184,7 +187,14 @@ export function PluginDetail() {
                     <CopyButton value={plugin().id} label="Copy plugin id" />
                   </div>
                 }
-                description={plugin().plugin_key}
+                description={
+                  <>
+                    <Show when={help()}>
+                      {(value) => <div class="text-foreground">{value().purpose}</div>}
+                    </Show>
+                    <div class="font-mono text-xs">{plugin().plugin_key}</div>
+                  </>
+                }
                 actions={
                   <>
                     <Button
@@ -204,6 +214,8 @@ export function PluginDetail() {
                   </>
                 }
               />
+
+              <Show when={help()}>{(value) => <PluginHelpCard help={value()} />}</Show>
 
               <Show when={plugin().status_error}>
                 <div class="mb-4 flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">

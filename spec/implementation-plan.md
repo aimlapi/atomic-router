@@ -5,7 +5,7 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; Connect page Freehand commands/MCP warning/required-mode placeholder and admin UI clarity (plugin help map, records entry name, first-run checklist, login token), D209–D210; jobs/atomic-mail/records fixes, D206–D208; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout auth/docs/skills/release prep — `[mcp] require_token` + `admin_connect_info.mcp_requires_token`, docs/spec/skills truth pass with the bundled-skills budget raised to 48 KiB, workspace/UI/`[plugins] default` version v0.2.1, D211–D213); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -64,6 +64,7 @@ crates/atomic-router/Cargo.toml
 crates/atomic-router/src/main.rs
 crates/atomic-router/src/lib.rs
 crates/atomic-router/src/service.rs
+crates/atomic-router/src/runinfo.rs
 crates/atomic-router/tests/harness.rs
 crates/atomic-router/tests/support/mod.rs
 crates/atomic-router/tests/p0_boot.rs
@@ -78,7 +79,10 @@ crates/atomic-router/tests/p7_admin_ui.rs
 crates/atomic-router/tests/p8_security_ops.rs
 crates/atomic-router/tests/p9_cost_prompt.rs
 crates/atomic-router/tests/p10_wire_media.rs
+crates/atomic-router/tests/p15_alias_fallback.rs
 crates/atomic-router/tests/p16_connect.rs
+crates/atomic-router/tests/p17_ops.rs
+crates/atomic-router/tests/p18_api_fixes.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -104,7 +108,7 @@ crates/translation/Cargo.toml crates/translation/src/lib.rs
 crates/translation/src/chat.rs crates/translation/src/decisions.rs
 crates/translation/src/audio.rs crates/translation/src/embedding.rs
 crates/translation/src/tools.rs crates/translation/src/extensions.rs
-crates/translation/src/errors.rs
+crates/translation/src/errors.rs crates/translation/src/prompt.rs
 
 crates/provider-host/Cargo.toml crates/provider-host/src/lib.rs
 crates/provider-host/src/engine.rs crates/provider-host/src/bindings.rs
@@ -116,17 +120,18 @@ crates/ingress/src/routes.rs  crates/ingress/src/surfaces.rs
 crates/ingress/src/realtime.rs crates/ingress/src/attempts.rs
 crates/ingress/src/tool_loop.rs
 crates/ingress/src/models.rs  crates/ingress/src/errors.rs
+crates/ingress/src/security.rs crates/ingress/src/images.rs
 
 crates/mcp/Cargo.toml         crates/mcp/src/lib.rs
 crates/mcp/src/server.rs      crates/mcp/src/tools.rs
-crates/mcp/src/skills.rs
+crates/mcp/src/skills.rs      crates/mcp/src/hosts.rs
 
 crates/control/Cargo.toml     crates/control/src/lib.rs
 crates/control/src/auth.rs    crates/control/src/router.rs
 crates/control/src/plugins.rs crates/control/src/settings.rs
 crates/control/src/aliases.rs crates/control/src/models.rs
 crates/control/src/tools.rs   crates/control/src/records.rs
-crates/control/src/connect.rs
+crates/control/src/connect.rs crates/control/src/ops.rs
 
 crates/control-macros/Cargo.toml  crates/control-macros/src/lib.rs
 
@@ -134,6 +139,8 @@ crates/shared/Cargo.toml      crates/shared/src/lib.rs
 crates/shared/src/error.rs    crates/shared/src/surface.rs
 crates/shared/src/price.rs    crates/shared/src/naming.rs
 crates/shared/src/validate.rs crates/shared/src/settings.rs
+crates/shared/src/auth.rs     crates/shared/src/budget.rs
+crates/shared/src/media.rs    crates/shared/src/text.rs
 
 crates/provider-sdk/Cargo.toml  crates/provider-sdk/src/lib.rs
 
@@ -161,8 +168,10 @@ crates/provider-atomic-mail/src/mcp.rs  crates/provider-atomic-mail/src/catalog.
 crates/provider-jev/Cargo.toml  crates/provider-jev/src/lib.rs  crates/provider-jev/src/decision.rs
 crates/provider-jev/src/catalog.rs
 crates/provider-jobs/Cargo.toml  crates/provider-jobs/src/lib.rs  crates/provider-jobs/src/profile.rs
-crates/provider-jobs/src/resume.rs  crates/provider-jobs/src/tools.rs  skills/jobs/SKILL.md
+crates/provider-jobs/src/resume.rs  crates/provider-jobs/src/tools.rs  crates/provider-jobs/src/fsutil.rs
+skills/jobs/SKILL.md
 crates/test-dep-plugin/Cargo.toml  crates/test-dep-plugin/src/lib.rs
+crates/store/migrations/0002_prompt_breakdown.sql  crates/store/migrations/0003_media_output.sql
 crates/store/migrations/0004_dynamic_catalogs_dependencies.sql
 crates/atomic-router/tests/p11_dynamic_catalogs.rs  crates/atomic-router/tests/p12_dependencies.rs
 crates/atomic-router/tests/p13_distribution.rs
@@ -263,6 +272,19 @@ consistent):
   tty, `service install` by default, `ATOMIC_ROUTER_NO_SERVICE=1`), tests `p13_distribution`
   (progress/service cases) and new `p14_service`; no new dependencies, workflow unchanged
   (shellcheck already runs `install.sh`; the workspace test runs the new tests).
+- **fix-sE (D196–D199)**: new `crates/atomic-router/src/runinfo.rs` (run.json read/write,
+  pid + `/healthz` liveness, `RunGuard`); `crates/atomic-router/src/lib.rs` (run.json
+  write/remove on graceful shutdown, `connect` reads run.json/honours `--*-addr`, managed
+  tree permission tightening, boot self-heal call), `crates/atomic-router/src/main.rs`
+  (`umask(0o077)`, help), `crates/atomic-router/src/service.rs` (per-config launchd label,
+  EnvironmentVariables HOME/PATH, Umask, idempotent/race-free install with restore,
+  run.json status, crash-loop log tail, foreign-job warning, private logs), `install.sh`
+  (wait for run.json, actual URLs + fallback warnings, client key, admin token path,
+  running-aware Next steps, nonzero exit on service failure/not-ready), `crates/config/src/
+  bootstrap.rs` + `crates/control/src/{lib.rs,plugins.rs}` (0700/0600 creation, module
+  self-heal on boot, effective plugin status parity), tests `p13_distribution`,
+  `p14_service`, `p16_connect` and new `p17_ops`; workspace deps gain `libc` and
+  `atomic-router` gains `sha2`, `serde` and tokio's `signal` feature; workflow unchanged.
 
 ## Test doubles and harness
 
@@ -548,11 +570,13 @@ timeout/provider-error; nested attempts on one request; remove 409 `details.depe
 and `force`; boot transitive default install; conformance `dependencies` + `call_plugin`);
 `p13_distribution` (default config = 8 GitHub ids; `ATOMIC_ROUTER_GITHUB_TOKEN` sent to
 the stub and 404 message; `install.sh` fixture checksum/OS-arch/version/install-dir;
-`--version`; bundled skills 4 + ≤ 40 KiB; `jobs` install pulls its three dependencies and
+`--version`; bundled skills 4 + ≤ 48 KiB (D212); `jobs` install pulls its three dependencies and
 its first opaque call passes the conformance kit; D183: install step lines
 Downloading/Verifying checksum/Installing/Starting service, service install by default,
-`ATOMIC_ROUTER_NO_SERVICE=1` skips it, a failed service install prints the manual command
-and still exits 0).
+`ATOMIC_ROUTER_NO_SERVICE=1` skips it; a failed service install prints the manual
+commands and exits nonzero (1); after a successful install the installer waits for
+`run.json` and prints the actual bound URLs, fallback warnings, the admin token path and
+the client-key line — D196–D199).
 
 **D180–D183** `p14_service`: `p14_boot_busy_port_falls_back_and_admin_is_reachable`
 (occupied data port → same host on another OS-assigned port, fallback WARN, admin
@@ -560,14 +584,32 @@ and still exits 0).
 (`--data-addr 127.0.0.1:0` replaces a busy configured port, no fallback WARN);
 `p14_cli_addr_overrides_are_validated_like_config` (bad override / duplicate names the
 flag); `p14_launch_agent_plist_contents` and `p14_systemd_unit_contents` (pure unit
-generation, XML/systemd escaping); `p14_help_documents_config_ports_readiness_and_service`
+generation: per-config launchd label, `EnvironmentVariables` HOME/PATH, `Umask 0077`,
+XML/systemd escaping; D197); `p14_help_documents_config_ports_readiness_and_service`
 (binary `--help` names config discovery, `[listen]` ports/port 0/busy fallback, the
 readiness line on stderr, `--version`, `rotate-admin-token`, `service` subcommands and the
 listener flags); `p14_macos_service_install_status_uninstall_with_launchctl_shim` and
 `p14_linux_service_install_status_uninstall_with_systemctl_shim` (temp HOME + fake
 `launchctl`/`systemctl` on PATH: install writes the default config and unit, install is
-idempotent, status installed/running, stop/start/restart, uninstall removes the unit and
-keeps config/data).
+idempotent, status installed/loaded/running from `run.json` + `/healthz`, stop/start/restart,
+uninstall removes the unit and keeps config/data; private logs 0700/0600).
+
+**D196–D199 (fix E)** `p17_ops`: `p17_run_json_live_addresses_connect_and_clean_shutdown`
+(run.json fields/mode 0600, `connect` prints the live bound URLs with no false note,
+SIGTERM removes run.json); `p17_connect_reports_busy_port_fallback_and_listen_overrides`
+(busy-port fallback and `--*-addr` override reflected in run.json/`connect`, fallback
+`--*-addr` output, stale run.json note); `p17_service_status_uses_run_json_warns_foreign_job_and_shows_crash_loop_log`
+(status from run.json + `/healthz`, crash-loop `running: no` + log tail, foreign plist
+warning, stop/uninstall); `p17_macos_install_failure_restores_previous_service_and_returns_nonzero`
+(kickstart backoff failure restores the old plist and returns nonzero);
+`p17_macos_install_migrates_and_restores_legacy_label` (pre-D197 fixed label booted out
+and removed on install, restored with the new label after a failed reinstall);
+`p17_missing_module_self_heals_from_recorded_source` (restored DB without `plugins/`
+re-fetches `module.wasm` from its GitHub id, 0600/0700 modes, plugin usable);
+`p17_missing_module_failed_refetch_marks_error_and_list_get_parity` (failed re-fetch marks
+`error` with `status_error`, REST list/get and MCP `admin_plugins_list` agree);
+`p17_permissions_tightened_to_0700_and_0600` (existing 0755/0644 state tightened at boot,
+new plugin dirs 0700 and module 0600).
 
 **P16 client connection UX (D190–D192)** `p16_connect_rest_and_mcp_any_key_mode` (REST
 `GET /connect` bearer-gated; MCP `admin_connect_info` parity; URLs from the bound
@@ -579,7 +621,30 @@ models; no admin token in REST or MCP output; wrong method 405);
 `p16_connect_cli_summary_live_and_fallback` (`atomic-router --help` lists `connect`;
 `atomic-router connect` against a live router prints bound URLs, count line, admin token
 path, sample key, five client snippets and the skills URI, and never the admin token
-value; with no router running it falls back to config-derived URLs and notes the gap).
+value; with no router running it falls back to config-derived URLs and notes `run.json`,
+the readiness line and the Connect page, keeping the D196 live-run.json path accurate);
+`p16_connect_mcp_requires_token_flag` (D211: `mcp_requires_token` false in any-key mode,
+true with `[mcp] require_token = true`, REST/MCP parity, MCP 401/200 with the data token).
+
+**D200–D205** `p15_alias_fallback` (alias keys with `/`: `p15_alias_with_slash_shadows_canonical_model_and_merges_chain`
+— `openai/gpt-4o-mini → mistralai/mistral-nemo` shadows, merges the chain and removal
+restores the canonical row); `p18_api_fixes`: `p18_media_qualified_names_and_ambiguous_errors`
+(provider-qualified `fal:image_generate`, priced-first ambiguity, resolvable example),
+`p18_models_surface_filter` (`?surface=` filter and invalid value), `p18_upstream_attribution_and_missing_setting_hint`
+(`X-Atomic-Router-Provider` + `details.provider`, missing-setting remediation),
+`p18_budget_validates_model_before_budget`, `p18_admin_plugin_short_refs_and_empty_body_content_type`,
+`p18_mcp_get_405_order_and_protocol_negotiation` (`GET`/`GET /mcp/` 405 `Allow: POST`,
+`tools/list` order, `initialize` negotiation), `p18_search_tool_natural_query_ranking_and_hint`,
+`p18_tool_merge_header_and_ordinary_prompt_cost` (`X-Atomic-Router-Merged-Tools`, stopword/
+whole-word matching, default `merge_max = 32`). D206–D208: jobs provider unit tests
+(job-text equivalence, estimate `limit: 0`/`total_matches`, profile validation/links,
+Free-plan ingest fallback, send-resume validation/preview, private `/data` files) and
+`p4_mcp_admin` `Record.entry`. D209–D210: `p7_admin_ui` bundle strings (Freehand
+commands, MCP-is-admin warning, required-mode placeholder, plugin help map, records entry
+name, first-run checklist, login token prominence, `[mcp] require_token` Connect note).
+D211: `p8_mcp_require_token` (401 without/wrong token on `initialize`/`tools/call`/GET,
+Bearer and `x-api-key` accepted, `/healthz` open, empty `data_tokens` config error),
+`p16_connect_mcp_requires_token_flag`.
 
 ## Verification commands
 

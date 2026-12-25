@@ -48,12 +48,13 @@ flowchart TB
   host share the process (D1) on one developer's workstation (D10); nothing here is a sidecar.
   All listeners bind `127.0.0.1` by default (a non-loopback bind logs a WARN, D136; a busy
   port falls back to an OS-assigned port on the same host and the readiness line prints
-  the bound addresses, D180); any key the protocol requires is accepted on the data and
+  the bound addresses, D180; the actual bound addresses are also written to
+  `<managed_dir>/run.json` and read by `connect`/`service status`, D196); any key the protocol requires is accepted on the data and
   MCP planes (D15, D79) unless opt-in `[auth] data_tokens` is set (D136; clients then send
   a configured token, otherwise `atomic-router-local` is the sample key); the REST admin
   plane requires the bearer token
   from `<managed_dir>/admin.token` (D69, D79, min 32 chars, constant-time, live rotation);
-  the MCP admin tools are any-key and bounded by the `Host` allowlist (D135); `/healthz`
+  the MCP admin tools are any-key unless `[mcp] require_token = true` (D211), and bounded by the `Host` allowlist (D135); `/healthz`
   and `/readyz` (all listeners) and `/metrics` (admin) need no auth (D136).
 - **The router holds the provider keys.** Provider modules declare the settings they need
   (keys are settings of kind `secret`); the operator sets their values in SQLite; the router
@@ -76,18 +77,21 @@ flowchart TB
   write through it. All configuration is dynamic — changing a value hot-swaps it (D73); the
   boot settings file is the only configuration file and is read once at start (D33, D45,
   D71).
-- **Managed directory** `~/.atomic-router/` (D71): `config.toml`, `router.sqlite3`
-  (+ `-wal`/`-shm`), `admin.token` — all three state files mode 0600 (D135) —
-  `plugins/<slug>/module.wasm`, `plugins/<slug>/data/` (the plugin's private
-  data dir, preopened as `/data`), `models/` (reserved), `logs/` (login-service logs,
-  D182).
+- **Managed directory** `~/.atomic-router/` (D71, D196, D199): `config.toml`,
+  `router.sqlite3` (+ `-wal`/`-shm`), `admin.token`, `run.json` (runtime bound addresses)
+  — files mode 0600 — `plugins/<slug>/module.wasm` (0600),
+  `plugins/<slug>/data/` (0700; the plugin's private data dir, preopened as `/data`),
+  `models/` (reserved), `logs/` (0700, files 0600; login-service logs, D182); directories
+  0700, process `umask(0o077)`. Backup set: `router.sqlite3`, `admin.token`,
+  `config.toml`, `plugins/` (modules + `/data`), restored while stopped; a DB-only
+  restore self-heals missing modules at boot (D198, D199).
 - **Three listeners (D46, D71):** the data plane (`:8787`), the MCP plane (`:8788`) and the
   admin API (`:8789`) each have their own listener and port, so no traffic can block another
   face.
 - **The operator's door is the local admin HTTP API** (D19) plus the MCP admin tools that
   mirror it (D27, D63); the CLI only manages the process (`rotate-admin-token`, `service
   install|status|start|stop|restart|uninstall`, `connect`, listener overrides — D180,
-  D182, D192). It is REST over the state under `/api/v1/admin` (D34, D63):
+  D182, D192, D196, D197). It is REST over the state under `/api/v1/admin` (D34, D63):
   every admin operation is an annotated Rust function from which one macro generates both
   the REST route and the MCP admin tool (D37). The same listener also serves the embedded
   admin UI SPA on every non-API path (D131, D132): static files need no auth, the SPA signs

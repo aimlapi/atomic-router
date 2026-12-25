@@ -115,18 +115,18 @@ impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
             default: vec![
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm"
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_aimlapi.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm"
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_openrouter.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm"
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_fal.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_monid.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_hirebase.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm"
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_atomic_mail.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jev.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jobs.wasm".to_string(),
             ],
         }
     }
@@ -246,7 +246,7 @@ impl Default for ToolsConfig {
     fn default() -> Self {
         Self {
             merge: "matching".to_string(),
-            merge_max: 64,
+            merge_max: 32,
         }
     }
 }
@@ -260,6 +260,9 @@ impl Default for ToolsConfig {
 pub struct McpConfig {
     pub reveal_secrets: bool,
     pub allowed_hosts: Vec<String>,
+    /// `[mcp] require_token` (D211): every `/mcp` request must carry one of
+    /// `[auth] data_tokens`; validated to be non-empty when true.
+    pub require_token: bool,
 }
 
 /// Opt-in data-plane auth (D136): empty `data_tokens` = any key or none (D15).
@@ -397,7 +400,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("tools", &["merge", "merge_max"]),
     ("telemetry", &["retention_days"]),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
-    ("mcp", &["reveal_secrets", "allowed_hosts"]),
+    ("mcp", &["reveal_secrets", "allowed_hosts", "require_token"]),
     ("auth", &["data_tokens"]),
     ("cors", &["allowed_origins"]),
 ];
@@ -479,7 +482,7 @@ fn expected_type(key: &str) -> Expected {
         "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" | "merge"
         | "budget_period" => Expected::String,
         "budget_usd" => Expected::Number,
-        "enabled" | "reveal_secrets" => Expected::Bool,
+        "enabled" | "reveal_secrets" | "require_token" => Expected::Bool,
         "default" | "allowed_hosts" | "data_tokens" | "allowed_origins" => Expected::StringArray,
         _ => Expected::Integer,
     }
@@ -594,6 +597,12 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 ),
             ));
         }
+    }
+    if config.mcp.require_token && config.auth.data_tokens.is_empty() {
+        return Err(ConfigError::new(
+            "mcp.require_token",
+            "requires at least one [auth] data_tokens entry",
+        ));
     }
     for (i, origin) in config.cors.allowed_origins.iter().enumerate() {
         if !valid_origin(origin) {
@@ -1068,6 +1077,15 @@ mod tests {
         }
         let err = parse_toml("[auth]\ndata_tokens = [\"short\"]\n").unwrap_err();
         assert!(err.to_string().contains("auth.data_tokens"), "{err}");
+        let config = parse_toml(
+            "[mcp]\nrequire_token = true\n\n[auth]\ndata_tokens = [\"secret-token-1\"]\n",
+        )
+        .unwrap();
+        assert!(config.mcp.require_token);
+        let err = parse_toml("[mcp]\nrequire_token = true\n").unwrap_err();
+        assert!(err.to_string().contains("mcp.require_token"), "{err}");
+        let err = parse_toml("[mcp]\nrequire_token = \"yes\"\n").unwrap_err();
+        assert!(err.to_string().contains("mcp.require_token"), "{err}");
         for bad in [
             "ftp://x",
             "https://app.example/",
@@ -1097,7 +1115,7 @@ mod tests {
     fn tools_merge_defaults_and_values() {
         let config = Config::default();
         assert_eq!(config.tools.merge, "matching");
-        assert_eq!(config.tools.merge_max, 64);
+        assert_eq!(config.tools.merge_max, 32);
         for value in ["all", "matching", "off"] {
             let parsed = parse_toml(&format!("[tools]\nmerge = \"{value}\"\n")).unwrap();
             assert_eq!(parsed.tools.merge, value);
@@ -1113,7 +1131,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.timeouts.sync_ms, 180000);
         assert_eq!(config.limits.catalog_check_interval_s, 60);
-        assert_eq!(config.tools.merge_max, 64);
+        assert_eq!(config.tools.merge_max, 32);
         let parsed = parse_toml(
             "[timeouts]\nsync_ms = 1000\n[limits]\ncatalog_check_interval_s = 0\n[tools]\nmerge_max = 0\n",
         )
@@ -1140,14 +1158,14 @@ mod tests {
     fn default_plugin_list_is_the_eight_shipped_github_ids() {
         let config = parse_toml(DEFAULT_CONFIG).unwrap();
         let expected = [
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm",
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm",
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm",
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm",
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm",
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm",
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm",
-            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_aimlapi.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_openrouter.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_fal.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_monid.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_hirebase.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_atomic_mail.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jev.wasm",
+            "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jobs.wasm",
         ];
         assert_eq!(config.plugins.default, expected);
     }

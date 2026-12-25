@@ -24,7 +24,7 @@ fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
     RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
 }
 
-fn record_json(row: &RequestRow) -> Value {
+fn record_json(row: &RequestRow, entry: Option<&str>) -> Value {
     json!({
         "id": row.id,
         "started_at": row.started_at,
@@ -32,6 +32,7 @@ fn record_json(row: &RequestRow) -> Value {
         "kind": row.kind.as_str(),
         "wire_format": row.wire_format.as_str(),
         "model": row.model,
+        "entry": entry,
         "status": row.status.as_str(),
         "http_status": row.http_status,
         "latency_ms": row.latency_ms,
@@ -350,10 +351,26 @@ impl Control {
     async fn records_list(&self, args: RecordsListArgs) -> Result<Value, RouterError> {
         let filter = filter_from_args(&args)?;
         let rows = self.db.list_records(&filter).map_err(store_internal)?;
+        let entries: Vec<Option<String>> = rows
+            .iter()
+            .map(|row| {
+                if !matches!(row.kind, RequestKind::McpTool) {
+                    return None;
+                }
+                self.db
+                    .list_attempts(&row.id)
+                    .ok()
+                    .and_then(|attempts| attempts.into_iter().find_map(|attempt| attempt.entry))
+            })
+            .collect();
         let counts = self.db.record_counts(&filter).map_err(store_internal)?;
         let budget = self.budget_status()?;
         Ok(json!({
-            "items": rows.iter().map(record_json).collect::<Vec<_>>(),
+            "items": rows
+                .iter()
+                .zip(entries.iter())
+                .map(|(row, entry)| record_json(row, entry.as_deref()))
+                .collect::<Vec<_>>(),
             "counts": counts_json(&counts),
             "budget": budget,
         }))
@@ -368,8 +385,13 @@ impl Control {
             .map_err(store_internal)?
             .ok_or_else(|| RouterError::not_found("record", &args.id))?;
         let attempts = self.db.list_attempts(&args.id).map_err(store_internal)?;
+        let entry = if matches!(request.kind, RequestKind::McpTool) {
+            attempts.iter().find_map(|attempt| attempt.entry.clone())
+        } else {
+            None
+        };
         Ok(json!({
-            "request": record_json(&request),
+            "request": record_json(&request, entry.as_deref()),
             "attempts": attempts.iter().map(attempt_json).collect::<Vec<_>>(),
         }))
     }

@@ -7590,3 +7590,711 @@ budget held). Headers carry the latest ADR (`D1–D195` / `D79–D195`).
 
 **Tests.** `grep` for stale `19 admin`, `v0.1.0` default ids and `D1–D178`/`D79–D192`
 headers; full AGENTS.md verification sequence.
+
+---
+
+## D209 — Connect page: copy-pasteable Freehand commands, MCP = admin warning, required-mode placeholder
+
+*2026-12-25*
+
+**Decision.** The Connect page (`ui/src/pages/Connect.tsx`) renders the Freehand
+integration as real commands built from `admin_connect_info`'s `snippets.freehand`
+fields: `export ATOMIC_ROUTER_API_KEY=<key>`,
+`freehand --provider openai-chat --api-base <data>/v1 --api-key-env ATOMIC_ROUTER_API_KEY
+--model <chat model> -p "Say hi"` (the model is the first declared `chat` model from
+`admin_models_list`, else `<chat model>`) and
+`freehand mcp add atomic-router --url <mcp> --header "Authorization=Bearer <key>"`,
+plus a `~/.freehand/config.json` snippet (`connections.atomic-router` with `provider:
+"openai-chat"`, `api_base`, `auth: "api_key"`, `api_key_env`, `model`; top-level
+`active_connection`/`provider`/`api_base`/`api_key_env`/`model`; `mcp_servers.atomic-router`
+with the URL and `Authorization` header) — all flags verified against Freehand's CLI
+(`--provider openai-chat --api-base --api-key-env --model`; `mcp add NAME --url URL
+--header NAME=VALUE`). A prominent warning card states that the MCP endpoint exposes all
+20 `admin_*` tools without the admin token (settings writes, plugin install/remove,
+prices, aliases, records), in both any-key and `data_tokens` modes, linking the
+`atomic-router-security` skill. In `client_key.mode = "required"` the UI renders
+`<your data_token>` and the configured token count everywhere the sample key appeared
+(including rewriting the backend snippet strings that carry
+`client_key.sample = atomic-router-local`), instead of a misleading sample; the backend
+`admin_connect_info` shape is unchanged here (Fix F owns it, the UI already honours new
+`mode`/`sample` values).
+
+**Why.** Tryout evidence (freehand-user 4.1/9, security-skeptic B6/§2.2, job-seeker #2):
+the Freehand snippet was three `key: value` lines no CLI accepts, the MCP=admin blast
+radius was invisible on Connect, and required mode printed a sample key that 401s.
+
+**Refs.** D190–D192; `ui/src/pages/Connect.tsx`; `crates/atomic-router/tests/p7_admin_ui.rs`.
+
+**Tests.** `cargo test -p atomic-router --test p7_admin_ui` (bundle strings);
+`cd ui && npm ci && npm run build && npm run typecheck`; full AGENTS.md sequence.
+
+---
+
+## D210 — Admin UI clarity: plugin help map, records entry name, first-run checklist, login token prominence
+
+*2026-12-25*
+
+**Decision.** The admin UI carries a static help map of the eight shipped plugins
+(`ui/src/lib/pluginHelp.ts`: display name, one-line purpose, price/free limits, where to
+get the key with signup URL where known, what leaves the machine, matched on
+`provider_<token>` in `plugin_key`/`slug`). Plugins and Settings use the display name +
+purpose as the primary label with the wasm slug as secondary; the plugin detail page adds
+a help card (purpose, price/free limits, key source link, data flow, how to set the key);
+Settings adds a “How to set a key” helper, per-row key/signup link and a non-empty empty
+state linking Plugins. The Records list shows `entry ?? model` (and both when present)
+under “Model / entry”, reading the optional `entry` field added to record rows; record
+detail is unchanged. Overview’s Get-started card is a three-step checklist (1 start /
+connect, 2 set a provider key, 3 try a tool/model) with completion ticks and a mention of
+`atomic-router connect`; Login shows the `cat ~/.atomic-router/admin.token` command in a
+prominent callout above the token field and mentions `atomic-router connect` for custom
+managed dirs.
+
+**Why.** Tryout evidence (job-seeker #4/#21/#53–#56, confused-newbie #1/#4/#8, freehand-user
+#24): raw wasm slugs with no purpose/cost/signup, `mcp_tool` record rows all
+`model: null`, a non-technical first-run path missing, and the token path hidden below
+the fold.
+
+**Refs.** D131, D132, D191; `ui/src/lib/pluginHelp.ts`; `ui/src/components/PluginHelpCard.tsx`;
+`ui/src/pages/{Plugins,PluginDetail,Settings,Records,Overview,Login}.tsx`;
+`ui/src/lib/types.ts`; `crates/atomic-router/tests/p7_admin_ui.rs`.
+
+**Tests.** `cargo test -p atomic-router --test p7_admin_ui` (bundle strings);
+`cd ui && npm ci && npm run build && npm run typecheck`; full AGENTS.md sequence.
+
+---
+
+## D206 — `jobs_match` scores the same job text from objects or `job_ids`; estimate `limit: 0` returns the total match count
+
+*2026-12-25*
+
+**Decision.** `jobs_find_companies` `open_role` objects now carry compact job text:
+`description` (the upstream `description`, falling back to `description_markdown` then
+`description_raw`, truncated to the same 6,000 chars `jobs_match` uses) and
+`requirements` (the same `requirements` / `requirements_summary` / up to 4 `skills`
+extraction `jobs_match` uses). `jobs_match` uses a `jobs` object as-is when it has both a
+non-empty description and a requirements-bearing field; an object lacking job text is
+refetched with `hirebase_get_job` (`return_markdown_description: true`, $0.005 per job)
+and the refetch is listed in `costs` (total + note) and `refetched_job_ids`. An object
+with neither job text nor a job id is a 400 `invalid_request`. `normalized_job` prefers
+`description` over `description_markdown`/`description_raw` so a search role object and a
+`hirebase_get_job` record of the same job produce identical decision `state.jobs`,
+questions and scores. `jobs_find_companies` allows `limit: 0` only when `estimate:true`
+(`limit` 1–25 otherwise): `jobs_find_companies` passes `limit: 0` to the free
+`hirebase_estimate` and returns the total in `total_matches` (also in
+`estimate.matching_jobs`); with `limit` 1–25 `total_matches` is the estimate's
+`matching_jobs` when Hirebase knows it and `null` when capped at the limit. Tool
+descriptions and `skills/jobs/SKILL.md` document the positions and costs.
+
+**Why.** The tryout passed a search-result role object to `jobs_match` and got a
+materially different (flattering) score and no must-haves because the role object had no
+description; `limit: 0` was rejected by `jobs_find_companies` although the note and
+Hirebase skill promised it for the total match count.
+
+**Refs.** D151, D171; `crates/provider-jobs/src/tools.rs`; `skills/jobs/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jobs --lib`: the same job fixture scored
+through `jobs_find_companies` role objects and through `job_ids` yields identical decision
+state, questions, scores and must-haves; a text-less object refetches with cost/note and
+`refetched_job_ids`; text-less/no-id errors; estimate `limit: 0` returns `total_matches`
+and non-estimate zero is rejected.
+
+---
+
+## D207 — Jobs profile validation, optional links, Free-plan ingest fallback, send-resume safety, private `/data` files
+
+*2026-12-25*
+
+**Decision.** Four tightenings in `crates/provider-jobs`:
+
+- **Profile validation.** `jobs_profile set` validates `preferences.seniority`
+  (`Entry`/`Junior`/`Mid`/`Senior`/`Executive`), `preferences.work_arrangement`
+  (`Remote`/`Hybrid`/`In-Person`) and `preferences.salary_floor` (finite number >= 0,
+  never a string); bad values are 400 `invalid_request`. Enum input is
+  case-insensitive and stored canonicalized. `links` is optional: `[]`, `null`, `""` or
+  `"none"` are accepted, normalized to `[]`, and `links` is removed from the fixed
+  missing list (14 required fields; `next_question` no longer asks for links).
+- **Resume ingest on a Free plan.** `jobs_profile ingest` keeps the consent gate and
+  still calls `hirebase_embed_resume` first. On a dependency error (including 429
+  `limit_exceeded` / `insufficient_balance` for 0 included embeds) a **text** resume is
+  parsed locally into profile-shaped suggestions (name, email, phone, links, summary,
+  skills; `profile::suggestions_from_text`), saved as suggestions and returned as a
+  normal result `{parsed, applied:false, parsed_locally:true, uploaded:false, note,
+  embed_error, costs}`; a **file** resume returns an `is_error:true` `embed_failed` result
+  with the plan/meter explanation (`m_resume_embeds`, Free plan includes 0 resume embeds),
+  the full top-up URL `https://api.hirebase.org/v2/billing/portal` and the
+  `jobs_profile set` alternative. `jobs_create_resume save embed:true` still saves the
+  resume and returns `{saved:true, embedded:false, embed_error, note}` instead of
+  propagating the quota error.
+- **`jobs_send_resume` safety.** Recipients (`to` entries and `reply_to`) are validated
+  as `local@domain.tld` before the preview (400 `invalid_request`; `test-agent@atomicmail`
+  is rejected). The preview is a normal result (`is_error:false`):
+  `{sent:false, needs_confirmation:true, preview:{...}, warnings:[], message}`; a preview
+  without an attachment has `preview.attachment:null` and a `no attachment` warning. The
+  duplicate guard (is_error:true, `resend:true` bypass) and the `confirm:true` send are
+  unchanged.
+- **Private PII files.** New `fsutil` writes every jobs-crate `/data` file
+  (`profile.json`, `profile_suggestions.json`, `resume.md`, `resumes/<job_id>.md`,
+  `resume_embedding.json`, `applications.jsonl`, `contacts_tasks.json`) atomically with
+  mode 0600 inside directories narrowed to 0700 on unix; on wasm32-wasip2 (`cfg(unix)` is
+  false) the host process umask (`0o077`, Fix E) governs created files.
+
+**Why.** The job-seeker tryout stored `seniority:"Entry-level"` and
+`salary_floor:"sixty five thousand"` verbatim, could never mark a profile complete without
+inventing a link, dead-ended on the Free plan's 0 resume embeds with a generic
+`limit_exceeded`, saw a normal preview rendered as an error and could send to a malformed
+address or with no attachment, and left world-readable PII files behind.
+
+**Refs.** D151, D171; `crates/provider-jobs/src/{fsutil,profile,tools}.rs`;
+`skills/jobs/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jobs --lib`: profile enum/salary
+validation and canonicalization, links none/empty completion (14 missing fields), local
+text parser, ingest quota fallback (text ok + file error + actionable strings), resume
+save embed quota, email/reply_to validation, no-attachment preview warning, non-error
+preview, and 0600 files inside 0700 dirs on unix.
+
+---
+
+## D208 — Atomic Mail skill matches verbatim JMAP responses; `Record.entry` names the `mcp_tool` in records
+
+*2026-12-25*
+
+**Decision.** `skills/atomic-mail/SKILL.md` states that the plugin forwards the hosted
+Atomic Mail MCP response content verbatim and that several read/search tools answer raw
+JMAP-shaped JSON (`{"methodResponses":[["Email/query", {...}, "c0"], ...]}`) rather than a
+flat object; the tool bullets were adjusted to describe where the fields live instead of
+promising flattened shapes. The provider code is unchanged (no shape rewriting) and its
+skill test now asserts the drift note. `admin_records_list` and `admin_records_get`
+add `Record.entry`: for `kind = "mcp_tool"` rows it is the first non-null attempt `entry`
+(the plugin-local tool name, e.g. `jobs_send_resume`), and `null` for every other kind or
+when no attempt has an entry; `spec/data-shapes.md` documents `Record.entry`. CSV columns
+are unchanged.
+
+**Why.** The tryout saw raw JMAP `methodResponses` from mail tools despite the skill's
+friendly shapes, and records list rows for `mcp_tool` had no tool name (`model:null`,
+entry only in record detail).
+
+**Refs.** D149, D151, D105, D141; `skills/atomic-mail/SKILL.md`;
+`crates/provider-atomic-mail/src/lib.rs`; `crates/control/src/records.rs`;
+`spec/data-shapes.md`; `crates/atomic-router/tests/p4_mcp_admin.rs`.
+
+**Tests.** `cargo test -p atomic-router-provider-atomic-mail --lib` (skill mentions
+verbatim outputs and `methodResponses`); `cargo test -p atomic-router --test p4_mcp_admin`
+(records list/get expose `entry` for `mcp_tool` rows and `null` for chat/embedding rows).
+
+## D200 — Alias keys allow `/`; alias-target and unknown-model errors name the fix
+
+*2026-12-25*
+
+**Context.** Tryout finding B1/B6–B8: canonical model names almost all contain `/`
+(`openai/gpt-4o-mini`, `mistralai/mistral-nemo`), so shadowing a real model with an alias
+— the core alias/fallback scenario — was impossible: alias validation rejected `/`. A
+target that happened to be an alias key reported `unknown canonical model`, and an unknown
+model error gave no pointer to `/v1/models` or `search_tool`.
+
+**Decision.**
+- `valid_alias` accepts `[A-Za-z0-9._:/-]{1,100}` (whitespace/control still rejected); the
+  REST path accepts the URL-encoded `%2F` form (`PUT`/`DELETE /api/v1/admin/aliases/{alias}`),
+  which axum matches and the admin extractor percent-decodes; MCP args are plain strings.
+  The admin UI already encodes alias names with `encodeURIComponent`.
+- `aliases_set` checks whether the target is itself an alias key before the canonical-model
+  lookup and returns `invalid_request` `details.field = "target"`, message `target "…" is
+  itself an alias key; point the alias at a canonical model`.
+- `routing::plan`'s `unknown_model` message points at `/v1/models` or `search_tool`; the
+  `details {model, surface}` shape is unchanged.
+- Chain merge/shadow/removal is verified end-to-end for `openai/gpt-4o-mini →
+  mistralai/mistral-nemo` across two provider copies (row rename in the same transaction,
+  contract-chain failover, removal restores the canonical row).
+
+**Why.** The documented shadowing/fallback feature must work for every catalogue chat
+model name; error messages should say what to do next.
+
+**Refs.** D72, D136, D187; `crates/control/src/aliases.rs`, `crates/routing/src/lib.rs`;
+`crates/atomic-router/tests/p15_alias_fallback.rs`.
+
+**Tests.** `p15_alias_with_slash_shadows_canonical_model_and_merges_chain`,
+`p8_alias_charset_validation`.
+
+## D201 — Provider-qualified media/tool names, priced-first ambiguity and resolvable examples
+
+*2026-12-25*
+
+**Context.** Tryout findings: `/v1/images/generations` example `image_generate` is
+ambiguous on the default install (aimlapi + fal both declare it) and the error advised
+`pass the registered mcp_name` while suggesting the same ambiguous bare name; "did you
+mean" ranked an unpriced dynamic entry above the curated/priced one; MCP and images used
+the same resolver.
+
+**Decision.**
+- `catalog::resolve_tool` order: exact registered `mcp_name` → normalized `mcp_name` →
+  provider-qualified `<short>:<local_name>` (or `<plugin_key>:<local_name>`) → declared
+  plugin-local name when unique → `Ambiguous { candidates, example }` → `NotFound`.
+  The provider short name comes from a new `shared::naming::short_plugin_name`: `local:<stem>`
+  → `<stem>`, GitHub asset stem without `.wasm` and without a leading
+  `atomic_router_provider_` (e.g. `fal`), so `fal:image_generate` resolves unambiguously.
+- Ambiguous candidates and `did you mean` suggestions are ranked priced/curated first
+  (`sort_price` below the unknown sentinel, cheapest first, then `mcp_name`); equal edit
+  distance prefers priced entries.
+- Ambiguous errors list the sorted candidates and a resolvable example (provider-qualified
+  when the short name is unique, else the registered `mcp_name`); MCP error data carries
+  `{candidates, example}`.
+- `Catalog::media_example` returns the cheapest priced media entry's resolvable qualified
+  name; the images missing-model, unknown-model and not-a-media messages use it (fallback
+  `image_generate` only when no media entry is registered).
+
+**Why.** A default install must have a documented example that actually resolves, and
+ambiguity errors must not be circular.
+
+**Refs.** D137, D143; `crates/shared/src/naming.rs`, `crates/catalog/src/lib.rs`,
+`crates/ingress/src/images.rs`, `crates/mcp/src/server.rs`.
+
+**Tests.** `p18_media_qualified_names_and_ambiguous_errors`, `p10_wire_media`.
+
+## D202 — `/v1/models?surface=` filter
+
+*2026-12-25*
+
+**Context.** `/v1/models` listed all 459 standardized-surface models with no surface
+filter; Freehand's model picker showed `audio_stt` models first, which 404 on chat.
+`?surface=chat` was ignored.
+
+**Decision.** `GET /v1/models` accepts `?surface=chat|realtime|decision|audio_tts|audio_stt|embedding`,
+repeatable and comma-separated (`?surface=chat,embedding`, `?surface=chat&surface=embedding`).
+A canonical name is kept when at least one of its model rows is on a requested surface
+(deduplicated, `id` ascending); `?include=pricing,aliases` combine unchanged, and the
+Anthropic shape honors the filter. An unknown surface value → 400 `invalid_request`
+(message names the six valid values; data-plane envelopes carry no `details`); an empty
+value is ignored.
+
+**Why.** OpenAI-compatible clients need a usable chat-model list without inspecting
+`pricing.surface`.
+
+**Refs.** D141, D142; `crates/ingress/src/models.rs`.
+
+**Tests.** `p18_models_surface_filter`, unit `models::tests::surface_filter_parsing`.
+
+## D203 — `rate_limited` + `Retry-After`, provider attribution, model-before-budget, admin/connect fixes
+
+*2026-12-25*
+
+**Context.** Tryout findings: rate-limit 429 reused `overloaded` and sent no `Retry-After`;
+an upstream 401 was passed through with no provider named; over-budget requests returned
+429 before model validation; `missing required setting` gave no remediation; admin POSTs
+required `Content-Type` even with no body; plugin settings routes required the full
+versioned URL-encoded id and 404 listed no candidates; connect snippets in required
+`data_tokens` mode showed the any-key sample.
+
+**Decision.**
+- Add `ErrorKind::RateLimited` (closed set 21 kinds, code/type `rate_limited`, HTTP 429);
+  the data-plane rate limit returns it with `details {limit: "rate_limit_rpm"}` and a
+  `Retry-After` header in whole seconds until the next fixed window.
+- Pass-through `provider_error`s carry `details {provider: plugin_id}` (from
+  `classify_host_error`, pre-commit stream `ProviderEvent`, the images opaque-error path and
+  the MCP `host_error`); data-plane error responses also set
+  `X-Atomic-Router-Provider: <plugin_id>`. Body envelopes stay unchanged.
+- The spend-cap check validates `model` first (chat/embeddings/audio/decisions plan, images
+  resolve, realtime query, multipart `model` for transcription): an unknown/malformed model
+  returns its 404/400 even over budget; a valid model still gets 429 `budget_exceeded` and
+  the error record.
+- `missing required setting …` messages add `; set it in the admin UI (Plugins) or call
+  admin_settings_set (REST: PUT /api/v1/admin/settings/<plugin_id>/<name>)` (chat surfaces
+  and MCP tool errors).
+- Admin extraction reads the body first; `Content-Type: application/json` is required only
+  when a POST/PUT/DELETE body is non-empty (empty bodies need no header).
+- `admin_plugins_get`, `admin_settings_list?plugin_id=` and `admin_settings_set` resolve a
+  plugin short reference — id/key, unique slug, unique short provider name or asset stem
+  (`fal`, `atomic_router_provider_fal`). Unknown → 404 `not_found` with
+  `details.candidates`; ambiguous → 409 `conflict` with `details.candidates`.
+- In required `data_tokens` mode `admin_connect_info` returns
+  `client_key.sample = "<your data_token>"`, uses the placeholder in every snippet and
+  states the configured token count in the note; any-key mode keeps `atomic-router-local`.
+
+**Why.** Each item was a real-user blocker in the v0.2.0 tryouts; error discriminators and
+remediation text must match what clients act on.
+
+**Refs.** D69, D81, D114, D141, D190; `crates/shared/src/error.rs`,
+`crates/ingress/src/{routes.rs,attempts.rs,security.rs,errors.rs,tool_loop.rs,images.rs}`,
+`crates/control/src/{router.rs,plugins.rs,settings.rs,connect.rs}`, `crates/mcp/src/tools.rs`.
+
+**Tests.** `p8_data_plane_rate_limit`, `p18_upstream_attribution_and_missing_setting_hint`,
+`p18_budget_validates_model_before_budget`,
+`p18_admin_plugin_short_refs_and_empty_body_content_type`, `p16_connect`,
+`p4_admin_rest_validation`.
+
+## D204 — MCP `GET /mcp` 405, `tools/list` order, protocol negotiation, `search_tool` OR/prefix ranking
+
+*2026-12-25*
+
+**Context.** Tryout findings: `GET /mcp` 405 carried a bare `method not found`; `/mcp/`
+was 404; `search_tool` was the last of ~1,042 tools (page 11); `initialize` answered
+`2025-11-25` to a `2026-07-28` offer without documentation; natural queries returned
+`[]` and ranking hid priced curated entries behind unpriced dynamic ones.
+
+**Decision.**
+- `GET /mcp` and `GET /mcp/` return 405 with `Allow: POST` and a human JSON-RPC `-32601`
+  message (stateless Streamable HTTP: POST only); `/mcp/` is routed as the same endpoint
+  for POST. Other unknown paths keep the 404 `-32601` fallback.
+- `tools/list` order is `search_tool`, then the 20 admin tools sorted by name, then catalog
+  entries sorted by `mcp_name`; pagination preserves that order with the cursor being the
+  last tool name of the page (an unknown cursor yields an empty page).
+- Protocol negotiation follows rmcp 3.17/SEP-2567: `initialize` echoes `2025-11-25` when
+  offered and answers `2025-11-25` when offered `2026-07-28` (that revision has no
+  `initialize` handshake); `MCP-Protocol-Version: 2026-07-28` headers/`_meta` are the
+  normal stateless path. Documented in `data-shapes.md` §7.
+- `search_entries_fts` splits the query into word tokens, drops stopwords and 1-character
+  tokens (falling back to raw tokens when all were stopwords), and builds an FTS5 OR of
+  prefix phrases (`"imag"* OR "cat"*`). Ranking: known-price entries (`sort_price` below
+  the sentinel) first, then `bm25` ascending, then `sort_price`, then `mcp_name`. A
+  zero-result `search_tool` response adds a short `hint`; limit/fields are unchanged.
+  A shared `shared::text::STOPWORDS` table serves search and merge matching.
+
+**Why.** Agents must find `search_tool` on page 1, natural queries must return tools, and
+curated known-price entries must rank ahead of unpriced dynamic ones.
+
+**Refs.** D70, D104, D105, D120, D137; `crates/mcp/src/{lib.rs,tools.rs,server.rs}`,
+`crates/store/src/catalog.rs`, `crates/catalog/src/search.rs`, `crates/shared/src/text.rs`.
+
+**Tests.** `p18_mcp_get_405_order_and_protocol_negotiation`,
+`p18_search_tool_natural_query_ranking_and_hint`, `p4_search_tool_fts`,
+`tools::tests::p4_mcp_pagination_order`.
+
+## D205 — Tool merge: stopword/whole-word matching, default `merge_max` 32, merged-count header
+
+*2026-12-25*
+
+**Context.** Tryout finding 3.3: the default `[tools] merge = "matching"` merged 64
+entries (~10.8k estimated input tokens) into an ordinary Freehand request because request
+words such as `with`, `from`, `exactly` matched catalog tags; the only visibility was the
+admin `prompt_breakdown`.
+
+**Decision.**
+- `tool_matches_request` compares whole words only: request words must be 3+ characters
+  and not English stopwords (`shared::text::is_stopword`); keywords are whole tag or
+  local-name words of 2+ characters that are not stopwords; the simple plural `s` still
+  matches. `matching` therefore merges ~2 entries for `"echo image"` and 0 for
+  `"Reply with exactly: hello from router"` / `"Say hi in three words"` against the test
+  catalogue, instead of hitting the cap on stopwords.
+- Default `[tools] merge_max` drops 64 → 32 (config default, `config/default.toml`, config
+  tests); explicit `merge_max` validation stays `0..=1024`. Client-declared tools still
+  merge (same rule) and shadow same-name entries; the added JSON stays small because only
+  real matches merge.
+- Chat responses (stream and complete) carry `X-Atomic-Router-Merged-Tools: <n>` with
+  the number of catalog entries added; `prompt_breakdown.merged_tools` remains the token
+  estimate.
+
+**Why.** A default-on merge must not silently add thousands of tokens to ordinary agent
+prompts, and clients need a cheap signal of how much was added.
+
+**Refs.** D88, D140, D142, D147; `crates/translation/src/tools.rs`,
+`crates/ingress/src/tool_loop.rs`, `crates/config/src/schema.rs`, `config/default.toml`.
+
+**Tests.** `p18_tool_merge_header_and_ordinary_prompt_cost`,
+`p9_tools_merge_matching_filters_by_request_words`, `p11_merge_default_matching_and_merge_max_cap`,
+`translation::tools::tests::matching_ignores_stopwords_and_short_words`,
+`config::schema::tests::tools_merge_defaults_and_values`.
+
+---
+
+## D196 — Runtime address file `<managed_dir>/run.json`; `connect` and `service status` read it
+
+*2026-12-25*
+
+**Decision.** At boot, after the listeners are bound and boot work finishes and before the
+readiness line, the router writes `<managed_dir>/run.json` (mode 0600, atomic temp+rename)
+with `{pid, started_at, data: "host:port", mcp, admin, version}` carrying the ACTUAL bound
+addresses; the file is removed on clean shutdown (SIGINT/SIGTERM graceful stop) and by a
+drop guard on an early serve/boot error. A record is *live* only when its pid is alive and
+its recorded admin listener answers `GET /healthz` (500 ms probe). `atomic-router connect`
+reads it first: live → fetches `GET /api/v1/admin/connect` from the recorded admin address
+(or renders the recorded addresses without catalog counts if that endpoint does not
+answer); `--data-addr`/`--mcp-addr`/`--admin-addr` given to `connect` are validated like
+`[listen]`, applied to the configured fallback and tried as admin candidates. Only when
+`run.json` is absent, stale or unreadable does `connect` fall back to the configured (or
+overridden) addresses, with a note naming `run.json`, the `listening data=… mcp=… admin=…`
+readiness line / service log and the admin UI Connect page — never the false "not
+answering on the configured admin listener" note for a live router. `service status`
+reports `running: yes` from the same live check (not label presence), prints the live
+addresses when running, and reports a loaded-but-unanswering service as `running: no` with
+the last log lines.
+
+**Why.** With port-0/busy-port fallback and `--*-addr` overrides, the configured addresses
+are not the bound ones; all six v0.2.0 tryout reports hit `connect` printing the wrong URLs
+(and a misleading note) while the router was live on other ports. `run.json` is the single
+runtime source of truth for the CLI and service status; the admin `/connect` endpoint
+already had the truth for HTTP/admin-UI clients, and `connect` now reads it through the
+recorded address.
+
+**Cost.** One extra state file in the managed directory (addresses only, no secrets, 0600)
+and a pid + loopback probe on `connect`/`status`; a killed process (`SIGKILL`) leaves a
+stale `run.json` that is detected by the pid and `/healthz` checks rather than removed.
+
+**Refs.** D180, D182, D190, D192; `crates/atomic-router/src/runinfo.rs`,
+`crates/atomic-router/src/lib.rs` (`connect`, `serve`), `crates/atomic-router/src/service.rs`;
+`spec/data-shapes.md` §2 "Runtime address file and discovery".
+
+**Tests.** `p17_run_json_live_addresses_connect_and_clean_shutdown`,
+`p17_connect_reports_busy_port_fallback_and_listen_overrides`,
+`p16_connect_cli_summary_live_and_fallback`.
+
+---
+
+## D197 — Service mode hardening: per-config launchd label, install-time HOME, idempotent install, verified status, honest installer
+
+*2026-12-25*
+
+**Decision.** (1) The launchd label is unique per canonical config path:
+`com.aimlapi.atomic-router.<8 hex of SHA-256(canonical config path)>`; the plist is
+`~/Library/LaunchAgents/<label>.plist`, so parallel/temp-HOME installs coexist. (2) The
+launchd plist sets `EnvironmentVariables` `HOME=<install-time HOME>` and
+`PATH=/usr/bin:/bin:/usr/sbin:/sbin`, and `Umask` 63 (0077); the systemd user unit keeps
+`atomic-router.service` but sets `Environment` HOME/PATH and `UMask=0077`. (3) macOS
+install is idempotent and race-free: write the plist → bootout an existing job and poll
+`launchctl print` until gone → bootstrap (fallback `load -w`, one unload/retry if already
+loaded) → enable → `kickstart -k` with backoff retries (100/250/500/1000/2000 ms) and a
+loaded check; failures return nonzero with a clear message, restore the previous plist and
+re-bootstrap/kickstart a previously loaded job (a fresh failure removes the plist); it
+also migrates a pre-D197 fixed-label job (`com.aimlapi.atomic-router` in this HOME:
+bootout, remove its plist, restore on failure), `status` warns while a legacy job is
+loaded and `uninstall` removes it; `start`/`stop`/`restart` are idempotent. (4) `status` reports installed/loaded from the
+unit + service manager and `running` from `run.json` + `/healthz`, warns when the loaded
+launchd job's plist path is not this install's unit, and for a loaded-but-unanswering
+(crash-looping) service reports `running: no` with a note and the last log lines. (5)
+`install.sh` waits (`ATOMIC_ROUTER_START_TIMEOUT`, default 30 s) for `run.json` after a
+successful `service install`, prints the ACTUAL bound URLs with a loud WARNING per
+configured port that fell back, the admin token path and the client-key line ("Client key:
+any value, e.g. atomic-router-local — see `atomic-router connect`"); when running, its
+`Next steps` omits the stale "Start the router" line; a failed `service install` or a
+service that never answers exits nonzero (1) and says the router is not running.
+
+**Why.** Tryouts exposed a fixed per-user label owned by another temp HOME's install,
+launchd dropping the install-time `HOME` (config/logs in the temp HOME, admin token/DB in
+the real one), `service install` over a running service booting it out and failing
+(kickstart 113) while leaving it down, `status` reporting `running: yes` from label
+presence or for a crash-looping config error, `install.sh` exiting 0 on service failure
+and printing configured URLs/"Start the router" after starting the service.
+
+**Cost.** Labels are no longer a single fixed string (docs/scripts naming the plist must
+read `service status`); launchd builds a hash of the canonical config path; install and
+restart can take a few seconds of retry backoff on a real launchd race; Linux keeps one
+unit name per user and relies on `run.json` + `/healthz` for `running`.
+
+**Refs.** D182, D183, D196; `crates/atomic-router/src/service.rs`,
+`crates/atomic-router/src/main.rs`, `install.sh`; `spec/data-shapes.md` §2 "Service mode".
+
+**Tests.** `p14_launch_agent_plist_contents`, `p14_systemd_unit_contents`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim`,
+`p14_linux_service_install_status_uninstall_with_systemctl_shim`,
+`p17_service_status_uses_run_json_warns_foreign_job_and_shows_crash_loop_log`,
+`p17_macos_install_failure_restores_previous_service_and_returns_nonzero`,
+`p13_install_reports_progress_steps_and_installs_service`,
+`p13_install_service_fallback_warns_and_prints_bound_urls`,
+`p13_install_service_failure_prints_manual_command_and_exits_nonzero`,
+`p13_install_service_not_ready_exits_nonzero_and_says_not_running`,
+`p17_macos_install_migrates_and_restores_legacy_label`.
+
+---
+
+## D198 — Backup restore self-heal, effective plugin status in list/get, documented backup set
+
+*2026-12-25*
+
+**Decision.** (1) Boot self-heal: for every active plugin whose
+`plugins/<slug>/module.wasm` is missing (e.g. a database restored without `plugins/`) the
+router re-fetches the wasm from its recorded source id (`plugins.source_ref`/`id`, with
+the same GitHub token and `ATOMIC_ROUTER_GITHUB_BASE_URL` rules as install) and
+reinstalls it keeping settings and operator prices; a failed fetch/reinstall marks the
+plugin `status = "error"` with `status_error` and logs a WARN, and boot continues. (2)
+`admin_plugins_list` and `admin_plugins_get` share an effective status: an active row
+whose `module.wasm` is missing on disk is reported `error` with the read error as
+`status_error` (never `active` for an undescribable plugin); `admin_plugins_refresh` on a
+missing/unreadable module marks the plugin error and returns the `Plugin` (200) instead of
+a 500. (3) The backup set is `router.sqlite3` (SQLite `.backup` while running, or
+stop-and-copy), `admin.token`, `config.toml` and `plugins/` (every `module.wasm` and
+`data/`), restored while the router is stopped; a database-only restore is healed by (1)
+when the network/recorded sources are available.
+
+**Why.** A documented DB-only restore left all eight plugins with missing modules but
+listed `active`, boot only logged a describe WARN, the list and single GET disagreed, and
+refreshing returned 500; restored catalogs looked healthy while every call failed
+`chain_exhausted`.
+
+**Cost.** Boot may perform network fetches for missing GitHub modules (bounded by
+`install_ms`; a dynamic plugin may also sync once after reinstall) and can take longer on
+a DB-only restore; a missing module is surfaced as an error state instead of a silent
+row.
+
+**Refs.** D82, D147, D148, D199; `crates/control/src/plugins.rs`,
+`crates/control/src/lib.rs`, `crates/atomic-router/src/lib.rs`;
+`spec/data-shapes.md` §2 "Backup and restore" and §6 plugin ops.
+
+**Tests.** `p17_missing_module_self_heals_from_recorded_source`,
+`p17_missing_module_failed_refetch_marks_error_and_list_get_parity`.
+
+---
+
+## D199 — File permission hardening: `umask(0o077)` and 0700 dirs / 0600 files
+
+*2026-12-25*
+
+**Decision.** The router sets `umask(0o077)` at startup (`main.rs`) and boot tightens the
+managed tree: `managed_dir`, `plugins/`, `models/`, `logs/`, each `plugins/<slug>/` and
+its `data/` are mode `0700`; `config.toml`, `admin.token`, `run.json`, `router.sqlite3` +
+`-wal`/`-shm`, `module.wasm`, plugin `/data` files and log files are `0600`. Install paths
+create plugin/data dirs `0700` and write `module.wasm` `0600` (and tighten the data tree
+after an install hook); config bootstrap creates the state dirs `0700` and keeps
+`config.toml` `0600`; service install creates the log dir `0700` and log files `0600`
+(plus `Umask 0077`/`Umask` 63 in the unit). Guest-written `/data` files inherit `0600`
+from the process umask (verified for the jobs profile/resume/applications files).
+
+**Why.** Tryouts found `~/.atomic-router` 0755, plugin dirs 0755, `module.wasm` 0644,
+`profile.json`/`resume.md`/`applications.jsonl` 0644 (PII) and service logs 0644, while
+docs only promised 0600 for sqlite/admin.token/config.
+
+**Cost.** State files/dirs are no longer group/world-readable (shared-user setups must
+chown/copy as the service user); a boot pass chmods existing state files (symlinks
+skipped) and logs a WARN on failure.
+
+**Refs.** D135, D136, D197; `crates/atomic-router/src/{main.rs,lib.rs,service.rs}`,
+`crates/config/src/bootstrap.rs`, `crates/control/src/{lib.rs,plugins.rs}`;
+`spec/security.md`, `spec/data-shapes.md` §2.
+
+**Tests.** `p17_permissions_tightened_to_0700_and_0600`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim` (log dir/file modes),
+`p14_linux_service_install_status_uninstall_with_systemctl_shim`.
+
+---
+
+## D211 — `[mcp] require_token`: opt-in token auth on the MCP plane; `admin_connect_info.mcp_requires_token`
+
+*2026-12-25*
+
+**Decision.** New `[mcp] require_token = false` boot-config key (embedded default
+`config/default.toml`, schema/validation, `spec/data-shapes.md` §2). When `true`:
+(1) `[auth] data_tokens` must be non-empty — validation fails with config key
+`mcp.require_token` (`requires at least one [auth] data_tokens entry`) when it is empty;
+(2) every `/mcp` request (`initialize` included, POST and GET; `/mcp/` treated the same)
+must carry `Authorization: Bearer <token>` or `x-api-key: <token>` matching one of
+`[auth] data_tokens` (constant-time compare), else HTTP 401 with the data-plane
+`unauthorized` OpenAI envelope (`{"error":{"message","type":"unauthorized","param":null,
+"code":"unauthorized"}}`). The MCP middleware order is Host allowlist (403) → token (401)
+→ method (`GET` 405 with `Allow: POST`) → body; `GET /healthz` and `GET /readyz` on the
+MCP listener stay unauthenticated. With `require_token = false` the MCP plane stays
+any-key (D15, D79). `admin_connect_info` (`GET /connect`) gains
+`mcp_requires_token: bool` (REST/MCP parity, no new secret); `atomic-router connect`
+prints an MCP-auth line when true; the Connect page shows a one-line note when true
+(`ui/dist` rebuilt). `docs/self-hosting.md` LAN sample binds MCP and shows
+`require_token = true` with the warning that by default `/mcp` exposes all 20 admin tools.
+
+**Why.** `[auth] data_tokens` only gated the data plane, so a LAN MCP bind
+(`0.0.0.0:8788`) exposed all 20 `admin_*` tools (settings writes, plugin install/remove,
+prices, aliases, records) to anyone who could reach the port; operators need one config
+switch that closes the agent-facing admin plane with the same tokens.
+
+**Cost.** An MCP client on a `require_token = true` instance must send the data token on
+every request (including `initialize`) and the admin bearer-reveal shortcut still needs
+the admin token; switching requires at least one `[auth] data_tokens` entry and a restart.
+
+**Refs.** D15, D79, D135, D136, D203, D209; `config/default.toml`,
+`crates/config/src/schema.rs`, `crates/mcp/src/lib.rs`, `crates/control/src/{lib.rs,connect.rs}`,
+`crates/atomic-router/src/lib.rs`, `ui/src/{lib/types.ts,pages/Connect.tsx}`;
+`spec/data-shapes.md` §2/§4/§6/§7, `spec/security.md`, `skills/atomic-router-security/SKILL.md`.
+
+**Tests.** `p8_mcp_require_token` (401 without/wrong token on `initialize`, `tools/call`
+and GET; Bearer and `x-api-key` accepted; `/healthz` open; empty `data_tokens` boot
+config error), `p16_connect_mcp_requires_token_flag` (flag true over REST/MCP parity,
+401/200 over MCP), `config::schema::tests::mcp_auth_cors_and_rate_limit_parse_and_validate`
+(`require_token` parse + validation), `p7_admin_ui` bundle string.
+
+---
+
+## D212 — Docs, spec and skills truth pass for D196–D210; bundled-skills cap raised to 48 KiB
+
+*2026-12-25*
+
+**Decision.** All user docs, spec, bundled skills and plugin skills are brought to the
+merged D196–D210 behavior and v0.2.1 state: `README.md` (≤ ~120 lines, points at connect
+live URLs, service, key rule, a qualified media example, jobs, backups), `docs/usage.md`,
+`docs/plugins.md`, `docs/self-hosting.md` (LAN sample with MCP bound + `require_token`,
+service hardening, `run.json`, backup set + self-heal, permissions, curl|sh caveat,
+`[system_prompt] mcp_url`, `retention_days` × `budget_period = "total"`),
+`docs/keys-needed.md`, `llms.txt`, `SECURITY.md` (0.2.x, 20 admin tools, permissions,
+trust model, token scope, LAN MCP admin note); spec (`data-shapes.md`, `security.md`,
+`implementation-plan.md`, `glossary.md`, L0–L4/flows, `open-questions.md` state);
+the four bundled skills (`atomic-router`, `atomic-router-plugins`,
+`atomic-router-security`, `add-a-plugin`) and the plugin skills where behavior changed.
+The bundled-skills byte budget in `crates/mcp/src/skills.rs` (D153) is raised from 40 KiB
+to **48 KiB** (49,152 bytes); the four skills stay at or below it and lean. ADR bound
+headers are set to D1–D213 (D211–D213 appended by this stream).
+
+**Why.** D196–D210 were recorded only in ADRs (plus partial spec drifts); the user docs
+and skills still described v0.2.0 behavior (any-key MCP, alias without `/`, `merge_max =
+64`, `GET /mcp` stream, single-label launchd, 0644 state, no `run.json`, no `require_token`
+or `mcp_requires_token`), and the new `require_token` + tryout fixes no longer fit in
+40 KiB without gutting the coverage.
+
+**Cost.** Bundled skills prompt/list bytes rise at most 8 KiB (48 KiB cap); docs stay
+hand-maintained against the ADR log and drift on new behavior unless updated in the same
+change.
+
+**Refs.** D153, D193, D195, D196–D210, D211; `README.md`, `docs/{usage,plugins,self-hosting,keys-needed}.md`,
+`llms.txt`, `SECURITY.md`, `skills/*/SKILL.md`, `crates/provider-*/SKILL.md`,
+`spec/*.md`, `spec/L3-flows/*.md`, `crates/mcp/src/skills.rs`.
+
+**Tests.** `mcp::skills::tests::...` budget assertion (≤ 48 KiB);
+`p7_admin_ui` bundle strings; `cargo test --workspace` (docs-bearing tests such as
+`p13_distribution` bundled-skills count).
+
+---
+
+## D213 — v0.2.1 release prep: workspace/UI version 0.2.1 and `[plugins] default` ids at `v0.2.1`
+
+*2026-12-25*
+
+**Decision.** Workspace version `0.2.1` (`Cargo.toml`, `Cargo.lock` refreshed);
+`[plugins] default` GitHub ids use tag `v0.2.1` in `config/default.toml`,
+`PluginsConfig::default()`, the config default tests and the `spec/data-shapes.md` §2
+default block; `ui/package.json` + `ui/package-lock.json` at `0.2.1` (SPA `ui/dist`
+rebuilt for the D211 Connect note); `p13_distribution` fixture ids/outputs and the
+`run.json` version fixtures in `p14_service`/`p17_ops`/`runinfo` tests updated to
+`0.2.1` (no stale `0.2.0` assertions; the WIT contract stays `0.2.0`). No push, no tag.
+
+**Why.** Release prep for v0.2.1 after the tryout-fix streams D196–D210 and D211.
+
+**Cost.** A fresh install fetches assets from the `v0.2.1` release (the release must be
+cut with those assets); existing installs unaffected until reinstall.
+
+**Refs.** D194 (v0.2.0 prep), D147; `Cargo.toml`, `config/default.toml`,
+`crates/config/src/schema.rs`, `ui/package.json`, `spec/data-shapes.md`;
+`p13_distribution`, `p14_service`, `p17_ops`.
+
+**Tests.** `config::schema` default plugin-id tests, `p13_distribution`,
+full AGENTS verification sequence + conformance + `cd ui && npm ci && npm run build && npm
+run typecheck`.
+
+---
+
+## D214 — Agents clean up build artifacts, worktrees, temp state and test services
+
+*2026-12-25*
+
+**Decision.** Add the repo skill `.agents/skills/housekeeping/SKILL.md` (symlinked at
+`.claude/skills/housekeeping`): an actionable checklist to run after builds, tests,
+tryouts, releases and worktree work — `git worktree remove` + `prune` + delete merged
+branches, clean `target/` (including `target/llvm-cov-target` and `target/wasm32-wasip2`),
+remove `/tmp/ar-*` / `/tmp/tryout-*` / temp `HOME` / `ATOMIC_ROUTER_INSTALL_DIR` dirs, stop
+router/test services (`service uninstall`, `launchctl`, `systemctl --user`, background
+servers), prune raw coverage/JSONL output while keeping reports, clean
+`~/.freehand/atomic-router-work` children, verify with `du -sh target` / `df -h .` and
+report what was cleaned. `AGENTS.md` carries it as an always-on rule and the `change` skill
+checklist ends with it. Never delete source, `Cargo.lock`, committed `ui/dist`, docs,
+reports/ADRs, the shared `~/.cargo` cache, or real user data under `~/.atomic-router`.
+
+**Why.** Builds left 88 GB of stale git worktrees and 30 GB in the main checkout; agents
+had no cleanup step and forgot it.
+
+**Cost.** One more skill file and AGENTS/skill lines to keep true; no code or build change.
+
+**Refs.** `AGENTS.md`, `.agents/skills/housekeeping/SKILL.md`,
+`.agents/skills/change/SKILL.md`, `.claude/skills/housekeeping`.
+
+**Tests.** None (docs/skills-only change); `cargo fmt --check` untouched.
