@@ -169,6 +169,98 @@ fi
 
 info "Installed ${installed_version} to ${install_dir}/${BIN_NAME}"
 
+cfg_path="${HOME}/.atomic-router/config.toml"
+managed_dir="${HOME}/.atomic-router"
+log_dir="${managed_dir}/logs"
+
+# config_value <section> <key>: the string value of `key` in `[section]` of config.toml
+# (empty when the file/key is absent).
+config_value() {
+  want_section="$1"
+  want_key="$2"
+  [ -f "$cfg_path" ] || return 0
+  awk -v want_section="$want_section" -v want_key="$want_key" '
+    /^[[:space:]]*\[/ {
+      line = $0
+      sub(/#.*/, "", line)
+      gsub(/[[:space:]]/, "", line)
+      section = line
+      next
+    }
+    section == "[" want_section "]" {
+      line = $0
+      sub(/#.*/, "", line)
+      if (line ~ "^[[:space:]]*" want_key "[[:space:]]*=") {
+        sub(/^[^=]*=[[:space:]]*/, "", line)
+        sub(/[[:space:]]*$/, "", line)
+        if (substr(line, 1, 1) == "\"") {
+          sub(/^"/, "", line)
+          sub(/"$/, "", line)
+        }
+        print line
+        exit
+      }
+    }' "$cfg_path" 2>/dev/null
+}
+
+if [ -f "$cfg_path" ]; then
+  configured_managed_dir=$(config_value paths managed_dir)
+  tilde_prefix=$(printf '%s/' '~')
+  case "$configured_managed_dir" in
+    "~") managed_dir="${HOME}" ;;
+    "$tilde_prefix"*)
+      managed_dir="${HOME}/${configured_managed_dir#"$tilde_prefix"}"
+      ;;
+    /*) managed_dir="$configured_managed_dir" ;;
+  esac
+  log_dir="${managed_dir}/logs"
+fi
+run_json="${managed_dir}/run.json"
+
+# json_field <name>: the string field from run.json (empty when absent).
+json_field() {
+  [ -f "$run_json" ] || return 0
+  sed -n 's/.*"'"$1"'"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$run_json" | head -n 1
+}
+
+# display_path <path>: `~/...` when under HOME, else the path unchanged.
+display_path() {
+  case "$1" in
+    "${HOME}"/*) printf '%s/%s' '~' "${1#"${HOME}"/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# url_for <host:port>: `http://host:port`, wildcard binds mapped to loopback.
+url_for() {
+  url_addr="$1"
+  url_host="${url_addr%:*}"
+  url_port="${url_addr##*:}"
+  case "$url_host" in
+    0.0.0.0) url_host="127.0.0.1" ;;
+    "::" | "[::]") url_host="[::1]" ;;
+  esac
+  printf 'http://%s:%s' "$url_host" "$url_port"
+}
+
+fell_back=0
+warn_fallback() {
+  key="$1"
+  bound="$2"
+  configured=$(config_value listen "$key")
+  [ -n "$configured" ] || return 0
+  configured_port="${configured##*:}"
+  bound_port="${bound##*:}"
+  if [ "$configured_port" != "0" ] && [ "$configured_port" != "$bound_port" ]; then
+    fell_back=1
+    info "WARNING: configured ${key} port ${configured_port} was unavailable — the router fell back to ${bound_port} (configured ${configured}, bound ${bound})"
+  fi
+}
+
+service_ok=0
+service_running=0
+exit_status=0
+
 if [ "${ATOMIC_ROUTER_NO_SERVICE:-}" = "1" ]; then
   info "Skipping service installation (ATOMIC_ROUTER_NO_SERVICE=1)"
   info "  Start the router:  ${install_dir}/${BIN_NAME}"
@@ -177,25 +269,87 @@ else
   info "Starting service ..."
   if "${install_dir}/${BIN_NAME}" service install; then
     info "Service installed and started (runs now and on every login)"
+    service_ok=1
   else
-    info "Service installation failed (no launchd/systemd?); start the router manually:"
-    info "  ${install_dir}/${BIN_NAME}"
-    info "  ${install_dir}/${BIN_NAME} service install"
+    exit_status=1
+    info "Service installation failed (no launchd/systemd?); the router is not running:"
+    info "  Start it manually: ${install_dir}/${BIN_NAME}"
+    info "  Retry install:     ${install_dir}/${BIN_NAME} service install"
+  fi
+  if [ "$service_ok" = "1" ]; then
+    # Wait briefly for the running service to write run.json (the actual bound addresses).
+    wait_tenths=$(( ${ATOMIC_ROUTER_START_TIMEOUT:-30} * 10 ))
+    waited=0
+    while [ "$waited" -lt "$wait_tenths" ]; do
+      [ -f "$run_json" ] && break
+      sleep 0.1
+      waited=$((waited + 1))
+    done
+    data_addr=$(json_field data)
+    mcp_addr=$(json_field mcp)
+    admin_addr=$(json_field admin)
+    if [ -n "$data_addr" ] && [ -n "$mcp_addr" ] && [ -n "$admin_addr" ]; then
+      service_running=1
+      info "Service is running — live addresses:"
+      info "  Data plane:   $(url_for "$data_addr")"
+      info "  MCP endpoint: $(url_for "$mcp_addr")/mcp"
+      info "  Admin UI:     $(url_for "$admin_addr")/"
+      warn_fallback data "$data_addr"
+      warn_fallback mcp "$mcp_addr"
+      warn_fallback admin "$admin_addr"
+      if [ "$fell_back" = "1" ]; then
+        info "WARNING: a configured port was busy; the live URLs above are the bound ones (see ${run_json} and \`atomic-router connect\`)."
+      fi
+      info "  Admin token:  $(display_path "$managed_dir")/admin.token"
+      info "  Client key:   any value, e.g. atomic-router-local — see \`atomic-router connect\`"
+    else
+      exit_status=1
+      info "Service is installed but the router is not answering yet (no ${run_json} after ${ATOMIC_ROUTER_START_TIMEOUT:-30}s)."
+      info "  It may still be starting or crash-looping; check the log:"
+      info "  $(display_path "$log_dir")/atomic-router.err.log"
+      info "  Live URLs appear in ${run_json} and \`atomic-router connect\` once it answers."
+    fi
   fi
   info "Service status:"
   "${install_dir}/${BIN_NAME}" service status || true
-  info "  Service logs:      ~/.atomic-router/logs/"
+  info "  Service logs:      $(display_path "$log_dir")/"
   info "  Uninstall service: ${install_dir}/${BIN_NAME} service uninstall"
 fi
 
-info ""
-info "Next steps:"
-info "  Start the router:  atomic-router   (first boot writes ~/.atomic-router/config.toml)"
-info "  Admin UI:          http://127.0.0.1:8789/   (token: ~/.atomic-router/admin.token)"
-info "  MCP endpoint:      http://127.0.0.1:8788/mcp"
-info "  Plugin keys:       https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md"
-info "  Router skill:      skill://router/atomic-router/SKILL.md"
+if [ "$service_running" = "1" ]; then
+  info ""
+  info "Next steps:"
+  info "  Connect a client:  atomic-router connect"
+  info "  Admin token:       $(display_path "$managed_dir")/admin.token"
+  info "  Config:            $(display_path "$cfg_path")"
+  info "  Plugin keys:       https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md"
+  info "  Router skill:      skill://router/atomic-router/SKILL.md"
+  info "  Stop the service:  atomic-router service stop"
+  info "  Uninstall service: ${install_dir}/${BIN_NAME} service uninstall"
+elif [ "$service_ok" = "1" ]; then
+  info ""
+  info "Next steps:"
+  info "  Service status:    ${install_dir}/${BIN_NAME} service status"
+  info "  Check the log:     $(display_path "$log_dir")/atomic-router.err.log"
+  info "  Config:            $(display_path "$cfg_path")"
+  info "  Live URLs later:   atomic-router connect"
+  info "  Plugin keys:       https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md"
+  info "  Router skill:      skill://router/atomic-router/SKILL.md"
+else
+  info ""
+  info "Next steps:"
+  info "  Start the router:  ${install_dir}/${BIN_NAME}   (first boot writes $(display_path "$cfg_path"))"
+  info "  Admin UI:          http://127.0.0.1:8789/   (token: $(display_path "$managed_dir")/admin.token)"
+  info "  MCP endpoint:      http://127.0.0.1:8788/mcp"
+  info "  Client key:        any value, e.g. atomic-router-local — see \`atomic-router connect\`"
+  info "  Plugin keys:       https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md"
+  info "  Router skill:      skill://router/atomic-router/SKILL.md"
+fi
 case ":${PATH:-}:" in
   *:"${install_dir}":*) ;;
   *) info "  PATH:              add ${install_dir} to your PATH to run atomic-router by name" ;;
 esac
+
+if [ "$exit_status" -ne 0 ]; then
+  exit "$exit_status"
+fi

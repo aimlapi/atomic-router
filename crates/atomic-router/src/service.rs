@@ -1,16 +1,29 @@
 //! Service mode: run `atomic-router` as a login service via macOS launchd (LaunchAgent) or a
-//! Linux systemd user unit (D182). The unit runs `atomic-router --config <abs config>`; logs
-//! live under `~/.atomic-router/logs/`.
+//! Linux systemd user unit (D182, D197). The unit runs `atomic-router --config <abs config
+//! path>` with the install-time `HOME` and a minimal `PATH` in its environment (so `~` paths
+//! resolve to the real config/data), `Umask 0077` and private logs under
+//! `~/.atomic-router/logs/`. The macOS launchd label is unique per canonical config path
+//! (`com.aimlapi.atomic-router.<8 hex>`) so parallel/temp-HOME installs coexist; status is
+//! verified through `<managed_dir>/run.json` + `/healthz` (D196), not label presence.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
+use sha2::{Digest, Sha256};
 
-/// The launchd label; also the LaunchAgent plist file stem.
-pub const SERVICE_LABEL: &str = "com.aimlapi.atomic-router";
+use crate::runinfo::{self, RunState};
+
+/// Prefix of the launchd label; the label appends `.<8 hex of the canonical config path>`.
+pub const SERVICE_LABEL_PREFIX: &str = "com.aimlapi.atomic-router";
+/// The pre-D197 fixed launchd label (one per user); `service install` migrates it to the
+/// per-config label and `service uninstall` removes it.
+pub const LEGACY_SERVICE_LABEL: &str = "com.aimlapi.atomic-router";
 /// The systemd user unit name.
 pub const SYSTEMD_UNIT_NAME: &str = "atomic-router.service";
+/// Fixed `PATH` for the service environment (launchd/systemd do not inherit the shell's).
+pub const SERVICE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
 /// `atomic-router service <action>` (D182).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,18 +36,15 @@ pub enum ServiceAction {
     Restart,
 }
 
-/// Runs a service action. `Install` ensures the boot config exists first (the embedded
-/// default is written when absent) and stores its absolute path in the unit; every action
-/// resolves `--config` the same way as the router itself.
+/// Runs a service action. Every action resolves the effective `--config` the same way as
+/// the router itself (`Install` first writes the embedded default config when missing) so
+/// the unit path, launchd label and managed dir (`run.json`) belong to this install.
 pub fn run(action: ServiceAction, cli_config: Option<PathBuf>) -> anyhow::Result<()> {
     let home = home_dir()?;
-    let config_path = if action == ServiceAction::Install {
-        let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
-        absolute_path(&resolved.config_path)?
-    } else {
-        PathBuf::new()
-    };
-    platform_run(action, &home, &config_path)
+    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let config_path = absolute_path(&resolved.config_path)?;
+    let managed_dir = absolute_path(&resolved.managed_dir)?;
+    platform_run(action, &home, &config_path, &managed_dir)
 }
 
 /// `~/.atomic-router/logs`: service stdout/stderr logs (D182).
@@ -42,11 +52,24 @@ pub fn log_dir(home: &Path) -> PathBuf {
     home.join(".atomic-router").join("logs")
 }
 
-/// `~/Library/LaunchAgents/com.aimlapi.atomic-router.plist` (macOS).
-pub fn launch_agent_path(home: &Path) -> PathBuf {
+/// The launchd label for an install: `com.aimlapi.atomic-router.<8hex>` where the hash is
+/// the first 8 hex chars of SHA-256 over the canonical config path (D197). Two installs with
+/// different config paths/HOMEs get different labels and plists and never collide.
+pub fn service_label(config: &Path) -> String {
+    let canonical = std::fs::canonicalize(config).unwrap_or_else(|_| absolute_path_lossy(config));
+    let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    format!("{SERVICE_LABEL_PREFIX}.{}", &hex[..8])
+}
+
+/// `~/Library/LaunchAgents/<label>.plist` (macOS).
+pub fn launch_agent_path(home: &Path, config: &Path) -> PathBuf {
     home.join("Library")
         .join("LaunchAgents")
-        .join(format!("{SERVICE_LABEL}.plist"))
+        .join(format!("{}.plist", service_label(config)))
 }
 
 /// `~/.config/systemd/user/atomic-router.service` (Linux).
@@ -58,10 +81,20 @@ pub fn systemd_unit_path(home: &Path) -> PathBuf {
 }
 
 /// The macOS LaunchAgent plist: Label, `ProgramArguments = [exe, --config, config]`,
-/// `RunAtLoad`, `KeepAlive`, `StandardOutPath`/`StandardErrorPath` (D182).
-pub fn launch_agent_plist(exe: &Path, config: &Path, out_log: &Path, err_log: &Path) -> String {
+/// `EnvironmentVariables` (`HOME=<install-time HOME>`, `PATH=/usr/bin:/bin:/usr/sbin:/sbin`),
+/// `Umask 0077` (integer 63), `RunAtLoad`, `KeepAlive`, `StandardOutPath`/`StandardErrorPath`
+/// (D182, D197, D199).
+pub fn launch_agent_plist(
+    exe: &Path,
+    config: &Path,
+    home: &Path,
+    out_log: &Path,
+    err_log: &Path,
+) -> String {
+    let label = xml_escape(&service_label(config));
     let exe = xml_escape(&exe.to_string_lossy());
     let config = xml_escape(&config.to_string_lossy());
+    let home = xml_escape(&home.to_string_lossy());
     let out_log = xml_escape(&out_log.to_string_lossy());
     let err_log = xml_escape(&err_log.to_string_lossy());
     format!(
@@ -70,13 +103,22 @@ pub fn launch_agent_plist(exe: &Path, config: &Path, out_log: &Path, err_log: &P
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>{SERVICE_LABEL}</string>
+  <string>{label}</string>
   <key>ProgramArguments</key>
   <array>
     <string>{exe}</string>
     <string>--config</string>
     <string>{config}</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>HOME</key>
+    <string>{home}</string>
+    <key>PATH</key>
+    <string>{SERVICE_PATH}</string>
+  </dict>
+  <key>Umask</key>
+  <integer>63</integer>
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
@@ -92,11 +134,14 @@ pub fn launch_agent_plist(exe: &Path, config: &Path, out_log: &Path, err_log: &P
 }
 
 /// The Linux systemd user unit: `ExecStart=<exe> --config <config>`, `Restart=on-failure`,
-/// `WantedBy=default.target`, output appended to `log` (D182).
-pub fn systemd_unit(exe: &Path, config: &Path, log: &Path) -> String {
+/// `Umask=0077`, `Environment` HOME/PATH, `WantedBy=default.target`, output appended to
+/// `log` (D182, D197, D199).
+pub fn systemd_unit(exe: &Path, config: &Path, home: &Path, log: &Path) -> String {
     let exe = systemd_arg(&exe.to_string_lossy());
     let config = systemd_arg(&config.to_string_lossy());
     let log = systemd_arg(&log.to_string_lossy());
+    let home_env = systemd_arg(&format!("HOME={}", home.to_string_lossy()));
+    let path_env = systemd_arg(&format!("PATH={SERVICE_PATH}"));
     format!(
         "[Unit]
 Description=atomic-router - local router for everything an agent needs
@@ -105,9 +150,12 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+Environment={home_env}
+Environment={path_env}
 ExecStart={exe} --config {config}
 Restart=on-failure
 RestartSec=2
+UMask=0077
 StandardOutput=append:{log}
 StandardError=append:{log}
 
@@ -126,8 +174,9 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
-/// Escapes one `ExecStart`/`StandardOutput` argument for systemd: `%` specifiers are
-/// doubled, backslash and double quote escaped, and arguments with whitespace quoted.
+/// Escapes one `ExecStart`/`StandardOutput`/`Environment` argument for systemd: `%`
+/// specifiers are doubled, backslash and double quote escaped, and arguments with
+/// whitespace quoted.
 fn systemd_arg(value: &str) -> String {
     let escaped = value
         .replace('%', "%%")
@@ -155,6 +204,16 @@ fn absolute_path(path: &Path) -> anyhow::Result<PathBuf> {
             .join(path)
     };
     Ok(std::fs::canonicalize(&joined).unwrap_or(joined))
+}
+
+fn absolute_path_lossy(path: &Path) -> PathBuf {
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(path))
+            .unwrap_or_else(|_| path.to_path_buf())
+    }
 }
 
 fn current_exe() -> anyhow::Result<PathBuf> {
@@ -193,6 +252,7 @@ fn run_ok(program: &str, args: &[&str]) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
+#[cfg(target_os = "linux")]
 fn run_status(program: &str, args: &[&str]) -> bool {
     command_output(program, args)
         .map(|output| output.status.success())
@@ -203,25 +263,145 @@ fn write_unit(path: &Path, contents: &str) -> anyhow::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
     }
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, contents).with_context(|| format!("write {}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .with_context(|| format!("rename {} to {}", tmp.display(), path.display()))?;
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            file.write_all(contents.as_bytes())?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(not(unix))]
+        {
+            let mut file = std::fs::File::create(&tmp)?;
+            file.write_all(contents.as_bytes())?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error).with_context(|| format!("write {}", tmp.display()));
+    }
+    if let Err(error) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(error)
+            .with_context(|| format!("rename {} to {}", tmp.display(), path.display()));
+    }
     Ok(())
 }
 
-fn platform_run(action: ServiceAction, home: &Path, config: &Path) -> anyhow::Result<()> {
+/// D199: creates the log directory `0700` and ensures each log file exists `0600`.
+fn ensure_private_logs(logs: &Path, files: &[&Path]) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        std::fs::create_dir_all(logs).with_context(|| format!("create {}", logs.display()))?;
+        let _ = std::fs::set_permissions(logs, std::fs::Permissions::from_mode(0o700));
+        for file in files {
+            let opened = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .mode(0o600)
+                .open(file)
+                .with_context(|| format!("create {}", file.display()))?;
+            drop(opened);
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))
+                .with_context(|| format!("chmod {}", file.display()))?;
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(logs).with_context(|| format!("create {}", logs.display()))?;
+        for file in files {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .with_context(|| format!("create {}", file.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn yesno(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+fn tail_lines(path: &Path, count: usize) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let lines: Vec<String> = text
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .rev()
+        .take(count)
+        .map(str::to_string)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if lines.is_empty() { None } else { Some(lines) }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+/// Prints the `note:`/`log:`/`last log lines:` block when a loaded service is not
+/// answering (crash loop) or a foreground router is serving without the service.
+fn print_run_notes(loaded: bool, loaded_word: &str, live: bool, state: &RunState, log_path: &Path) {
+    if loaded && !live {
+        let reason = match state {
+            RunState::Stale { reason, .. } => reason.clone(),
+            RunState::Absent => {
+                "no run.json (the process has not finished booting or exited)".to_string()
+            }
+            RunState::Live(_) => String::new(),
+        };
+        println!(
+            "note: the {loaded_word} is loaded but the router is not answering ({reason}); it may be crash-looping."
+        );
+        println!("log: {}", log_path.display());
+        if let Some(lines) = tail_lines(log_path, 5) {
+            println!("last log lines:");
+            for line in lines {
+                println!("  {line}");
+            }
+        }
+    }
+    if live && !loaded {
+        println!(
+            "note: the router is answering but not from the {loaded_word} (started in the foreground?)"
+        );
+    }
+}
+
+fn platform_run(
+    action: ServiceAction,
+    home: &Path,
+    config: &Path,
+    managed_dir: &Path,
+) -> anyhow::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        macos::run(action, home, config)
+        macos::run(action, home, config, managed_dir)
     }
     #[cfg(target_os = "linux")]
     {
-        linux::run(action, home, config)
+        linux::run(action, home, config, managed_dir)
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        let _ = (action, home, config);
+        let _ = (action, home, config, managed_dir);
         bail!(
             "service mode is supported on macOS (launchd) and Linux (systemd user units), not {}",
             std::env::consts::OS
@@ -233,14 +413,19 @@ fn platform_run(action: ServiceAction, home: &Path, config: &Path) -> anyhow::Re
 mod macos {
     use super::*;
 
-    pub fn run(action: ServiceAction, home: &Path, config: &Path) -> anyhow::Result<()> {
+    pub fn run(
+        action: ServiceAction,
+        home: &Path,
+        config: &Path,
+        managed_dir: &Path,
+    ) -> anyhow::Result<()> {
         match action {
             ServiceAction::Install => install(home, config),
-            ServiceAction::Uninstall => uninstall(home),
-            ServiceAction::Status => status(home),
-            ServiceAction::Start => start(home),
-            ServiceAction::Stop => stop(home),
-            ServiceAction::Restart => restart(home),
+            ServiceAction::Uninstall => uninstall(home, config),
+            ServiceAction::Status => status(home, config, managed_dir),
+            ServiceAction::Start => start(home, config, managed_dir),
+            ServiceAction::Stop => stop(home, config),
+            ServiceAction::Restart => restart(home, config),
         }
     }
 
@@ -248,66 +433,298 @@ mod macos {
         Ok(format!("gui/{}", current_uid()?))
     }
 
-    fn service_target() -> anyhow::Result<String> {
-        Ok(format!("{}/{SERVICE_LABEL}", launch_domain()?))
+    fn service_target(label: &str) -> anyhow::Result<String> {
+        Ok(format!("{}/{label}", launch_domain()?))
     }
 
-    fn is_running() -> bool {
-        match service_target() {
-            Ok(target) => run_status("launchctl", &["print", &target]),
-            Err(_) => false,
+    fn legacy_plist_path(home: &Path) -> PathBuf {
+        home.join("Library")
+            .join("LaunchAgents")
+            .join(format!("{LEGACY_SERVICE_LABEL}.plist"))
+    }
+
+    /// The legacy fixed-label plist: `(path, loaded_by_this_home, loaded_by_anyone)`.
+    fn legacy_state(home: &Path) -> anyhow::Result<(PathBuf, bool, bool)> {
+        let legacy = legacy_plist_path(home);
+        let target = service_target(LEGACY_SERVICE_LABEL)?;
+        let loaded_path = loaded_plist_path(&target);
+        let loaded_by_us = loaded_path
+            .as_deref()
+            .is_some_and(|path| same_path(Path::new(path), &legacy));
+        let loaded_any = is_loaded(&target);
+        Ok((legacy, loaded_by_us, loaded_any))
+    }
+
+    fn restore_legacy(
+        legacy: &Path,
+        old_legacy: Option<&[u8]>,
+        was_loaded: bool,
+    ) -> anyhow::Result<()> {
+        if old_legacy.is_none() && !was_loaded {
+            return Ok(());
+        }
+        let target = service_target(LEGACY_SERVICE_LABEL)?;
+        let _ = run_ok("launchctl", &["bootout", &target]);
+        let _ = wait_until(|| !is_loaded(&target), Duration::from_secs(5));
+        match old_legacy {
+            Some(bytes) => {
+                write_unit(legacy, &String::from_utf8_lossy(bytes))?;
+                if was_loaded {
+                    bootstrap_job(legacy, &target)?;
+                    let _ = run_ok("launchctl", &["enable", &target]);
+                    kickstart_job(&target)?;
+                }
+                Ok(())
+            }
+            None => Ok(()),
         }
     }
 
-    fn bootstrap(plist: &Path) -> anyhow::Result<()> {
+    fn launchctl_print(target: &str) -> Option<String> {
+        command_output("launchctl", &["print", target])
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+    }
+
+    fn is_loaded(target: &str) -> bool {
+        launchctl_print(target).is_some()
+    }
+
+    fn loaded_plist_path(target: &str) -> Option<String> {
+        let text = launchctl_print(target)?;
+        text.lines().find_map(|line| {
+            line.trim()
+                .strip_prefix("path = ")
+                .map(|value| value.trim().to_string())
+        })
+    }
+
+    fn wait_until(mut predicate: impl FnMut() -> bool, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        loop {
+            if predicate() {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// Boots a unit out (if loaded) and waits until launchd no longer reports the job.
+    fn unload_job(target: &str, plist: &Path) -> anyhow::Result<()> {
+        if !is_loaded(target) {
+            return Ok(());
+        }
+        if run_ok("launchctl", &["bootout", target]).is_err() {
+            let _ = run_ok("launchctl", &["unload", "-w", path_str(plist)?]);
+        }
+        if wait_until(|| !is_loaded(target), Duration::from_secs(5)) {
+            return Ok(());
+        }
+        let _ = run_ok("launchctl", &["bootout", target]);
+        if wait_until(|| !is_loaded(target), Duration::from_secs(3)) {
+            return Ok(());
+        }
+        bail!("could not unload launchd job {target}: `launchctl bootout` did not take effect")
+    }
+
+    fn bootstrap_once(domain: &str, plist: &Path) -> anyhow::Result<()> {
+        match run_ok("launchctl", &["bootstrap", domain, path_str(plist)?]) {
+            Ok(_) => Ok(()),
+            Err(bootstrap_error) => run_ok("launchctl", &["load", "-w", path_str(plist)?])
+                .map(|_| ())
+                .map_err(|load_error| {
+                    anyhow!("bootstrap failed ({bootstrap_error}); load -w failed ({load_error})")
+                }),
+        }
+    }
+
+    /// Bootstraps the plist, retrying once after unloading when the job is already loaded
+    /// or launchd races (`bootstrap` then `print`); verifies the job is loaded.
+    fn bootstrap_job(plist: &Path, target: &str) -> anyhow::Result<()> {
         let domain = launch_domain()?;
-        if run_ok("launchctl", &["bootstrap", &domain, path_str(plist)?]).is_err() {
-            // Older launchd: fall back to `launchctl load -w`.
-            run_ok("launchctl", &["load", "-w", path_str(plist)?])
-                .context("launchctl bootstrap and load -w both failed")?;
+        let first = bootstrap_once(&domain, plist);
+        if is_loaded(target) {
+            return Ok(());
         }
-        let _ = run_ok(
-            "launchctl",
-            &["enable", &format!("{domain}/{SERVICE_LABEL}")],
-        );
-        Ok(())
+        let _ = run_ok("launchctl", &["bootout", target]);
+        let _ = wait_until(|| !is_loaded(target), Duration::from_secs(3));
+        let second = bootstrap_once(&domain, plist);
+        if is_loaded(target) {
+            return Ok(());
+        }
+        second.map_err(|error| {
+            anyhow!(
+                "could not load launchd job {target} from {}: {error} (first attempt: {})",
+                plist.display(),
+                first
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "succeeded but job not loaded".to_string())
+            )
+        })?;
+        if is_loaded(target) {
+            Ok(())
+        } else {
+            bail!(
+                "launchd job {target} is not reported by `launchctl print` after bootstrap from {}",
+                plist.display()
+            )
+        }
+    }
+
+    /// `kickstart -k` with backoff retries (launchd can momentarily fail with
+    /// `Could not find service` right after `bootstrap`).
+    fn kickstart_job(target: &str) -> anyhow::Result<()> {
+        let delays = [100u64, 250, 500, 1000, 2000];
+        let mut last = String::new();
+        for (index, delay) in delays.iter().enumerate() {
+            match run_ok("launchctl", &["kickstart", "-k", target]) {
+                Ok(_) => {
+                    if is_loaded(target) {
+                        return Ok(());
+                    }
+                    last = "launchd job not loaded after kickstart".to_string();
+                }
+                Err(error) => last = error.to_string(),
+            }
+            if index + 1 < delays.len() {
+                std::thread::sleep(Duration::from_millis(*delay));
+            }
+        }
+        bail!(
+            "launchctl kickstart -k {target} failed after {} attempts: {last}",
+            delays.len()
+        )
+    }
+
+    /// Restores the previous plist/job after a failed install: writes the old plist back
+    /// and, when it was loaded before, bootstraps and kickstarts it again.
+    fn restore_previous(
+        plist: &Path,
+        target: &str,
+        old_plist: Option<&[u8]>,
+        was_loaded: bool,
+    ) -> anyhow::Result<()> {
+        let _ = run_ok("launchctl", &["bootout", target]);
+        let _ = wait_until(|| !is_loaded(target), Duration::from_secs(5));
+        match old_plist {
+            Some(bytes) => {
+                write_unit(plist, &String::from_utf8_lossy(bytes))?;
+                if was_loaded {
+                    bootstrap_job(plist, target)?;
+                    let _ = run_ok("launchctl", &["enable", target]);
+                    kickstart_job(target)?;
+                }
+                Ok(())
+            }
+            None => {
+                let _ = std::fs::remove_file(plist);
+                Ok(())
+            }
+        }
     }
 
     fn install(home: &Path, config: &Path) -> anyhow::Result<()> {
         let exe = current_exe()?;
+        let label = service_label(config);
+        let target = service_target(&label)?;
         let logs = log_dir(home);
-        std::fs::create_dir_all(&logs).with_context(|| format!("create {}", logs.display()))?;
         let out_log = logs.join("atomic-router.out.log");
         let err_log = logs.join("atomic-router.err.log");
-        let plist = launch_agent_path(home);
+        let plist = launch_agent_path(home, config);
+        let old_plist = std::fs::read(&plist).ok();
+        let was_loaded = is_loaded(&target);
+        let (legacy, legacy_loaded, legacy_loaded_any) = legacy_state(home)?;
+        let legacy_existed = legacy.is_file();
+        let old_legacy = std::fs::read(&legacy).ok();
+        let legacy_target = service_target(LEGACY_SERVICE_LABEL)?;
+        ensure_private_logs(&logs, &[&out_log, &err_log])?;
         write_unit(
             &plist,
-            &launch_agent_plist(&exe, config, &out_log, &err_log),
+            &launch_agent_plist(&exe, config, home, &out_log, &err_log),
         )?;
-        let target = service_target()?;
-        // Idempotent: boot out any loaded job before bootstrapping the new unit.
-        let _ = run_ok("launchctl", &["bootout", &target]);
-        bootstrap(&plist)?;
-        run_ok("launchctl", &["kickstart", "-k", &target]).context("start the launchd service")?;
-        println!("installed: {}", plist.display());
-        println!("started: {SERVICE_LABEL}");
-        println!("config: {}", config.display());
-        println!("logs: {}", logs.display());
-        println!("uninstall: atomic-router service uninstall");
-        Ok(())
+        let attempt = (|| -> anyhow::Result<()> {
+            unload_job(&target, &plist)?;
+            // Migrate the pre-D197 fixed label: boot it out so the old job does not keep
+            // the configured ports or the database.
+            if legacy_loaded {
+                unload_job(&legacy_target, &legacy)?;
+            }
+            bootstrap_job(&plist, &target)?;
+            let _ = run_ok("launchctl", &["enable", &target]);
+            kickstart_job(&target)?;
+            if !is_loaded(&target) {
+                bail!("launchd job {target} is not loaded after kickstart");
+            }
+            Ok(())
+        })();
+        match attempt {
+            Ok(()) => {
+                if legacy_existed {
+                    let _ = std::fs::remove_file(&legacy);
+                    println!("migrated legacy launchd unit: {}", legacy.display());
+                }
+                if legacy_loaded_any
+                    && !legacy_loaded
+                    && let Some(path) = loaded_plist_path(&legacy_target)
+                {
+                    println!(
+                        "warning: launchd job {LEGACY_SERVICE_LABEL} is still loaded from {path} (another install); left untouched"
+                    );
+                }
+                println!("installed: {}", plist.display());
+                println!("started: {label}");
+                println!("config: {}", config.display());
+                println!("logs: {}", logs.display());
+                println!("uninstall: atomic-router service uninstall");
+                Ok(())
+            }
+            Err(error) => {
+                let restore = restore_previous(&plist, &target, old_plist.as_deref(), was_loaded)
+                    .and_then(|()| restore_legacy(&legacy, old_legacy.as_deref(), legacy_loaded));
+                match restore {
+                    Ok(()) => Err(anyhow!(
+                        "service install failed: {error:#}; restored the previous service state"
+                    )),
+                    Err(restore_error) => Err(anyhow!(
+                        "service install failed: {error:#}; restoring the previous service state failed: {restore_error:#}"
+                    )),
+                }
+            }
+        }
     }
 
-    fn uninstall(home: &Path) -> anyhow::Result<()> {
-        let plist = launch_agent_path(home);
-        if !plist.is_file() {
+    fn uninstall(home: &Path, config: &Path) -> anyhow::Result<()> {
+        let plist = launch_agent_path(home, config);
+        let label = service_label(config);
+        let target = service_target(&label)?;
+        let installed = plist.is_file();
+        let loaded = is_loaded(&target);
+        let (legacy, legacy_loaded, _) = legacy_state(home)?;
+        let legacy_existed = legacy.is_file();
+        if !installed && !loaded && !legacy_existed && !legacy_loaded {
             println!("installed: no ({})", plist.display());
             return Ok(());
         }
-        let target = service_target()?;
-        if run_ok("launchctl", &["bootout", &target]).is_err() {
-            let _ = run_ok("launchctl", &["unload", "-w", path_str(&plist)?]);
+        if loaded {
+            unload_job(&target, &plist)?;
         }
-        std::fs::remove_file(&plist).with_context(|| format!("remove {}", plist.display()))?;
+        if legacy_loaded {
+            let legacy_target = service_target(LEGACY_SERVICE_LABEL)?;
+            unload_job(&legacy_target, &legacy)?;
+        }
+        if plist.is_file() {
+            std::fs::remove_file(&plist).with_context(|| format!("remove {}", plist.display()))?;
+        }
+        if legacy_existed {
+            std::fs::remove_file(&legacy)
+                .with_context(|| format!("remove {}", legacy.display()))?;
+            println!("uninstalled (legacy): {}", legacy.display());
+        }
         println!("uninstalled: {}", plist.display());
         println!(
             "config and data kept: {}",
@@ -316,58 +733,139 @@ mod macos {
         Ok(())
     }
 
-    fn status(home: &Path) -> anyhow::Result<()> {
-        let plist = launch_agent_path(home);
-        println!("service: {SERVICE_LABEL} (launchd)");
+    fn status(home: &Path, config: &Path, managed_dir: &Path) -> anyhow::Result<()> {
+        let plist = launch_agent_path(home, config);
+        let label = service_label(config);
+        let target = service_target(&label)?;
+        let installed = plist.is_file();
+        let loaded = is_loaded(&target);
+        let state = runinfo::inspect(managed_dir);
+        let live = matches!(state, RunState::Live(_));
+        println!("service: {label} (launchd)");
         println!("unit: {}", plist.display());
-        println!("installed: {}", if plist.is_file() { "yes" } else { "no" });
-        println!("running: {}", if is_running() { "yes" } else { "no" });
+        println!("installed: {}", yesno(installed));
+        println!("loaded: {}", yesno(loaded));
+        println!("running: {}", yesno(live));
+        if let RunState::Live(info) = &state {
+            println!(
+                "addresses: data={} mcp={} admin={}",
+                info.data, info.mcp, info.admin
+            );
+            println!(
+                "admin_ui: {}/",
+                atomic_router_control::connect::http_base_from_str(&info.admin)
+            );
+        }
         println!("logs: {}", log_dir(home).display());
+        if loaded
+            && let Some(loaded_path) = loaded_plist_path(&target)
+            && !same_path(Path::new(&loaded_path), &plist)
+        {
+            println!(
+                "warning: loaded launchd job {label} uses {loaded_path}, not this install's unit {}",
+                plist.display()
+            );
+        }
+        let (legacy, legacy_loaded, legacy_loaded_any) = legacy_state(home)?;
+        if legacy_loaded_any {
+            if legacy_loaded {
+                println!(
+                    "warning: legacy launchd job {LEGACY_SERVICE_LABEL} is loaded from {}; run `atomic-router service install` to migrate it to the per-config label",
+                    legacy.display()
+                );
+            } else if let Some(path) = loaded_plist_path(&service_target(LEGACY_SERVICE_LABEL)?) {
+                println!(
+                    "warning: launchd job {LEGACY_SERVICE_LABEL} is loaded from {path} (another install)"
+                );
+            }
+        }
+        print_run_notes(
+            loaded,
+            "service",
+            live,
+            &state,
+            &log_dir(home).join("atomic-router.err.log"),
+        );
         Ok(())
     }
 
-    fn start(home: &Path) -> anyhow::Result<()> {
-        let plist = launch_agent_path(home);
+    fn start(home: &Path, config: &Path, managed_dir: &Path) -> anyhow::Result<()> {
+        let plist = launch_agent_path(home, config);
         ensure_installed(&plist)?;
-        if is_running() {
-            println!("running: yes ({SERVICE_LABEL})");
+        let label = service_label(config);
+        let target = service_target(&label)?;
+        let live = matches!(runinfo::inspect(managed_dir), RunState::Live(_));
+        if is_loaded(&target) {
+            if live {
+                println!("running: yes ({label})");
+                return Ok(());
+            }
+            kickstart_job(&target).context("start the launchd service")?;
+            println!("started: {label}");
             return Ok(());
         }
-        bootstrap(&plist)?;
-        let target = service_target()?;
-        run_ok("launchctl", &["kickstart", "-k", &target]).context("start the launchd service")?;
-        println!("started: {SERVICE_LABEL}");
+        bootstrap_job(&plist, &target)?;
+        let _ = run_ok("launchctl", &["enable", &target]);
+        kickstart_job(&target).context("start the launchd service")?;
+        println!("started: {label}");
         Ok(())
     }
 
-    fn stop(home: &Path) -> anyhow::Result<()> {
-        let plist = launch_agent_path(home);
+    fn stop(home: &Path, config: &Path) -> anyhow::Result<()> {
+        let plist = launch_agent_path(home, config);
         ensure_installed(&plist)?;
-        if !is_running() {
-            println!("running: no ({SERVICE_LABEL})");
+        let label = service_label(config);
+        let target = service_target(&label)?;
+        if !is_loaded(&target) {
+            println!("running: no ({label})");
             return Ok(());
         }
-        let target = service_target()?;
-        if run_ok("launchctl", &["bootout", &target]).is_err() {
-            let _ = run_ok("launchctl", &["unload", "-w", path_str(&plist)?]);
-        }
-        println!("stopped: {SERVICE_LABEL}");
+        unload_job(&target, &plist)?;
+        println!("stopped: {label}");
         Ok(())
     }
 
-    fn restart(home: &Path) -> anyhow::Result<()> {
-        let plist = launch_agent_path(home);
+    fn restart(home: &Path, config: &Path) -> anyhow::Result<()> {
+        let plist = launch_agent_path(home, config);
         ensure_installed(&plist)?;
-        let target = service_target()?;
-        if is_running() {
-            run_ok("launchctl", &["kickstart", "-k", &target])
-                .context("restart the launchd service")?;
-        } else {
-            bootstrap(&plist)?;
-            run_ok("launchctl", &["kickstart", "-k", &target])
-                .context("start the launchd service")?;
+        let label = service_label(config);
+        let target = service_target(&label)?;
+        if is_loaded(&target) {
+            match kickstart_job(&target) {
+                Ok(()) => {
+                    println!("restarted: {label}");
+                    return Ok(());
+                }
+                Err(kickstart_error) => {
+                    // Fall back to a clean bootout + bootstrap (RunAtLoad starts it), and if
+                    // that fails try to bring the previous job back.
+                    let fallback = (|| -> anyhow::Result<()> {
+                        unload_job(&target, &plist)?;
+                        bootstrap_job(&plist, &target)?;
+                        let _ = run_ok("launchctl", &["enable", &target]);
+                        kickstart_job(&target)?;
+                        Ok(())
+                    })();
+                    match fallback {
+                        Ok(()) => {
+                            println!("restarted: {label}");
+                            return Ok(());
+                        }
+                        Err(error) => {
+                            let _ = bootstrap_job(&plist, &target);
+                            let _ = kickstart_job(&target);
+                            return Err(anyhow!(
+                                "service restart failed: {kickstart_error:#}; {error:#}"
+                            ));
+                        }
+                    }
+                }
+            }
         }
-        println!("restarted: {SERVICE_LABEL}");
+        bootstrap_job(&plist, &target)?;
+        let _ = run_ok("launchctl", &["enable", &target]);
+        kickstart_job(&target).context("start the launchd service")?;
+        println!("restarted: {label}");
         Ok(())
     }
 
@@ -386,11 +884,16 @@ mod macos {
 mod linux {
     use super::*;
 
-    pub fn run(action: ServiceAction, home: &Path, config: &Path) -> anyhow::Result<()> {
+    pub fn run(
+        action: ServiceAction,
+        home: &Path,
+        config: &Path,
+        managed_dir: &Path,
+    ) -> anyhow::Result<()> {
         match action {
             ServiceAction::Install => install(home, config),
             ServiceAction::Uninstall => uninstall(home),
-            ServiceAction::Status => status(home),
+            ServiceAction::Status => status(home, managed_dir),
             ServiceAction::Start => start(home),
             ServiceAction::Stop => stop(home),
             ServiceAction::Restart => restart(home),
@@ -403,7 +906,7 @@ mod linux {
         run_ok("systemctl", &full)
     }
 
-    fn is_running() -> bool {
+    fn is_active() -> bool {
         run_status(
             "systemctl",
             &["--user", "is-active", "--quiet", SYSTEMD_UNIT_NAME],
@@ -413,13 +916,39 @@ mod linux {
     fn install(home: &Path, config: &Path) -> anyhow::Result<()> {
         let exe = current_exe()?;
         let logs = log_dir(home);
-        std::fs::create_dir_all(&logs).with_context(|| format!("create {}", logs.display()))?;
         let log = logs.join("atomic-router.log");
+        ensure_private_logs(&logs, &[&log])?;
         let unit = systemd_unit_path(home);
-        write_unit(&unit, &systemd_unit(&exe, config, &log))?;
+        let old_unit = std::fs::read_to_string(&unit).ok();
+        let was_active = is_active();
+        write_unit(&unit, &systemd_unit(&exe, config, home, &log))?;
         systemctl(&["daemon-reload"]).context("systemctl --user daemon-reload")?;
-        systemctl(&["enable", "--now", SYSTEMD_UNIT_NAME])
-            .context("systemctl --user enable --now")?;
+        if let Err(error) = systemctl(&["enable", "--now", SYSTEMD_UNIT_NAME]) {
+            let restored = (|| -> anyhow::Result<()> {
+                match &old_unit {
+                    Some(contents) => {
+                        write_unit(&unit, contents)?;
+                        let _ = systemctl(&["daemon-reload"]);
+                        if was_active {
+                            let _ = systemctl(&["start", SYSTEMD_UNIT_NAME]);
+                        }
+                    }
+                    None => {
+                        let _ = std::fs::remove_file(&unit);
+                        let _ = systemctl(&["daemon-reload"]);
+                    }
+                }
+                Ok(())
+            })();
+            return match restored {
+                Ok(()) => Err(anyhow!(
+                    "service install failed: {error:#}; restored the previous service state"
+                )),
+                Err(restore_error) => Err(anyhow!(
+                    "service install failed: {error:#}; restoring the previous service state failed: {restore_error:#}"
+                )),
+            };
+        }
         println!("installed: {}", unit.display());
         println!("started: {SYSTEMD_UNIT_NAME}");
         println!("config: {}", config.display());
@@ -448,13 +977,35 @@ mod linux {
         Ok(())
     }
 
-    fn status(home: &Path) -> anyhow::Result<()> {
+    fn status(home: &Path, managed_dir: &Path) -> anyhow::Result<()> {
         let unit = systemd_unit_path(home);
+        let installed = unit.is_file();
+        let loaded = is_active();
+        let state = runinfo::inspect(managed_dir);
+        let live = matches!(state, RunState::Live(_));
         println!("service: {SYSTEMD_UNIT_NAME} (systemd user unit)");
         println!("unit: {}", unit.display());
-        println!("installed: {}", if unit.is_file() { "yes" } else { "no" });
-        println!("running: {}", if is_running() { "yes" } else { "no" });
+        println!("installed: {}", yesno(installed));
+        println!("loaded: {}", yesno(loaded));
+        println!("running: {}", yesno(live));
+        if let RunState::Live(info) = &state {
+            println!(
+                "addresses: data={} mcp={} admin={}",
+                info.data, info.mcp, info.admin
+            );
+            println!(
+                "admin_ui: {}/",
+                atomic_router_control::connect::http_base_from_str(&info.admin)
+            );
+        }
         println!("logs: {}", log_dir(home).display());
+        print_run_notes(
+            loaded,
+            "service",
+            live,
+            &state,
+            &log_dir(home).join("atomic-router.log"),
+        );
         Ok(())
     }
 

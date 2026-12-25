@@ -33,6 +33,96 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("store: {error}"))
 }
 
+/// D199: creates a private directory (`0700`, Unix; `create_dir_all` elsewhere) so plugin
+/// module and `/data` directories are never group/world accessible.
+pub(crate) fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(path)
+    }
+}
+
+/// D199: writes a file with mode `0600` (Unix; `fs::write` elsewhere) and tightens an
+/// existing file's mode.
+pub(crate) fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
+/// D199: tightens a directory tree (`0700` dirs, `0600` files), skipping symlinks.
+pub(crate) fn tighten_dir_tree(dir: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fn chmod(path: &std::path::Path, mode: u32) {
+            let Ok(meta) = std::fs::symlink_metadata(path) else {
+                return;
+            };
+            if meta.file_type().is_symlink() {
+                return;
+            }
+            if meta.permissions().mode() & 0o777 != mode {
+                let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+            }
+        }
+        fn walk(dir: &std::path::Path, depth: usize) {
+            if depth > 4 {
+                return;
+            }
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                if meta.is_dir() {
+                    chmod(&path, 0o700);
+                    walk(&path, depth + 1);
+                } else if meta.is_file() {
+                    chmod(&path, 0o600);
+                }
+            }
+        }
+        chmod(dir, 0o700);
+        walk(dir, 0);
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
 /// Parses an install source id into `(id, plugin_key, source_ref, version, source)`.
 fn parse_install_source(
     source: &str,
@@ -206,7 +296,7 @@ impl Control {
         let module_path = plugin_dir.join("module.wasm");
         let plugin_dir_existed = plugin_dir.exists();
         let data_existed = data_dir.exists();
-        if let Err(error) = std::fs::create_dir_all(&data_dir) {
+        if let Err(error) = create_private_dir(&data_dir) {
             return Err(RouterError::install_failed(
                 "fetch",
                 format!("create {}: {error}", data_dir.display()),
@@ -232,7 +322,7 @@ impl Control {
             }
             Ok(DescribeResult::Incompatible { contract, message }) => {
                 if let Some(parent) = module_path.parent()
-                    && let Err(error) = std::fs::create_dir_all(parent)
+                    && let Err(error) = create_private_dir(parent)
                 {
                     cleanup_new_data();
                     return Err(RouterError::install_failed(
@@ -240,7 +330,7 @@ impl Control {
                         format!("create plugin dir: {error}"),
                     ));
                 }
-                if let Err(error) = std::fs::write(&module_path, &bytes) {
+                if let Err(error) = write_private_file(&module_path, &bytes) {
                     cleanup_new_data();
                     return Err(RouterError::install_failed(
                         "fetch",
@@ -275,7 +365,11 @@ impl Control {
                 self.db
                     .apply_plugin_incompatible(&plugin)
                     .map_err(store_internal)?;
-                Ok(plugins::plugin_json_single(&self.db, &plugin))
+                Ok(plugins::plugin_json_single(
+                    &self.db,
+                    &self.managed_dir,
+                    &plugin,
+                ))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
                 let parsed = match plugins::parse_source(source) {
@@ -327,7 +421,7 @@ impl Control {
                     sync_error: None,
                 };
                 if let Some(parent) = module_path.parent()
-                    && let Err(error) = std::fs::create_dir_all(parent)
+                    && let Err(error) = create_private_dir(parent)
                 {
                     cleanup_new_data();
                     return Err(RouterError::install_failed(
@@ -335,7 +429,7 @@ impl Control {
                         format!("create plugin dir: {error}"),
                     ));
                 }
-                if let Err(error) = std::fs::write(&module_path, &bytes) {
+                if let Err(error) = write_private_file(&module_path, &bytes) {
                     cleanup_new_data();
                     return Err(RouterError::install_failed(
                         "fetch",
@@ -363,6 +457,7 @@ impl Control {
                     .await
                 {
                     Ok(()) => {
+                        tighten_dir_tree(&data_dir);
                         if plugin.catalog_ttl_s > 0 {
                             if let Err(error) = atomic_router_catalog::refresh::sync_and_ingest(
                                 &self.db,
@@ -384,9 +479,17 @@ impl Control {
                                 .get_plugin(&key)
                                 .map_err(store_internal)?
                                 .unwrap_or(plugin);
-                            Ok(plugins::plugin_json_single(&self.db, &current))
+                            Ok(plugins::plugin_json_single(
+                                &self.db,
+                                &self.managed_dir,
+                                &current,
+                            ))
                         } else {
-                            Ok(plugins::plugin_json_single(&self.db, &plugin))
+                            Ok(plugins::plugin_json_single(
+                                &self.db,
+                                &self.managed_dir,
+                                &plugin,
+                            ))
                         }
                     }
                     Err(error) => {
