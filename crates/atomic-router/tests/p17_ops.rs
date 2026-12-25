@@ -96,7 +96,7 @@ impl Router {
                 let _ = tx.send(line);
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + harness::ready_timeout();
         let addresses = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
@@ -141,7 +141,7 @@ impl Router {
 
     /// Sends SIGTERM and waits for a clean exit (removes run.json via graceful shutdown).
     fn stop(&mut self) {
-        let status = harness::terminate_child(&mut self.child, Duration::from_secs(10));
+        let status = harness::terminate_child(&mut self.child, harness::ready_timeout());
         assert!(
             status.code().is_some(),
             "router did not exit cleanly on SIGTERM: {status:?}"
@@ -150,7 +150,7 @@ impl Router {
 
     /// Sends SIGTERM and waits for a clean exit (removes run.json via graceful shutdown).
     fn terminate(mut self) -> std::process::ExitStatus {
-        let status = harness::terminate_child(&mut self.child, Duration::from_secs(10));
+        let status = harness::terminate_child(&mut self.child, harness::ready_timeout());
         std::mem::forget(self);
         status
     }

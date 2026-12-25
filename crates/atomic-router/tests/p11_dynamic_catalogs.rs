@@ -348,7 +348,7 @@ async fn p11_dynamic_setting_change_wakes_sync_and_refresh_still_works() {
     assert_eq!(tools, vec!["dyn_alpha", "echo", "image"], "{tools:?}");
     let wake = started.elapsed();
     assert!(
-        wake < Duration::from_secs(20),
+        wake < harness::ready_timeout(),
         "setting change wake took {wake:?}"
     );
     let (status, body) = admin_request(

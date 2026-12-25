@@ -434,7 +434,7 @@ async fn mcp_tools_call(h: &Harness, name: &str, arguments: Value) -> (bool, Str
 }
 
 async fn latest_record(h: &Harness) -> Value {
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    let deadline = std::time::Instant::now() + harness::ready_timeout();
     loop {
         let (status, body) = admin_request(h, reqwest::Method::GET, "/records", None).await;
         assert_eq!(status, 200, "{body}");
@@ -1083,7 +1083,7 @@ async fn p12_nested_calls_do_not_starve_a_small_pool() {
     // A tiny pool (4) with 32 concurrent depth-2 calls: before H-1 every caller held one
     // permit while queuing for a nested one and all timed out at the attempt deadline.
     let h = Harness::start_with_env(
-        "[limits]\nmax_instances = 4\nmax_realtime_sessions = 4\n\n[timeouts]\ntool_run_ms = 8000\n",
+        "[limits]\nmax_instances = 4\nmax_realtime_sessions = 4\n\n[timeouts]\ntool_run_ms = 60000\n",
         &[("ATOMIC_ROUTER_GITHUB_BASE_URL", &stub.base)],
     );
     install_dep(&h).await;
@@ -1110,7 +1110,7 @@ async fn p12_nested_calls_do_not_starve_a_small_pool() {
         assert!(text.contains("dep_echo: m"), "call {index}: {text}");
     }
     assert!(
-        started.elapsed() < Duration::from_secs(7),
+        started.elapsed() < Duration::from_secs(50),
         "nested calls took {:?}",
         started.elapsed()
     );

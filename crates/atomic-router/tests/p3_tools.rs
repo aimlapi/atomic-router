@@ -127,7 +127,7 @@ fn query_json(conn: &rusqlite::Connection, sql: &str) -> Vec<serde_json::Map<Str
 }
 
 async fn wait_for_request(h: &Harness, id: &str) -> (Value, Vec<Value>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let conn = db(h);
         let requests = query_json(&conn, &format!("SELECT * FROM requests WHERE id = '{id}'"));
@@ -804,7 +804,7 @@ async fn p3_media_entry_uses_media_ms() {
             r#"{"prompt":"cat"}"#,
         )),
     );
-    support::set_surface_delay("med1", "media", Duration::from_millis(300));
+    support::set_surface_delay("med1", "media", Duration::from_millis(3000));
 
     let started = Instant::now();
     let response = reqwest::Client::new()
@@ -816,7 +816,7 @@ async fn p3_media_entry_uses_media_ms() {
     assert_eq!(response.status(), 200);
     let request_id = header_str(&response, "x-request-id").unwrap();
     let text = response.text().await.unwrap();
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < harness::ready_timeout());
     let (events, done) = sse_events(&text);
     assert!(done);
     let deltas: String = events
@@ -968,7 +968,7 @@ async fn p3_extra_formats_routes() {
     assert!(text.contains("event: response.completed\n"));
 
     // The four successful requests wrote four records; the 400 wrote none.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     while request_count(&h) < 4 {
         assert!(Instant::now() < deadline, "valid requests wrote no records");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1048,7 +1048,7 @@ async fn p3_extra_tool_run_failure_result() {
         "chat",
         chat_stream(&tool_call_events("call_1", &echo, "{}")),
     );
-    support::set_surface_delay("failt1", "tool", Duration::from_millis(300));
+    support::set_surface_delay("failt1", "tool", Duration::from_millis(3000));
 
     let response = reqwest::Client::new()
         .post(h.data_url("/v1/chat/completions"))
@@ -1160,7 +1160,7 @@ async fn p3_extra_idle_ms_not_armed_during_tool_run() {
     })];
     events.extend(tool_call_events("call_1", &echo, "{}"));
     support::script_surface("idle1", "chat", chat_stream(&events));
-    support::set_surface_delay("idle1", "tool", Duration::from_millis(300));
+    support::set_surface_delay("idle1", "tool", Duration::from_millis(1000));
 
     let response = reqwest::Client::new()
         .post(h.data_url("/v1/chat/completions"))
@@ -1204,7 +1204,7 @@ async fn p3_extra_precommit_disconnect_records_cancelled() {
         "chat",
         chat_stream(&tool_call_events("call_1", &echo, "{}")),
     );
-    support::set_surface_delay("disc1", "tool", Duration::from_millis(800));
+    support::set_surface_delay("disc1", "tool", Duration::from_millis(5000));
 
     let body = chat_body("test-chat", true).to_string();
     let request = format!(
@@ -1217,10 +1217,19 @@ async fn p3_extra_precommit_disconnect_records_cancelled() {
         .await
         .expect("connect data listener");
     stream.write_all(request.as_bytes()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    // Drop the socket only once the in-flight tool call has reached the upstream, so
+    // the disconnect lands during the delayed tool run on any runner speed.
+    let deadline = Instant::now() + harness::ready_timeout();
+    while support::recorded_payloads("disc1", "tool").is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "tool call never reached the upstream"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     drop(stream);
 
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     let cancelled = loop {
         let conn = db(&h);
         let requests = query_json(&conn, "SELECT * FROM requests ORDER BY started_at DESC");

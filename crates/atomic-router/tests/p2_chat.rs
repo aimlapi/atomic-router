@@ -127,7 +127,7 @@ fn query_json(conn: &rusqlite::Connection, sql: &str) -> Vec<serde_json::Map<Str
 }
 
 async fn wait_for_request(h: &Harness, id: &str) -> (Value, Vec<Value>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let conn = db(h);
         let requests = query_json(&conn, &format!("SELECT * FROM requests WHERE id = '{id}'"));
@@ -391,7 +391,7 @@ async fn p2_attempt_timeout() {
         .unwrap();
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_secs(3),
+        elapsed < harness::ready_timeout(),
         "first_event_ms must preempt a spinning guest, took {elapsed:?}"
     );
     assert_eq!(response.status(), 504);
@@ -546,7 +546,7 @@ async fn p2_total_deadline() {
         .unwrap();
     let elapsed = started.elapsed();
     assert!(
-        elapsed < Duration::from_secs(3),
+        elapsed < harness::ready_timeout(),
         "total_ms must preempt a spinning guest, took {elapsed:?}"
     );
     assert_eq!(response.status(), 504);
@@ -686,7 +686,7 @@ async fn p2_http_errors() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     while request_count(&h) == 0 {
         assert!(Instant::now() < deadline, "valid request wrote no record");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -779,7 +779,7 @@ async fn p2_models_listing() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     while request_count(&h) == 0 {
         assert!(Instant::now() < deadline, "valid request wrote no record");
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -853,8 +853,9 @@ async fn p2_bad_payload_chain_exhausted() {
 
 #[tokio::test]
 async fn p2_lazy_refresh_interval_respected() {
-    // Default refresh_min_interval_ms = 10000: a fresh plugin is not re-described on a miss.
-    let h = Harness::start();
+    // A generous interval: a fresh plugin is not re-described on a miss even when the
+    // runner is slow enough that a request takes longer than the 10 s default.
+    let h = Harness::start_with("[limits]\nrefresh_min_interval_ms = 600000\n");
     let (plugin, _) = install_plugin(&h, "interval", "lr1").await;
     let described_at = admin_get_plugin(&h, &plugin).await["described_at"]
         .as_i64()

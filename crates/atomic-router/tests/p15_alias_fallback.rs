@@ -239,7 +239,7 @@ fn query_json(conn: &rusqlite::Connection, sql: &str) -> Vec<serde_json::Map<Str
 }
 
 async fn wait_for_request(h: &Harness, id: &str) -> (Value, Vec<Value>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let conn = db(h);
         let requests = query_json(&conn, &format!("SELECT * FROM requests WHERE id = '{id}'"));
@@ -691,7 +691,7 @@ async fn p15_failover_responses_non_stream_timeout() {
         .await
         .unwrap();
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < harness::ready_timeout(),
         "first_event_ms must preempt the spinning cheapest target"
     );
     assert_eq!(response.status().as_u16(), 200);

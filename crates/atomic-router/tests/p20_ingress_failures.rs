@@ -87,7 +87,7 @@ fn db(h: &Harness) -> rusqlite::Connection {
 }
 
 async fn wait_for_record(h: &Harness, id: &str) -> (Value, Vec<Value>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let conn = db(h);
         let mut stmt = conn
@@ -162,7 +162,7 @@ async fn connect_realtime(
 }
 
 async fn next_ws(ws: &mut Ws) -> WsMessage {
-    match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+    match tokio::time::timeout(harness::ready_timeout(), ws.next()).await {
         Ok(Some(Ok(message))) => message,
         other => panic!("expected a websocket message, got {other:?}"),
     }
@@ -360,7 +360,7 @@ async fn p20_images_invalid_envelope_and_timeout_fail_cleanly() {
     let h = Harness::start_with("[timeouts]\nmedia_ms = 100\n");
     let (plugin_id, _) = install_plugin(&h, "imgslo", "imgslo").await;
     configure_ok(&h, &plugin_id).await;
-    support::set_surface_delay("imgslo", "media", Duration::from_millis(600));
+    support::set_surface_delay("imgslo", "media", Duration::from_millis(3000));
     let response = client
         .post(h.data_url("/v1/images/generations"))
         .json(&json!({"model": "image", "prompt": "x"}))

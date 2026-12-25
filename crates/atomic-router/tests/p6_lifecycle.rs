@@ -755,7 +755,7 @@ async fn p6_telemetry_drop() {
         for task in tasks {
             assert_eq!(task.await.expect("task"), 200, "full queue still answers");
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + harness::ready_timeout();
         loop {
             if h.stderr_lines().iter().any(|line| line.contains(needle)) {
                 found = true;

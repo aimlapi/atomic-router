@@ -97,7 +97,7 @@ fn spawn_router(home: &Path, args: &[&str]) -> Running {
             let _ = tx.send(line);
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + harness::ready_timeout();
     let addresses = loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         assert!(

@@ -637,7 +637,7 @@ async fn p8_admin_token_rotation_and_min_length() {
 }
 
 async fn wait_for_stderr(h: &Harness, needle: &str) -> String {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let lines = h.stderr_lines();
         if let Some(line) = lines.iter().find(|line| line.contains(needle)) {
@@ -661,7 +661,7 @@ async fn p8_admin_ops_are_audit_logged() {
     assert!(rest_line.contains("ok=true"), "{rest_line}");
 
     let _ = mcp_admin(&h, "admin_plugins_list", json!({})).await;
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let lines = h.stderr_lines();
         if let Some(line) = lines
@@ -679,7 +679,7 @@ async fn p8_admin_ops_are_audit_logged() {
     // A failing admin op logs ok=false with the error code.
     let (status, _) = admin_get(&h, "/plugins/nope").await;
     assert_eq!(status, 404);
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let lines = h.stderr_lines();
         if let Some(line) = lines.iter().find(|line| {
@@ -1044,16 +1044,9 @@ async fn p8_mcp_require_token() {
 async fn p8_data_plane_rate_limit() {
     let h = Harness::start_with("[limits]\nrate_limit_rpm = 2\n");
     let client = reqwest::Client::new();
-    // The fixed window resets at the minute boundary (`now_ms / 60_000`); wait out the
-    // last 5 s of a minute so the three requests below never straddle a rollover (F10).
-    let seconds = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
-        % 60;
-    if seconds >= 55 {
-        tokio::time::sleep(std::time::Duration::from_secs(60 - seconds + 1)).await;
-    }
+    // The fixed window resets at the minute boundary (`now_ms / 60_000`); wait for a
+    // fresh window so the three requests below never straddle a rollover (F10).
+    harness::wait_for_fresh_rate_window().await;
     // With auth off the bucket is keyed `"anonymous"`: arbitrary client-supplied keys
     // cannot mint fresh buckets.
     for token in ["random-1", "random-2"] {
@@ -1158,7 +1151,7 @@ async fn p8_admin_token_file_fails_closed() {
     assert_eq!(status, 200);
 
     // The WARN names the file and the rotate command.
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let lines = h.stderr_lines().join("\n");
         if lines.contains("admin token file is invalid")
@@ -1178,6 +1171,8 @@ async fn p8_mcp_rate_limit_and_cors() {
         "[limits]\nrate_limit_rpm = 2\n\n[cors]\nallowed_origins = [\"https://app.example\"]\n",
     );
     let client = reqwest::Client::new();
+    // Fresh fixed rate-limit window so the three requests never straddle a rollover.
+    harness::wait_for_fresh_rate_window().await;
     // S-06: preflight OPTIONS is answered before auth/token checks with CORS headers.
     let preflight = client
         .request(reqwest::Method::OPTIONS, h.mcp_url("/mcp"))

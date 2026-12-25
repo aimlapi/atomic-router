@@ -105,7 +105,7 @@ fn header_str(response: &reqwest::Response, name: &str) -> Option<String> {
 }
 
 async fn wait_record(h: &Harness, id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let (status, body) = admin_get(h, &format!("/records/{id}")).await;
         if status == 200 {

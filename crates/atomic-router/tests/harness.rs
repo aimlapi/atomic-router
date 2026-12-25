@@ -85,7 +85,8 @@ pub fn run_config(home: &Path, config_path: &Path) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn atomic-router");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let timeout = ready_timeout();
+    let deadline = Instant::now() + timeout;
     loop {
         if child.try_wait().expect("try_wait").is_some() {
             return child.wait_with_output().expect("collect output");
@@ -94,7 +95,7 @@ pub fn run_config(home: &Path, config_path: &Path) -> Output {
             let _ = child.kill();
             let _ = child.wait();
             panic!(
-                "atomic-router did not exit within 10 s (config: {})",
+                "atomic-router did not exit within {timeout:?} (config: {})",
                 config_path.display()
             );
         }
@@ -115,6 +116,21 @@ pub fn ready_timeout() -> Duration {
             ),
         },
         Err(_) => Duration::from_millis(60_000),
+    }
+}
+
+/// Waits out the tail of the current wall-clock minute when fewer than 20 s remain, so
+/// fixed-window rate-limit assertions (`rate_limit_rpm`, reset at `now_ms / 60_000`)
+/// cannot straddle a rollover even on a slow instrumented runner.
+pub async fn wait_for_fresh_rate_window() {
+    const MARGIN_S: u64 = 20;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        % 60;
+    if seconds >= 60 - MARGIN_S {
+        tokio::time::sleep(Duration::from_secs(60 - seconds + 1)).await;
     }
 }
 

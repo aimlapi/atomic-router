@@ -225,7 +225,7 @@ fn mcp_result_json(response: &Value, label: &str) -> Value {
 }
 
 async fn wait_for_record(h: &Harness, id: &str) -> (Value, Vec<Value>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let db = harness::open_db(h);
         if let Some(request) = db.get_record(id).expect("get record") {
@@ -1358,7 +1358,7 @@ async fn p4_settings_hot_swap() {
     // Hold the upstream chat response so the invocation is in flight after its settings
     // snapshot was taken, then swap the setting: the in-flight invocation keeps its
     // snapshot (it read behavior=ok and forwards), the next one sees behavior=error.
-    support::set_surface_delay("hotswap1", "chat", Duration::from_millis(400));
+    support::set_surface_delay("hotswap1", "chat", Duration::from_millis(3000));
     let in_flight = tokio::spawn({
         let url = h.data_url("/v1/chat/completions");
         async move {
@@ -1374,7 +1374,7 @@ async fn p4_settings_hot_swap() {
                 .unwrap()
         }
     });
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     while support::recorded_payloads("hotswap1", "chat").is_empty() {
         assert!(
             Instant::now() < deadline,
@@ -1926,7 +1926,7 @@ async fn p4_mcp_total_ms() {
     let (plugin_id, _) = install_plugin(&h, "mcp_total", "mcp_total1").await;
     set_setting(&h, &plugin_id, "api_key", json!("k")).await;
     let echo_name = naming::mcp_name("local:mcp_total", "echo");
-    support::set_surface_delay("mcp_total1", "tool", Duration::from_millis(500));
+    support::set_surface_delay("mcp_total1", "tool", Duration::from_millis(3000));
     let (status, headers, response) = mcp_tools_call(&h, &echo_name, json!({"slow": true})).await;
     assert_eq!(status, 200, "{response}");
     assert_eq!(response["result"]["isError"], json!(true), "{response}");
@@ -2232,8 +2232,9 @@ async fn p4_mcp_lazy_refresh() {
     assert_eq!(status, 200);
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
 
-    // With the default interval a fresh plugin is not re-described on a miss.
-    let h2 = Harness::start();
+    // With a generous interval a fresh plugin is not re-described on a miss even on a
+    // slow instrumented runner.
+    let h2 = Harness::start_with("[limits]\nrefresh_min_interval_ms = 600000\n");
     let (plugin_id2, _) = install_plugin(&h2, "lazy2", "lazy2").await;
     set_setting(&h2, &plugin_id2, "api_key", json!("k")).await;
     {
