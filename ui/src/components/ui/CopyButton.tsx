@@ -1,5 +1,6 @@
 import { createSignal } from 'solid-js';
 import { cn } from '../../lib/cn';
+import { focusRing } from './button-variants';
 import { Icon } from './Icon';
 
 export function CopyButton(props: { value: string; class?: string; label?: string }) {
@@ -26,6 +27,7 @@ export function CopyButton(props: { value: string; class?: string; label?: strin
       title={props.label ?? 'Copy'}
       class={cn(
         'inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+        focusRing,
         props.class,
       )}
     >

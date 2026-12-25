@@ -1,3 +1,4 @@
+import { focusRing } from './ui/button-variants';
 import { A, useLocation } from '@solidjs/router';
 import { For, Show, createSignal, type ParentProps } from 'solid-js';
 import { signOut } from '../lib/auth';
@@ -47,6 +48,7 @@ export function Layout(props: ParentProps) {
               onClick={() => setMobileOpen(false)}
               class={cn(
                 'mb-[2px] flex items-center gap-2 rounded-md p-2 text-sm transition-all duration-200 ease-in hover:bg-sidebar-accent',
+                focusRing,
                 isActive(location.pathname, item.href)
                   ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
                   : item.prominent
@@ -65,7 +67,7 @@ export function Layout(props: ParentProps) {
           <button
             type="button"
             onClick={toggleTheme}
-            class="flex flex-1 items-center gap-2 rounded-md p-2 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent"
+            class={cn('flex flex-1 items-center gap-2 rounded-md p-2 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent', focusRing)}
             title="Toggle light / dark theme"
           >
             <Icon name={theme() === 'dark' ? 'sun' : 'moon'} class="size-4" />
@@ -74,7 +76,7 @@ export function Layout(props: ParentProps) {
           <button
             type="button"
             onClick={() => signOut()}
-            class="flex items-center gap-2 rounded-md p-2 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent"
+            class={cn('flex items-center gap-2 rounded-md p-2 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent', focusRing)}
             title="Sign out (forget the admin token)"
             aria-label="Sign out"
           >
@@ -100,7 +102,7 @@ export function Layout(props: ParentProps) {
         <header class="sticky top-0 z-40 flex items-center gap-3 border-b border-border bg-background/80 px-4 py-3 backdrop-blur lg:hidden">
           <button
             type="button"
-            class="flex size-9 items-center justify-center rounded-md text-foreground hover:bg-accent"
+            class={cn('flex size-9 items-center justify-center rounded-md text-foreground hover:bg-accent', focusRing)}
             aria-label="Open navigation"
             onClick={() => setMobileOpen(true)}
           >
