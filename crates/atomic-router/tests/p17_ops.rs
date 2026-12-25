@@ -3,6 +3,7 @@
 //! self-heal (missing `module.wasm` re-fetch, list/GET status parity) and file permissions
 //! (0700 dirs / 0600 files).
 
+mod harness;
 mod support;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -138,33 +139,26 @@ impl Router {
         self.stderr.lock().unwrap().clone()
     }
 
+    /// Sends SIGTERM and waits for a clean exit (removes run.json via graceful shutdown).
     fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let status = harness::terminate_child(&mut self.child, Duration::from_secs(10));
+        assert!(
+            status.code().is_some(),
+            "router did not exit cleanly on SIGTERM: {status:?}"
+        );
     }
 
     /// Sends SIGTERM and waits for a clean exit (removes run.json via graceful shutdown).
     fn terminate(mut self) -> std::process::ExitStatus {
-        let pid = self.child.id();
-        let _ = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = self.child.try_wait().expect("try_wait") {
-                std::mem::forget(self);
-                return status;
-            }
-            assert!(Instant::now() < deadline, "router did not exit on SIGTERM");
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let status = harness::terminate_child(&mut self.child, Duration::from_secs(10));
+        std::mem::forget(self);
+        status
     }
 }
 
 impl Drop for Router {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        harness::terminate_child(&mut self.child, Duration::from_secs(3));
     }
 }
 

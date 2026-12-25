@@ -587,15 +587,22 @@ fn public_request_headers(attribution: &Attribution, accept: &str) -> Vec<(Strin
     headers
 }
 
-fn fetch_model_list(url: &str, attribution: &Attribution) -> Result<Vec<Value>, ProviderError> {
+/// The injectable host HTTP seam used by the sync path (production: `host_api::http_fetch`;
+/// unit tests: canned responses).
+type HostFetch<'a> = &'a dyn Fn(&host_api::HttpRequest) -> Result<host_api::HttpResponse, String>;
+
+fn fetch_model_list_with(
+    fetch: HostFetch<'_>,
+    url: &str,
+    attribution: &Attribution,
+) -> Result<Vec<Value>, ProviderError> {
     let request = host_api::HttpRequest {
         method: "GET".to_string(),
         url: url.to_string(),
         headers: public_request_headers(attribution, "application/json"),
         body: None,
     };
-    let response = host_api::http_fetch(&request)
-        .map_err(|error| provider_error(502, "upstream_error", error))?;
+    let response = fetch(&request).map_err(|error| provider_error(502, "upstream_error", error))?;
     if !(200..300).contains(&response.status) {
         return Err(upstream_http_error(response.status, &response.body));
     }
@@ -613,6 +620,26 @@ fn fetch_model_list(url: &str, attribution: &Attribution) -> Result<Vec<Value>, 
         })
 }
 
+/// Fetches the live chat and embedding catalogs and maps them to descriptor models.
+fn catalog_models_with(
+    fetch: HostFetch<'_>,
+    base_url: &str,
+    attribution: &Attribution,
+) -> Result<Vec<Model>, ProviderError> {
+    let chat = fetch_model_list_with(fetch, &format!("{base_url}/models"), attribution)?;
+    let embeddings =
+        fetch_model_list_with(fetch, &format!("{base_url}/embeddings/models"), attribution)?;
+    let models = map_catalog(&chat, &embeddings);
+    if models.is_empty() {
+        return Err(provider_error(
+            502,
+            "upstream_error",
+            "openrouter returned no models",
+        ));
+    }
+    Ok(models)
+}
+
 /// `sync()`: fetch the live chat and embedding catalogs, map to descriptor models, and
 /// write the snapshot atomically. A missing required `api_key` is a no-op (D147).
 fn sync_catalog() -> Result<SyncReport, ProviderError> {
@@ -627,16 +654,8 @@ fn sync_catalog() -> Result<SyncReport, ProviderError> {
         http_referer: setting_nonempty("http_referer"),
         title: setting_nonempty("title"),
     };
-    let chat = fetch_model_list(&format!("{base_url}/models"), &attribution)?;
-    let embeddings = fetch_model_list(&format!("{base_url}/embeddings/models"), &attribution)?;
-    let models = map_catalog(&chat, &embeddings);
-    if models.is_empty() {
-        return Err(provider_error(
-            502,
-            "upstream_error",
-            "openrouter returned no models",
-        ));
-    }
+    let fetch = |request: &host_api::HttpRequest| host_api::http_fetch(request);
+    let models = catalog_models_with(&fetch, &base_url, &attribution)?;
     save_snapshot_models(Path::new(SNAPSHOT_PATH), &models)?;
     Ok(SyncReport {
         message: Some(format!("synced {} models", models.len())),
@@ -2928,5 +2947,183 @@ data: [DONE]
             should_sync_with(Some(" sk-test ")),
             Some("sk-test".to_string())
         );
+    }
+}
+
+#[cfg(test)]
+mod catalog_sync_tests {
+    use super::*;
+
+    fn response(status: u16, body: Value) -> Result<host_api::HttpResponse, String> {
+        Ok(host_api::HttpResponse {
+            status,
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            body: serde_json::to_vec(&body).expect("json"),
+        })
+    }
+
+    #[test]
+    fn sync_maps_chat_and_embedding_lists_and_sends_attribution() {
+        let pages = std::cell::RefCell::new(vec![
+            response(
+                200,
+                json!({"data": [
+                    {
+                        "id": "anthropic/claude-x",
+                        "pricing": {"prompt": "0.000003", "completion": "0.000015", "input_cache_read": "0.0000003"},
+                        "supported_parameters": ["tools", "reasoning"],
+                        "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}
+                    },
+                    {"id": "  ", "pricing": {"prompt": "1"}},
+                    {"id": "openai/gpt-mini", "pricing": {"prompt": "-1", "completion": 0.000001}}
+                ]}),
+            ),
+            response(
+                200,
+                json!({"data": [
+                    {"id": "openai/text-embedding", "pricing": {"prompt": 0.0000001}},
+                    {"id": "anthropic/claude-x", "pricing": {"prompt": "0.5"}}
+                ]}),
+            ),
+        ]);
+        let requests = std::cell::RefCell::new(Vec::new());
+        let fetch = |request: &host_api::HttpRequest| {
+            requests.borrow_mut().push(request.clone());
+            pages.borrow_mut().remove(0)
+        };
+        let attribution = Attribution {
+            http_referer: Some("https://referer.example".to_string()),
+            title: Some("atomic-router".to_string()),
+        };
+        let models = catalog_models_with(&fetch, "https://openrouter.ai/api/v1", &attribution)
+            .expect("sync models");
+        let names: Vec<(Surface, &str)> = models
+            .iter()
+            .map(|model| (model.surface, model.declared_name.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                (Surface::Chat, "anthropic/claude-x"),
+                (Surface::Chat, "openai/gpt-mini"),
+                (Surface::Embedding, "anthropic/claude-x"),
+                (Surface::Embedding, "openai/text-embedding"),
+            ]
+        );
+        let claude = &models[0];
+        assert!(claude.capabilities.contains(&"tools".to_string()));
+        assert!(claude.capabilities.contains(&"vision".to_string()));
+        assert!(claude.capabilities.contains(&"reasoning".to_string()));
+        assert_eq!(
+            claude
+                .price
+                .rules
+                .iter()
+                .find(|rule| rule.measure == "input_tokens")
+                .unwrap()
+                .rate,
+            3.0
+        );
+        // `-1` prompt price yields no input rule; completion is kept.
+        let mini = &models[1];
+        assert!(
+            !mini
+                .price
+                .rules
+                .iter()
+                .any(|rule| rule.measure == "input_tokens"),
+            "{:?}",
+            mini.price.rules
+        );
+        assert!(
+            mini.price
+                .rules
+                .iter()
+                .any(|rule| rule.measure == "output_tokens")
+        );
+
+        let requests = requests.borrow();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].url, "https://openrouter.ai/api/v1/models");
+        assert_eq!(
+            requests[1].url,
+            "https://openrouter.ai/api/v1/embeddings/models"
+        );
+        for request in requests.iter() {
+            let headers = &request.headers;
+            assert!(
+                !headers
+                    .iter()
+                    .any(|(name, _)| name.eq_ignore_ascii_case("authorization")),
+                "public listing sends no Authorization: {headers:?}"
+            );
+            assert!(headers.contains(&(
+                "HTTP-Referer".to_string(),
+                "https://referer.example".to_string()
+            )));
+            assert!(headers.contains(&("X-Title".to_string(), "atomic-router".to_string())));
+        }
+    }
+
+    #[test]
+    fn sync_errors_on_http_transport_and_empty_catalog() {
+        // Non-2xx on the chat listing.
+        let pages = std::cell::RefCell::new(vec![response(500, json!({"error": "boom"}))]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = catalog_models_with(&fetch, "https://x", &Attribution::default()).unwrap_err();
+        assert_eq!(error.status, 500);
+
+        // Non-2xx on the embedding listing.
+        let pages = std::cell::RefCell::new(vec![
+            response(200, json!({"data": [{"id": "a"}]})),
+            response(404, json!({"error": "missing"})),
+        ]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = catalog_models_with(&fetch, "https://x", &Attribution::default()).unwrap_err();
+        assert_eq!(error.status, 404);
+
+        // Missing `data` array.
+        let pages = std::cell::RefCell::new(vec![response(200, json!({"models": []}))]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error =
+            fetch_model_list_with(&fetch, "https://x/models", &Attribution::default()).unwrap_err();
+        assert!(error.message.contains("no data array"), "{}", error.message);
+
+        // Transport error → 502.
+        let fetch = |_: &host_api::HttpRequest| Err("connect refused".to_string());
+        let error =
+            fetch_model_list_with(&fetch, "https://x/models", &Attribution::default()).unwrap_err();
+        assert_eq!(error.status, 502);
+        assert!(
+            error.message.contains("connect refused"),
+            "{}",
+            error.message
+        );
+
+        // Both listings valid JSON but every item unmappable → "no models".
+        let pages = std::cell::RefCell::new(vec![
+            response(200, json!({"data": [{"id": ""}]})),
+            response(200, json!({"data": []})),
+        ]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = catalog_models_with(&fetch, "https://x", &Attribution::default()).unwrap_err();
+        assert!(error.message.contains("no models"), "{}", error.message);
+    }
+
+    #[test]
+    fn map_catalog_dedups_across_surfaces_and_caps_at_max_models() {
+        let chat: Vec<Value> = (0..(MAX_MODELS + 8))
+            .map(|index| json!({"id": format!("m{index:05}")}))
+            .collect();
+        let embeddings = vec![json!({"id": "m00000"})];
+        let models = map_catalog(&chat, &embeddings);
+        assert_eq!(models.len(), MAX_MODELS);
+        assert_eq!(models[0].declared_name, "m00000");
+        assert!(models.iter().all(|model| model.surface == Surface::Chat));
+        // Same id on both surfaces is kept once per surface.
+        let models = map_catalog(&[json!({"id": "shared"})], &[json!({"id": "shared"})]);
+        assert_eq!(models.len(), 2);
+        let surfaces: Vec<Surface> = models.iter().map(|model| model.surface).collect();
+        assert_eq!(surfaces, vec![Surface::Chat, Surface::Embedding]);
     }
 }

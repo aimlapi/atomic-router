@@ -365,18 +365,28 @@ fn write_atomic(path: &str, tmp: &str, bytes: &[u8]) -> Result<(), ProviderError
         .map_err(|error| provider_error(500, "io_error", format!("rename {tmp}: {error}")))
 }
 
-fn fetch_page(base_url: &str, api_key: &str, cursor: Option<&str>) -> Result<Value, ProviderError> {
+/// The injectable host HTTP seam used by the sync path (production: `host_api::http_fetch`;
+/// unit tests: canned responses).
+type HostFetch<'a> = &'a dyn Fn(&host_api::HttpRequest) -> Result<host_api::HttpResponse, String>;
+
+fn fetch_page_with(
+    fetch: HostFetch<'_>,
+    base_url: &str,
+    api_key: &str,
+    cursor: Option<&str>,
+) -> Result<Value, ProviderError> {
     let mut url = format!("{base_url}/public/v1/endpoints?limit={PAGE_LIMIT}");
     if let Some(cursor) = cursor {
         url.push_str("&cursor=");
         url.push_str(&percent_encode(cursor));
     }
-    let response = crate::http_fetch(host_api::HttpRequest {
+    let request = host_api::HttpRequest {
         method: "GET".to_string(),
         url: url.clone(),
         headers: request_headers(api_key, None),
         body: None,
-    })?;
+    };
+    let response = fetch(&request).map_err(|error| provider_error(502, "upstream_error", error))?;
     if !(200..300).contains(&response.status) {
         let body = String::from_utf8_lossy(&response.body);
         return Err(provider_error(
@@ -398,18 +408,17 @@ fn fetch_page(base_url: &str, api_key: &str, cursor: Option<&str>) -> Result<Val
     })
 }
 
-/// `sync()`: pages through the public catalog and writes `/data/catalog.json` atomically.
-/// Without an `api_key` it is a no-op `ok` leaving the snapshot unchanged (D147).
-pub(super) fn sync(api_key: &str) -> Result<(), ProviderError> {
-    let base_url = crate::setting_nonempty("base_url")
-        .unwrap_or_else(|| crate::DEFAULT_BASE_URL.to_string())
-        .trim_end_matches('/')
-        .to_string();
+/// Pages through the public catalog with the injected fetch, dedup by entry name.
+fn collect_entries_with(
+    fetch: HostFetch<'_>,
+    base_url: &str,
+    api_key: &str,
+) -> Result<Vec<SnapshotEntry>, ProviderError> {
     let mut entries = Vec::new();
     let mut seen = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
-        let page = fetch_page(&base_url, api_key, cursor.as_deref())?;
+        let page = fetch_page_with(fetch, base_url, api_key, cursor.as_deref())?;
         let (page_entries, next_cursor) = page_from_response(&page)?;
         for entry in page_entries {
             if seen.insert(entry.name.clone()) {
@@ -421,10 +430,35 @@ pub(super) fn sync(api_key: &str) -> Result<(), ProviderError> {
             _ => break,
         }
     }
+    Ok(entries)
+}
+
+/// Writes the snapshot of the collected entries to `path` atomically.
+fn sync_into(
+    fetch: HostFetch<'_>,
+    base_url: &str,
+    api_key: &str,
+    path: &str,
+    tmp: &str,
+) -> Result<usize, ProviderError> {
+    let entries = collect_entries_with(fetch, base_url, api_key)?;
+    let count = entries.len();
     let snapshot = snapshot_json(&entries);
     let bytes = serde_json::to_vec(&snapshot)
         .map_err(|error| provider_error(500, "internal", format!("serialize snapshot: {error}")))?;
-    write_atomic(SNAPSHOT_PATH, SNAPSHOT_TMP_PATH, &bytes)
+    write_atomic(path, tmp, &bytes)?;
+    Ok(count)
+}
+
+/// `sync()`: pages through the public catalog and writes `/data/catalog.json` atomically.
+/// Without an `api_key` it is a no-op `ok` leaving the snapshot unchanged (D147).
+pub(super) fn sync(api_key: &str) -> Result<(), ProviderError> {
+    let base_url = crate::setting_nonempty("base_url")
+        .unwrap_or_else(|| crate::DEFAULT_BASE_URL.to_string())
+        .trim_end_matches('/')
+        .to_string();
+    let fetch = |request: &host_api::HttpRequest| host_api::http_fetch(request);
+    sync_into(&fetch, &base_url, api_key, SNAPSHOT_PATH, SNAPSHOT_TMP_PATH).map(|_| ())
 }
 
 /// Runs `run` only when a non-blank key exists; otherwise a keyless no-op `ok` without
@@ -604,5 +638,154 @@ mod tests {
         })
         .expect("keyed sync");
         assert!(report.message.is_none());
+    }
+}
+
+#[cfg(test)]
+mod sync_tests {
+    use super::*;
+
+    fn response(status: u16, body: Value) -> Result<host_api::HttpResponse, String> {
+        Ok(host_api::HttpResponse {
+            status,
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            body: serde_json::to_vec(&body).expect("json"),
+        })
+    }
+
+    fn item(provider: &str, endpoint: &str) -> Value {
+        json!({
+            "provider": provider,
+            "endpoint": endpoint,
+            "displayName": "N",
+            "displayDescription": "D",
+            "price": {"type": "PER_CALL", "amount": {"value": 0.01, "currency": "USD"}}
+        })
+    }
+
+    #[test]
+    fn sync_pages_follows_cursors_dedups_and_writes_snapshot() {
+        let pages = std::cell::RefCell::new(vec![
+            response(
+                200,
+                json!({"items": [item("serpapi", "/a"), item("serpapi", "/a")], "cursor": "page 2"}),
+            ),
+            response(
+                200,
+                json!({"items": [item("serpapi", "/a"), item("dataforseo", "/b")], "cursor": ""}),
+            ),
+        ]);
+        let requests = std::cell::RefCell::new(Vec::new());
+        let fetch = |request: &host_api::HttpRequest| {
+            requests.borrow_mut().push(request.clone());
+            pages.borrow_mut().remove(0)
+        };
+        let dir = std::env::temp_dir().join(format!("monid-sync-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("catalog.json");
+        let tmp = dir.join("catalog.json.tmp");
+        let count = sync_into(
+            &fetch,
+            "https://api.monid.ai",
+            "secret",
+            path.to_str().unwrap(),
+            tmp.to_str().unwrap(),
+        )
+        .expect("sync");
+        assert_eq!(count, 2);
+        let requests = requests.borrow();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].url,
+            "https://api.monid.ai/public/v1/endpoints?limit=50"
+        );
+        assert_eq!(
+            requests[1].url,
+            "https://api.monid.ai/public/v1/endpoints?limit=50&cursor=page%202"
+        );
+        assert!(
+            requests[0]
+                .headers
+                .contains(&("authorization".to_string(), "Bearer secret".to_string()))
+        );
+        let saved = read_snapshot_at(&path).expect("snapshot written");
+        let entries = entries_from_snapshot(&saved);
+        let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+        assert_eq!(names, vec!["monid_dataforseo_b", "monid_serpapi_a"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_stops_on_repeated_cursor_and_caps_pages() {
+        // A cursor repeating the previous one ends pagination (no infinite loop).
+        let pages = std::cell::RefCell::new(vec![
+            response(200, json!({"items": [item("p", "/1")], "cursor": "same"})),
+            response(200, json!({"items": [item("p", "/2")], "cursor": "same"})),
+        ]);
+        let calls = std::cell::Cell::new(0);
+        let fetch = |_: &host_api::HttpRequest| {
+            calls.set(calls.get() + 1);
+            pages.borrow_mut().remove(0)
+        };
+        let entries = collect_entries_with(&fetch, "https://x", "k").expect("collect");
+        assert_eq!(calls.get(), 2);
+        assert_eq!(entries.len(), 2);
+
+        // A cursor stream that never ends stops at MAX_PAGES.
+        let calls = std::cell::Cell::new(0u64);
+        let fetch = |_: &host_api::HttpRequest| {
+            let next = calls.get() + 1;
+            calls.set(next);
+            response(
+                200,
+                json!({"items": [item("p", "/1")], "cursor": format!("c{next}")}),
+            )
+        };
+        let entries = collect_entries_with(&fetch, "https://x", "k").expect("collect");
+        assert_eq!(calls.get(), MAX_PAGES as u64);
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn sync_error_paths() {
+        // Missing items array.
+        let error = page_from_response(&json!({"data": []}))
+            .err()
+            .expect("missing items error");
+        assert_eq!(error.status, 502);
+        assert!(error.message.contains("no items"), "{}", error.message);
+
+        let pages = std::cell::RefCell::new(vec![response(429, json!({"error": "slow"}))]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = fetch_page_with(&fetch, "https://x", "k", Some("c")).unwrap_err();
+        assert_eq!(error.status, 429);
+        assert!(
+            error.message.contains("GET https://x/public/v1/endpoints"),
+            "{}",
+            error.message
+        );
+        assert!(error.message.contains("slow"), "{}", error.message);
+
+        // Invalid JSON body.
+        let fetch = |_: &host_api::HttpRequest| {
+            Ok(host_api::HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: b"not json".to_vec(),
+            })
+        };
+        let error = fetch_page_with(&fetch, "https://x", "k", None).unwrap_err();
+        assert_eq!(error.status, 502);
+        assert!(
+            error.message.contains("GET https://x/public/v1/endpoints"),
+            "{}",
+            error.message
+        );
+
+        // Transport error maps to 502 upstream_error.
+        let fetch = |_: &host_api::HttpRequest| Err("dns failed".to_string());
+        let error = fetch_page_with(&fetch, "https://x", "k", None).unwrap_err();
+        assert_eq!(error.status, 502);
+        assert!(error.message.contains("dns failed"), "{}", error.message);
     }
 }

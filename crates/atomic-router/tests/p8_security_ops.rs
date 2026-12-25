@@ -1044,6 +1044,16 @@ async fn p8_mcp_require_token() {
 async fn p8_data_plane_rate_limit() {
     let h = Harness::start_with("[limits]\nrate_limit_rpm = 2\n");
     let client = reqwest::Client::new();
+    // The fixed window resets at the minute boundary (`now_ms / 60_000`); wait out the
+    // last 5 s of a minute so the three requests below never straddle a rollover (F10).
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        % 60;
+    if seconds >= 55 {
+        tokio::time::sleep(std::time::Duration::from_secs(60 - seconds + 1)).await;
+    }
     // With auth off the bucket is keyed `"anonymous"`: arbitrary client-supplied keys
     // cannot mint fresh buckets.
     for token in ["random-1", "random-2"] {

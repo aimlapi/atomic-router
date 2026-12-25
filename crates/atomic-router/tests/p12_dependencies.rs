@@ -2,6 +2,7 @@
 //! admin remove guard/views, conformance fixtures, boot repair.
 
 mod harness;
+mod support;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -39,14 +40,25 @@ fn build_wasm(package: &str, features: Option<&str>, target_dir: &str, file: &st
         args.push("--features".to_string());
         args.push(features.to_string());
     }
-    let status = Command::new(cargo())
+    let output = Command::new(cargo())
         .current_dir(&root)
         .args(&args)
-        .status()
+        // A nested cargo under `cargo llvm-cov` inherits the coverage rustc wrapper, which
+        // aborts for a crate that is not in the outer build (F8).
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_LLVM_COV")
+        .env_remove("CARGO_LLVM_COV_TARGET_DIR")
+        .env_remove("CARGO_LLVM_COV_BUILD_DIR")
+        .env_remove("LLVM_PROFILE_FILE")
+        .output()
         .expect("run cargo build");
     assert!(
-        status.success(),
-        "wasm build failed: {package} {features:?}"
+        output.status.success(),
+        "wasm build failed: {package} {features:?} ({})\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     std::fs::read(
         root.join(target_dir)
@@ -109,28 +121,7 @@ fn install_fail_wasm() -> Vec<u8> {
 fn ensure_install_stub() {
     static STUB: OnceLock<()> = OnceLock::new();
     STUB.get_or_init(|| {
-        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:18080") else {
-            return;
-        };
-        listener.set_nonblocking(true).expect("nonblocking stub");
-        std::thread::Builder::new()
-            .name("p12-install-stub".to_string())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("stub runtime");
-                runtime.block_on(async move {
-                    let listener =
-                        tokio::net::TcpListener::from_std(listener).expect("tokio listener");
-                    let app = axum::Router::new().route(
-                        "/install",
-                        axum::routing::get(|| async { axum::Json(json!({})) }),
-                    );
-                    let _ = axum::serve(listener, app).await;
-                });
-            })
-            .expect("spawn install stub");
+        support::spawn_install_stub("p12");
     });
 }
 

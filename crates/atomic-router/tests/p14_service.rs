@@ -2,6 +2,8 @@
 //! service mode unit generation and the `service` subcommands (with launchctl/systemctl
 //! shims on PATH so no real login service is ever touched).
 
+mod harness;
+
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -71,8 +73,7 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        harness::terminate_child(&mut self.child, Duration::from_secs(3));
     }
 }
 

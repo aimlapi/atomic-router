@@ -8957,3 +8957,52 @@ elsewhere.
 
 **Tests.** `store::catalog::tests::replace_models_recomputes_aliases_in_the_same_transaction`,
 existing engine/host and records suites.
+
+---
+
+## D241 — Test-only seams and graceful teardown to make coverage measurable
+
+*2026-12-25*
+
+**Context.** EGM review 6 measured the host workspace with `cargo llvm-cov`: the
+integration harness stopped every router child with SIGKILL, so the LLVM profile runtime
+never flushed and the run reported 51.67 % lines (0 % on the ingress/mcp/control files
+the suite exercises) instead of the real ~86 %. Provider dynamic-catalog sync had no
+host-target tests for fetch/pagination/pricing/cap logic, translation decode of
+tool/image/`tool_choice` blocks was untested, and provider-host `http_fetch`/`ws-connect`
+limits plus admin/ingress/MCP error branches had no coverage.
+
+**Decision.**
+- Router children in tests stop gracefully: SIGTERM, wait up to 3 s (10 s in `p17`), then
+  SIGKILL (`tests/harness.rs::terminate_child`, used by `Harness::kill`/`Drop`,
+  `p14_service::Running::drop`, `p17_ops::Router::{stop,terminate,Drop}`).
+- `scripts/coverage.sh` runs the corrected `cargo llvm-cov --workspace` with the eleven
+  guest crates excluded (the AGENTS.md host list); the docs/CI stream should reference it.
+- Provider sync seams are test-only injection points: `provider-fal`, `provider-openrouter`
+  and `provider-monid` take a `HostFetch` closure (production: `host_api::http_fetch`) and
+  keep snapshot paths parameterized; keyed-sync tests script canned pages, cursors,
+  pricing prose, caps and error mappings. `provider-jev::catalog` gets path-parameterized
+  `load_snapshot_at`/`write_snapshot_at`.
+- `test-plugin` reuses its existing `behavior` setting for the opaque `tool` surface:
+  `trap` traps and `error` returns a 500 provider error, so MCP error mapping is
+  testable without a new descriptor setting (keeps the descriptor settings count at 4).
+- Tests must not rely on the fixed `127.0.0.1:18080` install stub silently: it is bound
+  once per binary through `support::spawn_install_stub` and a bind failure panics with the
+  port and OS error. Nested `cargo build` calls in `p11`/`p12` strip the llvm-cov rustc
+  wrapper env and include cargo stderr on failure.
+
+**Cost.** The seams are internal function parameters in provider guests; no wire format,
+contract or runtime behaviour changes. `scripts/coverage.sh` is a new script (docs owned
+by the docs stream).
+
+**Refs.** `crates/atomic-router/tests/{harness.rs,support/mod.rs,p11_dynamic_catalogs.rs,p12_dependencies.rs,p14_service.rs,p17_ops.rs,p19_admin_rest_errors.rs,p20_ingress_failures.rs,p21_mcp_errors.rs}`,
+`crates/provider-{fal,openrouter,monid}/src/*`, `crates/provider-jev/src/catalog.rs`,
+`crates/test-plugin/src/lib.rs`, `crates/provider-host/tests/host_api_limits.rs`,
+`crates/translation/tests/decode_goldens.rs`, `crates/conformance/tests/cli.rs`,
+`scripts/coverage.sh`; EGM review 6 coverage report F1–F14.
+
+**Tests.** `cargo test --workspace <AGENTS.md excludes>` (62 test binaries green, includes
+`p19`–`p21`, `host_api_limits`, `decode_goldens`, conformance `cli`), the seven provider
+`--lib` suites, `cargo test -p atomic-router-conformance`; corrected coverage
+`cargo llvm-cov --workspace <excludes> --summary-only` = 86.57 % lines / 85.90 %
+functions (branch run: 71.39 %); conformance crate 73.11 % lines (its CLI 100 %).

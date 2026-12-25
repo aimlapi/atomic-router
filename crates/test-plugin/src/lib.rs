@@ -691,6 +691,15 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             let behavior = host_api::get_setting("behavior").unwrap_or_else(|| "ok".to_string());
             return behavior_result(&base, &behavior, call.payload);
         }
+        if call.surface == Surface::Tool {
+            match host_api::get_setting("behavior").as_deref() {
+                Some("trap") => unreachable!("test-plugin tool trap behavior"),
+                Some("error") => {
+                    return Err(provider_error(500, "upstream_error", "upstream error"));
+                }
+                _ => {}
+            }
+        }
         let token = surface_token(call.surface);
         let response = http_post(&format!("{base}/{token}"), call.payload)?;
         if !(200..300).contains(&response.status) {

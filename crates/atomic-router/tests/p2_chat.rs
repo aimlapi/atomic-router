@@ -675,8 +675,23 @@ async fn p2_http_errors() {
     let response = read_error(response).await;
     assert_envelope(&response, 400, "invalid_request");
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(request_count(&h), 0);
+    // Deterministic check that no rejected request wrote a record: a subsequent valid
+    // request does write one, and the total is exactly that single record.
+    let (plugin_id, _) = install_plugin(&h, "errors-ok", "err1").await;
+    configure_plugin(&h, &plugin_id, "ok").await;
+    let response = client
+        .post(h.data_url("/v1/chat/completions"))
+        .json(&chat_body("test-chat", false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while request_count(&h) == 0 {
+        assert!(Instant::now() < deadline, "valid request wrote no record");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(request_count(&h), 1);
 }
 
 #[tokio::test]
@@ -703,7 +718,8 @@ async fn p2_models_listing() {
     );
 
     // Two plugins declaring the same models: deduplicated, sorted by id.
-    install_plugin(&h, "models1", "ml1").await;
+    let (models1, _) = install_plugin(&h, "models1", "ml1").await;
+    configure_plugin(&h, &models1, "ok").await;
     install_plugin(&h, "models2", "ml2").await;
     let expected = [
         "test-chat",
@@ -754,8 +770,21 @@ async fn p2_models_listing() {
         assert_eq!(model["type"], "model");
     }
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(request_count(&h), 0);
+    // A valid chat request against the installed plugins writes exactly one record; the
+    // `/v1/models` listings above must not have written any.
+    let response = client
+        .post(h.data_url("/v1/chat/completions"))
+        .json(&chat_body("test-chat", false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while request_count(&h) == 0 {
+        assert!(Instant::now() < deadline, "valid request wrote no record");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(request_count(&h), 1);
 }
 
 #[tokio::test]
@@ -830,7 +859,9 @@ async fn p2_lazy_refresh_interval_respected() {
     let described_at = admin_get_plugin(&h, &plugin).await["described_at"]
         .as_i64()
         .unwrap();
-    tokio::time::sleep(Duration::from_millis(10)).await;
+    // Let the clock advance past `described_at`'s millisecond so a re-describe would be
+    // observable.
+    tokio::time::sleep(Duration::from_millis(50)).await;
     let response = reqwest::Client::new()
         .post(h.data_url("/v1/chat/completions"))
         .json(&chat_body("no-such-model", true))
