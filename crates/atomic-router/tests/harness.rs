@@ -10,7 +10,51 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use atomic_router_store::{Db, StoreError};
 use tempfile::TempDir;
+
+fn is_busy(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(err, _))
+            if matches!(
+                err.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+/// Runs a direct-DB test operation, retrying on `SQLITE_BUSY`/`SQLITE_LOCKED` with bounded
+/// backoff (10 attempts, 50 ms doubling to a 2 s cap). The running router process holds the
+/// database write lock; under coverage instrumentation its writes can outlast even the
+/// store's 30 s busy timeout, so tests retry instead of flaking.
+pub fn retry_busy<T>(
+    mut op: impl FnMut() -> atomic_router_store::Result<T>,
+) -> atomic_router_store::Result<T> {
+    let mut delay = Duration::from_millis(50);
+    let mut attempt = 0;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if is_busy(&error) && attempt < 9 => {
+                attempt += 1;
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Opens the harness database directly (retrying on lock contention with the router).
+pub fn open_db(h: &Harness) -> Db {
+    try_open_db(h).expect("open db")
+}
+
+/// Fallible form of [`open_db`] for use inside a larger [`retry_busy`] operation.
+pub fn try_open_db(h: &Harness) -> atomic_router_store::Result<Db> {
+    retry_busy(|| Db::open(&h.database_path))
+}
 
 /// The binary Cargo built for this package.
 pub const BIN: &str = env!("CARGO_BIN_EXE_atomic-router");

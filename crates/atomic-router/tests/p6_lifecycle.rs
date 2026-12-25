@@ -426,7 +426,7 @@ async fn p6_bundled_skills() {
     assert_eq!(missing["error"]["code"], -32602, "{missing}");
 
     // Bundled skills are embedded in the binary, not rows in `skills` (D104).
-    let db = Db::open(&h.database_path).expect("open db");
+    let db = harness::open_db(&h);
     let rows = db.list_skills().expect("list skills");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].name, "test-skill");
@@ -707,7 +707,7 @@ async fn p6_retention_prune() {
     config.push_str("\n[telemetry]\nretention_days = 30\n");
     std::fs::write(&config_path, config).expect("write config");
     let h = Harness::spawn_env(home, managed_dir, database_path.clone(), config_path, &[]);
-    let db = Db::open(&h.database_path).expect("open boot db");
+    let db = harness::open_db(&h);
     assert!(
         db.get_record("boot-old").unwrap().is_none(),
         "old request must be pruned at boot"

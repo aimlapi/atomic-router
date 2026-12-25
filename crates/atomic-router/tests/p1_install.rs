@@ -10,7 +10,6 @@ use atomic_router_shared::surface::PluginStatus;
 use atomic_router_shared::surface::SettingKind;
 use atomic_router_shared::surface::Surface;
 use atomic_router_shared::validate::{validate, validate_setting_value};
-use atomic_router_store::Db;
 use harness::Harness;
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -182,7 +181,7 @@ async fn p1_install_local_test_plugin() {
     assert_eq!(upstream["default"], "http://127.0.0.1:18080");
 
     // DB rows: plugin active, described_at set, catalog + settings descriptors present.
-    let db = Db::open(&h.database_path).expect("open db");
+    let db = harness::open_db(&h);
     let plugins = db.list_plugins().unwrap();
     assert_eq!(plugins.len(), 1);
     assert_eq!(plugins[0].plugin_key, LOCAL_KEY);
@@ -332,7 +331,7 @@ async fn p1_install_incompatible_record() {
         fixture_bytes
     );
     assert!(!dir_slug.join("data").exists());
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     assert_eq!(db.list_plugins().unwrap().len(), 1);
     assert_eq!(
         db.list_plugins().unwrap()[0].status,
@@ -366,7 +365,7 @@ async fn p1_install_incompatible_record() {
     assert_eq!(body["hosts"], json!(["127.0.0.1"]));
     assert!(body["described_at"].as_i64().unwrap() > 0);
     assert!(body["status_error"].is_null());
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     assert_eq!(db.list_plugins().unwrap()[0].status, PluginStatus::Active);
     assert_eq!(db.list_models().unwrap().len(), 6);
     assert_eq!(db.list_entries().unwrap().len(), 2);
@@ -401,7 +400,7 @@ async fn p1_install_hook_failure_rolls_back() {
     // Nothing persisted: no record, catalog, settings, module or data dir.
     let (_, list) = admin_get(&h, "/plugins").await;
     assert_eq!(list["items"].as_array().unwrap().len(), 0);
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     assert!(db.list_plugins().unwrap().is_empty());
     assert!(db.list_models().unwrap().is_empty());
     assert!(db.list_entries().unwrap().is_empty());
@@ -448,7 +447,7 @@ async fn p1_install_update_keeps_state() {
     let described_at_v1 = v1["described_at"].as_i64().unwrap();
 
     // Operator price written directly through `store` on the test-chat model row (D107).
-    let db = Db::open(&h.database_path).expect("open db");
+    let db = harness::open_db(&h);
     let operator_price = Price {
         currency: "USD".to_string(),
         rules: vec![PriceRule {
@@ -510,7 +509,7 @@ async fn p1_install_update_keeps_state() {
     assert_eq!(api_key["value"], "key-v1");
 
     // Operator price survives: effective price is the operator one, price_source operator.
-    let db = Db::open(&h.database_path).expect("reopen db");
+    let db = harness::open_db(&h);
     let row = db
         .get_model(key, Surface::Chat, "test-chat")
         .unwrap()
@@ -562,7 +561,7 @@ async fn p1_install_update_hook_failure_rolls_back() {
     )
     .await;
     assert_eq!(status, 200);
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     let operator_price = Price {
         currency: "USD".to_string(),
         rules: vec![PriceRule {
@@ -632,7 +631,7 @@ async fn p1_install_update_hook_failure_rolls_back() {
         "previous setting value restored"
     );
 
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     let row = db
         .get_model(key, Surface::Chat, "test-chat")
         .unwrap()
@@ -677,7 +676,7 @@ async fn p1_remove_deletes_all() {
     let (_, list) = admin_get(&h, "/plugins").await;
     assert_eq!(list["items"].as_array().unwrap().len(), 0);
 
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     assert!(db.list_plugins().unwrap().is_empty());
     assert!(db.list_models().unwrap().is_empty());
     assert!(db.list_entries().unwrap().is_empty());
@@ -1267,7 +1266,7 @@ async fn p1_admin_plugins_refresh() {
     assert_eq!(refreshed["status"], "active");
     assert_eq!(refreshed["id"], plugin_id);
     assert!(refreshed["described_at"].as_i64().unwrap() >= described_at);
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     assert_eq!(db.list_models().unwrap().len(), 6);
     assert_eq!(db.list_entries().unwrap().len(), 2);
 

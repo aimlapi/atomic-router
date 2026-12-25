@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use atomic_router_shared::price::{Price, PriceRule, sort_price};
 use atomic_router_shared::surface::{PriceSource, Surface};
-use atomic_router_store::Db;
+use atomic_router_store::StoreError;
 use atomic_router_store::rows::ModelRow;
 use harness::Harness;
 use serde_json::{Value, json};
@@ -159,33 +159,34 @@ fn add_chat_model(
     input_rate: f64,
     output_rate: f64,
 ) {
-    let db = Db::open(&h.database_path).expect("open db");
-    let plugin = db
-        .get_plugin(plugin_id)
-        .expect("get plugin")
-        .expect("plugin exists");
-    let mut models: Vec<ModelRow> = db
-        .list_models()
-        .expect("list models")
-        .into_iter()
-        .filter(|model| model.plugin_key == plugin.plugin_key)
-        .collect();
-    let price = chat_price(input_rate, output_rate);
-    let scalar = sort_price(Surface::Chat, &price);
-    models.push(ModelRow {
-        plugin_key: plugin.plugin_key.clone(),
-        surface: Surface::Chat,
-        declared_name: declared_name.to_string(),
-        name: declared_name.to_string(),
-        capabilities: vec!["streaming".to_string(), "tools".to_string()],
-        plugin_price: price.clone(),
-        price,
-        price_source: PriceSource::Plugin,
-        sort_price: scalar,
-        refreshed_at: plugin.described_at,
-    });
-    db.replace_models(&plugin.plugin_key, &models)
-        .expect("replace models");
+    harness::retry_busy(|| -> atomic_router_store::Result<()> {
+        let db = harness::try_open_db(h)?;
+        let plugin = db
+            .get_plugin(plugin_id)?
+            .ok_or_else(|| StoreError::Data("plugin exists".to_string()))?;
+        let mut models: Vec<ModelRow> = db
+            .list_models()?
+            .into_iter()
+            .filter(|model| model.plugin_key == plugin.plugin_key)
+            .collect();
+        let price = chat_price(input_rate, output_rate);
+        let scalar = sort_price(Surface::Chat, &price);
+        models.push(ModelRow {
+            plugin_key: plugin.plugin_key.clone(),
+            surface: Surface::Chat,
+            declared_name: declared_name.to_string(),
+            name: declared_name.to_string(),
+            capabilities: vec!["streaming".to_string(), "tools".to_string()],
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            sort_price: scalar,
+            refreshed_at: plugin.described_at,
+        });
+        db.replace_models(&plugin.plugin_key, &models)?;
+        Ok(())
+    })
+    .expect("add chat model")
 }
 
 fn chat_body(model: &str, stream: bool) -> Value {

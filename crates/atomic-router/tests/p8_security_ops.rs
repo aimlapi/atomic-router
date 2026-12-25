@@ -488,7 +488,7 @@ async fn p8_health_ready_and_metrics() {
     }
 
     // Seed one record so metrics have something to report.
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     let request = RequestRow {
         id: "019a0000-0000-7000-8000-000000000001".to_string(),
         started_at: 1,
@@ -730,7 +730,7 @@ async fn p8_local_plugin_install_failures_are_400_and_clean_up() {
     );
     let (_, list) = admin_get(&h, "/plugins").await;
     assert_eq!(list["items"].as_array().unwrap().len(), 0);
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     assert!(db.list_models().unwrap().is_empty());
     assert!(db.list_entries().unwrap().is_empty());
     drop(db);
@@ -757,7 +757,7 @@ async fn p8_local_plugin_install_failures_are_400_and_clean_up() {
         !h.managed_dir.join("plugins/local_p8hook").exists(),
         "failed fresh install must not leave plugins/local_p8hook"
     );
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     assert!(db.list_plugins().unwrap().is_empty());
     assert!(db.list_models().unwrap().is_empty());
 }

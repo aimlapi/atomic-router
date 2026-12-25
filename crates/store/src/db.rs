@@ -10,6 +10,11 @@ use rusqlite::Connection;
 
 use crate::Result;
 
+/// How long SQLite waits on a lock held by another process before returning
+/// `SQLITE_BUSY`. Long enough for a busy router process (including coverage-instrumented
+/// CI runners) to finish its write transaction.
+const SQLITE_BUSY_TIMEOUT_MS: u64 = 30_000;
+
 const MIGRATIONS: &[(u32, &str)] = &[
     (1, include_str!("../migrations/0001_init.sql")),
     (2, include_str!("../migrations/0002_prompt_breakdown.sql")),
@@ -52,7 +57,7 @@ impl Db {
 
     fn from_connection(conn: Connection, path: PathBuf) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        conn.busy_timeout(Duration::from_millis(5000))?;
+        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
         let db = Self {
             conn: Mutex::new(conn),

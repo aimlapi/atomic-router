@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use atomic_router_shared::price::{Price, PriceRule, sort_price};
 use atomic_router_shared::surface::{PriceSource, Surface};
-use atomic_router_store::Db;
+use atomic_router_store::StoreError;
 use atomic_router_store::rows::ModelRow;
 use harness::Harness;
 use serde_json::{Value, json};
@@ -142,47 +142,48 @@ async fn configure_ok(h: &Harness, plugin_id: &str) {
 }
 
 fn add_chat_model(h: &Harness, plugin_id: &str, declared_name: &str, input: f64, output: f64) {
-    let db = Db::open(&h.database_path).expect("open db");
-    let plugin = db
-        .get_plugin(plugin_id)
-        .expect("get plugin")
-        .expect("plugin exists");
-    let mut models: Vec<ModelRow> = db
-        .list_models()
-        .expect("list models")
-        .into_iter()
-        .filter(|model| model.plugin_key == plugin.plugin_key)
-        .collect();
-    let price = Price {
-        currency: "USD".to_string(),
-        rules: vec![
-            PriceRule {
-                measure: "input_tokens".to_string(),
-                rate: input,
-                per: 1_000_000.0,
-            },
-            PriceRule {
-                measure: "output_tokens".to_string(),
-                rate: output,
-                per: 1_000_000.0,
-            },
-        ],
-    };
-    let scalar = sort_price(Surface::Chat, &price);
-    models.push(ModelRow {
-        plugin_key: plugin.plugin_key.clone(),
-        surface: Surface::Chat,
-        declared_name: declared_name.to_string(),
-        name: declared_name.to_string(),
-        capabilities: vec!["streaming".to_string()],
-        plugin_price: price.clone(),
-        price,
-        price_source: PriceSource::Plugin,
-        sort_price: scalar,
-        refreshed_at: plugin.described_at,
-    });
-    db.replace_models(&plugin.plugin_key, &models)
-        .expect("replace models");
+    harness::retry_busy(|| -> atomic_router_store::Result<()> {
+        let db = harness::try_open_db(h)?;
+        let plugin = db
+            .get_plugin(plugin_id)?
+            .ok_or_else(|| StoreError::Data("plugin exists".to_string()))?;
+        let mut models: Vec<ModelRow> = db
+            .list_models()?
+            .into_iter()
+            .filter(|model| model.plugin_key == plugin.plugin_key)
+            .collect();
+        let price = Price {
+            currency: "USD".to_string(),
+            rules: vec![
+                PriceRule {
+                    measure: "input_tokens".to_string(),
+                    rate: input,
+                    per: 1_000_000.0,
+                },
+                PriceRule {
+                    measure: "output_tokens".to_string(),
+                    rate: output,
+                    per: 1_000_000.0,
+                },
+            ],
+        };
+        let scalar = sort_price(Surface::Chat, &price);
+        models.push(ModelRow {
+            plugin_key: plugin.plugin_key.clone(),
+            surface: Surface::Chat,
+            declared_name: declared_name.to_string(),
+            name: declared_name.to_string(),
+            capabilities: vec!["streaming".to_string()],
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            sort_price: scalar,
+            refreshed_at: plugin.described_at,
+        });
+        db.replace_models(&plugin.plugin_key, &models)?;
+        Ok(())
+    })
+    .expect("add chat model")
 }
 
 async fn canonical_ids(h: &Harness) -> Vec<String> {

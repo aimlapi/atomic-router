@@ -11,7 +11,6 @@ use atomic_router_shared::naming;
 use atomic_router_shared::surface::{
     AttemptKind, AttemptStatus, RequestKind, RequestStatus, WireFormat,
 };
-use atomic_router_store::Db;
 use atomic_router_store::rows::{AttemptRow, RequestRow};
 use harness::Harness;
 use reqwest::header::HeaderMap;
@@ -228,7 +227,7 @@ fn mcp_result_json(response: &Value, label: &str) -> Value {
 async fn wait_for_record(h: &Harness, id: &str) -> (Value, Vec<Value>) {
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
-        let db = Db::open(&h.database_path).expect("open db");
+        let db = harness::open_db(h);
         if let Some(request) = db.get_record(id).expect("get record") {
             let attempts = db.list_attempts(id).expect("list attempts");
             let request_value = serde_json::to_value(record_json(&request)).unwrap();
@@ -695,7 +694,7 @@ async fn p4_admin_all_ops_parity() {
     assert_eq!(connect["client_key"]["sample"], "atomic-router-local");
 
     // 18 + 19 — records list/get (one inserted record with an attempt).
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     let request = sample_request(
         "parity-record",
         1234,
@@ -1146,7 +1145,7 @@ async fn p4_aliases() {
 #[tokio::test]
 async fn p4_records_filters() {
     let h = Harness::start();
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
 
     let mut a = sample_request(
         "req-a",
@@ -1641,7 +1640,7 @@ async fn p4_admin_errors() {
 
     // 409 conflict {mcp_name}: same-descriptor collision (two entries normalize to one
     // mcp_name) as produced by catalog::prepare on the admin install path.
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     let entry = |name: &str| {
         json!({
             "kind": "tool",
@@ -2208,7 +2207,7 @@ async fn p4_mcp_lazy_refresh() {
     set_setting(&h, &plugin_id, "api_key", json!("k")).await;
     let echo_name = naming::mcp_name("local:lazy", "echo");
     {
-        let db = Db::open(&h.database_path).unwrap();
+        let db = harness::open_db(&h);
         let plugin = db.get_plugin(&plugin_id).unwrap().unwrap();
         db.replace_entries(&plugin.plugin_key, &[]).unwrap();
     }
@@ -2220,7 +2219,7 @@ async fn p4_mcp_lazy_refresh() {
         json!({"type": "text", "text": "ok"})
     );
     {
-        let db = Db::open(&h.database_path).unwrap();
+        let db = harness::open_db(&h);
         assert_eq!(
             db.list_entries().unwrap().len(),
             2,
@@ -2238,14 +2237,14 @@ async fn p4_mcp_lazy_refresh() {
     let (plugin_id2, _) = install_plugin(&h2, "lazy2", "lazy2").await;
     set_setting(&h2, &plugin_id2, "api_key", json!("k")).await;
     {
-        let db = Db::open(&h2.database_path).unwrap();
+        let db = harness::open_db(&h2);
         let plugin = db.get_plugin(&plugin_id2).unwrap().unwrap();
         db.replace_entries(&plugin.plugin_key, &[]).unwrap();
     }
     let echo2 = naming::mcp_name("local:lazy2", "echo");
     let (_, _, miss) = mcp_tools_call(&h2, &echo2, json!({})).await;
     assert_eq!(miss["error"]["code"], -32602, "{miss}");
-    let db = Db::open(&h2.database_path).unwrap();
+    let db = harness::open_db(&h2);
     assert!(
         db.list_entries().unwrap().is_empty(),
         "no lazy refresh within the interval"
