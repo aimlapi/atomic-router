@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D213. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D214. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in

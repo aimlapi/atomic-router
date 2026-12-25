@@ -27,3 +27,4 @@ up to date (D51) — not a gate.
 - [ ] `docs/architecture.md` and `docs/vision.md` still true.
 - [ ] `spec/` layers / diagrams kept in step with the change (best-effort).
 - [ ] `spec/open-questions.md` updated.
+- [ ] Clean up: build artifacts, temp state and test services — housekeeping skill.

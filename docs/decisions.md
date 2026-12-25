@@ -8270,3 +8270,31 @@ cut with those assets); existing installs unaffected until reinstall.
 **Tests.** `config::schema` default plugin-id tests, `p13_distribution`,
 full AGENTS verification sequence + conformance + `cd ui && npm ci && npm run build && npm
 run typecheck`.
+
+---
+
+## D214 — Agents clean up build artifacts, worktrees, temp state and test services
+
+*2026-12-25*
+
+**Decision.** Add the repo skill `.agents/skills/housekeeping/SKILL.md` (symlinked at
+`.claude/skills/housekeeping`): an actionable checklist to run after builds, tests,
+tryouts, releases and worktree work — `git worktree remove` + `prune` + delete merged
+branches, clean `target/` (including `target/llvm-cov-target` and `target/wasm32-wasip2`),
+remove `/tmp/ar-*` / `/tmp/tryout-*` / temp `HOME` / `ATOMIC_ROUTER_INSTALL_DIR` dirs, stop
+router/test services (`service uninstall`, `launchctl`, `systemctl --user`, background
+servers), prune raw coverage/JSONL output while keeping reports, clean
+`~/.freehand/atomic-router-work` children, verify with `du -sh target` / `df -h .` and
+report what was cleaned. `AGENTS.md` carries it as an always-on rule and the `change` skill
+checklist ends with it. Never delete source, `Cargo.lock`, committed `ui/dist`, docs,
+reports/ADRs, the shared `~/.cargo` cache, or real user data under `~/.atomic-router`.
+
+**Why.** Builds left 88 GB of stale git worktrees and 30 GB in the main checkout; agents
+had no cleanup step and forgot it.
+
+**Cost.** One more skill file and AGENTS/skill lines to keep true; no code or build change.
+
+**Refs.** `AGENTS.md`, `.agents/skills/housekeeping/SKILL.md`,
+`.agents/skills/change/SKILL.md`, `.claude/skills/housekeeping`.
+
+**Tests.** None (docs/skills-only change); `cargo fmt --check` untouched.
