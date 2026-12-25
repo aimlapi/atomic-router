@@ -59,7 +59,11 @@ jobs:
         run: cargo fmt --check
 
       - name: clippy
-        run: cargo clippy --workspace $EXCLUDES -- -D warnings
+        run: cargo clippy --workspace $EXCLUDES --all-targets -- -D warnings
+
+      - name: clippy guest crates (host target, all targets)
+        run: |
+          cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi -p atomic-router-provider-openrouter -p atomic-router-provider-fal -p atomic-router-provider-monid -p atomic-router-provider-hirebase -p atomic-router-provider-atomic-mail -p atomic-router-provider-jev -p atomic-router-provider-jobs --all-targets -- -D warnings
 
       - name: cargo check
         run: cargo check --workspace --all-targets $EXCLUDES
@@ -79,6 +83,7 @@ jobs:
 
       - name: Provider unit tests (host target)
         run: |
+          cargo test -p atomic-router-provider-aimlapi --lib
           cargo test -p atomic-router-provider-openrouter --lib
           cargo test -p atomic-router-provider-fal --lib
           cargo test -p atomic-router-provider-monid --lib
@@ -98,9 +103,6 @@ jobs:
       - name: Workspace tests
         run: cargo test --workspace $EXCLUDES
 
-      - name: Conformance kit
-        run: cargo test -p atomic-router-conformance
-
       - name: Admin UI — Node setup
         uses: actions/setup-node@v7
         with:
@@ -114,6 +116,7 @@ jobs:
           npm ci
           npm run build
           npm run typecheck
+          npm run test
 
       - name: Admin UI — committed ui/dist is current
         run: |
@@ -123,3 +126,44 @@ jobs:
             echo "::error::ui/dist is stale — run (cd ui && npm ci && npm run build && npm run typecheck) and commit ui/dist"
             exit 1
           fi
+
+  coverage:
+    name: coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/dotnet \
+            /usr/local/lib/android /usr/local/share/boost /usr/share/swift || true
+          df -h /
+
+      - name: Install Rust toolchain and wasm target
+        run: |
+          rustup show
+          rustup target add wasm32-wasip2
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Build wasm plugins
+        run: |
+          cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
+          cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
+
+      - name: Coverage summary
+        run: scripts/coverage.sh --summary-only

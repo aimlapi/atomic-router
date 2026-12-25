@@ -34,6 +34,14 @@ READINESS
   pid is alive and /healthz answers) to report the live bound URLs; when it is absent or
   stale they fall back to the configured addresses with a note.
 
+CLIENT KEY
+  Data and MCP planes: any API key (or none) is accepted by default — e.g.
+  atomic-router-local. With [auth] data_tokens set, the data plane requires one of those
+  tokens as the API key; the MCP plane requires one only when [mcp] require_token = true.
+  The admin REST API and admin UI use the separate admin token (mode 0600) at
+  <managed_dir>/admin.token. `atomic-router connect` prints copy-paste client config with
+  the right key for each plane.
+
 SERVICE
   atomic-router service install     install the login service and start it now (runs on
                                     every login; writes the default config if missing)
@@ -47,11 +55,15 @@ SERVICE
   EnvironmentVariables HOME=<install-time HOME> + PATH=/usr/bin:/bin:/usr/sbin:/sbin so
   `~` paths resolve to the real config/data. install is idempotent (bootout, wait, bootstrap,
   kickstart with backoff) and restores a previously running job on failure.
-  Linux: systemd user unit ~/.config/systemd/user/atomic-router.service managed with
-  systemctl --user (Restart=on-failure, UMask=0077, Environment HOME/PATH,
-  WantedBy=default.target); run `loginctl enable-linger $USER` to keep it running without
-  logging in. The unit runs `atomic-router --config <absolute config path>`; logs (0600)
-  go to ~/.atomic-router/logs/. Other operating systems report a clear error.
+  Linux: per-config systemd user unit
+  ~/.config/systemd/user/atomic-router-<8 hex chars of the canonical config path>.service
+  managed with systemctl --user, so parallel installs/HOMEs coexist (Restart=on-failure,
+  UMask=0077, Environment HOME/PATH, WantedBy=default.target); run
+  `loginctl enable-linger $USER` to keep it running without logging in. The unit runs
+  `atomic-router --config <absolute config path>`; logs (0600) go to
+  ~/.atomic-router/logs/. `service install` migrates the pre-D234 fixed
+  atomic-router.service unit; `service status` warns when the loaded unit or legacy unit
+  belongs to another config. Other operating systems report a clear error.
 
 EXAMPLES
   atomic-router                                   # first run writes the default config, serves
@@ -88,7 +100,8 @@ struct Cli {
     #[arg(long, value_name = "HOST:PORT", global = true)]
     mcp_addr: Option<String>,
     /// Override [listen] admin for this run (host:port; port 0 = OS-assigned; a busy port
-    /// falls back to an OS-assigned port with a WARN).
+    /// falls back to an OS-assigned port with a WARN). For `connect`, a live router recorded
+    /// in run.json is read first; otherwise this address is probed before the configured one.
     #[arg(long, value_name = "HOST:PORT", global = true)]
     admin_addr: Option<String>,
     #[command(subcommand)]
@@ -100,9 +113,10 @@ enum Command {
     /// Generate a new admin token and rewrite <managed_dir>/admin.token (0600); the old
     /// token stops working immediately.
     RotateAdminToken,
-    /// Print copy-pasteable client connection details: data/MCP/admin URLs, client API
-    /// key guidance, the admin token path, a snippet per client (Freehand, Claude Code,
-    /// Cursor, OpenAI SDK, generic MCP) and the MCP skills URI.
+    /// Print copy-pasteable client connection details: data/MCP/admin URLs, the client
+    /// key rule (any value e.g. atomic-router-local; [auth] data_tokens for the data plane;
+    /// [mcp] require_token for /mcp), the admin token path, a snippet per client (Freehand,
+    /// Claude Code, Cursor, OpenAI SDK, generic MCP) and the MCP skills URI.
     Connect,
     /// Install, remove, inspect or control the login service (macOS LaunchAgent or Linux
     /// systemd user unit) that runs `atomic-router --config <config>`.

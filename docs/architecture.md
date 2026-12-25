@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D214. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D244. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -24,7 +24,7 @@ an MCP server (D26, D27).
 | [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
 | [`spec/L4-tech.md`](../spec/L4-tech.md) | Wire formats, surfaces, routes, stack and versions. |
 | [`spec/provider-contract.md`](../spec/provider-contract.md) | The WIT world, descriptor and normalized payloads (D57, D58). |
-| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105, D147–D195). |
+| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105, D147–D244). |
 | [`spec/security.md`](../spec/security.md) | Threat model and security posture (D69). |
 | [`spec/implementation-plan.md`](../spec/implementation-plan.md) | Workspace, phases, test plan, verification (D78). |
 | [`spec/glossary.md`](../spec/glossary.md) | The code's names (D54). |
@@ -183,9 +183,11 @@ names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`sha
   record (`active`, `described_at`, `dependencies`, `catalog_ttl_s`), settings descriptors
   and catalog rows in one transaction, call `install()` once (it sees the install request's
   `settings` values if given, else declared defaults on a fresh install, D87, D107), then
-  for `catalog_ttl_s > 0` call `sync()` (budget `sync_ms`) and re-describe; sync failure
-  keeps the pre-sync catalog, sets `sync_error` and leaves the plugin active; a failing
-  hook rolls the install back (D48, D77). Each plugin gets a private data directory
+  for `catalog_ttl_s > 0` mark the plugin due (`synced_at = 0`) and wake the background
+  sync loop instead of blocking the install on `sync()` (D216); `admin_plugins_refresh`
+  remains the blocking `sync()` → re-describe path; sync failure keeps the pre-sync
+  catalog, sets `sync_error` and leaves the plugin active; a failing hook rolls the
+  install back (D48, D77). Each plugin gets a private data directory
   `plugins/<slug>/data/`, the only WASI preopen (`/data`); dynamic plugins keep their JSON
   catalog snapshot there.
 - **Update** = reinstall under the same key with a new tag: replace record/module, keep the
@@ -221,20 +223,30 @@ names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`sha
 Default-deny WASI: clocks, random and one filesystem preopen `/data` → the plugin data
 directory (world includes `wasi:clocks`, `wasi:random`, `wasi:filesystem`, D85); no env, no
 stdio, no sockets. Outbound HTTP and WebSocket only through the host calls (`http-fetch`,
-`ws-connect`), the target host matching the descriptor's `hosts` allowlist (no port =
-any port on that host; with port = exact). A plugin may call only its declared
+`ws-connect`), the target host matching the descriptor's `hosts` allowlist (a bare
+entry matches any scheme and any port unless one is given; a scheme-qualified
+`http://`/`https://`/`ws://`/`wss://host[:port]` entry requires that scheme, D225; port =
+exact when given). A plugin may call only its declared
 dependencies through `call-plugin` (D148): the host checks the declared id, the
 dependency's installed state and catalog entry/model, runs the nested invoke in the
 dependency's own sandbox (settings, hosts, `/data`, budgets) with the dependency's surface
 deadline capped by the outer deadline, a depth limit of 8, and records a nested attempt on
 the caller's request. Every `describe()`, `install()` and `invoke()`
-runs with `cpu_budget_ms = 5000` on Wasmtime epochs (structured abort) and `memory_mib =
-256` per instance, bounded by `describe_ms` / `install_ms` (one install operation incl. the GitHub fetch, D109) / the surface deadline (D82).
+runs with a cumulative `cpu_budget_ms = 5000` on Wasmtime epochs (one absolute count per
+store, never refilled per streamed item or realtime event — D224; structured abort) and
+`memory_mib = 256` linear memory per instance with `table_elements = memory_mib × 1024`,
+instances 16, tables 16, memories 8 and trap-on-grow-failure (D223), bounded by
+`describe_ms` / `install_ms` (one install operation incl. the GitHub fetch, D109) / the
+surface deadline (D82). Host-side caps: stream channels hold 64 chunks with backpressure,
+a nested `call-plugin` stream is collected up to 64 MiB (`provider_error {502,
+stream_overflow}`), `http-fetch` response bodies are capped at 64 MiB while reading, and
+guest `log` messages at 8 KiB (D223).
 `max_instances = 64` is the global cap on concurrently executing instances across plugins;
 extra invocations wait in one global FIFO queue (queue wait counts only against `total_ms`; a realtime open is the exception: `first_event_ms` starts at the invoke call and includes queue wait, D100)
 and `max_realtime_sessions = 16` sessions pin an instance each (boot validation:
 `max_realtime_sessions <= max_instances`, D101) — the 17th gets 503 `overloaded` before
-upgrade (D31, D59, D82). Aggregate memory ceiling 16 GiB.
+upgrade (D31, D59, D82). The 64 × 256 MiB arithmetic (16 GiB) is a linear-memory ceiling,
+not an enforced aggregate RSS cap; host-side buffers are bounded separately (D223).
 
 ## 6. Surfaces — two faces to agents (D26, D27)
 
@@ -290,8 +302,10 @@ and the removed D128 plugin).
   POST`; `initialize` negotiates `2025-11-25` (also when offered `2026-07-28`).
   Standardized models are not MCP tools in v1 (D74).
 - **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (OR of prefix terms
-  after dropping stopwords/1-char words; ranked known-price entries first, then `bm25`,
-  `sort_price`, `mcp_name`; zero results add a `hint`; D70, D104, D204); each result
+  for 4+ char tokens and exact phrases for shorter tokens, after dropping stopwords/1-char
+  words; ranked known-price entries first, then weighted `bm25` with name/tags over
+  description, `sort_price`, `mcp_name`; zero results add a `hint`; D70, D104, D204,
+  D242); each result
   carries the entry's effective `price` and `sort_price` (D143); semantic search and the
   local embedding model are deferred (D70).
 - **Admin tools** — `admin_<resource>_<verb>`, every admin operation with its REST route
@@ -307,7 +321,7 @@ and the removed D128 plugin).
   `skill://<skill>/SKILL.md` when one owner has the skill, D137), and `skills/list` /
   `skills/get` return rmcp 3.17's `Skill {uri, frontmatter{name,description}, resources}`
   shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
-  four skills ≤ 48 KiB (D212) (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
+  four skills ≤ 64 KiB (D212, D238) (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
   `add-a-plugin`, D153); plugins bundle theirs in the descriptor (`jobs` on the jobs combo,
   `hirebase`, `monid`, `atomic-mail`, D65, D151). The
   `instructions` field points agents at the router's skills (D47). `tools/call` resolves a
@@ -336,8 +350,9 @@ and the removed D128 plugin).
 - **Spend budget and models discovery** (D141): `[limits] budget_usd` (USD per
   `budget_period` = UTC `day`/`month` or `total`; 0 = unlimited) rejects billable data-plane
   requests with 429 `budget_exceeded` once recorded spend reaches the cap, before any
-  upstream call (the rejection is recorded with 0 attempts); admin records and `/metrics`
-  expose remaining budget. `GET /v1/models?include=pricing,aliases` adds effective
+  upstream call (the rejection is recorded with 0 attempts), and MCP catalog `tools/call`
+  entries enforce the same cap as a `budget_exceeded` tool error (D215); admin records
+  and `/metrics` expose remaining budget. `GET /v1/models?include=pricing,aliases` adds effective
   input/output prices per million tokens (cheapest target) and aliases per canonical model;
   default `/v1/models` shape is unchanged.
 
@@ -450,7 +465,8 @@ and the removed D128 plugin).
 - **Admin API**: REST under `/api/v1/admin` — resources **plugins, settings, aliases,
   models, tools, records** (D34, D63); `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (D69, minimum 32 chars, constant-time compare, live rotation
-  via `atomic-router rotate-admin-token`) is required on REST only — the `admin_*` MCP
+  via `atomic-router rotate-admin-token`, re-read per request and fail-closed on a
+  missing/unreadable/malformed file — D222) is required on REST only — the `admin_*` MCP
   tools ride the MCP plane (any-key by default or `[mcp] require_token = true`, D79,
   D211); `admin_connect_info` adds `mcp_requires_token` (D211). The admin listener also serves unauthenticated
   `GET /healthz`, `/readyz`, `/metrics` (Prometheus text, aggregate counters, D136), as
@@ -469,7 +485,7 @@ and the removed D128 plugin).
   `sync_error`, `missing_settings`, `models_count` and `entries_count`;
   `admin_plugins_install` resolves dependencies; `admin_plugins_remove` is 409
   `details.dependents` unless `force=true` (D147, D148, D184). The 20th op,
-  `admin_connect_info` (`GET /connect`, D190), returns the bound URLs, client key rule,
+  `admin_connect_info` (`GET /api/v1/admin/connect`, D190), returns the bound URLs, client key rule (data plane and MCP plane stated separately, D231),
   counts and client snippets (never secret values).
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
@@ -526,8 +542,8 @@ and the removed D128 plugin).
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
 | **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.2.0` (D57, D84, D147) |
 | **Unsigned third-party plugins** | A plugin can be malicious; a combo can call its dependencies | Sandbox, allowlist, budgets, settings scoped to the plugin; `call-plugin` limited to declared dependencies, validated entries/models, depth 8; sha256 recorded, no signature — trust the pinned tag (D69, D148, spec/security.md) |
-| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key by default (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`, `[mcp] require_token` (D211), rate limit/CORS (D136) |
-| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid 5,202), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first (D70, D82, D100, D147, D204, D205) |
+| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key by default (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`, `[mcp] require_token` (D211), rate limit/CORS on data and MCP planes (D136, D226) |
+| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid 5,202), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first then name/tag-weighted bm25 (D70, D82, D100, D147, D204, D205, D242) |
 | **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
 | **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 32 cap by default since D205; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge and `X-Atomic-Router-Merged-Tools` reports the count (D140, D147, D205); record `prompt_breakdown` attributes it |
 | **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
@@ -579,7 +595,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 | Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70, D104) |
 | Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
-| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 7.3.8, TypeScript 5.9.3, Tailwind CSS 4.3.5, class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; `ui/dist` committed, embedded with `include_dir` 0.7.4; design tokens and UI-kit recipes ported from aimlapi-front | decided (D131, D132) |
+| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5, class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; `ui/dist` committed, embedded with `include_dir` 0.7.4; design tokens and UI-kit recipes ported from aimlapi-front | decided (D131, D132, D144, D237) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
 deliberately.
@@ -591,7 +607,7 @@ doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
 fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
-`AGENTS.md` carries the commands that run. Contract 0.2.0 dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213.
+`AGENTS.md` carries the commands that run. Contract 0.2.0 dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key-guidance/override/sample-model fixes, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB skills cap, docs truth pass, D231–D240; test-only seams + graceful teardown/coverage script, D241; v0.3.0 prep + acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244.
 
 ## 16. Open questions
 

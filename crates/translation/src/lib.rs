@@ -31,8 +31,9 @@ pub use errors::{error_body, mid_stream_error_body};
 pub use extensions::Extensions;
 pub use prompt::{estimate_prompt_tokens, request_text};
 pub use tools::{
-    CatalogTool, CatalogToolMode, ToolCall, ToolCallCollector, arguments_string, assistant_message,
-    assistant_message_from_content, complete_tool_calls, merge_catalog_tools,
-    merge_catalog_tools_with_mode, opaque_error_text, opaque_request, parse_arguments,
-    tool_matches_request, tool_result_content, tool_result_message, usage_json,
+    CatalogTool, CatalogToolMode, ToolCall, ToolCallCollector, apply_catalog_tools,
+    arguments_string, assistant_message, assistant_message_from_content, complete_tool_calls,
+    merge_catalog_tools, merge_catalog_tools_with_mode, opaque_error_text, opaque_request,
+    parse_arguments, select_catalog_tools_for_merge, tool_matches_request, tool_result_content,
+    tool_result_message, usage_json,
 };

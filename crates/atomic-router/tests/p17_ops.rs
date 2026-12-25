@@ -3,6 +3,7 @@
 //! self-heal (missing `module.wasm` re-fetch, list/GET status parity) and file permissions
 //! (0700 dirs / 0600 files).
 
+mod harness;
 mod support;
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -95,7 +96,7 @@ impl Router {
                 let _ = tx.send(line);
             }
         });
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + harness::ready_timeout();
         let addresses = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             assert!(
@@ -138,33 +139,26 @@ impl Router {
         self.stderr.lock().unwrap().clone()
     }
 
+    /// Sends SIGTERM and waits for a clean exit (removes run.json via graceful shutdown).
     fn stop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let status = harness::terminate_child(&mut self.child, harness::ready_timeout());
+        assert!(
+            status.code().is_some(),
+            "router did not exit cleanly on SIGTERM: {status:?}"
+        );
     }
 
     /// Sends SIGTERM and waits for a clean exit (removes run.json via graceful shutdown).
     fn terminate(mut self) -> std::process::ExitStatus {
-        let pid = self.child.id();
-        let _ = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .status();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if let Some(status) = self.child.try_wait().expect("try_wait") {
-                std::mem::forget(self);
-                return status;
-            }
-            assert!(Instant::now() < deadline, "router did not exit on SIGTERM");
-            std::thread::sleep(Duration::from_millis(25));
-        }
+        let status = harness::terminate_child(&mut self.child, harness::ready_timeout());
+        std::mem::forget(self);
+        status
     }
 }
 
 impl Drop for Router {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        harness::terminate_child(&mut self.child, Duration::from_secs(3));
     }
 }
 
@@ -468,7 +462,7 @@ fn p17_connect_reports_busy_port_fallback_and_listen_overrides() {
     // A stale run.json (dead pid + dead admin socket) falls back with a stale note.
     std::fs::write(
         managed.join("run.json"),
-        r#"{"pid":4000000000,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:39987","mcp":"127.0.0.1:39988","admin":"127.0.0.1:39989","version":"0.2.1"}"#,
+        r#"{"pid":4000000000,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:39987","mcp":"127.0.0.1:39988","admin":"127.0.0.1:39989","version":"0.3.0"}"#,
     )
     .unwrap();
     let output = run_cli(
@@ -519,7 +513,7 @@ fn live_run_json(admin: &str) -> String {
         "data": "127.0.0.1:1",
         "mcp": "127.0.0.1:2",
         "admin": admin,
-        "version": "0.2.1",
+        "version": "0.3.0",
     })
     .to_string()
 }
@@ -683,6 +677,80 @@ fn p17_service_status_uses_run_json_warns_foreign_job_and_shows_crash_loop_log()
         calls.contains(&format!("kickstart -k gui/{uid}/{label}")),
         "{calls}"
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn p17_service_status_and_install_tolerate_an_invalid_config() {
+    let home = tempfile::tempdir().expect("temp home");
+    let shim = tempfile::tempdir().expect("shim dir");
+    let log = home.path().join("launchctl.log");
+    let state = home.path().join("launchctl.state");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\ncase \"${{1:-}}\" in\n  print) if [ -f '{state}' ]; then printf 'path = %s\\n' \"$(cat '{state}')\"; exit 0; else exit 1; fi ;;\n  bootstrap) printf '%s' \"$3\" > '{state}'; exit 0 ;;\n  load) printf '%s' \"$3\" > '{state}'; exit 0 ;;\n  bootout|unload) rm -f '{state}'; exit 0 ;;\n  *) exit 0 ;;\nesac\n",
+        log = log.display(),
+        state = state.display(),
+    );
+    write_exec(&shim.path().join("launchctl"), &script);
+    let path = format!(
+        "{}:{}",
+        shim.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let managed = home.path().join(".atomic-router");
+    let config = managed.join("config.toml");
+    std::fs::create_dir_all(&managed).unwrap();
+    std::fs::write(&config, "[listen]\ndata = \"not-an-address\"\n").unwrap();
+
+    // D242: status warns about the config error and still reports installed/loaded/running
+    // + the log tail, using the default `$HOME/.atomic-router` managed dir.
+    let err_log = managed.join("logs/atomic-router.err.log");
+    std::fs::create_dir_all(managed.join("logs")).unwrap();
+    std::fs::write(
+        &err_log,
+        "error: config key `listen.data`: must be host:port, got \"not-an-address\"\n",
+    )
+    .unwrap();
+    let status = run_service(home.path(), &path, &config, &["service", "status"], &[]);
+    assert!(status.status.success(), "{}", stderr_text(&status));
+    let out = stdout_text(&status);
+    let err = stderr_text(&status);
+    assert!(err.contains("warning: config error"), "{err}");
+    assert!(err.contains("must be host:port"), "{err}");
+    assert!(err.contains(&managed.display().to_string()), "{err}");
+    assert!(out.contains("installed: no"), "{out}");
+    assert!(out.contains("loaded: no"), "{out}");
+    assert!(out.contains("running: no"), "{out}");
+    assert!(
+        out.contains(&managed.join("logs").display().to_string()),
+        "{out}"
+    );
+
+    // install with the same invalid config still writes the unit (warns, exits 0), so the
+    // service can start and report the config error in its log.
+    let install = run_service(home.path(), &path, &config, &["service", "install"], &[]);
+    assert!(install.status.success(), "{}", stderr_text(&install));
+    let err = stderr_text(&install);
+    assert!(err.contains("warning: config error"), "{err}");
+    assert!(err.contains("must be host:port"), "{err}");
+    let config_abs = std::fs::canonicalize(&config).expect("canonical config");
+    let label = atomic_router::service::service_label(&config_abs);
+    let plist = home
+        .path()
+        .join("Library/LaunchAgents")
+        .join(format!("{label}.plist"));
+    assert!(plist.is_file(), "plist at {}", plist.display());
+
+    // With the job loaded but not answering, status reports the crash-loop note and tail.
+    let status = run_service(home.path(), &path, &config, &["service", "status"], &[]);
+    assert!(status.status.success(), "{}", stderr_text(&status));
+    let out = stdout_text(&status);
+    assert!(out.contains("installed: yes"), "{out}");
+    assert!(out.contains("loaded: yes"), "{out}");
+    assert!(out.contains("running: no"), "{out}");
+    assert!(out.contains("crash-looping"), "{out}");
+    assert!(out.contains("last log lines:"), "{out}");
+    assert!(out.contains("must be host:port"), "{out}");
 }
 
 #[cfg(target_os = "macos")]

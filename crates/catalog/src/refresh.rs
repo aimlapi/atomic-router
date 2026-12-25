@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use atomic_router_provider_host::{DescribeResult, ProviderHost};
+use atomic_router_provider_host::{DescribeResult, ProviderHost, WasmModule};
 use atomic_router_shared::error::RouterError;
 use atomic_router_shared::surface::PluginStatus;
 use atomic_router_store::Db;
@@ -31,6 +31,12 @@ fn plugin_lock(plugin_key: &str) -> Arc<tokio::sync::Mutex<()>> {
         .clone()
 }
 
+/// Per-plugin catalog/lifecycle lock (M-2): held by lazy refresh, sync and by control's
+/// install/update/remove paths so a stale describe cannot race a module/catalog write.
+pub async fn lock_plugin(plugin_key: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    plugin_lock(plugin_key).lock_owned().await
+}
+
 fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -38,12 +44,17 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn read_wasm(managed_dir: &Path, plugin: &PluginRow) -> Result<Vec<u8>, String> {
+async fn read_wasm(
+    host: &ProviderHost,
+    managed_dir: &Path,
+    plugin: &PluginRow,
+) -> Result<Arc<WasmModule>, String> {
     let module_path = managed_dir
         .join("plugins")
         .join(&plugin.slug)
         .join("module.wasm");
-    std::fs::read(&module_path).map_err(|error| format!("read {}: {error}", module_path.display()))
+    host.load_module_async(&plugin.plugin_key, &module_path)
+        .await
 }
 
 /// Required settings of a plugin that have neither an operator value nor a default, ordered
@@ -115,7 +126,7 @@ async fn refresh_plugin(
     plugin: &PluginRow,
     now_ms: i64,
 ) -> Result<bool, RouterError> {
-    let wasm = match read_wasm(managed_dir, plugin) {
+    let wasm = match read_wasm(host, managed_dir, plugin).await {
         Ok(wasm) => wasm,
         Err(message) => {
             mark_error(db, plugin, &message, now_ms)?;
@@ -125,7 +136,7 @@ async fn refresh_plugin(
     let data_dir = atomic_router_provider_host::data_dir(managed_dir, &plugin.slug);
     let _ = std::fs::create_dir_all(&data_dir);
     match host
-        .describe(&plugin.plugin_key, &wasm, &data_dir, &plugin.hosts)
+        .describe(&plugin.plugin_key, &wasm.bytes, &data_dir, &plugin.hosts)
         .await
     {
         Ok(DescribeResult::Descriptor(descriptor_json)) => {
@@ -133,7 +144,7 @@ async fn refresh_plugin(
                 db,
                 plugin,
                 &descriptor_json,
-                &wasm,
+                &wasm.bytes,
                 now_ms,
                 plugin.synced_at,
                 plugin.sync_error.clone(),
@@ -179,7 +190,7 @@ pub async fn sync_and_ingest(
         return Ok(row);
     }
     let settings_before = settings_state(db, &plugin.plugin_key).map_err(|e| e.to_string())?;
-    let wasm = match read_wasm(managed_dir, plugin) {
+    let wasm = match read_wasm(host, managed_dir, plugin).await {
         Ok(wasm) => wasm,
         Err(message) => {
             let _ = db.set_plugin_sync_error(&plugin.plugin_key, &message);
@@ -189,7 +200,7 @@ pub async fn sync_and_ingest(
     let data_dir = atomic_router_provider_host::data_dir(managed_dir, &plugin.slug);
     let _ = std::fs::create_dir_all(&data_dir);
     if let Err(error) = host
-        .sync(&plugin.plugin_key, &wasm, &data_dir, &plugin.hosts)
+        .sync(&plugin.plugin_key, &wasm.bytes, &data_dir, &plugin.hosts)
         .await
     {
         let message = error.to_string();
@@ -197,7 +208,7 @@ pub async fn sync_and_ingest(
         return Err(message);
     }
     let descriptor_json = match host
-        .describe(&plugin.plugin_key, &wasm, &data_dir, &plugin.hosts)
+        .describe(&plugin.plugin_key, &wasm.bytes, &data_dir, &plugin.hosts)
         .await
     {
         Ok(DescribeResult::Descriptor(descriptor_json)) => descriptor_json,
@@ -220,7 +231,15 @@ pub async fn sync_and_ingest(
     } else {
         now_ms
     };
-    match apply_descriptor(db, plugin, &descriptor_json, &wasm, now_ms, synced_at, None) {
+    match apply_descriptor(
+        db,
+        plugin,
+        &descriptor_json,
+        &wasm.bytes,
+        now_ms,
+        synced_at,
+        None,
+    ) {
         Ok(updated) => Ok(updated),
         Err(error) => {
             let message = error.to_string();

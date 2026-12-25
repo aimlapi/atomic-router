@@ -7,8 +7,9 @@ pub mod server;
 pub mod skills;
 pub mod tools;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use atomic_router_catalog::Catalog;
 use atomic_router_control::Control;
@@ -47,6 +48,95 @@ pub struct McpConfig {
     pub data_tokens: Vec<String>,
     /// The Host-header allowlist derived from `listen.mcp` + `[mcp] allowed_hosts` (D135).
     pub host_allowlist: HostAllowlist,
+    /// Spend cap and period applied to catalog `tools/call` entries too (S-01, D141).
+    pub budget_usd: f64,
+    pub budget_period: String,
+    /// `[limits] rate_limit_rpm` applied to `/mcp` (S-06; per presented token, `anonymous`
+    /// bucket when absent).
+    pub rate_limit_rpm: u64,
+    /// `[cors] allowed_origins` honoured on `/mcp` (S-06): preflight + response headers.
+    pub allowed_origins: Vec<String>,
+}
+
+/// Fixed one-minute window counter for `/mcp` (same shape as the data-plane limiter).
+#[derive(Debug, Default)]
+pub struct McpRateLimiter {
+    window: i64,
+    counts: HashMap<String, u64>,
+}
+
+impl McpRateLimiter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn check(&mut self, key: &str, limit: u64, now_ms: i64) -> Result<(), u64> {
+        let window = now_ms.div_euclid(60_000);
+        if window != self.window {
+            self.window = window;
+            self.counts.clear();
+        }
+        let count = self.counts.entry(key.to_string()).or_insert(0);
+        if *count >= limit {
+            let window_end_ms = (window + 1) * 60_000;
+            let remaining_ms = (window_end_ms - now_ms).max(1);
+            Err(((remaining_ms + 999) / 1000).max(1) as u64)
+        } else {
+            *count += 1;
+            Ok(())
+        }
+    }
+}
+
+fn cors_value(allowed_origins: &[String], origin: Option<&str>) -> Option<String> {
+    let origin = origin?;
+    if allowed_origins.iter().any(|allowed| allowed == "*") {
+        return Some("*".to_string());
+    }
+    allowed_origins
+        .iter()
+        .find(|allowed| allowed.as_str() == origin)
+        .map(|_| origin.to_string())
+}
+
+fn with_cors(allowed_origins: &[String], origin: Option<&str>, mut response: Response) -> Response {
+    if allowed_origins.is_empty() {
+        return response;
+    }
+    if let Some(value) = cors_value(allowed_origins, origin)
+        && let Ok(value) = HeaderValue::from_str(&value)
+    {
+        let headers = response.headers_mut();
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    }
+    response
+}
+
+fn preflight(allowed_origins: &[String], origin: Option<&str>) -> Response {
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    let headers = response.headers_mut();
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static(
+            "authorization, content-type, anthropic-version, x-api-key, mcp-protocol-version",
+        ),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_MAX_AGE,
+        HeaderValue::from_static("600"),
+    );
+    headers.append(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(value) = cors_value(allowed_origins, origin)
+        && let Ok(value) = HeaderValue::from_str(&value)
+    {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+    }
+    response
 }
 
 /// Shared MCP-plane state built by the composition root.
@@ -57,6 +147,8 @@ pub struct McpState {
     pub telemetry: Arc<Telemetry>,
     pub config: McpConfig,
     pub managed_dir: PathBuf,
+    /// Fixed-window limiter for `/mcp` (`rate_limit_rpm`, S-06).
+    pub rate_limiter: Mutex<McpRateLimiter>,
 }
 
 /// The request id allocated for one `tools/call` response (`X-Request-Id`, D68, D105).
@@ -167,6 +259,17 @@ async fn request_id_middleware(
     if !matches!(request.uri().path(), "/mcp" | "/mcp/") {
         return next.run(request).await;
     }
+    let origin = request
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let allowed_origins = state.config.allowed_origins.clone();
+    let cors = |response: Response| with_cors(&allowed_origins, origin.as_deref(), response);
+    // S-06: opt-in CORS preflight (carries no Authorization), answered before auth.
+    if request.method() == Method::OPTIONS && !state.config.allowed_origins.is_empty() {
+        return cors(preflight(&state.config.allowed_origins, origin.as_deref()));
+    }
     let host = request
         .headers()
         .get(header::HOST)
@@ -174,35 +277,68 @@ async fn request_id_middleware(
         .map(str::to_string)
         .or_else(|| request.uri().authority().map(|a| a.as_str().to_string()));
     let Some(host) = host else {
-        return (StatusCode::BAD_REQUEST, "Bad Request: missing Host header").into_response();
+        return cors((StatusCode::BAD_REQUEST, "Bad Request: missing Host header").into_response());
     };
     if !state.config.host_allowlist.allows(Some(&host)) {
         tracing::warn!(
             host = %host,
             "mcp request rejected: Host header is not allowed"
         );
-        return (
-            StatusCode::FORBIDDEN,
-            "Forbidden: Host header is not allowed",
-        )
-            .into_response();
+        return cors(
+            (
+                StatusCode::FORBIDDEN,
+                "Forbidden: Host header is not allowed",
+            )
+                .into_response(),
+        );
+    }
+    let presented = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .map(str::to_string)
+        .or_else(|| {
+            request
+                .headers()
+                .get("x-api-key")
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_string)
+        });
+    // S-06: `[limits] rate_limit_rpm` applies to `/mcp` too, keyed by the presented token
+    // (or the `anonymous` bucket when none is presented).
+    if state.config.rate_limit_rpm > 0 {
+        let key = presented.as_deref().unwrap_or("anonymous");
+        let verdict = state
+            .rate_limiter
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .check(key, state.config.rate_limit_rpm, crate::now_ms());
+        if let Err(retry_after_s) = verdict {
+            let error = atomic_router_shared::error::RouterError::new(
+                atomic_router_shared::error::ErrorKind::RateLimited,
+                format!(
+                    "rate limit exceeded: {} requests per minute",
+                    state.config.rate_limit_rpm
+                ),
+            )
+            .with_details(serde_json::json!({ "limit": "rate_limit_rpm" }));
+            let mut response = cors(
+                (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    axum::Json(error.openai_envelope()),
+                )
+                    .into_response(),
+            );
+            if let Ok(value) = HeaderValue::from_str(&retry_after_s.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            return response;
+        }
     }
     // `[mcp] require_token` (D211): every `/mcp` request (`initialize` included) must
     // carry one of `[auth] data_tokens` as `Authorization: Bearer <token>` or `x-api-key`.
     if state.config.require_token {
-        let presented = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .map(str::to_string)
-            .or_else(|| {
-                request
-                    .headers()
-                    .get("x-api-key")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_string)
-            });
         let authorized = presented.as_deref().is_some_and(|token| {
             state.config.data_tokens.iter().any(|allowed| {
                 atomic_router_shared::auth::constant_time_eq(allowed.as_bytes(), token.as_bytes())
@@ -213,22 +349,28 @@ async fn request_id_middleware(
                 atomic_router_shared::error::ErrorKind::Unauthorized,
                 "MCP endpoint requires a configured token: Authorization: Bearer <token> or x-api-key: <token>",
             );
-            return (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(error.openai_envelope()),
-            )
-                .into_response();
+            return cors(
+                (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(error.openai_envelope()),
+                )
+                    .into_response(),
+            );
         }
     }
     if request.method() != Method::POST {
-        return method_not_allowed();
+        return cors(method_not_allowed());
     }
     let limit = state.config.body_limit_bytes.max(1);
     let (parts, body) = request.into_parts();
     let bytes = match axum::body::to_bytes(body, limit).await {
         Ok(bytes) => bytes,
         Err(_) => {
-            return jsonrpc_response(StatusCode::PAYLOAD_TOO_LARGE, -32600, "payload too large");
+            return cors(jsonrpc_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                -32600,
+                "payload too large",
+            ));
         }
     };
     let request_id = serde_json::from_slice::<Value>(&bytes)
@@ -245,5 +387,12 @@ async fn request_id_middleware(
     {
         response.headers_mut().insert("x-request-id", value);
     }
-    response
+    cors(response)
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or(0)
 }

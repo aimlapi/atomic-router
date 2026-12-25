@@ -298,14 +298,23 @@ export interface ConnectOpenAiSdkSnippet {
   node: string;
 }
 
+export interface ConnectMcpConfig {
+  mcpServers: {
+    'atomic-router': {
+      url: string;
+      headers: { Authorization: string };
+    };
+  };
+}
+
 export interface ConnectMcpSnippet {
   title: string;
   description: string;
-  config: Record<string, unknown>;
+  config: ConnectMcpConfig;
   json: string;
 }
 
-/** `GET /connect` (`admin_connect_info`, D190): bound URLs, client key rule, counts, snippets. */
+/** `GET /api/v1/admin/connect` (`admin_connect_info`, D190): bound URLs, client key rule, counts, snippets. */
 export interface ConnectInfo {
   version: string;
   data_url: string;

@@ -36,14 +36,15 @@ object with `hirebase_get_job` ($0.005, listed in `costs`/`refetched_job_ids`);
 `links` as optional (14 required fields); on a Free plan (0 resume embeds) `ingest`
 parses a text resume locally (`parsed_locally: true`) or returns an actionable
 `embed_failed` for a file; `jobs_send_resume` validates recipients, returns the dry-run
-preview as a normal result with a `no attachment` warning, and requires `confirm: true`
-to send. All jobs `/data` files are 0600 in 0700 dirs.
+preview as a normal result with a `preview_hash` and a `no attachment` warning, and
+requires `confirm: true` **plus that `preview_hash`** to send (content-bound, 30-minute
+TTL, D229). All jobs `/data` files are 0600 in 0700 dirs.
 
 ## Install, update, remove
 
 - **GitHub id:** `github:<org>/<repo>:<tag>:<asset>` downloads the release asset at
   `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`. The released
-  tag's assets are what `[plugins] default` names (v0.2.1 in this tree).
+  tag's assets are what `[plugins] default` names (v0.3.0 in this tree).
 - **Local `.wasm`** (`/abs/file.wasm`): for developing or testing your own plugin.
 - REST `POST /api/v1/admin/plugins` (bearer token from `<managed_dir>/admin.token`) or MCP
   `admin_plugins_install`; an optional `settings` map sets values in the same call.
@@ -57,7 +58,8 @@ to send. All jobs `/data` files are 0600 in 0700 dirs.
 - Private forks: set `ATOMIC_ROUTER_GITHUB_TOKEN` for the router process (asset fetch and
   latest-tag lookup); a tokenless 404 names the env var.
 - **Short plugin references.** Admin routes (`admin_plugins_get`,
-  `admin_settings_list?plugin_id=`, `admin_settings_set`) accept a unique short reference
+  `admin_plugins_refresh`, `admin_settings_list?plugin_id=`, `admin_settings_set`) accept a
+  unique short reference
   in place of the full id: plugin key, unique slug, unique short provider name or asset
   stem (`fal`, `atomic_router_provider_fal`); an ambiguous reference is 409 `conflict`
   with `details.candidates`, an unknown one 404 `not_found` with `details.candidates`.
@@ -91,8 +93,10 @@ the background sync loop immediately (D185) — no `admin_plugins_refresh` neede
   to sync the full catalog"**, and the admin `Plugin` JSON lists the names in
   `missing_settings` (`[]` when satisfied) with `models_count` and `entries_count`
   (D184). A keyless default install therefore succeeds quickly.
-- Sync triggers: after `install()` with the TTL set, on `admin_plugins_refresh` ("Sync
-  now"), on `admin_settings_set` for a dynamic plugin (the loop wakes immediately), and
+- Sync triggers: after `install()` with the TTL set (the install returns after
+  hook/describe with `synced_at = 0` and wakes the background loop instead of calling
+  `sync()` inline, D216), on `admin_plugins_refresh` ("Sync now" — the blocking sync-now
+  path), on `admin_settings_set` for a dynamic plugin (the loop wakes immediately), and
   from the background loop every `catalog_check_interval_s` (60 s) when
   `now - synced_at >= catalog_ttl_s`. A setting change while a sync is in flight keeps the
   plugin due and re-syncs the new configuration (D185). `catalog_check_interval_s = 0`
@@ -105,8 +109,9 @@ the background sync loop immediately (D185) — no `admin_plugins_refresh` neede
   dependencies, ≤ 16 MiB descriptor.
 - Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 20 admin
   tools sorted by name, then catalog entries sorted by `mcp_name`, D204); `search_tool`
-  splits the query into OR-ed prefix terms, drops stopwords and ranks known-price entries
-  first, then bm25, then price, then name, with a `hint` on zero results. Chat tool merge
+  splits the query into OR-ed terms (4+ chars prefix, shorter tokens exact), drops
+  stopwords and ranks known-price entries first, then weighted bm25 (name/tags over
+  description), then price, then name, with a `hint` on zero results (D242). Chat tool merge
   defaults to `[tools] merge = "matching"` (whole words ≥ 3 chars, stopwords dropped) with
   `merge_max = 32`; the number merged is returned in `X-Atomic-Router-Merged-Tools`;
   `all`/`off` and `merge_max` are in `config.toml` (D140, D147, D205).
@@ -137,8 +142,12 @@ A plugin is a wasm component implementing one WIT world: `describe`, an optional
 `install` hook, `sync` (the dynamic-catalog pull — persist a JSON snapshot in `/data` and
 return it from `describe`), and one generic `invoke` covering every surface. Its
 descriptor declares models, tools, media entries, skills, settings, dependencies (other
-plugins callable through `call-plugin`) and the exact hosts it may reach; HTTP and
-WebSocket calls go through host calls checked against that allowlist.
+plugins callable through `call-plugin`) and the exact hosts it may reach — a bare
+`host[:port]` entry matches any scheme and any port unless one is given; a
+scheme-qualified `http://`/`https://`/`ws://`/`wss://host[:port]` entry requires that
+scheme (D225). HTTP and WebSocket calls go through host calls checked against that
+allowlist (redirects re-checked, response bodies capped at 64 MiB while streaming,
+D223/D228).
 
 In Rust, depend on `atomic-router-provider-sdk` (it re-exports the bindings), implement
 the guest trait and export the component — see
@@ -161,8 +170,9 @@ through `POST /api/v1/admin/plugins` as above. The complete walkthrough is the a
 
 - Plugins are unsigned: the trust anchor is the GitHub tag you install; sha256 is
   recorded and shown by `admin_plugins_get`. A plugin runs sandboxed (default-deny WASI,
-  one `/data` preopen, host allowlist, CPU budget 5 s and 256 MiB per instance, deadlines
-  on every call).
+  one `/data` preopen, host allowlist, `cpu_budget_ms` 5 s cumulative per invocation,
+  256 MiB linear memory plus table/instance limits, 64-chunk stream channels, 64 MiB
+  nested-stream cap, 8 KiB guest log cap, deadlines on every call — D223/D224).
 - A combo plugin inherits its dependencies' trust (D148); it can call only its declared
   dependencies, and the host validates the entry/model.
 - **MCP is admin** unless `[mcp] require_token = true` (D211): anything reaching `/mcp`

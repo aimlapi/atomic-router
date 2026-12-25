@@ -40,7 +40,7 @@ D95).
 | Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg` | admin listener, no auth |
 | Ops endpoints | status, readiness, Prometheus metrics (D136) | `GET /healthz`, `GET /readyz` (all listeners); `GET /metrics` (admin listener) | no auth; aggregate counters only |
 | MCP transport | Streamable HTTP, revision 2026-07-28 (stateless headers; `initialize` negotiates 2025-11-25; `GET /mcp` 405 `Allow: POST`), `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp` (`/mcp/` alias), any key or none unless `[mcp] require_token = true` (D211) | — | MCP (D32, D75, D204, D211) |
-| System-prompt injection | router instruction prepended as the first system message on every normalized chat request (`[system_prompt]`, D129; default names the MCP endpoint, the `atomic-router` skill and `search_tool`) | all three chat routes | chat data plane (`ingress`) |
+| System-prompt injection | router instruction prepended as the first system message on every normalized chat request (`[system_prompt]`, D129; the default names the MCP endpoint, the four bundled skills (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`), plugin skills and `search_tool`) | all three chat routes | chat data plane (`ingress`) |
 
 Standardized models are not exposed as MCP tools in v1 (D74). Server: `atomic-router` with
 capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, and the
@@ -65,18 +65,18 @@ supersedes the removed D128 plugin and D130's `jobs` skill).
 
 | Shape | Where | Status |
 | --- | --- | --- |
-| Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124) |
+| Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124, D147, D148, D211) |
 | SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105) |
-| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136) |
+| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136, D141, D147, D211) |
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
 | Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115) |
-| Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100) |
-| Admin operations (20), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105) |
+| Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100, D141, D143, D202) |
+| Admin operations (20), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105, D148, D184, D190, D203, D231) |
 | Admin UI serving, routes and auth model | [data-shapes.md](./data-shapes.md) §6, [security.md](./security.md), [L3 admin-ui flow](./L3-flows/admin-ui.md) | decided (D131, D132) |
-| MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113) |
+| MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113, D120, D137, D201, D204, D211) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68, D85, D89, D100, D105) |
-| Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101) |
-| Threat model | [security.md](./security.md) | decided (D69, D79, D135, D136) |
+| Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101, D136, D141, D147, D205, D211, D238) |
+| Threat model | [security.md](./security.md) | decided (D69, D79, D135, D136, D148, D199, D211) |
 
 ## Storage
 
@@ -109,7 +109,7 @@ D45, D71, D82).
 | Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10, `schemars` 1.2.3 | decided (D75, D106) |
 | Dev dependencies | `tempfile` 3.27.0; `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 / `bm25`, in-database | decided (D70, D104) |
-| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 7.3.8, TypeScript 5.9.3, Tailwind CSS 4.3.5 (`@tailwindcss/vite`), class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; `ui/dist` committed and embedded with `include_dir` 0.7.4; `tower` 0.5.3 (`util`) for the API/SPA dispatch; npm lockfile `ui/package-lock.json` | decided (D131, D132) |
+| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5 (`@tailwindcss/vite`), class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; Vitest 4.1.12 helper tests; `ui/dist` committed and embedded with `include_dir` 0.7.4; `tower` 0.5.3 (`util`) for the API/SPA dispatch; npm lockfile `ui/package-lock.json` | decided (D131, D132, D144, D237) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
 deliberately. Sources: research [spec-closeout-references](../docs/research/2026-12-23-spec-closeout-references.md) and [spec-closeout-additions](../docs/research/2026-12-23-spec-closeout-additions.md).

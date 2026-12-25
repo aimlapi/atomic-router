@@ -25,7 +25,7 @@ fn dynamic_wasm_bytes() -> Vec<u8> {
             }
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let status = Command::new(cargo)
+            let output = Command::new(cargo)
                 .current_dir(&root)
                 .args([
                     "build",
@@ -39,9 +39,21 @@ fn dynamic_wasm_bytes() -> Vec<u8> {
                     "--target-dir",
                     "target/dynamic",
                 ])
-                .status()
+                .env_remove("RUSTC_WRAPPER")
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_LLVM_COV")
+                .env_remove("CARGO_LLVM_COV_TARGET_DIR")
+                .env_remove("CARGO_LLVM_COV_BUILD_DIR")
+                .env_remove("LLVM_PROFILE_FILE")
+                .output()
                 .expect("build dynamic test-plugin");
-            assert!(status.success(), "dynamic test-plugin build failed");
+            assert!(
+                output.status.success(),
+                "dynamic test-plugin build failed ({})\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             std::fs::read(
                 root.join("target/dynamic/wasm32-wasip2/release/atomic_router_test_plugin.wasm"),
             )
@@ -87,28 +99,7 @@ fn pid(id: &str) -> String {
 fn ensure_install_stub() {
     static STUB: OnceLock<()> = OnceLock::new();
     STUB.get_or_init(|| {
-        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:18080") else {
-            return;
-        };
-        listener.set_nonblocking(true).expect("nonblocking stub");
-        std::thread::Builder::new()
-            .name("p11-install-stub".to_string())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("stub runtime");
-                runtime.block_on(async move {
-                    let listener =
-                        tokio::net::TcpListener::from_std(listener).expect("tokio stub listener");
-                    let app = axum::Router::new().route(
-                        "/install",
-                        axum::routing::get(|| async { axum::Json(json!({})) }),
-                    );
-                    let _ = axum::serve(listener, app).await;
-                });
-            })
-            .expect("spawn install stub thread");
+        support::spawn_install_stub("p11");
     });
 }
 
@@ -207,16 +198,29 @@ async fn p11_dynamic_install_sync_refresh_and_removed_entries() {
     assert_eq!(body["contract"], CONTRACT);
     assert_eq!(body["catalog_ttl_s"], 3600);
     assert_eq!(body["sync_error"], Value::Null);
-    assert!(body["synced_at"].as_i64().unwrap() > 0);
+    // M-5 (D216): install returns after describe+hook and marks the dynamic plugin due
+    // (`synced_at = 0`); the background catalog loop syncs and ingests the snapshot.
+    assert_eq!(body["synced_at"], 0, "{body}");
     let plugin_id = body["id"].as_str().unwrap().to_string();
     assert_eq!(plugin_id, "local:dynplug");
-    // Install-time sync ran and ingested the snapshot entries next to the static ones.
-    let tools = tool_local_names(&h).await;
+    let tools = wait_for_tools(&h, |names| {
+        names == ["dyn_alpha", "dyn_beta", "echo", "image"]
+    })
+    .await;
     assert_eq!(
         tools,
         vec!["dyn_alpha", "dyn_beta", "echo", "image"],
         "{tools:?}"
     );
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        &format!("/plugins/{}", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["plugin"]["synced_at"].as_i64().unwrap() > 0, "{body}");
 
     // A snapshot change removes entries no longer in the descriptor (replacement semantics).
     let second = snapshot(&[("dyn_gamma", "Gamma")]);
@@ -344,7 +348,7 @@ async fn p11_dynamic_setting_change_wakes_sync_and_refresh_still_works() {
     assert_eq!(tools, vec!["dyn_alpha", "echo", "image"], "{tools:?}");
     let wake = started.elapsed();
     assert!(
-        wake < Duration::from_secs(20),
+        wake < harness::ready_timeout(),
         "setting change wake took {wake:?}"
     );
     let (status, body) = admin_request(
@@ -401,14 +405,30 @@ async fn p11_dynamic_sync_failure_keeps_snapshot_and_sets_sync_error() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "active");
-    assert!(
-        body["sync_error"]
+    let plugin_id = body["id"].as_str().unwrap().to_string();
+    // M-5: install returns before `sync()`; the background loop runs it, fails and sets
+    // `sync_error` while keeping the static pre-sync catalog.
+    let deadline = Instant::now() + harness::ready_timeout();
+    loop {
+        let (status, detail) = admin_request(
+            &h,
+            reqwest::Method::GET,
+            &format!("/plugins/{}", pid(&plugin_id)),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        if detail["plugin"]["sync_error"]
             .as_str()
             .unwrap_or_default()
-            .contains("sync failed"),
-        "{body}"
-    );
-    let plugin_id = body["id"].as_str().unwrap().to_string();
+            .contains("sync failed")
+        {
+            assert_eq!(detail["plugin"]["status"], "active", "{detail}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "sync_error never set: {detail}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert_eq!(tool_local_names(&h).await, vec!["echo", "image"]);
 
     // A successful refresh syncs, ingests the snapshot and clears sync_error.
@@ -538,24 +558,33 @@ async fn p11_github_token_only_to_base_origin_and_errors_hint_env() {
     support::clear_github_requests();
     support::set_github_latest_tag("v9.9.9");
     let base_url = support::base_url();
-    // SAFETY: only this test mutates these process env vars in this test binary.
-    unsafe {
-        std::env::set_var("ATOMIC_ROUTER_GITHUB_BASE_URL", &base_url);
-        std::env::set_var("ATOMIC_ROUTER_GITHUB_TOKEN", "sekret-token");
-    }
-    let tag =
-        atomic_router_control::plugins::github_latest_tag("org", "repo", Duration::from_secs(5))
-            .await
-            .expect("latest tag");
+    // Serialize process-env mutation and keep the window minimal (F10).
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let tag = {
+        let _guard = ENV_LOCK.lock().await;
+        // SAFETY: the lock serializes the only env mutation in this test binary.
+        unsafe {
+            std::env::set_var("ATOMIC_ROUTER_GITHUB_BASE_URL", &base_url);
+            std::env::set_var("ATOMIC_ROUTER_GITHUB_TOKEN", "sekret-token");
+        }
+        let tag = atomic_router_control::plugins::github_latest_tag(
+            "org",
+            "repo",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("latest tag");
+        unsafe {
+            std::env::remove_var("ATOMIC_ROUTER_GITHUB_BASE_URL");
+            std::env::remove_var("ATOMIC_ROUTER_GITHUB_TOKEN");
+        }
+        tag
+    };
     assert_eq!(tag, "v9.9.9");
     assert_eq!(
         support::github_auth_headers(),
         vec![Some("Bearer sekret-token".to_string())]
     );
-    unsafe {
-        std::env::remove_var("ATOMIC_ROUTER_GITHUB_BASE_URL");
-        std::env::remove_var("ATOMIC_ROUTER_GITHUB_TOKEN");
-    }
     support::set_github_latest_tag("v1");
 }
 
@@ -714,4 +743,67 @@ async fn p11_migration_0004_migrates_a_0003_database() {
     // Fresh databases also land on 4.
     let fresh = atomic_router_store::Db::open(&dir.path().join("fresh.sqlite3")).unwrap();
     assert_eq!(fresh.user_version().unwrap(), 4);
+}
+
+#[tokio::test]
+async fn p11_search_tool_boosts_name_tags_and_exact_short_tokens() {
+    support::set_install_status("dynsearch", 200);
+    let base = support::base("dynsearch");
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_dynamic_wasm(dir.path(), "dynsearch");
+    let h = Harness::start();
+    // `catalog_search`/`category` must not match the short token `cat`; `image_generate`
+    // carries `image` in its name and tags; `image_notes` mentions image in description only.
+    let entries = json!({
+        "schema_version": 1,
+        "entries": [
+            {"name": "catalog_search", "description": "Browse the category catalog", "tags": ["catalog"], "price_calls": 0.0},
+            {"name": "image_notes", "description": "Generate an image from notes", "tags": ["notes"], "price_calls": 0.0},
+            {"name": "image_generate", "description": "Generate an image", "tags": ["image", "media"], "price_calls": 0.0}
+        ]
+    })
+    .to_string();
+    let (status, body) = install(
+        &h,
+        &source,
+        json!({
+            "upstream_url": base,
+            "api_key": "k",
+            "catalog_json": entries,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    wait_for_tools(&h, |names| names.contains(&"image_generate".to_string())).await;
+
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        "/tools/search?q=generate%20an%20image%20of%20a%20cat&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let items = body["items"].as_array().unwrap();
+    let names: Vec<&str> = items
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[0], "local_dynsearch__image_generate", "{body}");
+    assert!(names.contains(&"local_dynsearch__image_notes"), "{body}");
+    assert!(
+        !names.iter().any(|name| name.contains("catalog_search")),
+        "short token `cat` must not prefix-match catalog: {body}"
+    );
+
+    // Query `cat` alone matches only entries with the exact token.
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        "/tools/search?q=cat&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 0, "{body}");
 }

@@ -30,9 +30,12 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "Apache-2.0"
+description = "atomic-router — a local router for everything an agent needs"
+repository = "https://github.com/aimlapi/atomic-router"
+rust-version = "1.100"
 
 [workspace.dependencies]
 # Runtime and HTTP (D75, D106)
@@ -50,8 +53,7 @@ rusqlite = { version = "=0.44.0", features = ["bundled"] }
 wasmtime = "=52.0.0"
 wasmtime-wasi = "=52.0.0"
 wit-bindgen = "=0.64.1"
-# API formats (D75)
-switchyard-protocol = "=0.5.0"
+# API formats (D75); switchyard-protocol 0.5.0 is a transitive dependency (D75, D236)
 switchyard-translation = "=0.5.0"
 # Serialization (D75); `toml` is not pinned in the spec — nearest cached latest used.
 serde = { version = "=1.0.230", features = ["derive"] }
@@ -71,7 +73,6 @@ tracing-subscriber = "=0.3.24"
 clap = { version = "=4.6.10", features = ["derive"] }
 schemars = "=1.2.3"
 # Proc-macro tooling (control-macros); exact pins matching Cargo.lock
-proc-macro2 = "=1.0.107"
 quote = "=1.0.47"
 syn = { version = "=3.0.10", features = ["full"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
@@ -79,9 +80,15 @@ futures-util = { version = "=0.3.34", default-features = false, features = ["sin
 tempfile = "=3.27.0"
 
 [workspace.lints.cargo]
-unused_workspace_dependencies = "allow"
+unused_workspace_dependencies = "warn"
 
-# switchyard-protocol 0.5.0 enables serde_json/preserve_order workspace-wide, which
-# pushes RouterError past clippy's 128-byte Err threshold.
+# switchyard-protocol 0.5.0 (transitive via switchyard-translation) enables
+# serde_json/preserve_order workspace-wide, which pushes RouterError past clippy's
+# 128-byte Err threshold.
 [workspace.lints.clippy]
 result_large_err = "allow"
+
+# Release builds embed Wasmtime and the admin UI; thin LTO trims the shipped binary
+# without the compile-time cost of fat LTO (D236).
+[profile.release]
+lto = "thin"

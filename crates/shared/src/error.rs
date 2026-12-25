@@ -155,7 +155,8 @@ impl RouterError {
         }
     }
 
-    /// A provider's own error, kept verbatim (D16, D81).
+    /// A provider's own error (D16, D81). The message is sanitized for record safety
+    /// (S-07): control characters become spaces and the text is capped at 200 chars.
     pub fn provider_error(
         status: u16,
         code: impl Into<String>,
@@ -165,7 +166,10 @@ impl RouterError {
             kind: ErrorKind::ProviderError,
             status,
             code: code.into(),
-            message: message.into(),
+            message: crate::text::sanitize_error_text(
+                &message.into(),
+                crate::text::MAX_ERROR_MESSAGE_CHARS,
+            ),
             details: None,
         }
     }
@@ -336,6 +340,26 @@ mod tests {
         let admin = err.admin_envelope();
         assert!(admin["error"].get("details").is_none());
         assert_eq!(err.decisions_envelope()["error"]["code"], "not_found");
+    }
+
+    #[test]
+    fn provider_error_sanitizes_message_and_caps_length() {
+        let long = format!("first line\n\tsecond {}", "z".repeat(400));
+        let err = RouterError::provider_error(502, "upstream", long);
+        assert_eq!(
+            err.message.chars().count(),
+            crate::text::MAX_ERROR_MESSAGE_CHARS
+        );
+        assert!(
+            !err.message.chars().any(char::is_control),
+            "{:?}",
+            err.message
+        );
+        assert!(err.message.starts_with("first line second "));
+        assert_eq!(
+            RouterError::provider_error(400, "bad", "a\r\nb").message,
+            "a b"
+        );
     }
 
     #[test]

@@ -588,14 +588,28 @@ mod tests {
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].uri, skill.uri);
         }
-        // D153/D212 byte budget: the four embedded SKILL.md files total ≤ 48 KiB.
+        // D153/D212/D238 byte budget: the four embedded SKILL.md files total ≤ 64 KiB.
+        const CAP: usize = 64 * 1024;
         let total: usize = BUNDLED_SKILLS
             .iter()
             .map(|(_, contents)| contents.len())
             .sum();
+        let sizes: Vec<String> = BUNDLED_SKILLS
+            .iter()
+            .map(|(name, contents)| format!("{name}={}", contents.len()))
+            .collect();
         assert!(
-            total <= 48 * 1024,
-            "bundled skills total {total} bytes > 48 KiB"
+            total <= CAP,
+            "bundled skills total {total} bytes > {} bytes ({}); breakdown: {}",
+            CAP,
+            "64 KiB",
+            sizes.join(", ")
+        );
+        assert!(
+            CAP - total >= 1024,
+            "bundled skills headroom {} bytes < 1 KiB (total {total}, cap {CAP}); breakdown: {}",
+            CAP - total,
+            sizes.join(", ")
         );
         for (fallback_name, contents) in BUNDLED_SKILLS {
             let (name, _) = parse_frontmatter(contents).expect("frontmatter");

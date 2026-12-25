@@ -188,28 +188,37 @@ pub(crate) fn models_with_snapshot(snapshot: Option<&str>) -> Vec<Model> {
     names.iter().map(|name| decision_model(name)).collect()
 }
 
-pub(crate) fn load_snapshot() -> Option<String> {
-    std::fs::read_to_string(SNAPSHOT_PATH).ok()
+pub(crate) fn load_snapshot_at(path: &str) -> Option<String> {
+    std::fs::read_to_string(path).ok()
 }
 
-/// Writes the snapshot atomically (temp file + rename in `/data`).
-pub(crate) fn write_snapshot(snapshot: &Value) -> Result<(), ProviderError> {
+pub(crate) fn load_snapshot() -> Option<String> {
+    load_snapshot_at(SNAPSHOT_PATH)
+}
+
+/// Writes the snapshot atomically (temp file + rename) at `path`.
+pub(crate) fn write_snapshot_at(path: &str, snapshot: &Value) -> Result<(), ProviderError> {
     let bytes = serde_json::to_vec(snapshot).map_err(|error| ProviderError {
         status: 500,
         code: "internal".to_string(),
         message: format!("serialize catalog snapshot: {error}"),
     })?;
-    let tmp = format!("{SNAPSHOT_PATH}.tmp");
+    let tmp = format!("{path}.tmp");
     std::fs::write(&tmp, bytes).map_err(|error| ProviderError {
         status: 500,
         code: "internal".to_string(),
         message: format!("write catalog snapshot: {error}"),
     })?;
-    std::fs::rename(&tmp, SNAPSHOT_PATH).map_err(|error| ProviderError {
+    std::fs::rename(&tmp, path).map_err(|error| ProviderError {
         status: 500,
         code: "internal".to_string(),
         message: format!("replace catalog snapshot: {error}"),
     })
+}
+
+/// Writes the snapshot atomically (temp file + rename in `/data`).
+pub(crate) fn write_snapshot(snapshot: &Value) -> Result<(), ProviderError> {
+    write_snapshot_at(SNAPSHOT_PATH, snapshot)
 }
 
 #[cfg(test)]
@@ -311,6 +320,47 @@ mod tests {
         assert_eq!((error.status, error.code.as_str()), (502, "upstream_error"));
         let error = parse_models_response(b"not json").expect_err("json");
         assert_eq!((error.status, error.code.as_str()), (502, "upstream_error"));
+    }
+
+    #[test]
+    fn snapshot_write_and_load_round_trip_and_errors() {
+        let dir = std::env::temp_dir().join(format!("jev-catalog-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("catalog.json");
+        let path_text = path.to_str().unwrap();
+        assert!(load_snapshot_at(path_text).is_none(), "missing snapshot");
+        let live = parse_models_response(
+            br#"{"models":[{"name":"jev-latest","description":"Latest","release_date":"2026-10-22"}]}"#,
+        )
+        .expect("parses");
+        let snapshot = snapshot_json(&live);
+        write_snapshot_at(path_text, &snapshot).expect("write snapshot");
+        assert!(
+            !path.with_extension("json.tmp").exists(),
+            "tmp renamed away"
+        );
+        let loaded = load_snapshot_at(path_text).expect("snapshot readable");
+        let names: Vec<String> = models_with_snapshot(Some(&loaded))
+            .into_iter()
+            .map(|model| model.declared_name)
+            .collect();
+        assert!(names.contains(&"jev-latest".to_string()), "{names:?}");
+        assert_eq!(names.len(), 4);
+
+        // An unwritable directory path surfaces io_error (not a panic).
+        let error = write_snapshot_at(
+            dir.join("missing-dir/catalog.json").to_str().unwrap(),
+            &snapshot,
+        )
+        .expect_err("write error");
+        assert_eq!(error.status, 500);
+        assert_eq!(error.code, "internal");
+        assert!(
+            error.message.contains("write catalog snapshot"),
+            "{}",
+            error.message
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

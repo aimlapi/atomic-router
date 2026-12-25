@@ -43,7 +43,7 @@ sequenceDiagram
   name.
 - **Bundled skills** (D65, D104): `atomic-router` (endpoints, models, `search_tool`, admin
   tools/plugins/security), `atomic-router-plugins`, `atomic-router-security` and
-  `add-a-plugin` (build and install a provider module), owner `router`, 4 skills ≤ 48 KiB (D212)
+  `add-a-plugin` (build and install a provider module), owner `router`, 4 skills ≤ 64 KiB (D212, D238)
   (D153);
   embedded in the binary, not rows in `skills`.
 - **Plugin skills** (D65): declared in the descriptor (`skills`), stored in `skills`, owner =

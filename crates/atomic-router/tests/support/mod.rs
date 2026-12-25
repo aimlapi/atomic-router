@@ -51,6 +51,7 @@ struct BaseState {
     recorded: HashMap<String, Vec<Value>>,
     delays: HashMap<String, Duration>,
     realtime_refusal: Option<(u16, String)>,
+    realtime_close: bool,
 }
 
 struct ServerState {
@@ -104,6 +105,52 @@ fn server() -> &'static (String, Arc<ServerState>) {
             .expect("spawn fake upstream thread");
         (format!("http://{addr}"), state)
     })
+}
+
+/// Loopback `/install` stub on the test plugin's default upstream (`127.0.0.1:18080`)
+/// answering `200 {}`. The port is fixed by the test plugin's `upstream_url` default
+/// (`http://127.0.0.1:18080`); a bind failure panics with the port and OS error instead of
+/// silently leaving the stub down (F10). Call once per test binary (wrapped in `OnceLock`
+/// by the caller); a previous binary's stub is released when the process exits.
+pub fn spawn_install_stub(label: &str) -> std::net::SocketAddr {
+    let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 18080));
+    let mut last_error = None;
+    for _ in 0..20 {
+        match std::net::TcpListener::bind(addr) {
+            Ok(listener) => {
+                listener.set_nonblocking(true).expect("nonblocking stub");
+                let bound = listener.local_addr().expect("stub addr");
+                std::thread::Builder::new()
+                    .name(format!("{label}-install-stub"))
+                    .spawn(move || {
+                        let runtime = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .expect("stub runtime");
+                        runtime.block_on(async move {
+                            let listener = tokio::net::TcpListener::from_std(listener)
+                                .expect("tokio stub listener");
+                            let app = axum::Router::new().route(
+                                "/install",
+                                axum::routing::get(|| async { axum::Json(json!({})) }),
+                            );
+                            let _ = axum::serve(listener, app).await;
+                        });
+                    })
+                    .expect("spawn install stub thread");
+                return bound;
+            }
+            Err(error) => {
+                last_error = Some(error);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+    panic!(
+        "cannot bind the test plugin's default upstream stub on 127.0.0.1:18080 ({}) — another process is using the port: {}",
+        label,
+        last_error.expect("bind error")
+    );
 }
 
 /// The fake upstream's base URL (`http://127.0.0.1:<port>`).
@@ -183,6 +230,15 @@ pub fn script_realtime(id: &str, messages: &[&str]) {
     for message in messages {
         script_surface(id, "realtime", *message);
     }
+}
+
+/// Makes the fake upstream close the realtime WS right after sending any scripted events
+/// (a clean peer close; with no scripted event this ends the session before the first
+/// event).
+pub fn set_realtime_close(id: &str) {
+    let (_, state) = server();
+    let mut bases = state.bases.lock().unwrap();
+    bases.entry(id.to_string()).or_default().realtime_close = true;
 }
 
 /// Delays the response of `surface` under base `id` by `delay` (recorded payloads are
@@ -366,7 +422,7 @@ async fn surface_get(
         )
             .into_response();
     }
-    let (scripted, delay): (Vec<String>, Duration) = {
+    let (scripted, delay, close): (Vec<String>, Duration, bool) = {
         let mut bases = state.bases.lock().unwrap();
         let entry = bases.entry(id).or_default();
         if let Some((status, body)) = entry.realtime_refusal.take() {
@@ -383,7 +439,7 @@ async fn surface_get(
             .map(|queue| queue.drain(..).collect())
             .unwrap_or_default();
         let delay = entry.delays.get("realtime").copied().unwrap_or_default();
-        (scripted, delay)
+        (scripted, delay, entry.realtime_close)
     };
     ws.on_upgrade(move |mut socket| async move {
         if !delay.is_zero() {
@@ -395,8 +451,12 @@ async fn surface_get(
                 .await
                 .is_err()
             {
-                break;
+                return;
             }
+        }
+        if close {
+            let _ = socket.send(axum::extract::ws::Message::Close(None)).await;
+            return;
         }
         while let Some(Ok(message)) = socket.recv().await {
             let _ = socket.send(message).await;

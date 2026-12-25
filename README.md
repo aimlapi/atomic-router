@@ -21,12 +21,14 @@ curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.
 Detects Linux x86_64 or macOS (x86_64/arm64), verifies `SHA256SUMS`, installs to
 `$HOME/.local/bin` and sets up a login service that runs now and at every login
 (`ATOMIC_ROUTER_NO_SERVICE=1` skips the service; env vars: `ATOMIC_ROUTER_VERSION`,
-`ATOMIC_ROUTER_INSTALL_DIR`, `ATOMIC_ROUTER_GITHUB_TOKEN` for private forks). Like any
-`curl | sh` installer, pin a version or download and read `install.sh` first; it fails
-closed on a checksum mismatch. First boot writes
+`ATOMIC_ROUTER_INSTALL_DIR`, `ATOMIC_ROUTER_START_TIMEOUT`, `ATOMIC_ROUTER_GITHUB_TOKEN`
+for private forks). Like any
+`curl | sh` installer, pin a version or download and read `install.sh` first — a pipeline
+hides a failed `curl` (use `curl -fsSL … -o /tmp/install.sh && sh /tmp/install.sh` or `set
+-o pipefail`); it requires `HOME` and fails closed on a checksum mismatch. First boot writes
 `~/.atomic-router/{config.toml,admin.token,router.sqlite3}` and installs the eight shipped
 plugins from their GitHub release ids. Service units are per-config (unique launchd label
-per config path, install-time `HOME`, `umask 0077`), install is idempotent, and state is
+and systemd unit name per config path, install-time `HOME`, `umask 0077`), install is idempotent, and state is
 private: 0700 dirs, 0600 files (database, token, config, plugin modules/data, logs).
 
 ## 60-second quickstart
@@ -46,13 +48,14 @@ private: 0700 dirs, 0600 files (database, token, config, plugin modules/data, lo
    `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=atomic-router-local`;
    OpenAI-style base `http://127.0.0.1:8787/v1`); MCP endpoint
    `http://127.0.0.1:8788/mcp`. Any client key is accepted unless you set
-   `[auth] data_tokens` — then paste one of those tokens (the Connect page shows
+   `[auth] data_tokens` — then paste one of those tokens (data-plane snippets show
    `<your data_token>` as a placeholder); `[mcp] require_token = true` requires the same
-   token on every `/mcp` request (otherwise `/mcp` is any-key and exposes all 20 admin
-   tools).
+   token on every `/mcp` request (otherwise `/mcp` stays any-key — its snippets keep the
+   `atomic-router-local` sample — and exposes all 20 admin tools).
 4. **Add a provider key** — Admin UI → Plugins → set `api_key` (or MCP
    `admin_settings_set`); the plugin's dynamic catalog syncs in the background right away.
-   Keys needed: [`docs/keys-needed.md`](./docs/keys-needed.md).
+   Keys needed: [`docs/keys-needed.md`](./docs/keys-needed.md). `[limits] budget_usd` caps
+   data-plane spend and MCP catalog tool calls; admin token file errors fail closed.
 
 Media entries are MCP tools too — qualify an ambiguous name with the provider short name,
 e.g. `curl -sS http://127.0.0.1:8787/v1/images/generations -H 'Content-Type:
@@ -79,7 +82,7 @@ Eight ship in this repo:
 - **hirebase** — 16 job-market tools and the `hirebase` skill.
 - **atomic-mail** — the hosted Atomic Mail MCP's 14 `mail_*` tools and the `atomic-mail` skill.
 - **jev** — decision (TypeSafe System One `noul`/`choice`/`score`/`box`), dynamic models.
-- **jobs** — six `jobs_*` application-workflow tools + `jobs` skill (job-text-aware matching and `limit: 0` estimate totals, validated profile, preview-before-send); depends on hirebase, atomic-mail and jev.
+- **jobs** — six `jobs_*` application-workflow tools + `jobs` skill (job-text-aware matching and `limit: 0` estimate totals, validated profile, preview-before-send bound to a `preview_hash`); depends on hirebase, atomic-mail and jev.
 
 Install more (or your own) from a GitHub release asset (`github:org/repo:tag:asset`) or a
 local `.wasm`. Details and caveats: [`docs/plugins.md`](./docs/plugins.md).

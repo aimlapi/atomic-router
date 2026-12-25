@@ -10,6 +10,7 @@ pub mod records;
 pub mod rows;
 pub mod settings;
 
+pub use catalog::EntryMeta;
 pub use db::Db;
 
 /// Errors surfaced by `store`.

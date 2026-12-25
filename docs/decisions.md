@@ -8298,3 +8298,822 @@ had no cleanup step and forgot it.
 `.agents/skills/change/SKILL.md`, `.claude/skills/housekeeping`.
 
 **Tests.** None (docs/skills-only change); `cargo fmt --check` untouched.
+
+---
+
+## D231 — Connect key guidance separates the data plane from the MCP plane
+
+*2026-12-25*
+
+**Decision.** `admin_connect_info` (`client_key.note`), the `atomic-router connect`
+summary and the admin UI Connect page state the **data-plane** key requirement
+(`[auth] data_tokens`) and the **MCP** key requirement (`[mcp] require_token`, D211)
+separately; `client_key.mode` still describes the data plane. `connect_snippets` takes
+separate data-plane and MCP samples: data-plane fields use the placeholder
+`<your data_token>` in required mode, while MCP `Authorization` headers use the any-key
+sample `atomic-router-local` unless `mcp_requires_token` is true. The CLI always prints an
+`MCP auth` line (required data token or any-key). `connect_info_json` takes a
+`ConnectInfoParts` struct instead of ten positional arguments (drops the
+`too_many_arguments` allow). UIs show two badges (`Data plane: …`, `MCP: …`) and adapt
+Freehand/Cursor MCP headers independently of the data-plane key.
+
+**Why.** The old copy said "the data and MCP planes require one of the configured
+`[auth] data_tokens`" whenever `data_tokens` was set, but `/mcp` stays any-key unless
+`[mcp] require_token = true` (default false) — contradicting README/usage/spec/security
+and the same Connect card.
+
+**Cost.** Snippets in required-data/any-key-MCP mode carry different keys for different
+planes; the Connect JSON shape is unchanged (same fields, corrected contents).
+
+**Refs.** D15, D79, D136, D190, D203, D211; `crates/control/src/connect.rs`,
+`crates/atomic-router/src/lib.rs`, `ui/src/pages/Connect.tsx`, `ui/src/lib/connect.ts`,
+`docs/usage.md`, `docs/self-hosting.md`, `SECURITY.md`, `skills/*`.
+
+**Tests.** `p16_connect_rest_and_mcp_any_key_mode`,
+`p16_connect_required_data_tokens_mode` (data plane placeholder, MCP any-key sample, note
+text), `p16_connect_mcp_requires_token_flag`, `p16_connect_cli_summary_live_and_fallback`;
+`ui/src/lib/helpers.test.ts` (`dataKeyValue`/`mcpKeyValue`).
+
+---
+
+## D232 — `atomic-router connect` probes `--admin-addr` before the configured listener
+
+*2026-12-25*
+
+**Decision.** When `run.json` is absent or stale, `connect` tries the `--admin-addr`
+override first, then the configured `[listen].admin`, then a stale `run.json`'s admin
+listener. `--admin-addr` help and the `connect` doc say that a live router recorded in
+`run.json` is read first and the override is otherwise probed before the configured
+listener.
+
+**Why.** The code pushed the configured listener first, so with another router answering
+on the configured port the override was ignored and the other router's URLs were printed.
+
+**Cost.** None; a stale/foreign configured listener can no longer shadow an explicit
+override.
+
+**Refs.** D192, D196, D231; `crates/atomic-router/src/lib.rs`,
+`crates/atomic-router/src/main.rs`.
+
+**Tests.** `p16_connect_cli_prefers_admin_addr_override_before_configured`.
+
+---
+
+## D233 — Connect's Freehand sample uses a configured plugin's chat model or `<chat-model>`
+
+*2026-12-25*
+
+**Decision.** `ui/src/lib/connect.ts::sampleChatModel` picks the first chat model whose
+plugin is `active` and has no `missing_settings`; otherwise the sample uses the
+`<chat-model>` placeholder and the card tells the user to set a provider key first. The
+Connect resource loads plugins alongside models.
+
+**Why.** On a fresh keyless install the alphabetically first chat model belonged to a
+plugin whose `api_key` was unset, so the copy-paste Freehand command failed with
+`missing required setting api_key`.
+
+**Cost.** One extra `admin_plugins_list` call on the Connect page; unconfigured installs
+show a placeholder until a key is set.
+
+**Refs.** D184, D186, D190, D209; `ui/src/lib/connect.ts`, `ui/src/pages/Connect.tsx`,
+`spec/L3-flows/admin-ui.md`, `docs/usage.md`.
+
+**Tests.** `ui/src/lib/helpers.test.ts` (`sampleChatModel`), `p7_admin_ui` bundle needles
+(`<chat-model>`, `Data plane:`, `MCP:`).
+
+---
+
+## D234 — Linux systemd user unit is unique per canonical config path
+
+*2026-12-25*
+
+**Decision.** Mirror the macOS per-config launchd label: the systemd user unit is
+`~/.config/systemd/user/atomic-router-<8 hex of SHA-256(canonical config path)>.service`
+(shared hash helper with `service_label`). `service install` migrates the pre-D234 fixed
+`atomic-router.service` (disable `--now`, remove, restore on failure); `uninstall` removes
+the per-config unit and any legacy unit; `status` warns when the loaded unit's
+`FragmentPath` is not this install's unit and when a legacy unit is present/active.
+`--help` and `docs/self-hosting.md` describe the per-config unit and migration.
+
+**Why.** A single fixed unit shared by every `--config`/`HOME` let a second install
+overwrite and control the first; `status` could not warn on a mismatch because it did not
+receive the config.
+
+**Cost.** A different unit name on Linux (the system-wide `/etc/systemd/system` example in
+self-hosting is unaffected); migration runs once on upgrade.
+
+**Refs.** D182, D197; `crates/atomic-router/src/service.rs`,
+`crates/atomic-router/tests/p14_service.rs`, `docs/self-hosting.md`,
+`skills/atomic-router/SKILL.md`, `spec/implementation-plan.md`.
+
+**Tests.** `p14_systemd_unit_contents` (unit name/value path uniqueness),
+`p14_linux_service_install_status_uninstall_with_systemctl_shim` (legacy migration,
+per-config unit file, systemctl calls).
+
+---
+
+## D235 — CI and release hardening: aimlapi tests, all-targets clippy, release gate
+
+*2026-12-25*
+
+**Decision.** The verification sequence (AGENTS.md, CONTRIBUTING.md,
+`spec/implementation-plan.md`, `.github/workflows/ci.yml`) adds
+`cargo test -p atomic-router-provider-aimlapi --lib`; clippy runs with `--all-targets` and
+a second step lints the ten wasm guest crates on the host target
+(`cargo clippy -p … --all-targets -- -D warnings`). The duplicate conformance step in CI
+is removed (the crate is a workspace member). The release workflow gains a `version` job
+(tag = `v[workspace.package] version` = `ui/package.json` version = `[plugins] default`
+tag), `timeout-minutes` on every job, top-level `contents: read` with `contents: write`
+only on the `release` job, and release jobs `needs: version`. A weekly `advisories.yml`
+runs `cargo audit` and `npm audit --omit=dev`. `p13_release_version_consistency` tests the
+version/tag agreement in-tree. Fixed the three existing clippy lints
+(`telemetry/src/writer.rs`, `provider-atomic-mail/src/mcp.rs`, `test-plugin/src/lib.rs`).
+
+**Why.** `provider-aimlapi`'s unit tests never ran in CI; `--all-targets` and guest crates
+escaped clippy; a tag could ship a binary whose version and default plugin ids disagreed;
+the workflow token was write-wide with no timeouts; no advisory scan existed.
+
+**Cost.** CI runs ~46 more provider tests and clippy on ten more targets; the tag check
+fails a release whose versions diverge.
+
+**Refs.** D75, D106, D152, D153, D194, D212, D213; `.github/workflows/{ci,release,advisories}.yml`,
+`AGENTS.md`, `CONTRIBUTING.md`, `spec/implementation-plan.md`,
+`crates/atomic-router/tests/p13_distribution.rs`, `crates/telemetry/src/writer.rs`,
+`crates/provider-atomic-mail/src/mcp.rs`, `crates/test-plugin/src/lib.rs`.
+
+**Tests.** `cargo test -p atomic-router-provider-aimlapi --lib` (46 tests),
+`p13_release_version_consistency`, `cargo clippy --all-targets` on the workspace and guest
+crates.
+
+---
+
+## D236 — Unused deps removed; workspace metadata and thin-LTO release profile
+
+*2026-12-25*
+
+**Decision.** Drop `serde` and `switchyard-protocol` from `atomic-router-translation` and
+`tracing` from `atomic-router-ingress`; drop the now-unused `switchyard-protocol` entry
+from `[workspace.dependencies]`; set `unused_workspace_dependencies = "warn"`. Add
+`description`, `repository`, `homepage`, `rust-version = "1.100"` to `[workspace.package]`
+(inherited by the `atomic-router` binary) and `[profile.release] lto = "thin"`. `.gitignore`
+drops the dead `!.env.example` negation and ignores `.idea/`, `.vscode/`, `*.profraw`,
+`lcov.info` and `/coverage/`.
+
+**Why.** The three per-crate deps were unreferenced; `cargo metadata` saw blank package
+metadata; the default release profile left size on the table; housekeeping needed
+coverage/editor ignores.
+
+**Cost.** Slightly longer release builds (thin LTO); `Cargo.lock` refreshed.
+
+**Refs.** D75, D106; `Cargo.toml`, `crates/atomic-router/Cargo.toml`,
+`crates/{translation,ingress}/Cargo.toml`, `.gitignore`; the unused `proc-macro2` workspace
+entry is removed too.
+
+**Tests.** `cargo check --workspace --all-targets`, `cargo test --workspace` (dep tree
+unchanged).
+
+---
+
+## D237 — Admin UI: friendly Overview labels, accessibility cluster, THead class merge, helper tests
+
+*2026-12-25*
+
+**Decision.** Overview uses `pluginLabel` (shared `pluginHelp.ts` map) instead of the
+stale `pluginDisplayName` (removed). Accessibility: `Dialog` gets `aria-labelledby`/
+`aria-describedby` ids, initial focus, Tab trap and focus restore; `Tabs` get
+`tablist`/`tab` roles, `aria-selected`, roving tabindex and arrow/Home/End keys;
+`DropdownMenu` exposes `aria-haspopup`/`aria-expanded` on its trigger and arrow-key item
+navigation; `TH` defaults `scope="col"`; a shared `focusRing` class is applied to
+`CopyButton`, the password/secret reveal buttons, sidebar links/theme/sign-out/menu
+buttons. `THead` merges `class` via `splitProps`+`cn` (N4). Add Vitest (`npm run test`,
+node environment) with pure-helper tests for `connect.ts`, `format.ts`, `status.ts` and
+`pluginHelp.ts`, wired into CI and the UI docs; `ui/dist` rebuilt.
+
+**Why.** Overview showed raw GitHub plugin ids while every other page showed friendly
+names; dialog/tabs/menu/table/focus styling gaps made keyboard and screen-reader use
+weak; the UI had no unit tests.
+
+**Cost.** One dev dependency (`vitest` 4.1.12) and a ~150 ms test run in CI; bundle size
+essentially unchanged.
+
+**Refs.** D131, D132, D144, D210; `ui/src/**`, `ui/package.json`, `ui/vitest.config.ts`,
+`ui/dist`, `.github/workflows/ci.yml`, `ui/README.md`, `spec/L4-tech.md`.
+
+**Tests.** `cd ui && npm run typecheck && npm run test && npm run build` (6 helper tests);
+`p7_admin_ui` bundle needles (updated for D231/D233).
+
+---
+
+## D238 — Bundled-skills budget raised to 64 KiB with a headroom assertion
+
+*2026-12-25*
+
+**Decision.** The bundled-skills byte budget in `crates/mcp/src/skills.rs` (D153, D212) is
+raised from 48 KiB to **64 KiB** (65,536 bytes); the assertion reports per-skill sizes and
+requires at least 1 KiB of headroom. The four bundled skills total 49,367 bytes after the
+D231/D239 doc updates (16,169 bytes headroom). Spec/docs mentions updated (data-shapes §9,
+architecture, vision, implementation-plan, mcp-skills flow, open-questions Q68/Q87).
+
+**Why.** 48 KiB left 551 bytes of headroom, so any one-sentence truth fix tripped the
+test; the EGM review asked for headroom or a breakdown.
+
+**Cost.** At most 16 KiB more bundled prompt/list bytes; the assertion keeps a drift
+margin.
+
+**Refs.** D153, D212; `crates/mcp/src/skills.rs`, `skills/*/SKILL.md`, `spec/*.md`,
+`docs/{architecture,vision}.md`.
+
+**Tests.** `mcp::skills::tests::bundled_skills_are_embedded_under_router` (≤ 64 KiB,
+≥ 1 KiB headroom, per-file breakdown in the failure message).
+
+---
+
+## D239 — EGM review 6 docs truth pass (F1–F11; ADR bounds D1–D240; D163–D164 numbering note)
+
+*2026-12-25*
+
+**Decision.** Fix the docs/spec findings: every API reference to the connect op is
+`GET /api/v1/admin/connect` (the `/connect` UI route stays `/connect`); the admin UI stack
+row says Vite 8.4.4 / TypeScript 7.1.2 (+ Vitest 4.1.12); L0 names the four bundled skills
+and describes fallback chains as derived (not an admin resource); `spec/L3-flows/mcp-admin.md`
+matches the body-present-only `Content-Type` rule; L4 says the default system prompt names
+the four bundled skills; the "Shapes (index)" citations include later decisions; ADR bound
+headers, `llms.txt`, architecture/data-shapes/implementation-plan rows read **D1–D240**
+(D231–D240 appended by this stream); `docs/keys-needed.md` is written in user voice with
+signup links; `skills/atomic-router` no longer says MCP admin tools need "no token" and
+`skills/atomic-router-security` scopes `rate_limit_rpm`/`allowed_origins` to the data
+plane. Note on numbering: **D163 and D164 are unused** (the ADR log has holes there; no
+entries are renumbered — ranges covering them remain valid).
+
+**Why.** The connect path `/connect` on the admin listener returns the SPA `index.html`
+(200 HTML), silently misleading anyone curling it; the remaining findings were stale
+versions, stale counts/citations and internal-voice text in the public key guide.
+
+**Cost.** None beyond keeping the docs in sync.
+
+**Refs.** EGM review 6 docs findings F1–F11; `docs/{usage,architecture,vision,keys-needed}.md`,
+`llms.txt`, `SECURITY.md`, `spec/{L0-context,L2-components,L4-tech,data-shapes,security,implementation-plan,open-questions}.md`,
+`spec/L3-flows/{admin-ui,mcp-admin,mcp-skills}.md`, `skills/*/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router --test {p7_admin_ui,p13_distribution,p16_connect}`
+(docs-bearing needles), link/citation grep sweep.
+
+---
+
+## D240 — Installer edge cases, `--help` client-key rule, flag/help wording
+
+*2026-12-25*
+
+**Decision.** `install.sh` requires `HOME` with a clear error, validates
+`ATOMIC_ROUTER_START_TIMEOUT` as a positive integer (default 30), documents the
+`curl | sh` failure caveat in its header/README/self-hosting, and stops printing the
+duplicate `Service logs:` line. `atomic-router --help` gains a `CLIENT KEY` section
+(any key e.g. `atomic-router-local` by default; `[auth] data_tokens` for the data plane;
+`[mcp] require_token = true` for `/mcp`; separate admin token at
+`<managed_dir>/admin.token`), the `connect` subcommand doc states the same rule, and the
+`--admin-addr` flag explains its `connect` probe order (D232).
+
+**Why.** A failed `curl` in a pipeline exits 0; a non-numeric timeout aborted with a shell
+arith error; `HOME` unset failed with an unbound-variable message; `--help` never stated
+the client-key rule.
+
+**Cost.** None.
+
+**Refs.** D152, D180, D192, D232; `install.sh`, `crates/atomic-router/src/main.rs`,
+`README.md`, `docs/self-hosting.md`, `spec/implementation-plan.md`.
+
+**Tests.** `p14_help_documents_config_ports_readiness_and_service`,
+`p16_connect_cli_summary_live_and_fallback` (`--help` needles), `shellcheck install.sh`,
+`p13_distribution` installer tests.
+
+---
+
+## D215 — MCP catalog `tools/call` enforces the `[limits] budget_usd` spend cap
+
+*2026-12-25*
+
+**Decision.** `McpServer::call_tool` checks `spent_since(period window) + telemetry.pending_cost_usd()`
+against `[limits] budget_usd` after resolving a catalog entry and before `invoke_entry`.
+When over budget it returns a tool error `{code:"budget_exceeded", details:{limit, budget_usd,
+spent_usd, remaining_usd, period}}` and writes a 0-attempt `McpTool` error record; admin
+ops and `search_tool` stay free. Priced entries count by their recorded cost; an entry with
+no matching price rule costs 0. S-01 (High).
+
+**Why.** The cap was data-plane only, so priced fal/monid/aimlapi catalogue tools called
+over `/mcp` bypassed it. Parity with D141.
+
+**Cost.** One extra `spent_since` query per catalog `tools/call` when a cap is set.
+
+**Refs.** `crates/mcp/src/server.rs`, `crates/mcp/src/lib.rs` (`McpConfig.budget_*`),
+`crates/atomic-router/src/lib.rs`; `spec/data-shapes.md` §2/§4; `spec/security.md`.
+
+**Tests.** `p8_mcp_tools_call_enforces_spend_budget`.
+
+## D216 — Boot/install latency: parallel default fetch; install no longer blocks on `sync()`
+
+*2026-12-25*
+
+**Decision.** `boot_default_plugins` fetches missing `[plugins] default` assets in parallel
+with at most 4 worker threads, then installs them in order. A successful install of a
+dynamic plugin (`catalog_ttl_s > 0`) returns after hook/describe with `synced_at = 0` and
+wakes the background `catalog_sync_loop` instead of calling `sync_and_ingest` inline;
+`admin_plugins_refresh` remains the explicit blocking sync-now path. `fetch_default_asset`
+runs its async fetch on a private runtime when called from a plain boot worker thread.
+M-5.
+
+**Why.** First boot could stall 8 × fetch + 6 × `sync_ms` (≈20 min) before the readiness
+line; dynamic catalog sync does not need to gate readiness.
+
+**Cost.** A freshly installed dynamic plugin has its static catalog until the background
+loop's sync completes (typically immediately after the wake); with `catalog_check_interval_s
+= 0` only `admin_plugins_refresh` syncs. p11 install-time assertions updated to wait for
+the background sync.
+
+**Refs.** `crates/atomic-router/src/lib.rs` (`boot_default_plugins`, `fetch_default_asset`),
+`crates/control/src/lib.rs` (`install_bytes`), `crates/control/src/plugins.rs`
+(`install_source_locked`, `install_pending_locked`); `spec/data-shapes.md` §2,
+`spec/provider-contract.md`.
+
+**Tests.** `p6_lifecycle` (parallel-fetch barrier), `p11_dynamic_catalogs` (install marks
+due; background sync + failure sets `sync_error`).
+
+## D217 — Nested `call-plugin` shares the outer pool permit; deadline-aware nesting
+
+*2026-12-25*
+
+**Decision.** `ProviderHost::invoke` acquires a pool permit only when
+`invocation.context.depth == 0`, waiting with `timeout_at(outer_deadline)` when the
+context carries one (queue wait stays bounded by `total_ms`); a nested `call-plugin`
+invocation (depth > 0) runs under the caller's permit. Nested deadlines stay
+`min(dependency surface deadline, remaining outer deadline)`. H-1.
+
+**Why.** Nested calls double-held the global semaphore; with `max_instances` small,
+callers waited for a second permit while holding the first and all failed at the attempt
+deadline (30–60 s). One permit per request tree removes the cycle.
+
+**Cost.** Concurrent wasm instances can exceed `max_instances` by the nested trees
+(depth ≤ 8); guest CPU/memory limits still apply per store.
+
+**Refs.** `crates/provider-host/src/invoke.rs` (`invoke`, `InvokeStream._permit`),
+`spec/data-shapes.md` §2, `spec/provider-contract.md`.
+
+**Tests.** `p12_nested_calls_do_not_starve_a_small_pool` (32 concurrent depth-2 calls,
+`max_instances = 4`).
+
+## D218 — Catalog hot path: entry-metadata cache, keyset-paged `tools/list`, single-row `get_tool`
+
+*2026-12-25*
+
+**Decision.** `Db` carries a catalog write generation (bumped after every catalog
+mutation); `Catalog::entry_meta()` caches `(mcp_name, local_name, description, tags)` per
+generation in memory. Chat `[tools] merge` selects from that metadata and loads
+`input_schema` only for the selected entries (`select_catalog_tools_for_merge` /
+`apply_catalog_tools`). MCP `tools/list` page 1+ uses `list_entries_page_after` (SQL keyset
+`mcp_name > cursor ORDER BY mcp_name LIMIT page+1`), and `get_tool` resolves
+`search_tool`/admin in memory or reads one `entries` row by `mcp_name`. H-2.
+
+**Why.** Every chat request, every `tools/list` page and rmcp's per-`tools/call`
+`get_tool` parsed ~7.7k full `input_schema` rows behind the single SQLite mutex.
+
+**Cost.** A small metadata cache invalidated on catalog writes; one look-ahead row per
+`tools/list` page.
+
+**Refs.** `crates/store/src/catalog.rs` (`EntryMeta`, `list_entry_meta`,
+`list_entries_page_after`), `crates/store/src/db.rs` (generation, row-read counter),
+`crates/catalog/src/lib.rs`, `crates/translation/src/tools.rs`,
+`crates/ingress/src/tool_loop.rs`, `crates/mcp/src/tools.rs`, `crates/mcp/src/server.rs`;
+`spec/data-shapes.md` §7.
+
+**Tests.** `mcp::tools::large_catalog_tests` (5k entries: paging covers every entry once,
+page 2 loads 101 rows, `get_tool` loads 1), `catalog` meta-cache invalidation test,
+`store` page-load test.
+
+## D219 — Incremental per-plugin FTS5 maintenance
+
+*2026-12-25*
+
+**Decision.** Entry writes update `entries_fts` only for the affected plugin: capture the
+plugin's previous `mcp_name` set, delete those FTS rows, re-insert the plugin's current
+entries in the same transaction (`refresh_plugin_fts_tx`). Plugin delete/incompatible
+removes only its old FTS rows. The boot full rebuild (`rebuild_entries_fts`) stays. M-1.
+
+**Why.** Every catalog write rebuilt the whole ~7.7k-entry FTS index behind the single
+connection mutex.
+
+**Cost.** Same search results (verified); FTS rows remain consistent because every
+catalog write path calls the incremental helper in its transaction.
+
+**Refs.** `crates/store/src/catalog.rs`, `crates/store/src/plugins.rs`;
+`spec/data-shapes.md` §1.
+
+**Tests.** `store::catalog::tests::fts_incremental_replace_and_delete_keep_other_plugins`.
+
+## D220 — Atomic `module.wasm` replacement and per-plugin lifecycle lock
+
+*2026-12-25*
+
+**Decision.** `write_private_file` writes a unique same-directory temp file (0600),
+`sync_all`s and renames over the target (rollbacks use the same helper).
+`catalog::refresh::lock_plugin` is shared by lazy refresh, background sync and control's
+install/update/remove/refresh paths (acquired after the lifecycle lock where both are
+held; dropped before the blocking refresh sync so the re-entrant `sync_and_ingest` lock
+does not deadlock). M-2.
+
+**Why.** Truncate-in-place replacements caused torn reads (`chain_exhausted` 502), and
+lazy refresh (plugin lock only) raced install/remove (lifecycle only), letting a stale
+describe flip a fresh install to `status = error`.
+
+**Cost.** One `fsync` per module write; a coherent `lifecycle → plugin` lock order.
+
+**Refs.** `crates/control/src/lib.rs`, `crates/control/src/plugins.rs`,
+`crates/catalog/src/refresh.rs`; `spec/data-shapes.md` §2.
+
+**Tests.** `control::tests::write_private_file_is_atomic_for_concurrent_readers`;
+existing lifecycle/incompatible-update tests.
+
+## D221 — In-memory wasm module cache; blocking file reads off tokio workers
+
+*2026-12-25*
+
+**Decision.** `ProviderHost` caches each plugin's module bytes + sha256 (`WasmCache`),
+invalidated by `ProviderHost::unload` on install/update/remove. Call sites load via
+`load_module_async` (`spawn_blocking` on a miss); `compile` reuses the cached sha when the
+slice is the cached module's own bytes. The dependency provider shares the cache. M-3.
+
+**Why.** Every attempt and nested call read + sha256-hashed ~0.4–1.0 MB from disk on a
+tokio worker.
+
+**Cost.** One resident copy of each installed wasm module (≈ a few MB); invalidation is
+required on every module replacement (`unload` is called in all install/remove/rollback
+paths).
+
+**Refs.** `crates/provider-host/src/pool.rs` (`WasmCache`), `crates/provider-host/src/lib.rs`,
+`crates/provider-host/src/invoke.rs`, `crates/ingress/src/*.rs`, `crates/mcp/src/server.rs`,
+`crates/catalog/src/refresh.rs`, `crates/control/src/plugins.rs`.
+
+**Tests.** `provider-host::pool::tests::wasm_cache_returns_cached_sha_for_its_own_bytes_and_invalidates`.
+
+## D222 — Admin token re-read fails closed
+
+*2026-12-25*
+
+**Decision.** `Control::current_admin_token()` returns `Option<String>`; a missing,
+unreadable, empty or malformed `<managed_dir>/admin.token` yields `None`, logs a WARN
+naming the file and `atomic-router rotate-admin-token`, and `admin_token_matches` returns
+false (REST admin and the MCP reveal shortcut are 401). S-03.
+
+**Why.** Deleting/truncating the token file left the stale boot token valid until restart.
+
+**Cost.** If the token file is temporarily unreadable admin requests fail until the file
+is valid again; no stale-token fallback.
+
+**Refs.** `crates/control/src/lib.rs`; `spec/security.md`.
+
+**Tests.** `p8_admin_token_file_fails_closed`.
+
+## D223 — Host-side memory bounds: table limits, stream caps, bounded channels
+
+*2026-12-25*
+
+**Decision.** Store limits pair `memory_size` with `table_elements = memory_mib × 1024`,
+instances 16, tables 16, memories 8 and `trap_on_grow_failure(true)`. Stream pipes use a
+bounded 64-chunk channel with backpressure (`ChannelConsumer` returns `Pending` when
+full); a nested `call-plugin` stream is collected up to 64 MiB and then fails
+`provider_error {502, stream_overflow}`; `http-fetch` keeps its 64 MiB response cap while
+reading chunk-by-chunk; guest `log` messages are capped at 8 KiB with control characters
+replaced. Specs now state these exact caps instead of an absolute 256 MiB claim. S-04/M-6.
+
+**Why.** `StoreLimits` covered linear memory only; host buffers were unbounded and the
+docs overstated the memory bound.
+
+**Cost.** A slow stream consumer applies backpressure to the guest; nested streaming
+dependencies beyond 64 MiB fail.
+
+**Refs.** `crates/provider-host/src/invoke.rs`, `crates/provider-host/src/realtime.rs`,
+`crates/provider-host/src/host_api.rs`; `spec/security.md`, `spec/data-shapes.md` §2.
+
+**Tests.** `provider-host::host_api::tests::log_messages_are_bounded_and_single_line`;
+existing stream/realtime suites.
+
+## D224 — Cumulative `cpu_budget_ms` per invocation
+
+*2026-12-25*
+
+**Decision.** A store's CPU epoch callback decrements one shared remaining-tick counter
+created at store creation; `InvokeStream::next_item` only re-bases the epoch deadline
+(idle wall time does not consume CPU budget) and never refills the remaining ticks.
+Realtime sessions likewise no longer refill per event. M-7.
+
+**Why.** Re-arming per streamed item / realtime event meant a plugin could burn
+`cpu_budget_ms` per event (total guest CPU effectively unbounded up to `total_ms`).
+
+**Cost.** Long streaming/realtime invocations are bounded by one `cpu_budget_ms` total;
+a healthy long stream that used to exceed 5 s total CPU without trapping now traps.
+
+**Refs.** `crates/provider-host/src/invoke.rs` (`HostState.cpu_remaining`,
+`arm_cpu_budget`), `crates/provider-host/src/realtime.rs`; `spec/security.md`,
+`spec/data-shapes.md` §2.
+
+**Tests.** Architecture/unit coverage via existing timeout/conformance CPU tests (a hot
+stream fixture would require changing `crates/test-plugin/src/lib.rs`).
+
+## D225 — Scheme-aware descriptor `hosts` allowlist
+
+*2026-12-25*
+
+**Decision.** Descriptor `hosts` entries accept an optional `http://`/`https://`/`ws://`/
+`wss://` scheme before `hostname[:port]` (validated in `shared::validate`). A
+scheme-qualified entry matches only that request scheme; a bare entry keeps the existing
+any-scheme/any-port (or exact-port) behaviour. `url_allowed` applies the same rule to
+initial requests, redirects and `ws-connect`. S-05.
+
+**Why.** A host intended for HTTPS could be used with `http://`/`ws://`, downgrading
+bearer keys/plaintext traffic.
+
+**Cost.** Additive; existing bare-host descriptors behave as before.
+
+**Refs.** `crates/shared/src/validate.rs`, `crates/provider-host/src/host_api.rs`;
+`spec/provider-contract.md` host grammar, `spec/security.md`, `spec/data-shapes.md` §9.
+
+**Tests.** `host_api::tests::allowlist_matching` (scheme matrix), `shared::validate`
+`host_rules` (scheme-qualified accepted, bad schemes rejected).
+
+## D226 — `[limits] rate_limit_rpm` and `[cors] allowed_origins` on `/mcp`
+
+*2026-12-25*
+
+**Decision.** The `/mcp` middleware applies the same fixed-window `rate_limit_rpm` limit
+keyed by the presented `Authorization: Bearer`/`x-api-key` token (`"anonymous"` when
+absent; 429 OpenAI envelope + `Retry-After`), handles `OPTIONS` preflight before auth when
+`allowed_origins` is non-empty, and adds CORS headers to `/mcp` responses/errors. S-06.
+
+**Why.** LAN `require_token` deployments had no throttling of token attempts and browser
+MCP clients failed CORS preflight; the docs implied both applied to exposed routers.
+
+**Cost.** One in-memory fixed-window counter on the MCP state.
+
+**Refs.** `crates/mcp/src/lib.rs` (`McpConfig`, `McpRateLimiter`, middleware),
+`crates/atomic-router/src/lib.rs`; `spec/data-shapes.md` §2/§7, `spec/security.md`.
+
+**Tests.** `p8_mcp_rate_limit_and_cors`.
+
+## D227 — Sanitize upstream error text before it becomes `error_message`
+
+*2026-12-25*
+
+**Decision.** `RouterError::provider_error` sanitizes the provider message through
+`shared::text::sanitize_error_text`: control characters/newlines become spaces, whitespace
+collapses, and the result is capped at 200 chars (`…` when truncated). Records/CSV keep
+that bounded upstream error text; the docs state it may contain provider-echoed content.
+S-07 (record storage itself — `telemetry/src/writer.rs` — is owned by K-ux; sanitization
+happens where provider errors are constructed).
+
+**Why.** Raw upstream bodies (500 chars, newlines/control chars, echoed prompt text) were
+persisted verbatim while docs promised "never content or secrets".
+
+**Cost.** Provider error messages longer than 200 chars are truncated; message wording
+shown to clients is sanitized.
+
+**Refs.** `crates/shared/src/text.rs`, `crates/shared/src/error.rs`;
+`spec/security.md`, `spec/data-shapes.md` §1/§8.
+
+**Tests.** `shared::error::tests::provider_error_sanitizes_message_and_caps_length`,
+`shared::text::sanitize_tests::sanitize_error_text_strips_controls_and_caps`.
+
+## D228 — Bounded streaming GitHub fetch and shared HTTP client
+
+*2026-12-25*
+
+**Decision.** `github_fetch(url, budget, max_bytes)` reads the response with `chunk()`,
+fails early when `Content-Length` exceeds the cap or while streaming past it, and uses a
+process-wide `reqwest::Client` (redirects still manual, token still base-origin only).
+`fetch_plugin`/`fetch_default_asset` pass `max_plugin_bytes`; `github_latest_tag` uses an
+8 MiB metadata cap. The `http_fetch` host call also reuses a shared client and follows
+redirects manually, re-checking the host allowlist per hop; `ws-connect`/`ws-handle.send`
+carry 30 s host timeouts. S-09/M-4/L-8.
+
+**Why.** `Response::bytes()` buffered an unbounded body before the size check; a new
+client per fetch/host call lost connection reuse; WS calls had no own timeout.
+
+**Cost.** Redirect handling is manual in both paths (same semantics: ≤10 hops, method
+downgrade on 301/302/303).
+
+**Refs.** `crates/control/src/plugins.rs`, `crates/atomic-router/src/lib.rs`,
+`crates/provider-host/src/host_api.rs`.
+
+**Tests.** `control::tests::github_fetch_caps_the_body_early` (Content-Length and
+streaming caps).
+
+## D229 — `jobs_send_resume` confirmation is bound to its preview hash
+
+*2026-12-25*
+
+**Decision.** The preview call computes `preview_hash = sha256(canonical{to, subject,
+body, resume_hash, attachment{filename,bytes}, job_id, company})`, returns it, and stores
+it with `created_at` in `/data/.pending-send.json` (0600). `confirm:true` requires a
+`preview_hash` argument equal to the hash of the current arguments and to the stored
+preview; it must be ≤ 30 minutes old. A bare `confirm:true`, changed content or a stale
+preview is `invalid_request` with a clear message. The `jobs` skill documents the
+`preview_hash` requirement. S-02.
+
+**Why.** `confirm:true` alone sent without any preview and could confirm content different
+from what the user saw.
+
+**Cost.** One extra argument on confirm and a small `/data` file; callers must pass the
+returned `preview_hash`. The direct `atomic-mail` catalog tools remain skill-advisory.
+
+**Refs.** `crates/provider-jobs/src/tools.rs`; `skills/jobs/SKILL.md` (one-line note);
+`spec/security.md`.
+
+**Tests.** `provider-jobs` unit tests: preview→confirm flow, bare confirm, content
+mismatch, stale (>30 min), duplicate/resend, permissions.
+
+## D230 — Cheap Low findings: engine ticker, install rollback parity, records N+1, alias race; deferred items
+
+*2026-12-25*
+
+**Decision.** (L-1) `engine::build_engine` returns one process-wide `OnceLock<Engine>` and
+starts one epoch ticker thread. (L-6) `install_bytes` snapshots the previous
+record/catalog/module and restores it on a hook failure, matching
+`install_source_locked`. (L-4) `records_list` fetches first attempt entries for all
+MCP-tool records in one `first_attempt_entries` query instead of one `list_attempts` per
+row. (L-5) `models.name` is recomputed from aliases inside the plugin install/refresh and
+model-replace transactions. (L-7) the realtime pre-upgrade lazy refresh is wrapped in a
+`first_event_ms` deadline. **Deferred:** L-2 (Switchyard encode errors are still swallowed
+in `translation/src/chat.rs`; emitting an error frame changes stream-error semantics and
+deserves its own change), L-3 (descriptor size still measured by one serialization pass;
+no extra allocation reduction without changing the validate API), M-8 (guest helper
+deduplication / `provider-jobs` split — large refactor, K-ux/next change), and the Nits
+(tighten depth cap 4, telemetry writer redaction — K-ux owns `telemetry/src/writer.rs`).
+
+**Why.** Safe, localized fixes with clear wins; deferred items are risky or owned
+elsewhere.
+
+**Cost.** Minimal.
+
+**Refs.** `crates/provider-host/src/engine.rs`, `crates/control/src/lib.rs`,
+`crates/control/src/records.rs`, `crates/store/src/{catalog,plugins,records,aliases}.rs`,
+`crates/ingress/src/realtime.rs`.
+
+**Tests.** `store::catalog::tests::replace_models_recomputes_aliases_in_the_same_transaction`,
+existing engine/host and records suites.
+
+---
+
+## D241 — Test-only seams and graceful teardown to make coverage measurable
+
+*2026-12-25*
+
+**Context.** EGM review 6 measured the host workspace with `cargo llvm-cov`: the
+integration harness stopped every router child with SIGKILL, so the LLVM profile runtime
+never flushed and the run reported 51.67 % lines (0 % on the ingress/mcp/control files
+the suite exercises) instead of the real ~86 %. Provider dynamic-catalog sync had no
+host-target tests for fetch/pagination/pricing/cap logic, translation decode of
+tool/image/`tool_choice` blocks was untested, and provider-host `http_fetch`/`ws-connect`
+limits plus admin/ingress/MCP error branches had no coverage.
+
+**Decision.**
+- Router children in tests stop gracefully: SIGTERM, wait up to 3 s (10 s in `p17`), then
+  SIGKILL (`tests/harness.rs::terminate_child`, used by `Harness::kill`/`Drop`,
+  `p14_service::Running::drop`, `p17_ops::Router::{stop,terminate,Drop}`).
+- `scripts/coverage.sh` runs the corrected `cargo llvm-cov --workspace` with the eleven
+  guest crates excluded (the AGENTS.md host list); the docs/CI stream should reference it.
+- Provider sync seams are test-only injection points: `provider-fal`, `provider-openrouter`
+  and `provider-monid` take a `HostFetch` closure (production: `host_api::http_fetch`) and
+  keep snapshot paths parameterized; keyed-sync tests script canned pages, cursors,
+  pricing prose, caps and error mappings. `provider-jev::catalog` gets path-parameterized
+  `load_snapshot_at`/`write_snapshot_at`.
+- `test-plugin` reuses its existing `behavior` setting for the opaque `tool` surface:
+  `trap` traps and `error` returns a 500 provider error, so MCP error mapping is
+  testable without a new descriptor setting (keeps the descriptor settings count at 4).
+- Tests must not rely on the fixed `127.0.0.1:18080` install stub silently: it is bound
+  once per binary through `support::spawn_install_stub` and a bind failure panics with the
+  port and OS error. Nested `cargo build` calls in `p11`/`p12` strip the llvm-cov rustc
+  wrapper env and include cargo stderr on failure.
+
+**Cost.** The seams are internal function parameters in provider guests; no wire format,
+contract or runtime behaviour changes. `scripts/coverage.sh` is a new script (docs owned
+by the docs stream).
+
+**Refs.** `crates/atomic-router/tests/{harness.rs,support/mod.rs,p11_dynamic_catalogs.rs,p12_dependencies.rs,p14_service.rs,p17_ops.rs,p19_admin_rest_errors.rs,p20_ingress_failures.rs,p21_mcp_errors.rs}`,
+`crates/provider-{fal,openrouter,monid}/src/*`, `crates/provider-jev/src/catalog.rs`,
+`crates/test-plugin/src/lib.rs`, `crates/provider-host/tests/host_api_limits.rs`,
+`crates/translation/tests/decode_goldens.rs`, `crates/conformance/tests/cli.rs`,
+`scripts/coverage.sh`; EGM review 6 coverage report F1–F14.
+
+**Tests.** `cargo test --workspace <AGENTS.md excludes>` (62 test binaries green, includes
+`p19`–`p21`, `host_api_limits`, `decode_goldens`, conformance `cli`), the seven provider
+`--lib` suites, `cargo test -p atomic-router-conformance`; corrected coverage
+`cargo llvm-cov --workspace <excludes> --summary-only` = 86.57 % lines / 85.90 %
+functions (branch run: 71.39 %); conformance crate 73.11 % lines (its CLI 100 %).
+
+---
+
+## D242 — v0.3.0 prep and the three v0.2.1 acceptance lows
+
+*2026-12-25*
+
+**Decision.**
+- `atomic-router service status` / `service install` are best-effort when the config is
+  syntactically invalid: `bootstrap::load` errors are caught in `service::run`, a
+  `warning: config error: …` is printed to stderr, the config path resolves like the
+  router's (`--config` or `~/.atomic-router/config.toml`) and the managed dir falls back
+  to `$HOME/.atomic-router`, then `status` still prints installed/loaded/running, live
+  addresses or crash-loop note + log tail, and `install` still writes the unit. Other
+  service actions still return the config error.
+- `admin_plugins_refresh` resolves short plugin references through `resolve_plugin_ref`
+  like the other plugin ops: `/plugins/fal/refresh` works; an unknown ref is 404
+  `not_found` with `details.candidates`, an ambiguous ref 409 `conflict`.
+- `search_tool` (`Db::search_entries_fts`) weights `bm25` with name/tags at 8×
+  description (`bm25(entries_fts, 1.0, 8.0, 1.0, 8.0, 0.2)` for `mcp_name, name,
+  description, tags, schema_text`) and uses prefix phrases only for tokens ≥ 4 chars
+  (shorter tokens are exact phrases, so `cat` no longer matches `catalog`/`category`).
+  Priced-first ordering, OR terms, the zero-result hint, and `mcp_name`/`sort_price`
+  tie-breaks stay.
+- Version v0.3.0: workspace `Cargo.toml` + `Cargo.lock`, `ui/package.json` +
+  `ui/package-lock.json`, `config/default.toml` `[plugins] default` ids (`v0.3.0`),
+  `PluginsConfig::default()` and its config tests, `p13_distribution` fixtures (version
+  output, run.json, installer assertions), `runinfo` unit fixture, and the
+  `spec/data-shapes.md` default block. The WIT contract stays `0.2.0`.
+
+**Why.** The v0.2.1 acceptance run (10/10 pass) left three low-severity defects, and the
+next release is v0.3.0 after D215–D241.
+
+**Cost.** `status`/`install` can succeed with a broken config (the router then logs the
+config error); `search_tool` is slightly less forgiving for 2–3 char tokens; plugins must
+be fetched from the `v0.3.0` release assets on a fresh boot.
+
+**Refs.** `crates/atomic-router/src/service.rs`, `crates/control/src/plugins.rs`,
+`crates/store/src/catalog.rs`, `crates/config/src/schema.rs`, `config/default.toml`,
+`ui/package.json`, `Cargo.toml`, `spec/data-shapes.md`; acceptance report
+`~/.freehand/atomic-router-work/accept-v0.2.1/report.md` defects 1–3.
+
+**Tests.** `p17_service_status_and_install_tolerate_an_invalid_config`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim` /
+`p14_linux_service_install_status_uninstall_with_systemctl_shim` (invalid-config cases),
+`p1_admin_plugins_refresh` (candidates + slug refresh),
+`p18_admin_plugin_short_refs_and_empty_body_content_type` (refresh short refs),
+`p11_search_tool_boosts_name_tags_and_exact_short_tokens`,
+`store::catalog::tests::search_boosts_name_tags_and_matches_short_tokens_exactly`.
+
+---
+
+## D243 — Verification-gate drift repair, CI coverage job and docs/spec/skills truth pass
+
+*2026-12-25*
+
+**Decision.**
+- Merge drift fixed: `host_api_limits` initializes the D224 `HostState.cpu_remaining`
+  field; `p11_dynamic_catalogs` uses a `tokio::sync::Mutex` for its env lock (no guard
+  held across `.await`); the `host_api_limits` redirect assertions match D228's manual
+  redirect re-check (`redirect target is not in the plugin's allowlist`, `too many
+  redirects` instead of reqwest's `error following redirect`).
+- `.github/workflows/ci.yml` gains a `coverage` job (same excludes and ten wasm builds,
+  `taiki-e/install-action@cargo-llvm-cov`, `scripts/coverage.sh --summary-only`).
+- Docs/spec/skills truth pass for D215–D241: `README.md` (123 lines), `docs/usage.md`,
+  `docs/plugins.md`, `docs/self-hosting.md`, `docs/keys-needed.md`, `SECURITY.md`
+  (0.3.x, hosted-tool cap, error sanitization, scheme-aware hosts, fail-closed admin
+  token, confirmation binding), `llms.txt` (ADR bound D1–D244 + coverage script), the
+  four bundled skills (51,875 B ≤ 64 KiB), `docs/architecture.md` / `docs/vision.md`,
+  and `spec/*` (ADR bound D1–D244, manifest for `p19`–`p21`,
+  `provider-host/tests/host_api_limits.rs`, `translation/tests/decode_goldens.rs`,
+  `conformance/tests/cli.rs`, `ui/vitest.config.ts`, `scripts/coverage.sh`;
+  implementation-plan test list and verification order aligned with AGENTS.md;
+  `spec/security.md` header). `AGENTS.md` and `CONTRIBUTING.md` add `npm run test` and
+  the coverage script.
+
+**Why.** The three merged EGM streams left spec/docs behind D215–D241 and two test
+targets failed under `--all-targets` clippy / the workspace suite.
+
+**Cost.** CI has a second (coverage) job; no runtime change.
+
+**Refs.** `.github/workflows/ci.yml`, `scripts/coverage.sh`, `README.md`, `SECURITY.md`,
+`AGENTS.md`, `CONTRIBUTING.md`, `docs/*.md`, `spec/*.md`, `skills/*/SKILL.md`,
+`crates/provider-host/tests/host_api_limits.rs`,
+`crates/atomic-router/tests/p11_dynamic_catalogs.rs`.
+
+**Tests.** Full host verification sequence green (D244).
+
+---
+
+## D244 — v0.3.0 verification gate
+
+*2026-12-25*
+
+**Decision.** Record the v0.3.0 gate run on this tree (no tag, no push): `cargo fmt
+--check`; host `cargo clippy --workspace <11 excludes> -- -D warnings` and `--all-targets
+-D warnings`; guest-clippy (ten wasm crates, `--all-targets`); `cargo check --workspace
+--all-targets <excludes>`; all ten wasm builds; the eight provider `--lib` suites (240
+tests: aimlapi 46, openrouter 26, fal 28, monid 36, hirebase 29, atomic-mail 25, jev 20,
+jobs 30); the host workspace suite (394 passed, 0 failed, 62 test binaries) and
+`cargo test -p atomic-router-conformance` (10 passed: 5 unit, 3 CLI, 1 test-plugin, 1
+network); `cd ui && npm ci && npm run build && npm run typecheck && npm test` (6 passed);
+`shellcheck install.sh`; `bash -n scripts/coverage.sh`; `cargo run -p atomic-router --
+--help` and `--version` (0.3.0). `target/` is kept for the next verification.
+
+**Why.** Release-gate evidence for v0.3.0; the D241 coverage script is wired into CI and
+syntax-checked locally, its full instrumented run is left to the CI coverage job.
+
+**Cost.** None.
+
+**Refs.** `spec/implementation-plan.md` "Verification commands", D242, D243.

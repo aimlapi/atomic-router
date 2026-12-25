@@ -7,8 +7,19 @@ use atomic_router_shared::price::Price;
 use atomic_router_shared::surface::{EntryKind, PriceSource, Surface};
 use rusqlite::{Connection, OptionalExtension, params};
 
+use crate::aliases::recompute_model_names_conn;
 use crate::rows::{EntryRow, ModelRow, SearchRow, SkillRow, TargetRow};
 use crate::{Db, Result, StoreError};
+
+/// Lightweight catalog-entry metadata for tool selection without parsing `input_schema`
+/// JSON (H-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryMeta {
+    pub mcp_name: String,
+    pub local_name: String,
+    pub description: String,
+    pub tags: Vec<String>,
+}
 
 impl Db {
     /// Replaces a plugin's whole catalog in one transaction: models, entries, skills and
@@ -25,8 +36,9 @@ impl Db {
         replace_models_tx(&tx, plugin_key, models)?;
         replace_entries_tx(&tx, plugin_key, entries)?;
         replace_skills_tx(&tx, plugin_key, skills)?;
-        rebuild_fts_tx(&tx)?;
+        recompute_model_names_conn(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -37,7 +49,9 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         replace_models_tx(&tx, plugin_key, models)?;
+        recompute_model_names_conn(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -47,8 +61,8 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         replace_entries_tx(&tx, plugin_key, entries)?;
-        rebuild_fts_tx(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -67,6 +81,7 @@ impl Db {
         let tx = conn.transaction()?;
         rebuild_fts_tx(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -212,9 +227,13 @@ impl Db {
             "SELECT {} FROM entries WHERE mcp_name = ?1",
             EntryRow::COLUMNS
         );
-        Ok(conn
+        let row = conn
             .query_row(&sql, params![mcp_name], EntryRow::from_row)
-            .optional()?)
+            .optional()?;
+        if row.is_some() {
+            self.count_entry_rows_read(1);
+        }
+        Ok(row)
     }
 
     /// All models, ordered by `name`, `plugin_key`, `surface`, `declared_name` (D109).
@@ -238,7 +257,81 @@ impl Db {
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], EntryRow::from_row)?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count_entry_rows_read(rows.len());
+        Ok(rows)
+    }
+
+    /// One keyset page of entries ordered by `mcp_name` ascending: the rows strictly after
+    /// `after` (or from the start), at most `limit` rows, full schema parsed only for the
+    /// page (H-2).
+    pub fn list_entries_page_after(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EntryRow>> {
+        let conn = self.lock();
+        let rows = match after {
+            Some(after) => {
+                let sql = format!(
+                    "SELECT {} FROM entries WHERE mcp_name > ?1 ORDER BY mcp_name ASC LIMIT ?2",
+                    EntryRow::COLUMNS
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(params![after, limit as i64], EntryRow::from_row)?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            None => {
+                let sql = format!(
+                    "SELECT {} FROM entries ORDER BY mcp_name ASC LIMIT ?1",
+                    EntryRow::COLUMNS
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(params![limit as i64], EntryRow::from_row)?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+        };
+        self.count_entry_rows_read(rows.len());
+        Ok(rows)
+    }
+
+    /// Lightweight metadata of every entry, ordered by `mcp_name` (H-2): no schema JSON
+    /// is parsed.
+    pub fn list_entry_meta(&self) -> Result<Vec<EntryMeta>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT mcp_name, local_name, description, tags FROM entries ORDER BY mcp_name ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let tags_json: String = row.get(3)?;
+            let tags: Vec<String> = serde_json::from_str(&tags_json).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    3,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok(EntryMeta {
+                mcp_name: row.get(0)?,
+                local_name: row.get(1)?,
+                description: row.get(2)?,
+                tags,
+            })
+        })?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// True when an entry with this registered `mcp_name` exists (no schema parsed).
+    pub fn entry_mcp_name_exists(&self, mcp_name: &str) -> Result<bool> {
+        let conn = self.lock();
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM entries WHERE mcp_name = ?1",
+                params![mcp_name],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(found.is_some())
     }
 
     /// All plugin skills, ordered by `plugin_key`, then `name`.
@@ -300,14 +393,17 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
-    /// `search_tool` over `entries_fts` (D104, D204): the query is split into word tokens,
-    /// stopwords/short tokens dropped (falling back to the raw tokens when every token is a
-    /// stopword), and each token becomes an FTS5 prefix phrase ORed together
-    /// (`"imag"* OR "cat"*`) so a natural query matches rather than requiring every word;
-    /// empty query → no results; `limit` clamped to 1..=50. Entries with a known price
-    /// (`sort_price` below the unknown sentinel) rank before unknown-price entries, then
-    /// `bm25` ascending, then `sort_price` ascending, ties `mcp_name` ascending; `name` =
-    /// `mcp_name`.
+    /// `search_tool` over `entries_fts` (D104, D204, D242): the query is split into word
+    /// tokens, stopwords/short tokens dropped (falling back to the raw tokens when every
+    /// token is a stopword), and each token becomes an FTS5 phrase ORed together so a
+    /// natural query matches rather than requiring every word. Tokens of at least 4 chars
+    /// are prefix phrases (`"imag"*`); shorter tokens (`cat`) are exact phrases so they do
+    /// not prefix-match unrelated words (`catalog`, `category`). `bm25` weights `name` and
+    /// `tags` 8× over `description` (and 4× over `mcp_name`, 40× over `schema_text`) so a
+    /// name/tag match outranks a description-only match; empty query → no results; `limit`
+    /// clamped to 1..=50. Entries with a known price (`sort_price` below the unknown
+    /// sentinel) rank before unknown-price entries, then weighted `bm25` ascending, then
+    /// `sort_price` ascending, ties `mcp_name` ascending; `name` = `mcp_name`.
     pub fn search_entries_fts(&self, query: &str, limit: i64) -> Result<Vec<SearchRow>> {
         let raw_tokens: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -326,7 +422,12 @@ impl Db {
         };
         let mut terms: Vec<String> = Vec::new();
         for token in tokens {
-            let term = format!("\"{}\"*", token.replace('"', "\"\""));
+            let escaped = token.replace('"', "\"\"");
+            let term = if token.len() >= 4 {
+                format!("\"{escaped}\"*")
+            } else {
+                format!("\"{escaped}\"")
+            };
             if !terms.contains(&term) {
                 terms.push(term);
             }
@@ -338,12 +439,15 @@ impl Db {
         let limit = limit.clamp(1, 50);
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT entries_fts.mcp_name, e.description, p.id, bm25(entries_fts), e.price, e.sort_price
+            "SELECT entries_fts.mcp_name, e.description, p.id,
+                    bm25(entries_fts, 1.0, 8.0, 1.0, 8.0, 0.2), e.price, e.sort_price
              FROM entries_fts
              JOIN entries e ON e.mcp_name = entries_fts.mcp_name
              JOIN plugins p ON p.plugin_key = e.plugin_key
              WHERE entries_fts MATCH ?1
-             ORDER BY (e.sort_price >= 1e30) ASC, bm25(entries_fts) ASC, e.sort_price ASC, entries_fts.mcp_name ASC
+             ORDER BY (e.sort_price >= 1e30) ASC,
+                      bm25(entries_fts, 1.0, 8.0, 1.0, 8.0, 0.2) ASC,
+                      e.sort_price ASC, entries_fts.mcp_name ASC
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![match_expr, limit], |row| {
@@ -422,6 +526,7 @@ fn replace_models_tx(conn: &Connection, plugin_key: &str, models: &[ModelRow]) -
 }
 
 fn replace_entries_tx(conn: &Connection, plugin_key: &str, entries: &[EntryRow]) -> Result<()> {
+    let old_mcp_names = plugin_fts_names(conn, plugin_key)?;
     let mut old_operator: HashMap<(EntryKind, String), (Price, f64)> = HashMap::new();
     {
         let mut stmt = conn.prepare(
@@ -481,6 +586,7 @@ fn replace_entries_tx(conn: &Connection, plugin_key: &str, entries: &[EntryRow])
             ],
         )?;
     }
+    refresh_plugin_fts_tx(conn, plugin_key, &old_mcp_names)?;
     Ok(())
 }
 
@@ -499,7 +605,66 @@ fn replace_skills_tx(conn: &Connection, plugin_key: &str, skills: &[SkillRow]) -
     Ok(())
 }
 
-/// Rebuilds `entries_fts` from `entries` (D104). Must run inside the caller's transaction.
+/// The `mcp_name`s currently indexed for `plugin_key` (M-1: captured before a replace so
+/// only this plugin's FTS rows are deleted).
+pub(crate) fn plugin_fts_names(conn: &Connection, plugin_key: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare("SELECT mcp_name FROM entries WHERE plugin_key = ?1")?;
+    let rows = stmt.query_map(params![plugin_key], |row| row.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
+fn delete_fts_names(conn: &Connection, names: &[String]) -> Result<()> {
+    for name in names {
+        conn.execute("DELETE FROM entries_fts WHERE mcp_name = ?1", params![name])?;
+    }
+    Ok(())
+}
+
+fn insert_fts_for_plugin(conn: &Connection, plugin_key: &str) -> Result<()> {
+    let rows: Vec<(String, String, String, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT mcp_name, local_name, description, tags, input_schema FROM entries WHERE plugin_key = ?1",
+        )?;
+        let mapped = stmt.query_map(params![plugin_key], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        })?;
+        mapped.collect::<rusqlite::Result<_>>()?
+    };
+    for (mcp_name, local_name, description, tags_json, schema_text) in rows {
+        let tags: Vec<String> = serde_json::from_str(&tags_json)?;
+        conn.execute(
+            "INSERT INTO entries_fts (mcp_name, name, description, tags, schema_text) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![mcp_name, local_name, description, tags.join(" "), schema_text],
+        )?;
+    }
+    Ok(())
+}
+
+/// Incrementally replaces one plugin's FTS rows: delete the old `mcp_name` set, insert the
+/// plugin's current entries (M-1). Must run inside the caller's transaction.
+pub(crate) fn refresh_plugin_fts_tx(
+    conn: &Connection,
+    plugin_key: &str,
+    old_mcp_names: &[String],
+) -> Result<()> {
+    delete_fts_names(conn, old_mcp_names)?;
+    insert_fts_for_plugin(conn, plugin_key)?;
+    Ok(())
+}
+
+/// Deletes the FTS rows for a removed plugin's `mcp_name` set (M-1).
+pub(crate) fn remove_plugin_fts_tx(conn: &Connection, old_mcp_names: &[String]) -> Result<()> {
+    delete_fts_names(conn, old_mcp_names)
+}
+
+/// Rebuilds `entries_fts` from `entries` (D104, boot full rebuild). Must run inside the
+/// caller's transaction.
 pub(crate) fn rebuild_fts_tx(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM entries_fts", [])?;
     let rows: Vec<(String, String, String, String, String)> = {
@@ -524,4 +689,186 @@ pub(crate) fn rebuild_fts_tx(conn: &Connection) -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rows::{ModelRow, PluginRow};
+    use atomic_router_shared::surface::{PluginSource, PluginStatus};
+    use serde_json::json;
+
+    fn temp_db() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("router.sqlite3")).expect("open");
+        (dir, db)
+    }
+
+    fn plugin(key: &str) -> PluginRow {
+        PluginRow {
+            id: key.to_string(),
+            plugin_key: key.to_string(),
+            slug: atomic_router_shared::naming::slug(key),
+            source: PluginSource::Local,
+            source_ref: "/tmp/x.wasm".to_string(),
+            version: None,
+            sha256: "00".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.2.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+        }
+    }
+
+    fn entry(plugin_key: &str, index: usize) -> EntryRow {
+        let name = format!("{plugin_key}_tool{index:05}");
+        let price = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        EntryRow {
+            plugin_key: plugin_key.to_string(),
+            kind: EntryKind::Tool,
+            local_name: format!("tool{index:05}"),
+            mcp_name: atomic_router_shared::naming::mcp_name(plugin_key, &name),
+            description: format!("synthetic tool {index}"),
+            input_schema: json!({"type": "object", "properties": {"x": {"type": "string"}}}),
+            output_schema: None,
+            tags: vec!["synthetic".to_string()],
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            sort_price: atomic_router_shared::price::SORT_PRICE_NONE,
+            refreshed_at: 1,
+        }
+    }
+
+    #[test]
+    fn large_catalog_page_loads_only_the_page_rows() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:big")).unwrap();
+        let entries: Vec<EntryRow> = (0..5000).map(|i| entry("local:big", i)).collect();
+        db.replace_entries("local:big", &entries).unwrap();
+        db.reset_entry_rows_read();
+        let page = db
+            .list_entries_page_after(Some(&entries[99].mcp_name), 100)
+            .unwrap();
+        assert_eq!(page.len(), 100);
+        assert_eq!(page[0].mcp_name, entries[100].mcp_name);
+        assert_eq!(page[99].mcp_name, entries[199].mcp_name);
+        // H-2: only the requested page's rows were parsed (schemas included).
+        assert_eq!(db.entry_rows_read(), 100);
+        // Metadata read parses no schema rows at all.
+        let meta = db.list_entry_meta().unwrap();
+        assert_eq!(meta.len(), 5000);
+        assert_eq!(meta[0].mcp_name, entries[0].mcp_name);
+    }
+
+    #[test]
+    fn fts_incremental_replace_and_delete_keep_other_plugins() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:a")).unwrap();
+        db.insert_plugin(&plugin("local:b")).unwrap();
+        let a1 = vec![entry("local:a", 1), entry("local:a", 2)];
+        db.replace_entries("local:a", &a1).unwrap();
+        let b1 = vec![entry("local:b", 1)];
+        db.replace_entries("local:b", &b1).unwrap();
+        assert_eq!(db.search_entries_fts("synthetic", 10).unwrap().len(), 3);
+        // Replacing plugin A drops only A's old entries from the FTS index.
+        let a2 = vec![entry("local:a", 3)];
+        db.replace_entries("local:a", &a2).unwrap();
+        let hits = db.search_entries_fts("synthetic", 50).unwrap();
+        let names: Vec<&str> = hits.iter().map(|row| row.name.as_str()).collect();
+        assert!(names.contains(&a2[0].mcp_name.as_str()), "{names:?}");
+        assert!(names.contains(&b1[0].mcp_name.as_str()), "{names:?}");
+        assert!(!names.contains(&a1[0].mcp_name.as_str()), "{names:?}");
+        assert_eq!(hits.len(), 2);
+        // Deleting plugin A removes its FTS rows and leaves B's searchable.
+        assert!(db.delete_plugin("local:a").unwrap());
+        let hits = db.search_entries_fts("synthetic", 50).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].name, b1[0].mcp_name);
+    }
+
+    #[test]
+    fn search_boosts_name_tags_and_matches_short_tokens_exactly() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:rank")).unwrap();
+        let priced = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let row = |local: &str, description: &str, tags: &[&str]| EntryRow {
+            plugin_key: "local:rank".to_string(),
+            kind: EntryKind::Tool,
+            local_name: local.to_string(),
+            mcp_name: atomic_router_shared::naming::mcp_name("local:rank", local),
+            description: description.to_string(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            plugin_price: priced.clone(),
+            price: priced.clone(),
+            price_source: PriceSource::Plugin,
+            sort_price: 0.01,
+            refreshed_at: 1,
+        };
+        let entries = vec![
+            row(
+                "catalog_search",
+                "Browse the category catalog",
+                &["catalog"],
+            ),
+            row("image_notes", "Generate an image from notes", &["notes"]),
+            row("image_generate", "Generate an image", &["image", "media"]),
+        ];
+        db.replace_entries("local:rank", &entries).unwrap();
+
+        // Name/tag hits outrank a description-only hit; the short token `cat` is exact, so
+        // catalog/category do not match it.
+        let hits = db
+            .search_entries_fts("generate an image of a cat", 10)
+            .unwrap();
+        let names: Vec<&str> = hits.iter().map(|hit| hit.name.as_str()).collect();
+        assert_eq!(names[0], entries[2].mcp_name, "{names:?}");
+        assert!(names.contains(&entries[1].mcp_name.as_str()), "{names:?}");
+        assert!(!names.contains(&entries[0].mcp_name.as_str()), "{names:?}");
+        assert_eq!(db.search_entries_fts("cat", 10).unwrap().len(), 0);
+        // Longer tokens still prefix-match (`generat*` -> Generate).
+        assert_eq!(db.search_entries_fts("generat", 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn replace_models_recomputes_aliases_in_the_same_transaction() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:alias")).unwrap();
+        db.set_alias("old-name", "new-name", 1).unwrap();
+        let price = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let model = ModelRow {
+            plugin_key: "local:alias".to_string(),
+            surface: Surface::Chat,
+            declared_name: "old-name".to_string(),
+            name: "old-name".to_string(),
+            capabilities: vec![],
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            sort_price: 1.0,
+            refreshed_at: 1,
+        };
+        db.replace_models("local:alias", &[model]).unwrap();
+        let models = db.list_models().unwrap();
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, "new-name");
+    }
 }

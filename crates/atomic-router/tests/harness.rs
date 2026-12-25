@@ -10,7 +10,51 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use atomic_router_store::{Db, StoreError};
 use tempfile::TempDir;
+
+fn is_busy(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::Sqlite(rusqlite::Error::SqliteFailure(err, _))
+            if matches!(
+                err.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
+/// Runs a direct-DB test operation, retrying on `SQLITE_BUSY`/`SQLITE_LOCKED` with bounded
+/// backoff (10 attempts, 50 ms doubling to a 2 s cap). The running router process holds the
+/// database write lock; under coverage instrumentation its writes can outlast even the
+/// store's 30 s busy timeout, so tests retry instead of flaking.
+pub fn retry_busy<T>(
+    mut op: impl FnMut() -> atomic_router_store::Result<T>,
+) -> atomic_router_store::Result<T> {
+    let mut delay = Duration::from_millis(50);
+    let mut attempt = 0;
+    loop {
+        match op() {
+            Ok(value) => return Ok(value),
+            Err(error) if is_busy(&error) && attempt < 9 => {
+                attempt += 1;
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(Duration::from_secs(2));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+/// Opens the harness database directly (retrying on lock contention with the router).
+pub fn open_db(h: &Harness) -> Db {
+    try_open_db(h).expect("open db")
+}
+
+/// Fallible form of [`open_db`] for use inside a larger [`retry_busy`] operation.
+pub fn try_open_db(h: &Harness) -> atomic_router_store::Result<Db> {
+    retry_busy(|| Db::open(&h.database_path))
+}
 
 /// The binary Cargo built for this package.
 pub const BIN: &str = env!("CARGO_BIN_EXE_atomic-router");
@@ -41,7 +85,8 @@ pub fn run_config(home: &Path, config_path: &Path) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn atomic-router");
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let timeout = ready_timeout();
+    let deadline = Instant::now() + timeout;
     loop {
         if child.try_wait().expect("try_wait").is_some() {
             return child.wait_with_output().expect("collect output");
@@ -50,7 +95,7 @@ pub fn run_config(home: &Path, config_path: &Path) -> Output {
             let _ = child.kill();
             let _ = child.wait();
             panic!(
-                "atomic-router did not exit within 10 s (config: {})",
+                "atomic-router did not exit within {timeout:?} (config: {})",
                 config_path.display()
             );
         }
@@ -71,6 +116,21 @@ pub fn ready_timeout() -> Duration {
             ),
         },
         Err(_) => Duration::from_millis(60_000),
+    }
+}
+
+/// Waits out the tail of the current wall-clock minute when fewer than 20 s remain, so
+/// fixed-window rate-limit assertions (`rate_limit_rpm`, reset at `now_ms / 60_000`)
+/// cannot straddle a rollover even on a slow instrumented runner.
+pub async fn wait_for_fresh_rate_window() {
+    const MARGIN_S: u64 = 20;
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        % 60;
+    if seconds >= 60 - MARGIN_S {
+        tokio::time::sleep(Duration::from_secs(60 - seconds + 1)).await;
     }
 }
 
@@ -280,8 +340,7 @@ impl Harness {
     }
 
     pub fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        terminate_child(&mut self.child, Duration::from_secs(3));
     }
 }
 
@@ -296,4 +355,34 @@ fn self_lines(lines: &Arc<Mutex<Vec<String>>>) -> String {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .join("\n")
+}
+
+/// Gracefully stops a spawned router child: `SIGTERM`, wait up to `grace` for a clean
+/// exit, then `SIGKILL`. A clean exit runs the LLVM profile runtime's `atexit` flush, so
+/// the router process's coverage is recorded under `cargo llvm-cov` (F1).
+pub fn terminate_child(child: &mut Child, grace: Duration) -> std::process::ExitStatus {
+    if let Ok(Some(status)) = child.try_wait() {
+        return status;
+    }
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+        let deadline = Instant::now() + grace;
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = grace;
+    let _ = child.kill();
+    child.wait().expect("wait for router child")
 }

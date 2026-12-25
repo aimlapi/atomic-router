@@ -396,17 +396,35 @@ pub struct GithubResponse {
     pub body: Vec<u8>,
 }
 
-/// GETs a GitHub URL within `budget`. `Authorization: Bearer <ATOMIC_ROUTER_GITHUB_TOKEN>`
-/// is attached only to requests whose origin is the GitHub base origin (the token is
-/// never sent to the cross-host signed asset redirect, D152); redirects are followed
-/// manually so that rule holds at every hop.
-pub async fn github_fetch(url: &str, budget: Duration) -> Result<GithubResponse, String> {
+/// Hard cap on `/releases/latest` metadata bodies (S-09): the redirect response is tiny;
+/// 8 MiB is generous while still bounding host memory.
+pub const GITHUB_METADATA_MAX_BYTES: usize = 8 * 1024 * 1024;
+
+fn github_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// GETs a GitHub URL within `budget`, reading the response body incrementally and failing
+/// as soon as it exceeds `max_bytes` (S-09/M-4). `Authorization: Bearer
+/// <ATOMIC_ROUTER_GITHUB_TOKEN>` is attached only to requests whose origin is the GitHub
+/// base origin (the token is never sent to the cross-host signed asset redirect, D152);
+/// redirects are followed manually so that rule holds at every hop. The reqwest client is
+/// process-wide (connection/TLS reuse).
+pub async fn github_fetch(
+    url: &str,
+    budget: Duration,
+    max_bytes: usize,
+) -> Result<GithubResponse, String> {
     let base = github_base_url();
     let token = github_token();
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| error.to_string())?;
+    let client = github_client();
     let deadline = Instant::now() + budget;
     let mut current = url.to_string();
     for _ in 0..=10 {
@@ -432,12 +450,33 @@ pub async fn github_fetch(url: &str, budget: Duration) -> Result<GithubResponse,
             current = next.to_string();
             continue;
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let body = tokio::time::timeout(remaining, response.bytes())
-            .await
-            .map_err(|_| "github fetch timed out".to_string())?
-            .map_err(|error| format!("GET {current}: {error}"))?
-            .to_vec();
+        if let Some(length) = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<usize>().ok())
+            && length > max_bytes
+        {
+            return Err(format!(
+                "GET {current}: response body is {length} bytes, above the {max_bytes} byte cap"
+            ));
+        }
+        let mut response = response;
+        let mut body: Vec<u8> = Vec::new();
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let chunk = tokio::time::timeout(remaining, response.chunk())
+                .await
+                .map_err(|_| "github fetch timed out".to_string())?
+                .map_err(|error| format!("GET {current}: {error}"))?;
+            let Some(chunk) = chunk else { break };
+            if body.len() + chunk.len() > max_bytes {
+                return Err(format!(
+                    "GET {current}: response body exceeds {max_bytes} bytes"
+                ));
+            }
+            body.extend_from_slice(&chunk);
+        }
         return Ok(GithubResponse {
             status,
             final_url: current,
@@ -464,7 +503,7 @@ pub fn github_status_message(url: &str, status: u16) -> String {
 /// install stage.
 pub async fn github_latest_tag(org: &str, repo: &str, budget: Duration) -> Result<String, String> {
     let url = format!("{}/{org}/{repo}/releases/latest", github_base_url());
-    let response = github_fetch(&url, budget).await?;
+    let response = github_fetch(&url, budget, GITHUB_METADATA_MAX_BYTES).await?;
     if !(200..300).contains(&response.status) && !(300..400).contains(&response.status) {
         return Err(github_status_message(&url, response.status));
     }
@@ -490,11 +529,23 @@ pub async fn github_latest_tag(org: &str, repo: &str, budget: Duration) -> Resul
 pub struct StoreDependencyProvider {
     db: Arc<Db>,
     managed_dir: PathBuf,
+    /// Set after the host is built (the host's dependency map points back here).
+    host: std::sync::OnceLock<std::sync::Weak<crate::ProviderHost>>,
 }
 
 impl StoreDependencyProvider {
     pub fn new(db: Arc<Db>, managed_dir: PathBuf) -> Self {
-        Self { db, managed_dir }
+        Self {
+            db,
+            managed_dir,
+            host: std::sync::OnceLock::new(),
+        }
+    }
+
+    /// Wires the provider host so dependency wasm reads share the in-memory module cache
+    /// (M-3).
+    pub fn set_host(&self, host: std::sync::Weak<crate::ProviderHost>) {
+        let _ = self.host.set(host);
     }
 
     fn slug(&self, plugin_key: &str) -> Result<String, String> {
@@ -563,6 +614,11 @@ impl DependencyProvider for StoreDependencyProvider {
             .join("plugins")
             .join(slug)
             .join("module.wasm");
+        if let Some(host) = self.host.get().and_then(std::sync::Weak::upgrade)
+            && let Ok(module) = host.load_module(plugin_key, &path)
+        {
+            return Ok(module.bytes.clone());
+        }
         std::fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))
     }
 
@@ -822,6 +878,7 @@ impl Control {
         {
             return Err(RouterError::conflict_slug(other.slug.clone()));
         }
+        let _plugin_guard = catalog::refresh::lock_plugin(&node.key).await;
         let now = now_ms();
         let (id, source_ref, version, source) = match &node.parsed {
             ParsedSource::Github { id, tag, .. } => (
@@ -910,6 +967,7 @@ impl Control {
             let _ = std::fs::remove_file(&module_path);
             return Err(store_internal(error));
         }
+        self.host.unload(&node.key);
         let remaining = deadline.saturating_duration_since(Instant::now());
         match self
             .host
@@ -918,21 +976,10 @@ impl Control {
         {
             Ok(()) => {
                 crate::tighten_dir_tree(&data_dir);
-                if plugin.catalog_ttl_s > 0
-                    && let Err(error) = catalog::refresh::sync_and_ingest(
-                        &self.db,
-                        &self.host,
-                        &self.managed_dir,
-                        &plugin,
-                        now,
-                    )
-                    .await
-                {
-                    tracing::warn!(
-                        plugin = %plugin.id,
-                        error = %error,
-                        "dependency install sync failed; keeping the pre-sync catalog"
-                    );
+                // M-5: dynamic dependency syncs in the background, not during install.
+                if plugin.catalog_ttl_s > 0 {
+                    let _ = self.db.set_plugin_synced(&node.key, 0);
+                    self.wake_catalog_sync();
                 }
                 Ok(())
             }
@@ -940,6 +987,7 @@ impl Control {
                 let _ = self.db.delete_plugin(&node.key);
                 let _ = std::fs::remove_file(&module_path);
                 cleanup();
+                self.host.unload(&node.key);
                 Err(RouterError::install_failed("install", error.to_string()))
             }
         }
@@ -1146,7 +1194,7 @@ impl Control {
                     github_base_url()
                 );
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                let response = github_fetch(&url, remaining)
+                let response = github_fetch(&url, remaining, self.max_plugin_bytes as usize)
                     .await
                     .map_err(|error| RouterError::install_failed("fetch", error))?;
                 if !(200..300).contains(&response.status) {
@@ -1248,6 +1296,8 @@ impl Control {
         let parsed = parse_source(source)?;
         let key = parsed.key().to_string();
         let slug = naming::slug(&key);
+        // M-2: serialize with lazy refresh / background sync for this plugin key.
+        let _plugin_guard = catalog::refresh::lock_plugin(&key).await;
         let all = self.db.list_plugins().map_err(store_internal)?;
         if let Some(other) = all
             .iter()
@@ -1442,8 +1492,10 @@ impl Control {
                             let _ = std::fs::remove_file(&module_path);
                         }
                     }
+                    self.host.unload(&key);
                     return Err(store_internal(error));
                 }
+                self.host.unload(&key);
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 match self
                     .host
@@ -1452,31 +1504,18 @@ impl Control {
                 {
                     Ok(()) => {
                         crate::tighten_dir_tree(&data_dir);
+                        // M-5: don't block install on `sync()`; mark the dynamic plugin due
+                        // (`synced_at = 0`) and wake the background catalog sync loop.
                         if plugin.catalog_ttl_s > 0 {
-                            if let Err(error) = catalog::refresh::sync_and_ingest(
-                                &self.db,
-                                &self.host,
-                                &self.managed_dir,
-                                &plugin,
-                                now,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    plugin = %plugin.id,
-                                    error = %error,
-                                    "install sync failed; keeping the pre-sync catalog"
-                                );
-                            }
-                            let current = self
-                                .db
-                                .get_plugin(&key)
-                                .map_err(store_internal)?
-                                .unwrap_or(plugin);
-                            Ok(plugin_json_single(&self.db, &self.managed_dir, &current))
-                        } else {
-                            Ok(plugin_json_single(&self.db, &self.managed_dir, &plugin))
+                            let _ = self.db.set_plugin_synced(&key, 0);
+                            self.wake_catalog_sync();
                         }
+                        let current = self
+                            .db
+                            .get_plugin(&key)
+                            .map_err(store_internal)?
+                            .unwrap_or(plugin);
+                        Ok(plugin_json_single(&self.db, &self.managed_dir, &current))
                     }
                     Err(error) => {
                         let message = error.to_string();
@@ -1484,7 +1523,7 @@ impl Control {
                             let _ = self.db.restore_plugin(state);
                             match &previous_module {
                                 Some(bytes) => {
-                                    let _ = std::fs::write(&module_path, bytes);
+                                    let _ = crate::write_private_file(&module_path, bytes);
                                 }
                                 None => {
                                     let _ = std::fs::remove_file(&module_path);
@@ -1495,6 +1534,7 @@ impl Control {
                             let _ = std::fs::remove_file(&module_path);
                             cleanup_new_data(data_existed);
                         }
+                        self.host.unload(&key);
                         Err(RouterError::install_failed("install", message))
                     }
                 }
@@ -1523,6 +1563,7 @@ impl Control {
             .get_plugin(plugin_id)
             .map_err(store_internal)?
             .ok_or_else(|| RouterError::not_found("plugin", plugin_id))?;
+        let _plugin_guard = catalog::refresh::lock_plugin(&plugin.plugin_key).await;
         if !force {
             let dependents: Vec<String> = self
                 .db
@@ -1573,7 +1614,8 @@ impl Control {
     )]
     /// Re-describes a plugin and rebuilds its catalog (dynamic plugins sync first).
     async fn plugins_refresh(&self, args: PluginIdArgs) -> Result<Value, RouterError> {
-        self.refresh_plugin(&args.plugin_id).await
+        let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
+        self.refresh_plugin(&plugin.plugin_key).await
     }
 
     /// Re-describes one plugin by `plugins.id` or `plugins.plugin_key`: admin refresh
@@ -1607,10 +1649,16 @@ impl Control {
             .join("plugins")
             .join(&plugin.slug)
             .join("module.wasm");
-        let wasm = match std::fs::read(&module_path) {
+        // M-2: hold the per-plugin lock while reading the module and writing the catalog so
+        // a concurrent lazy refresh/install cannot race this describe.
+        let plugin_guard = catalog::refresh::lock_plugin(&plugin.plugin_key).await;
+        let wasm = match self
+            .host
+            .load_module_async(&plugin.plugin_key, &module_path)
+            .await
+        {
             Ok(wasm) => wasm,
-            Err(error) => {
-                let message = format!("read {}: {error}", module_path.display());
+            Err(message) => {
                 let _ = self.mark_plugin_error(&plugin, &message, now);
                 let current = self
                     .db
@@ -1624,7 +1672,7 @@ impl Control {
         let _ = crate::create_private_dir(&data_dir);
         match self
             .host
-            .describe(&plugin.plugin_key, &wasm, &data_dir, &plugin.hosts)
+            .describe(&plugin.plugin_key, &wasm.bytes, &data_dir, &plugin.hosts)
             .await
         {
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
@@ -1632,12 +1680,13 @@ impl Control {
                     &self.db,
                     &plugin,
                     &descriptor_json,
-                    &wasm,
+                    &wasm.bytes,
                     now,
                     plugin.synced_at,
                     None,
                 ) {
                     Ok(updated) => {
+                        drop(plugin_guard);
                         if sync_dynamic && updated.catalog_ttl_s > 0 {
                             match catalog::refresh::sync_and_ingest(
                                 &self.db,

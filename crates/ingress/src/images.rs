@@ -353,11 +353,14 @@ async fn invoke_entry(
         .join("plugins")
         .join(&slug)
         .join("module.wasm");
-    let wasm = match std::fs::read(&module_path) {
+    let wasm = match state
+        .host
+        .load_module_async(&entry.plugin_key, &module_path)
+        .await
+    {
         Ok(wasm) => wasm,
         Err(error) => {
-            let failure =
-                AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
+            let failure = AttemptFailure::Protocol(error);
             let draft = attempt_draft(
                 entry,
                 attempt_index,
@@ -414,7 +417,7 @@ async fn invoke_entry(
         total_deadline,
         state.host.invoke(
             &entry.plugin_key,
-            &wasm,
+            &wasm.bytes,
             &data_dir,
             &hosts,
             &invocation,

@@ -21,23 +21,25 @@ use tempfile::TempDir;
 
 const FIXTURE_BIN: &str = r##"#!/bin/sh
 if [ "${1:-}" = "--version" ]; then
-  printf 'atomic-router 0.2.1\n'
+  printf 'atomic-router 0.3.0\n'
   exit 0
 fi
 if [ "${1:-}" = "service" ] && [ "${2:-}" = "install" ]; then
   mkdir -p "${HOME}/.atomic-router"
   printf '[listen]\ndata = "127.0.0.1:8787"\nmcp = "127.0.0.1:8788"\nadmin = "127.0.0.1:8789"\n' > "${HOME}/.atomic-router/config.toml"
-  printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.2.1"}\n' > "${HOME}/.atomic-router/run.json"
+  printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.3.0"}\n' > "${HOME}/.atomic-router/run.json"
 fi
+if [ "${1:-}" = "service" ] && [ "${2:-}" = "status" ]; then printf 'logs: ~/.atomic-router/logs/\n'; fi
 printf 'atomic-router fixture\n'
 "##;
 
 const FIXTURE_BIN_RECORDING: &str = r##"#!/bin/sh
 if [ "${1:-}" = "--version" ]; then
-  printf 'atomic-router 0.2.1\n'
+  printf 'atomic-router 0.3.0\n'
   exit 0
 fi
 printf '%s\n' "$*" >> "${HOME}/atomic-router-calls.log"
+if [ "${1:-}" = "service" ] && [ "${2:-}" = "status" ]; then printf 'logs: ~/.atomic-router/logs/\n'; fi
 if [ "${1:-}" = "service" ] && [ "${2:-}" = "install" ]; then
   if [ "${FAKE_SERVICE_FAIL:-}" = "1" ]; then
     printf 'service install failed\n' >&2
@@ -47,9 +49,9 @@ if [ "${1:-}" = "service" ] && [ "${2:-}" = "install" ]; then
   printf '[listen]\ndata = "127.0.0.1:8787"\nmcp = "127.0.0.1:8788"\nadmin = "127.0.0.1:8789"\n' > "${HOME}/.atomic-router/config.toml"
   if [ "${FAKE_SERVICE_NO_READY:-}" != "1" ]; then
     if [ "${FAKE_FALLBACK:-}" = "1" ]; then
-      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:54833","mcp":"127.0.0.1:54834","admin":"127.0.0.1:54835","version":"0.2.1"}\n' > "${HOME}/.atomic-router/run.json"
+      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:54833","mcp":"127.0.0.1:54834","admin":"127.0.0.1:54835","version":"0.3.0"}\n' > "${HOME}/.atomic-router/run.json"
     else
-      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.2.1"}\n' > "${HOME}/.atomic-router/run.json"
+      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.3.0"}\n' > "${HOME}/.atomic-router/run.json"
     fi
   fi
 fi
@@ -363,7 +365,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     assert!(
         out.contains(&format!(
-            "Installed atomic-router 0.2.1 to {}",
+            "Installed atomic-router 0.3.0 to {}",
             installed.display()
         )),
         "prints installed version and path:\n{out}"
@@ -405,7 +407,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     // Idempotent: a second run over the existing install succeeds and leaves no temp files.
     let again = run_install(shim.path(), home.path(), ("Linux", "x86_64"), &[]);
     assert_success(&again);
-    assert!(stdout(&again).contains("Installed atomic-router 0.2.1"));
+    assert!(stdout(&again).contains("Installed atomic-router 0.3.0"));
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     let names: Vec<String> = std::fs::read_dir(home.path().join(".local/bin"))
         .unwrap()
@@ -464,7 +466,7 @@ fn p13_install_pinned_version_platform_matrix_and_token() {
             "{os} {arch} installs to ATOMIC_ROUTER_INSTALL_DIR"
         );
         assert!(stdout(&output).contains(&format!(
-            "Installed atomic-router 0.2.1 to {}",
+            "Installed atomic-router 0.3.0 to {}",
             install_dir.join("atomic-router").display()
         )));
 
@@ -777,7 +779,7 @@ fn p13_install_no_service_env_skips_service_install() {
         out.contains("Skipping service installation (ATOMIC_ROUTER_NO_SERVICE=1)"),
         "skip line:\n{out}"
     );
-    assert!(out.contains("Installed atomic-router 0.2.1"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.3.0"), "{out}");
     assert!(!out.contains("Starting service ..."), "{out}");
     assert!(
         !home.path().join("atomic-router-calls.log").exists(),
@@ -814,7 +816,7 @@ fn p13_install_service_failure_prints_manual_command_and_exits_nonzero() {
     assert_eq!(output.status.code(), Some(1));
     let out = stdout(&output);
     let bin = home.path().join(".local/bin/atomic-router");
-    assert!(out.contains("Installed atomic-router 0.2.1"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.3.0"), "{out}");
     assert!(out.contains("Service installation failed"), "{out}");
     assert!(out.contains("the router is not running"), "{out}");
     assert!(out.contains("Starting service ..."), "{out}");
@@ -922,4 +924,94 @@ fn p13_install_service_not_ready_exits_nonzero_and_says_not_running() {
     assert!(out.contains(".err.log"), "{out}");
     assert!(!out.contains("Service is running"), "{out}");
     assert!(!out.contains("Start the router:"), "{out}");
+}
+
+/// M6: the release tag, `[workspace.package] version`, `ui/package.json` and the
+/// `[plugins] default` ids must agree, so a tagged release cannot ship a binary that
+/// reports another version or installs plugins from another tag (D235).
+#[test]
+fn p13_release_version_consistency() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let version = env!("CARGO_PKG_VERSION");
+    let tag = format!("v{version}");
+
+    let cargo = std::fs::read_to_string(root.join("Cargo.toml")).expect("read Cargo.toml");
+    let workspace_version = cargo
+        .lines()
+        .skip_while(|line| line.trim() != "[workspace.package]")
+        .skip(1)
+        .take_while(|line| !line.trim_start().starts_with('['))
+        .find_map(|line| line.strip_prefix("version = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .expect("[workspace.package] version");
+    assert_eq!(workspace_version, version, "Cargo.toml version");
+
+    let ui: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(root.join("ui/package.json")).expect("read ui/package.json"),
+    )
+    .expect("ui/package.json JSON");
+    assert_eq!(ui["version"], version, "ui/package.json version");
+
+    let default_text =
+        std::fs::read_to_string(root.join("config/default.toml")).expect("read default.toml");
+    let config = atomic_router_config::schema::parse_toml(&default_text).expect("default config");
+    let defaults = atomic_router_config::schema::PluginsConfig::default().default;
+    assert_eq!(config.plugins.default, defaults, "embedded default ids");
+    assert_eq!(defaults.len(), 8, "eight default plugins");
+    for id in &defaults {
+        let parts: Vec<&str> = id.split(':').collect();
+        assert_eq!(parts[0], "github", "{id}");
+        assert_eq!(parts[1], "aimlapi/atomic-router", "{id}");
+        assert_eq!(
+            parts[2], tag,
+            "plugin id {id} must use the release tag {tag}"
+        );
+    }
+}
+
+/// L10: installer edge cases fail with clear messages instead of unbound-variable or
+/// shell-arithmetic errors.
+#[test]
+fn p13_install_validates_home_and_start_timeout() {
+    let stub = spawn_stub(HashMap::new());
+    let shim = shim_dir(&stub.base);
+    let home = tempfile::tempdir().expect("temp home");
+
+    let output = run_install(
+        shim.path(),
+        home.path(),
+        ("Linux", "x86_64"),
+        &[("HOME", "")],
+    );
+    assert!(!output.status.success(), "unset HOME must fail");
+    let err = stderr(&output);
+    assert!(err.contains("HOME is not set"), "{err}");
+    assert!(!err.contains("unbound variable"), "{err}");
+
+    let output = run_install(
+        shim.path(),
+        home.path(),
+        ("Linux", "x86_64"),
+        &[("ATOMIC_ROUTER_START_TIMEOUT", "30s")],
+    );
+    assert!(!output.status.success(), "non-numeric timeout must fail");
+    let err = stderr(&output);
+    assert!(
+        err.contains("ATOMIC_ROUTER_START_TIMEOUT must be a positive integer"),
+        "{err}"
+    );
+    assert!(!err.contains("arithmetic"), "{err}");
+
+    let output = run_install(
+        shim.path(),
+        home.path(),
+        ("Linux", "x86_64"),
+        &[("ATOMIC_ROUTER_START_TIMEOUT", "0")],
+    );
+    assert!(!output.status.success(), "zero timeout must fail");
+    assert!(
+        stderr(&output).contains("positive integer"),
+        "{}",
+        stderr(&output)
+    );
 }

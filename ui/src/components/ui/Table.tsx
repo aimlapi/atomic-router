@@ -14,7 +14,15 @@ export function Table(props: JSX.HTMLAttributes<HTMLTableElement>) {
 }
 
 export function THead(props: JSX.HTMLAttributes<HTMLTableSectionElement>) {
-  return <thead class="bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground" {...props} />;
+  const [local, rest] = splitProps(props, ['class', 'children']);
+  return (
+    <thead
+      class={cn('bg-muted/40 text-xs uppercase tracking-wide text-muted-foreground', local.class)}
+      {...rest}
+    >
+      {local.children}
+    </thead>
+  );
 }
 
 export function TBody(props: JSX.HTMLAttributes<HTMLTableSectionElement>) {
@@ -31,9 +39,13 @@ export function TR(props: JSX.HTMLAttributes<HTMLTableRowElement>) {
 }
 
 export function TH(props: JSX.ThHTMLAttributes<HTMLTableCellElement>) {
-  const [local, rest] = splitProps(props, ['class', 'children']);
+  const [local, rest] = splitProps(props, ['class', 'children', 'scope']);
   return (
-    <th class={cn('px-4 py-2.5 text-left font-semibold whitespace-nowrap', local.class)} {...rest}>
+    <th
+      scope={local.scope ?? 'col'}
+      class={cn('px-4 py-2.5 text-left font-semibold whitespace-nowrap', local.class)}
+      {...rest}
+    >
       {local.children}
     </th>
   );

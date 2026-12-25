@@ -211,27 +211,7 @@ fn attempt_row(request_id: &str, started_at: i64) -> AttemptRow {
 fn install_stub() {
     static STUB: OnceLock<()> = OnceLock::new();
     STUB.get_or_init(|| {
-        let listener = std::net::TcpListener::bind("127.0.0.1:18080")
-            .expect("bind 127.0.0.1:18080 install stub");
-        listener.set_nonblocking(true).expect("nonblocking stub");
-        std::thread::Builder::new()
-            .name("p6-install-stub".to_string())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("stub runtime");
-                runtime.block_on(async move {
-                    let listener =
-                        tokio::net::TcpListener::from_std(listener).expect("tokio stub listener");
-                    let app = axum::Router::new().route(
-                        "/install",
-                        axum::routing::get(|| async { axum::Json(json!({})) }),
-                    );
-                    let _ = axum::serve(listener, app).await;
-                });
-            })
-            .expect("spawn install stub thread");
+        support::spawn_install_stub("p6");
     });
 }
 
@@ -446,7 +426,7 @@ async fn p6_bundled_skills() {
     assert_eq!(missing["error"]["code"], -32602, "{missing}");
 
     // Bundled skills are embedded in the binary, not rows in `skills` (D104).
-    let db = Db::open(&h.database_path).expect("open db");
+    let db = harness::open_db(&h);
     let rows = db.list_skills().expect("list skills");
     assert_eq!(rows.len(), 1, "{rows:?}");
     assert_eq!(rows[0].name, "test-skill");
@@ -629,6 +609,34 @@ async fn p6_boot_default_plugin() {
             "missing key is retried next boot"
         );
     }
+
+    // M-5: missing default plugins are fetched concurrently (bounded workers). A barrier
+    // of 2 only releases if two fetches overlap.
+    let barrier = std::sync::Barrier::new(2);
+    let par_fetch = |id: &str| -> Result<Vec<u8>, String> {
+        if id.contains("par1") || id.contains("par2") {
+            barrier.wait();
+            Ok(wasm.clone())
+        } else {
+            Err(format!("unexpected id {id}"))
+        }
+    };
+    let par_ids = vec![
+        "github:org/par1:v1:test-plugin.wasm".to_string(),
+        "github:org/par2:v1:test-plugin.wasm".to_string(),
+    ];
+    atomic_router::boot_default_plugins(&par_ids, &par_fetch, &control).await;
+    let plugins = db.list_plugins().expect("list plugins");
+    assert!(
+        plugins
+            .iter()
+            .any(|plugin| plugin.plugin_key == "github:org/par1:test-plugin.wasm")
+    );
+    assert!(
+        plugins
+            .iter()
+            .any(|plugin| plugin.plugin_key == "github:org/par2:test-plugin.wasm")
+    );
 }
 
 // --- p6_retention_prune ----------------------------------------------------------------
@@ -699,7 +707,7 @@ async fn p6_retention_prune() {
     config.push_str("\n[telemetry]\nretention_days = 30\n");
     std::fs::write(&config_path, config).expect("write config");
     let h = Harness::spawn_env(home, managed_dir, database_path.clone(), config_path, &[]);
-    let db = Db::open(&h.database_path).expect("open boot db");
+    let db = harness::open_db(&h);
     assert!(
         db.get_record("boot-old").unwrap().is_none(),
         "old request must be pruned at boot"
@@ -747,7 +755,7 @@ async fn p6_telemetry_drop() {
         for task in tasks {
             assert_eq!(task.await.expect("task"), 200, "full queue still answers");
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + harness::ready_timeout();
         loop {
             if h.stderr_lines().iter().any(|line| line.contains(needle)) {
                 found = true;

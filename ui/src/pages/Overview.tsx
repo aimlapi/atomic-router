@@ -17,7 +17,8 @@ import {
   formatUsdFixed,
 } from '../lib/format';
 import type { Plugin, RecordRow } from '../lib/types';
-import { pluginStatusColor, recordStatusColor, pluginDisplayName } from '../lib/status';
+import { pluginLabel } from '../lib/pluginHelp';
+import { pluginStatusColor, recordStatusColor } from '../lib/status';
 
 const RECENT_LIMIT = 500;
 
@@ -402,7 +403,7 @@ export function Overview() {
                                 class="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
                               >
                                 <div class="min-w-0">
-                                  <div class="truncate text-sm font-medium">{pluginDisplayName(plugin)}</div>
+                                  <div class="truncate text-sm font-medium">{pluginLabel(plugin)}</div>
                                   <div class="truncate text-xs text-muted-foreground">
                                     {plugin.version ?? 'local'} · {plugin.contract || 'no contract'}
                                   </div>

@@ -1,5 +1,9 @@
 import { cva, type VariantProps } from 'class-variance-authority';
 
+/** Shared keyboard focus ring for interactive elements outside the Button recipe. */
+export const focusRing =
+  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring/45 focus-visible:ring-offset-1 focus-visible:ring-offset-background';
+
 // Ported from aimlapi-front app/components/ui/button-variants.ts (same look and feel).
 export const buttonVariants = cva(
   'inline-flex select-none touch-manipulation items-center justify-center gap-2 whitespace-nowrap text-sm font-medium transition-[scale,opacity] duration-150 ease-out active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring/45 focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0',

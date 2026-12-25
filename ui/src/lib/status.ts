@@ -28,10 +28,6 @@ export function recordStatusColor(status: RequestStatus): BadgeColor {
   }
 }
 
-export function pluginDisplayName(plugin: Plugin): string {
-  return plugin.id.startsWith('github:') ? plugin.id : plugin.slug;
-}
-
 /** Plugin key of a declared dependency id (`github:org/repo:tag:asset` -> `github:org/repo:asset`,
  * `github:org/repo:asset` -> itself, `local:<stem>` -> itself); null for a malformed id. */
 export function dependencyPluginKey(id: string): string | null {

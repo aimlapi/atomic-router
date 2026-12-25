@@ -97,7 +97,7 @@ fn query_json(conn: &rusqlite::Connection, sql: &str) -> Vec<serde_json::Map<Str
 }
 
 async fn wait_for_record(h: &Harness, id: &str) -> (Value, Vec<Value>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let conn = db(h);
         let requests = query_json(&conn, &format!("SELECT * FROM requests WHERE id = '{id}'"));

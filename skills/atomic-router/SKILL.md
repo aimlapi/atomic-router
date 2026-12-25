@@ -37,13 +37,17 @@ shipped plugins.
 
 - **Service (D197):** `atomic-router service install|status|start|stop|restart|uninstall`
   (macOS LaunchAgent, Linux systemd user unit; `--config` is respected; `uninstall` stops,
-  removes the unit and keeps config and data). The launchd label is unique per canonical
-  config path (`com.aimlapi.atomic-router.<8 hex sha256>`), the unit carries install-time
-  `HOME`/`PATH` and `Umask 0077`; install is idempotent (bootout/poll/bootstrap/kickstart
-  retries, failure restores the previous unit), migrates a legacy fixed label, and
-  start/stop/restart are idempotent. `status` reports `running` only from a live
-  `run.json` + `/healthz` probe, prints live addresses, warns on a foreign loaded job and
-  reports a crash-looping service as `running: no` with log tail. Logs are
+  removes the unit and keeps config and data). The launchd label
+  (`com.aimlapi.atomic-router.<8 hex sha256>`) and the systemd unit name
+  (`atomic-router-<8 hex sha256>.service`, D234) are unique per canonical config path so
+  parallel installs/HOMEs coexist; the unit carries install-time `HOME`/`PATH` and
+  `Umask 0077`; install is idempotent (bootout/poll/bootstrap/kickstart retries, failure
+  restores the previous unit), migrates a legacy fixed label/unit, and start/stop/restart
+  are idempotent. `status` reports `running` only from a live `run.json` + `/healthz`
+  probe, prints live addresses, warns on a foreign loaded job/unit and reports a
+  crash-looping service as `running: no` with log tail. With a syntactically invalid
+  config, `service status`/`install` warn and fall back to `$HOME/.atomic-router` instead
+  of exiting 1 (D242). Logs are
   `~/.atomic-router/logs/` (0700 dir, 0600 files). `atomic-router --help` documents
   config discovery, listeners, flags and the service commands.
 - **Ports and `run.json` (D196):** `[listen]` defaults `127.0.0.1:8787/8788/8789`; port
@@ -60,15 +64,18 @@ shipped plugins.
 ## Connect a client
 
 - Admin UI → **Connect** (`http://127.0.0.1:8789/connect`), the CLI
-  `atomic-router connect` (reads `run.json`; live → fetches `GET /connect` from the bound
-  admin address, else falls back to configured/overridden URLs with a note naming
-  `run.json`, the readiness line and the Connect page) or `GET /api/v1/admin/connect`
+  `atomic-router connect` (reads `run.json`; live → fetches `GET /api/v1/admin/connect` from
+  the bound admin address, else probes `--admin-addr` first (D232), then configured
+  addresses with a note naming `run.json`, the readiness line and the Connect page) or
+  `GET /api/v1/admin/connect`
   (MCP `admin_connect_info`) return the bound URLs, the client key rule
   (`client_key.mode`/`sample`/`required_keys_count`, `mcp_requires_token`), counts and
   copy-paste snippets for Freehand, Claude Code, Cursor, the OpenAI SDK and generic MCP.
   No secret values: the admin token appears as a path + `cat` command, `[auth]
-  data_tokens` as a count only. The CLI prints an `MCP auth` line when `require_token` is
-  on.
+  data_tokens` as a count only. The data plane and MCP plane are stated separately: in
+  required data mode data-plane snippets show `<your data_token>` while MCP snippets keep
+  the `atomic-router-local` sample unless `[mcp] require_token = true` (D231). The CLI
+  always prints an `MCP auth` line (`require_token = true` → data token; else any key).
 - OpenAI-compatible clients: base `http://127.0.0.1:8787/v1`, any key
   (`atomic-router-local` by default). Anthropic / Claude Code:
   `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=atomic-router-local`.
@@ -83,7 +90,9 @@ Set a provider plugin's key with `admin_settings_set` (REST
 `admin_settings_list` shows masked values (`reveal=true` needs the admin bearer over REST
 or, over MCP, the admin bearer / `[mcp] reveal_secrets = true`). **Setting a required key
 on a dynamic plugin wakes the catalog sync immediately** (D185) — no
-`admin_plugins_refresh` needed; `admin_plugins_refresh` is the explicit "Sync now". A
+`admin_plugins_refresh` needed; `admin_plugins_refresh` is the blocking "Sync now" (a
+dynamic install returns after hook/describe with `synced_at = 0` and syncs in the
+background, D216). A
 keyless sync is a no-op and the plugin stays due (D184): `Plugin.missing_settings` lists
 the unset required settings (`[]` when satisfied) and the admin UI shows "Needs api_key".
 Records carry `missing_settings`, `models_count`, `entries_count`, `synced_at`,
@@ -146,11 +155,14 @@ D200).
 
 Opaque tools and media entries are MCP tools, not `/v1/models` rows:
 - `search_tool` with `{"query": "..."}` (optional `limit`, 1..50) searches the catalog:
-  query words (stopwords/1-char dropped) become FTS5 OR prefix terms, ranking known-price
-  entries first, then bm25, price, name; zero results add a `hint` (D204). `results[].name`
+  query words (stopwords/1-char dropped) become FTS5 OR terms (4+ chars prefix, shorter
+  tokens exact), ranking known-price entries first, then weighted bm25 (name/tags over
+  description), price, name; zero results add a `hint` (D204, D242). `results[].name`
   is the registered tool name; each result carries its effective `price` (`{currency,
   rules}`) and `sort_price` (USD per canonical call) (`admin_tools_search` same fields).
-- `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry. Resolution:
+- `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry and enforces
+  `[limits] budget_usd` (`budget_exceeded` tool error; `search_tool`/admin are free, D215).
+  Resolution:
   exact/normalized registered `mcp_name`, then provider-qualified `<short>:<local_name>`
   (e.g. `fal:image_generate`; `<short>` = `local:<stem>` stem or GitHub asset stem minus
   `.wasm` and `atomic_router_provider_`), then a unique declared name; ambiguity lists
@@ -226,7 +238,8 @@ uploading a resume; read `atomic-router-plugins` before installing/removing plug
 ## Admin, records and costs
 
 Twenty admin operations, available as REST under `/api/v1/admin` (bearer token) and as MCP
-`admin_*` tools (no token) with the same JSON bodies and responses: `admin_plugins_list`,
+`admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then a
+configured data token) with the same JSON bodies and responses: `admin_plugins_list`,
 `admin_plugins_get`, `admin_plugins_install`, `admin_plugins_remove`,
 `admin_plugins_refresh`; `admin_settings_list`, `admin_settings_set`; `admin_aliases_list`,
 `admin_aliases_set`, `admin_aliases_remove`; `admin_models_list`, `admin_models_set_price`,
@@ -239,8 +252,9 @@ carries `price` and `sort_price`; `Record` carries `media_output` and `entry`; e
 **Anything that can reach `/mcp` can call all `admin_*` tools** — treat `/mcp` as admin
 access (a LAN bind exposes it; `[mcp] require_token = true` gates it with a data token);
 the bearer token only gates REST. Admin REST needs `Content-Type: application/json` only
-for non-empty bodies; plugin paths and `plugin_id?` take short refs (`fal`); ids may be
-percent-encoded; `Record` adds `entry` (the tool name for `mcp_tool` rows, D208).
+for non-empty bodies; plugin paths and `plugin_id?` take short refs (`fal`) including
+`admin_plugins_refresh`; ids may be percent-encoded; `Record` adds `entry` (the tool name
+for `mcp_tool` rows, D208).
 `Plugin` records carry
 `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`,
 `missing_settings`, `models_count`, `entries_count`; install resolves dependencies
@@ -263,19 +277,24 @@ budget, and REST `?format=csv` (or `Accept: text/csv`) exports them; record deta
 `media_output` and the estimated `prompt_breakdown` (router instruction / merged tools /
 client). Prices are editable per model/tool (`admin_*_set_price`, reset to plugin default);
 `[limits] budget_usd`/`budget_period` rejects billable requests with 429 `budget_exceeded`
-before upstream (after validating the model). `[tools] merge = "matching"` (default:
+before upstream (after validating the model) and caps MCP catalog `tools/call` entries
+(tool error `budget_exceeded`, D215); stored error text is sanitized and capped at 200
+chars (D227). `[tools] merge = "matching"` (default:
 whole request words ≥ 3 chars, stopwords dropped) with `merge_max = 32` bounds the catalog
 tools merged into chat requests; the count added is `X-Atomic-Router-Merged-Tools`.
 
 **Health, metrics, exposure.** `GET /healthz` and `GET /readyz` work without a key on
 every listener; `GET /metrics` (Prometheus text, aggregate counters, no secrets) is on
 the admin listener. Rotate the admin token with `atomic-router rotate-admin-token` (the
-old token stops working immediately). Optional `[auth] data_tokens`, `[mcp]
+old token stops working immediately; a missing/unreadable/malformed token file fails
+closed with 401 + WARN, D222). Optional `[auth] data_tokens`, `[mcp]
 require_token`, `[limits] rate_limit_rpm`, `[limits] budget_usd`/`budget_period` (`total`
 sums retained records only, bounded by `[telemetry] retention_days`), `[cors]
-allowed_origins` and `[mcp] allowed_hosts` are in `config.toml`. State is private (0700
+allowed_origins` (also on `/mcp`; `rate_limit_rpm` covers `/mcp` too, D226) and `[mcp]
+allowed_hosts` are in `config.toml`. State is private (0700
 dirs, 0600 files incl. logs and plugin `/data`); backups are `router.sqlite3` (`.backup`),
 `admin.token`, `config.toml` and `plugins/` incl. `data/` — a DB-only restore self-heals
 missing modules from their recorded source id; plugin `hosts` entries cover both
-`http-fetch` and `ws-connect` (a host without a port allows any port). `docs/self-hosting.md`
+`http-fetch` and `ws-connect` (a bare host matches any scheme and any port; a
+`https://`/`http://`/`ws://`/`wss://` entry requires that scheme, D225). `docs/self-hosting.md`
 covers exposure (LAN sample with `require_token`), Docker, backups and logs.

@@ -10,7 +10,6 @@ use std::time::{Duration, Instant};
 use atomic_router_shared::surface::{
     AttemptKind, AttemptStatus, RequestKind, RequestStatus, WireFormat,
 };
-use atomic_router_store::Db;
 use atomic_router_store::rows::{AttemptRow, RequestRow};
 use harness::Harness;
 use serde_json::{Value, json};
@@ -106,7 +105,7 @@ fn header_str(response: &reqwest::Response, name: &str) -> Option<String> {
 }
 
 async fn wait_record(h: &Harness, id: &str) -> Value {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let (status, body) = admin_get(h, &format!("/records/{id}")).await;
         if status == 200 {
@@ -679,7 +678,7 @@ async fn p9_records_filters_counts_and_csv_export() {
     let (status, body) = admin_put(&h, "/aliases/cheap", json!({"target": "test-chat"})).await;
     assert_eq!(status, 200, "{body}");
 
-    let db = Db::open(&h.database_path).unwrap();
+    let db = harness::open_db(&h);
     let mut a = sample_request(
         "req-a",
         1000,

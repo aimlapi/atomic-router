@@ -69,7 +69,8 @@ Run in this order (`spec/implementation-plan.md` "Verification commands"):
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs -- -D warnings
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs --all-targets -- -D warnings
+cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi -p atomic-router-provider-openrouter -p atomic-router-provider-fal -p atomic-router-provider-monid -p atomic-router-provider-hirebase -p atomic-router-provider-atomic-mail -p atomic-router-provider-jev -p atomic-router-provider-jobs --all-targets -- -D warnings
 cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
@@ -81,6 +82,7 @@ cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
+cargo test -p atomic-router-provider-aimlapi --lib
 cargo test -p atomic-router-provider-openrouter --lib
 cargo test -p atomic-router-provider-fal --lib
 cargo test -p atomic-router-provider-monid --lib
@@ -111,13 +113,16 @@ atomic-router-provider-aimlapi` produces
 `atomic_router_provider_jev.wasm`; `-p atomic-router-provider-jobs` produces
 `atomic_router_provider_jobs.wasm`; `-p atomic-router-test-dep-plugin` produces
 `atomic_router_test_dep_plugin.wasm` (the conformance dependency fixture).
-`cargo test -p atomic-router-provider-openrouter --lib` runs the OpenRouter provider's unit
+`cargo test -p atomic-router-provider-aimlapi --lib` runs the AI/ML API provider's unit
+tests, `cargo test -p atomic-router-provider-openrouter --lib` the OpenRouter provider's unit
 tests, `cargo test -p atomic-router-provider-fal --lib` the fal provider's unit tests,
 `cargo test -p atomic-router-provider-monid --lib` the Monid provider's unit tests and
 `cargo test -p atomic-router-provider-hirebase --lib` the Hirebase provider's unit tests on the
 host target. Do not use `cargo component build`: `cargo-component` 0.21.1 cannot
 decode `wit-bindgen` 0.64.1's encoded world (D112). `cargo test -p atomic-router` runs the
-integration tests alone. Never invent a command that does not run.
+integration tests alone. The clippy lines cover all workspace targets plus the ten wasm
+guest crates on the host target (L2/M4: provider-sdk is a thin wit-bindgen re-export).
+Never invent a command that does not run.
 
 ## Admin UI (`ui/`)
 
@@ -127,8 +132,12 @@ output `ui/dist` is **committed** and embedded into the binary at compile time b
 does not build the UI. After changing `ui/src`, rebuild and commit source + dist together:
 
 ```sh
-cd ui && npm ci && npm run build && npm run typecheck
+cd ui && npm ci && npm run build && npm run typecheck && npm run test
 ```
+
+Host-workspace coverage (needs `cargo-llvm-cov`): `scripts/coverage.sh --summary-only`
+(same eleven guest-crate excludes). CI also runs clippy `--all-targets` on the host
+workspace and the ten guest crates, the eight provider `--lib` suites and `npm run test`.
 
 ## Do not
 

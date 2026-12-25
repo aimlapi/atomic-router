@@ -32,15 +32,16 @@ prints the actual addresses); override one run with `--data-addr`, `--mcp-addr`,
 (D15). When `[auth] data_tokens` is non-empty, every data-plane request must carry
 `Authorization: Bearer <token>` or `x-api-key: <token>` matching one configured entry.
 The non-secret sample key is `atomic-router-local` — paste it whenever `[auth]
-data_tokens` is empty; in required mode the Connect UI/CLI shows the placeholder
+data_tokens` is empty; in required mode the data-plane snippets show the placeholder
 `<your data_token>` instead (replace it with one of the configured tokens; only the count
-is shown). On the MCP plane, `[mcp] require_token = true` (it requires non-empty
-`[auth] data_tokens`) additionally requires one of those same tokens on **every** `/mcp`
-request, `initialize` included — missing/wrong is HTTP 401 `unauthorized` in the OpenAI
-envelope; otherwise `/mcp` stays any-key. `admin_connect_info.mcp_requires_token` reports
-the flag.
+is shown). The MCP plane is separate: `[mcp] require_token = true` (it requires non-empty
+`[auth] data_tokens`) requires one of those same tokens on **every** `/mcp` request,
+`initialize` included — missing/wrong is HTTP 401 `unauthorized` in the OpenAI envelope;
+otherwise `/mcp` stays any-key and its snippets keep the `atomic-router-local` sample even
+when the data plane requires a data token. `admin_connect_info.mcp_requires_token`
+reports the flag and `client_key.note` states both planes.
 
-**Admin token rule.** Only the admin REST API (and `GET /connect`) requires
+**Admin token rule.** Only the admin REST API (including `GET /api/v1/admin/connect`) requires
 `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (default
 `~/.atomic-router/admin.token`, mode 0600). The admin UI asks for it at login. The
 `admin_*` MCP tools need no admin token — anything that can reach `/mcp` can call them
@@ -50,17 +51,22 @@ grants all 20 admin tools) is required.
 **Where to get the exact URLs and snippets.**
 
 - Admin UI → **Connect** page (`/connect`): bound data/MCP/admin/UI URLs with copy
-  buttons, the client key card (`any key accepted — paste atomic-router-local`, or the
-  required state with the key count), copyable snippets for Freehand, Claude Code, Cursor,
-  the OpenAI SDK (Python/Node) and generic MCP JSON, the admin token path with a `cat
-  <path>` command, and the bundled skill URIs.
+  buttons, the client key card (separate `Data plane` and `MCP` badges: `any key accepted`
+  or the required token count, and `MCP: data token required` only when `[mcp]
+  require_token = true`), copyable snippets for Freehand, Claude Code, Cursor, the OpenAI
+  SDK (Python/Node) and generic MCP JSON, the admin token path with a `cat <path>`
+  command, and the bundled skill URIs. The Freehand sample picks a chat model from a
+  plugin with all required settings configured and otherwise shows `<chat-model>` (set a
+  provider key first).
 - `atomic-router connect` in a terminal prints the same summary: it reads
-  `<managed_dir>/run.json` and, when the recorded router is live, fetches `GET /connect`
-  from its bound admin address (actual URLs, catalog counts, snippets); when `run.json`
-  is absent or stale it falls back to the configured (or `--*-addr` overridden) addresses
-  with a note naming `run.json`, the readiness line and the Connect page. It prints an
-  `MCP auth` line when `[mcp] require_token = true` and never prints the admin token or
-  data token values.
+  `<managed_dir>/run.json` and, when the recorded router is live, fetches
+  `GET /api/v1/admin/connect` from its bound admin address (actual URLs, catalog counts,
+  snippets); when `run.json` is absent or stale it probes `--admin-addr` first, then the
+  configured admin listener and a stale `run.json`'s admin listener, and otherwise falls
+  back to the configured (or `--*-addr` overridden) addresses with a note naming
+  `run.json`, the readiness line and the Connect page. It always prints an `MCP auth` line
+  (`[mcp] require_token = true` → a data token is required; otherwise any key) and never
+  prints the admin token or data token values.
 - `GET /api/v1/admin/connect` (MCP `admin_connect_info`) returns the same JSON
   (`client_key.mode`/`sample`/`required_keys_count`, `mcp_requires_token`, counts,
   snippets); 20th admin op (D190, D211). No secret values are ever returned.
@@ -183,11 +189,13 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
 
 - `search_tool` with `{"query": "..."}` (optional `limit`, 1..50) searches the catalog:
   the query is split into words, stopwords and 1-char tokens are dropped, and an FTS5 OR
-  of prefix terms ranks known-price entries first, then bm25, then `sort_price`, then
-  `mcp_name` (D204); a zero-result response carries a `hint`. `results[].name` is the
-  registered tool name and each result carries its effective `price` (`{currency, rules}`)
-  and `sort_price` (USD per canonical call) so you can pick the cheapest entry
-  (`admin_tools_search` returns the same fields).
+  of prefix terms (4+ char tokens are prefixes, shorter tokens are exact so `cat` does
+  not match `catalog`) ranks known-price entries first, then weighted bm25 (name and
+  tags 8× description, so a name/tag match outranks a description-only match), then
+  `sort_price`, then `mcp_name` (D204, D242); a zero-result response carries a `hint`.
+  `results[].name` is the registered tool name and each result carries its effective
+  `price` (`{currency, rules}`) and `sort_price` (USD per canonical call) so you can pick
+  the cheapest entry (`admin_tools_search` returns the same fields).
 - `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
 - `tools/list` lists `search_tool` first, then the 20 `admin_*` tools sorted by name,
   then every catalog tool ordered by `mcp_name`, paginated 100 per page with the cursor
@@ -249,8 +257,10 @@ text whether you pass role objects (which now carry `description`/`requirements`
 fields); on a Free plan `jobs_profile ingest` parses a text resume locally
 (`parsed_locally: true`) or returns an actionable `embed_failed` for a file;
 `jobs_send_resume` validates recipients (`local@domain.tld`), returns the dry-run preview
-as a normal `is_error: false` result with a `no attachment` warning when the attachment
-is null, and sends only with `confirm: true`. See [`keys-needed.md`](./keys-needed.md).
+as a normal `is_error: false` result with a `preview_hash` and a `no attachment` warning
+when the attachment is null, and sends only with `confirm: true` plus that `preview_hash`
+(bound to the exact content; a pending preview older than 30 minutes, a missing hash or
+changed content is `invalid_request`, D229). See [`keys-needed.md`](./keys-needed.md).
 
 ## 6. Images and fal media entries
 
@@ -305,12 +315,15 @@ carrying its connector, models, tools, media, skills, prices, settings, dependen
 host allowlist; the eight shipped plugins install from GitHub ids in `[plugins] default`.
 Set provider keys with `admin_settings_set` (or the admin UI Settings page / the install
 `settings` map); setting a required key on a dynamic plugin wakes the catalog sync
-immediately (`admin_plugins_refresh` / "Sync now" forces it). Secrets stay in the local
+immediately (`admin_plugins_refresh` / "Sync now" is the blocking sync-now path). A
+dynamic plugin install returns after hook/describe with `synced_at = 0` and syncs in the
+background (D216). Secrets stay in the local
 SQLite database and are masked in admin responses; `reveal=true` returns plaintext only
 over REST with the bearer, or over MCP with the admin bearer or `[mcp] reveal_secrets =
-true`. Admin plugin routes accept a unique short reference (`fal`,
-`atomic_router_provider_fal`) in place of the full id; ambiguous → 409 `conflict` with
-`details.candidates`, unknown → 404 `not_found` with `details.candidates` (D203). Full
+true`. Admin plugin routes — including `admin_plugins_refresh` — accept a unique short
+reference (`fal`, `atomic_router_provider_fal`) in place of the full id; ambiguous → 409
+`conflict` with `details.candidates`, unknown → 404 `not_found` with
+`details.candidates` (D203, D242). Full
 mechanics, sync states, dependencies, backups/self-heal and how to write a plugin:
 [`plugins.md`](./plugins.md). Keys each workflow needs:
 [`keys-needed.md`](./keys-needed.md).
@@ -330,15 +343,15 @@ previews. Static assets need no token; sign in with the token from
 swallowed by the SPA fallback.
 
 Twenty admin operations, available both as REST under `/api/v1/admin` (bearer token) and
-as MCP `admin_*` tools (no admin token; gated by `[mcp] require_token` when set) with the
-same JSON bodies and responses:
+as MCP `admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then
+a configured data token) with the same JSON bodies and responses:
 `admin_plugins_list`, `admin_plugins_get`, `admin_plugins_install`,
 `admin_plugins_remove`, `admin_plugins_refresh`; `admin_settings_list`,
 `admin_settings_set`; `admin_aliases_list`, `admin_aliases_set`, `admin_aliases_remove`;
 `admin_models_list`, `admin_models_set_price`, `admin_models_reset_price`;
 `admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`,
 `admin_tools_reset_price`; `admin_records_list`, `admin_records_get`;
-`admin_connect_info` (`GET /connect`). Lists are `{"items": [...]}`; `SearchItem` carries
+`admin_connect_info` (`GET /api/v1/admin/connect`). Lists are `{"items": [...]}`; `SearchItem` carries
 `price` and `sort_price`; `Record` carries `media_output` and `entry` (the plugin-local
 tool name for `kind = "mcp_tool"` rows, `null` otherwise, D208); errors are
 `{"error": {"code", "message", "details"?}}`. Admin REST requires
@@ -362,7 +375,9 @@ over MCP with the admin bearer on the request or `[mcp] reveal_secrets = true`.
 (`{"status":"ready"}` / 503) work without a key on every listener; `GET /metrics`
 (Prometheus text, aggregate counters, no secrets) is on the admin listener. Rotate the
 admin token with `atomic-router rotate-admin-token` (the old token stops working
-immediately).
+immediately); the token file is re-read on every admin request and fails closed — if it
+is missing, unreadable or malformed admin REST returns 401 with a WARN until a valid
+token is written (D222).
 
 ## 9. Records, costs and budgets
 
@@ -381,9 +396,13 @@ Every model and tool has operator-editable prices (`admin_models_set_price`,
 `admin_tools_set_price`, or the admin UI); `GET /v1/models?include=pricing` publishes
 effective per-million-token rates. `[limits] budget_usd` + `budget_period`
 (`day`/`month`/`total`, 0 = unlimited) returns 429 `budget_exceeded` before upstream
-spend, after the model is validated; `/metrics` and `admin_records_list` expose remaining
-budget. `budget_period = "total"` sums retained records only, so `[telemetry]
-retention_days` bounds the total window (default 30 days). `[tools] merge = "matching"`
+spend, after the model is validated; MCP catalog `tools/call` entries enforce the same
+cap (tool error `code = budget_exceeded`; admin ops and `search_tool` are free, D215);
+`/metrics` and `admin_records_list` expose remaining budget. Upstream error text stored
+in `error_message` is sanitized (control characters/newlines → spaces, whitespace
+collapsed, capped at 200 chars, D227) and may still carry provider-echoed content.
+`budget_period = "total"` sums retained records only, so `[telemetry] retention_days`
+bounds the total window (default 30 days). `[tools] merge = "matching"`
 (default) merges only catalog entries whose name/tag words match whole request words
 (3+ chars, stopwords dropped) and caps the merge at `merge_max = 32`; the count added is
 returned in `X-Atomic-Router-Merged-Tools`; `all` merges every entry (also capped), `off`
@@ -443,21 +462,27 @@ resume, and [`spec/security.md`](../spec/security.md) for the threat model. In b
 - **Plugins are unsigned.** The trust anchor is the GitHub tag you install; sha256 is
   recorded and shown. Plugins run sandboxed (default-deny WASI, one `/data` preopen,
   host allowlist — exact hosts, any port when no port is given, checked for both
-  `http-fetch` and `ws-connect`, CPU/memory limits, deadlines); a combo plugin inherits
-  its dependencies' trust (D148) and key-form cross-repo dependencies resolve via
-  `/releases/latest`.
+  `http-fetch` and `ws-connect` — a bare `host[:port]` entry matches any scheme and any
+  port unless one is given, and `https://`/`http://`/`ws://`/`wss://` entries require that
+  scheme, D225; response bodies capped at 64 MiB while streaming, stream channels hold 64
+  chunks, nested streams cap at 64 MiB, guest logs 8 KiB, `cpu_budget_ms` cumulative per
+  invocation, 256 MiB linear memory with table/instance limits, deadlines, D223/D224); a
+  combo plugin inherits its dependencies' trust (D148) and key-form cross-repo
+  dependencies resolve via `/releases/latest`. GitHub asset fetches are size-capped while
+  streaming (D228).
 - **What leaves the machine.** Prompts, inputs and images go to the provider whose plugin
   serves the request (aimlapi, openrouter, fal, monid, hirebase, atomic-mail, jev).
   Dynamic catalogs fetch model/tool lists from the provider (fal and openrouter listing
   endpoints are unauthenticated). Sending mail is an external side effect — confirm
-  recipient, subject, body and attachment first (`jobs` enforces `confirm: true` after a
-  non-error preview).
+  recipient, subject, body and attachment first (`jobs` requires `confirm: true` with
+  the preview's `preview_hash`, valid for 30 minutes, D229).
 - **Upstream errors.** An upstream 401/error passes through as `provider_error` with
   `X-Atomic-Router-Provider: <plugin_id>` on data-plane responses and `details.provider`
-  in admin/MCP error JSON (D203).
-- **Spend.** Set `[limits] budget_usd` + `budget_period`; unknown price (`rules: []`)
-  costs 0 unless the plugin reports `measures.usd`; media entries may hold static
-  estimates only. `budget_period = "total"` counts retained records only
+  in admin/MCP error JSON (D203); stored error text is sanitized and capped at 200 chars
+  but may still contain provider-echoed content (D227).
+- **Spend.** Set `[limits] budget_usd` + `budget_period`; the cap covers both the data
+  plane and MCP catalog `tools/call` entries (D215); unknown price (`rules: []`) costs 0
+  unless the plugin reports `measures.usd`; media entries may hold static estimates only. `budget_period = "total"` counts retained records only
   (`retention_days`).
 - **Prompt size.** Large dynamic catalogs are bounded by `[tools] merge = "matching"`
   (whole words, stopwords dropped) and `merge_max = 32`; `all` without `merge_max` can

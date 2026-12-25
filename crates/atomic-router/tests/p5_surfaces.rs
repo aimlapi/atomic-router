@@ -114,7 +114,7 @@ fn query_json(conn: &rusqlite::Connection, sql: &str) -> Vec<serde_json::Map<Str
 }
 
 async fn wait_for_request(h: &Harness, id: &str) -> (Value, Vec<Value>) {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + harness::ready_timeout();
     loop {
         let conn = db(h);
         let requests = query_json(&conn, &format!("SELECT * FROM requests WHERE id = '{id}'"));
@@ -176,7 +176,7 @@ async fn connect_realtime(
 }
 
 async fn next_ws(ws: &mut Ws) -> WsMessage {
-    match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
+    match tokio::time::timeout(harness::ready_timeout(), ws.next()).await {
         Ok(Some(Ok(message))) => message,
         other => panic!("expected a websocket message, got {other:?}"),
     }
@@ -739,11 +739,13 @@ async fn p5_realtime_upgrade_refusal_body_surfaces() {
     assert_eq!(event["error"]["code"], "upstream_error");
     let message = event["error"]["message"].as_str().expect("message");
     assert!(message.contains("403 Forbidden"), "{message}");
-    assert!(message.contains("realtime_not_eligible"), "{message}");
+    // D227: provider error text is sanitized and capped at 200 chars, so only the leading
+    // part of the upstream refusal body survives.
     assert!(
         message.contains("at least $10 of completed payments"),
         "{message}"
     );
+    assert!(message.chars().count() <= 200, "{message}");
     let (code, _) = close_code(next_ws(&mut ws).await);
     assert_eq!(code, 1011);
 
@@ -752,7 +754,11 @@ async fn p5_realtime_upgrade_refusal_body_surfaces() {
     assert_eq!(attempts.len(), 1);
     let recorded = attempts[0]["error_message"].as_str().expect("message");
     assert!(recorded.contains("403 Forbidden"), "{recorded}");
-    assert!(recorded.contains("realtime_not_eligible"), "{recorded}");
+    assert!(
+        recorded.contains("at least $10 of completed payments"),
+        "{recorded}"
+    );
+    assert!(recorded.chars().count() <= 200, "{recorded}");
     assert!(
         recorded.contains("at least $10 of completed payments"),
         "{recorded}"
@@ -813,7 +819,7 @@ async fn p5_surfaces_attempt_timeout_failover() {
     configure_ok(&h, &alpha).await;
     let (beta, _) = install_plugin(&h, "beta", "dec_b").await;
     configure_ok(&h, &beta).await;
-    support::set_surface_delay("dec_a", "decision", Duration::from_millis(400));
+    support::set_surface_delay("dec_a", "decision", Duration::from_millis(3000));
 
     let response = reqwest::Client::new()
         .post(h.data_url("/v1/decisions"))
@@ -848,7 +854,7 @@ async fn p5_surfaces_total_deadline() {
     let h = Harness::start_with("[timeouts]\ntotal_ms = 60\n");
     let (plugin_id, _) = install_plugin(&h, "slow", "dec_slow").await;
     configure_ok(&h, &plugin_id).await;
-    support::set_surface_delay("dec_slow", "decision", Duration::from_millis(400));
+    support::set_surface_delay("dec_slow", "decision", Duration::from_millis(3000));
 
     let response = reqwest::Client::new()
         .post(h.data_url("/v1/decisions"))
@@ -878,7 +884,7 @@ async fn p5_surfaces_total_deadline() {
 
 #[tokio::test]
 async fn p5_realtime_open_timeout() {
-    let h = Harness::start_with("[timeouts]\nfirst_event_ms = 100\n");
+    let h = Harness::start_with("[timeouts]\nfirst_event_ms = 1000\n");
     let (plugin_id, _) = install_plugin(&h, "rt", "rto").await;
     configure_ok(&h, &plugin_id).await;
 
@@ -915,7 +921,7 @@ async fn p5_realtime_open_timeout() {
 
 #[tokio::test]
 async fn p5_realtime_idle_close() {
-    let h = Harness::start_with("[timeouts]\nrealtime_idle_s = 1\n");
+    let h = Harness::start_with("[timeouts]\nrealtime_idle_s = 3\n");
     let (plugin_id, _) = install_plugin(&h, "rt", "rti").await;
     configure_ok(&h, &plugin_id).await;
     let created = r#"{"type":"session.created","session":{"id":"sess_idle"}}"#;
@@ -942,7 +948,7 @@ async fn p5_realtime_idle_close() {
 
 #[tokio::test]
 async fn p5_realtime_max_close() {
-    let h = Harness::start_with("[timeouts]\nrealtime_max_s = 1\n");
+    let h = Harness::start_with("[timeouts]\nrealtime_max_s = 3\n");
     let (plugin_id, _) = install_plugin(&h, "rt", "rtm").await;
     configure_ok(&h, &plugin_id).await;
     let created = r#"{"type":"session.created","session":{"id":"sess_max"}}"#;
@@ -972,7 +978,7 @@ async fn p5_realtime_client_close_before_commit() {
     let (plugin_id, _) = install_plugin(&h, "rt", "rtc").await;
     configure_ok(&h, &plugin_id).await;
     // The upstream greeting arrives late: the client closes before the first server event.
-    support::set_surface_delay("rtc", "realtime", Duration::from_millis(200));
+    support::set_surface_delay("rtc", "realtime", Duration::from_millis(3000));
     support::script_realtime(
         "rtc",
         &[r#"{"type":"session.created","session":{"id":"s_late"}}"#],

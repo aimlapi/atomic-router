@@ -1,12 +1,14 @@
 import { Show, createSignal } from 'solid-js';
 import { CopyButton } from '../components/ui/CopyButton';
 import { Button } from '../components/ui/Button';
+import { focusRing } from '../components/ui/button-variants';
 import { Icon } from '../components/ui/Icon';
 import { Input } from '../components/ui/Input';
 import { Label } from '../components/ui/Label';
 import { ApiError, errorMessage } from '../lib/api';
 import { checkToken } from '../lib/api';
 import { signIn } from '../lib/auth';
+import { cn } from '../lib/cn';
 
 export function Login() {
   const [value, setValue] = createSignal('');
@@ -88,7 +90,7 @@ export function Login() {
                 />
                 <button
                   type="button"
-                  class="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  class={cn('absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground', focusRing)}
                   aria-label={show() ? 'Hide token' : 'Show token'}
                   onClick={() => setShow((v) => !v)}
                 >

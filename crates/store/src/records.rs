@@ -148,6 +148,32 @@ impl Db {
             .optional_or_none()?)
     }
 
+    /// The first non-null `entry` per request id among `request_ids`, in one query (L-4):
+    /// replaces the per-row `list_attempts` N+1 in `admin_records_list`.
+    pub fn first_attempt_entries(
+        &self,
+        request_ids: &[String],
+    ) -> Result<std::collections::HashMap<String, String>> {
+        let mut out = std::collections::HashMap::new();
+        if request_ids.is_empty() {
+            return Ok(out);
+        }
+        let conn = self.lock();
+        let placeholders = vec!["?"; request_ids.len()].join(",");
+        let sql = format!(
+            "SELECT request_id, entry FROM request_attempts WHERE request_id IN ({placeholders}) AND entry IS NOT NULL ORDER BY request_id ASC, attempt_index ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(request_ids.iter()), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (request_id, entry) = row?;
+            out.entry(request_id).or_insert(entry);
+        }
+        Ok(out)
+    }
+
     /// Attempts of a request, ordered by `attempt_index` ascending (D109).
     pub fn list_attempts(&self, request_id: &str) -> Result<Vec<AttemptRow>> {
         let conn = self.lock();

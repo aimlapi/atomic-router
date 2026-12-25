@@ -3,9 +3,9 @@
 
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::task::{Context, Poll};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use atomic_router_shared::price::Price;
@@ -576,14 +576,41 @@ impl ProviderHost {
                 Ok(NestedResult::Complete(bytes))
             }
             Ok(CallOutcome::Stream(mut stream)) => {
+                // S-04/M-6: a nested dependency stream is collected in host memory only up
+                // to `MAX_NESTED_STREAM_BYTES` (64 MiB) and then fails with a typed error.
                 let mut items: Vec<Vec<u8>> = Vec::new();
+                let mut total_bytes = 0usize;
                 if let Some(first) = stream.first.take() {
+                    total_bytes = total_bytes.saturating_add(first.len());
                     items.push(first);
                 }
                 let mut stream_error: Option<HostError> = None;
                 loop {
+                    if total_bytes > MAX_NESTED_STREAM_BYTES {
+                        stream_error = Some(HostError::Provider {
+                            status: 502,
+                            code: "stream_overflow".to_string(),
+                            message: format!(
+                                "nested stream exceeded {MAX_NESTED_STREAM_BYTES} bytes"
+                            ),
+                        });
+                        break;
+                    }
                     match tokio::time::timeout_at(deadline, stream.next_item()).await {
-                        Ok(Ok(Some(item))) => items.push(item),
+                        Ok(Ok(Some(item))) => {
+                            total_bytes = total_bytes.saturating_add(item.len());
+                            if total_bytes > MAX_NESTED_STREAM_BYTES {
+                                stream_error = Some(HostError::Provider {
+                                    status: 502,
+                                    code: "stream_overflow".to_string(),
+                                    message: format!(
+                                        "nested stream exceeded {MAX_NESTED_STREAM_BYTES} bytes"
+                                    ),
+                                });
+                                break;
+                            }
+                            items.push(item)
+                        }
                         Ok(Ok(None)) => break,
                         Ok(Err(error)) => {
                             stream_error = Some(error);
@@ -721,17 +748,18 @@ fn provider_error_status(error: &wit::ProviderError) -> Option<i64> {
 /// A stream result kept alive by its store (P2 consumes it).
 pub struct InvokeStream {
     pub(crate) store: Store<HostState>,
-    pub(crate) rx: tokio::sync::mpsc::UnboundedReceiver<Option<Vec<u8>>>,
+    pub(crate) rx: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    pub(crate) waker: StreamWaker,
     pub(crate) first: Option<Vec<u8>>,
     pub(crate) eof: bool,
-    pub(crate) cpu_budget_ms: u64,
-    pub(crate) _permit: OwnedSemaphorePermit,
+    pub(crate) _permit: Option<OwnedSemaphorePermit>,
 }
 
 impl InvokeStream {
     /// Reads the next stream item. The first item peeked inside the attempt deadline is
-    /// returned first; `Ok(None)` is end of stream. Every drive re-arms the invocation's
-    /// CPU budget (`cpu_budget_ms`) on the store's cooperative epoch deadline.
+    /// returned first; `Ok(None)` is end of stream. The CPU budget (`cpu_budget_ms`) is
+    /// cumulative across the whole invocation: the epoch deadline is re-based per drive
+    /// but the remaining tick count is never refilled (M-7).
     pub async fn next_item(&mut self) -> Result<Option<Vec<u8>>, HostError> {
         if let Some(first) = self.first.take() {
             return Ok(Some(first));
@@ -739,15 +767,31 @@ impl InvokeStream {
         if self.eof {
             return Ok(None);
         }
-        arm_cpu_budget(&mut self.store, self.cpu_budget_ms);
+        match self.rx.try_recv() {
+            Ok(item) => {
+                wake_consumer(&self.waker);
+                return Ok(Some(item));
+            }
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                self.eof = true;
+                return Ok(None);
+            }
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+        }
+        // Re-base the epoch deadline on the current epoch (idle wall time does not eat CPU
+        // budget); the callback's shared remaining count persists across items.
+        self.store.set_epoch_deadline(1);
         let rx = &mut self.rx;
         let outcome = self
             .store
             .run_concurrent(async |_accessor| rx.recv().await)
             .await;
         match outcome {
-            Ok(Some(Some(item))) => Ok(Some(item)),
-            Ok(Some(None)) | Ok(None) => {
+            Ok(Some(item)) => {
+                wake_consumer(&self.waker);
+                Ok(Some(item))
+            }
+            Ok(None) => {
                 self.eof = true;
                 Ok(None)
             }
@@ -756,6 +800,18 @@ impl InvokeStream {
                 Err(HostError::Trap(error.to_string()))
             }
         }
+    }
+}
+
+/// Shared slot holding the stream consumer's waker so the host reader can wake a
+/// backpressured pipe after draining an item.
+pub(crate) type StreamWaker = Arc<Mutex<Option<Waker>>>;
+
+fn wake_consumer(waker: &StreamWaker) {
+    if let Ok(mut slot) = waker.lock()
+        && let Some(waker) = slot.take()
+    {
+        waker.wake();
     }
 }
 
@@ -773,25 +829,56 @@ pub enum CallOutcome {
     Session(InvokeSession),
 }
 
-/// Arms the CPU budget on `store`: each epoch tick yields to the async executor (so
-/// `first_event_ms`/`total_ms` timers can fire on a spinning guest) and every consumed
-/// tick counts against `cpu_budget_ms`; the last one traps (D59, D82).
+/// Maximum stream chunks buffered between the guest/host pipe and the consumer (backpressure,
+/// S-04/M-6).
+pub(crate) const STREAM_CHANNEL_CHUNKS: usize = 64;
+
+/// Maximum total bytes a nested `call-plugin` stream may collect in host memory before
+/// failing with `provider_error {502, stream_overflow}` (S-04/M-6).
+pub const MAX_NESTED_STREAM_BYTES: usize = 64 * 1024 * 1024;
+
+/// Arms the cumulative CPU budget on `store` (D59, D82, M-7): each epoch tick yields to
+/// the async executor (so deadlines can fire on a spinning guest) and decrements the
+/// invocation's shared remaining ticks; the last one traps. The counter is never refilled
+/// for streamed items or realtime events.
 pub(crate) fn arm_cpu_budget(store: &mut Store<HostState>, cpu_budget_ms: u64) {
-    let mut remaining = cpu_ticks(cpu_budget_ms);
-    store.epoch_deadline_callback(move |_| {
-        if remaining <= 1 {
+    store.data_mut().cpu_remaining = Arc::new(AtomicU64::new(cpu_ticks(cpu_budget_ms)));
+    store.epoch_deadline_callback(|ctx| {
+        let shared = Arc::clone(&ctx.data().cpu_remaining);
+        let left = shared.load(Ordering::Relaxed);
+        if left <= 1 {
             Ok(UpdateDeadline::Interrupt)
         } else {
-            remaining -= 1;
+            shared.store(left - 1, Ordering::Relaxed);
             Ok(UpdateDeadline::Yield(1))
         }
     });
     store.set_epoch_deadline(1);
 }
 
-/// Host-side stream consumer: forwards every item the guest writes into a channel.
+/// Host-side stream consumer: forwards items the guest writes into a bounded channel
+/// (`STREAM_CHANNEL_CHUNKS`); when the channel is full it stashes the item and returns
+/// `Pending` (backpressure) until the host consumer drains one and wakes it.
 pub(crate) struct ChannelConsumer {
-    pub(crate) tx: Option<tokio::sync::mpsc::UnboundedSender<Option<Vec<u8>>>>,
+    pub(crate) tx: Option<tokio::sync::mpsc::Sender<Vec<u8>>>,
+    pub(crate) pending: Option<Vec<u8>>,
+    pub(crate) waker: StreamWaker,
+}
+
+impl ChannelConsumer {
+    pub(crate) fn channel() -> (Self, tokio::sync::mpsc::Receiver<Vec<u8>>, StreamWaker) {
+        let (tx, rx) = tokio::sync::mpsc::channel(STREAM_CHANNEL_CHUNKS);
+        let waker = Arc::new(Mutex::new(None));
+        (
+            Self {
+                tx: Some(tx),
+                pending: None,
+                waker: waker.clone(),
+            },
+            rx,
+            waker,
+        )
+    }
 }
 
 impl<D: 'static> StreamConsumer<D> for ChannelConsumer {
@@ -799,29 +886,60 @@ impl<D: 'static> StreamConsumer<D> for ChannelConsumer {
 
     fn poll_consume(
         self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
+        cx: &mut Context<'_>,
         mut store: StoreContextMut<D>,
         mut source: Source<'_, Vec<u8>>,
         finish: bool,
     ) -> Poll<wasmtime::Result<StreamResult>> {
-        let Some(tx) = self.tx.as_ref() else {
+        let this = self.get_mut();
+        let Some(tx) = this.tx.as_ref() else {
             return Poll::Ready(Ok(StreamResult::Dropped));
         };
-        let mut items: Vec<Vec<u8>> = Vec::new();
+        if let Some(pending) = this.pending.take() {
+            match tx.try_send(pending) {
+                Ok(()) => {}
+                Err(tokio::sync::mpsc::error::TrySendError::Full(item)) => {
+                    this.pending = Some(item);
+                    if let Ok(mut slot) = this.waker.lock() {
+                        *slot = Some(cx.waker().clone());
+                    }
+                    return Poll::Pending;
+                }
+                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                    this.tx = None;
+                    return Poll::Ready(Ok(StreamResult::Dropped));
+                }
+            }
+        }
         loop {
             let mut one: Option<Vec<u8>> = None;
             source.read(&mut store, &mut one)?;
             match one {
-                Some(item) => items.push(item),
+                Some(item) => match tx.try_send(item) {
+                    Ok(()) => {}
+                    Err(tokio::sync::mpsc::error::TrySendError::Full(item)) => {
+                        this.pending = Some(item);
+                        if let Ok(mut slot) = this.waker.lock() {
+                            *slot = Some(cx.waker().clone());
+                        }
+                        return Poll::Pending;
+                    }
+                    Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
+                        this.tx = None;
+                        return Poll::Ready(Ok(StreamResult::Dropped));
+                    }
+                },
                 None => break,
             }
         }
-        for item in items {
-            let _ = tx.send(Some(item));
-        }
         if finish {
-            // The reader is being cancelled / the stream ended.
-            let _ = tx.send(None);
+            // Dropping the sender marks EOF for the receiver after queued items drain.
+            this.tx = None;
+            if let Ok(mut slot) = this.waker.lock()
+                && let Some(waker) = slot.take()
+            {
+                waker.wake();
+            }
         }
         Poll::Ready(Ok(StreamResult::Completed))
     }
@@ -829,9 +947,7 @@ impl<D: 'static> StreamConsumer<D> for ChannelConsumer {
 
 impl Drop for ChannelConsumer {
     fn drop(&mut self) {
-        if let Some(tx) = self.tx.take() {
-            let _ = tx.send(None);
-        }
+        self.tx = None;
     }
 }
 
@@ -878,7 +994,10 @@ impl ProviderHost {
         plugin_key: &str,
         wasm: &[u8],
     ) -> Result<std::sync::Arc<Compiled>, HostError> {
-        let sha256 = atomic_router_shared::naming::sha256_hex(wasm);
+        let sha256 = match self.wasm.sha_for(plugin_key, wasm) {
+            Some(sha256) => sha256,
+            None => atomic_router_shared::naming::sha256_hex(wasm),
+        };
         if let Some(compiled) = self.components.get(plugin_key, &sha256) {
             return Ok(compiled);
         }
@@ -919,8 +1038,20 @@ impl ProviderHost {
             .map_err(|error| {
                 HostError::Protocol(format!("preopen {} failed: {error}", data_dir.display()))
             })?;
+        let memory_bytes = (self.config.memory_mib as usize).saturating_mul(1024 * 1024);
+        // S-04: the guest linear-memory cap is paired with explicit table/instance limits
+        // so table growth cannot allocate unbounded host memory outside `memory_mib`.
         let limits = StoreLimitsBuilder::new()
-            .memory_size((self.config.memory_mib as usize).saturating_mul(1024 * 1024))
+            .memory_size(memory_bytes)
+            .table_elements(
+                (self.config.memory_mib as usize)
+                    .saturating_mul(1024)
+                    .max(1024),
+            )
+            .instances(16)
+            .tables(16)
+            .memories(8)
+            .trap_on_grow_failure(true)
             .build();
         let state = HostState {
             ctx: builder.build(),
@@ -931,6 +1062,7 @@ impl ProviderHost {
             limits,
             host: self.clone(),
             call,
+            cpu_remaining: Arc::new(AtomicU64::new(cpu_ticks(self.config.cpu_budget_ms))),
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
@@ -1114,7 +1246,21 @@ impl ProviderHost {
         })?;
         // D102: the settings snapshot is taken when the invocation starts, before queueing.
         let snapshot = self.settings.snapshot(plugin_key);
-        let permit = self.pool.acquire().await;
+        // H-1: a nested `call-plugin` invocation (depth > 0) runs under the outer
+        // invocation's pool permit instead of acquiring a second one, so a nested call
+        // can never double-hold the pool or starve it by queueing behind callers that
+        // themselves hold a permit. Top-level calls acquire one global FIFO permit.
+        let permit = if invocation.context.depth == 0 {
+            match invocation.context.outer_deadline {
+                Some(outer) => match tokio::time::timeout_at(outer, self.pool.acquire()).await {
+                    Ok(permit) => Some(permit),
+                    Err(_) => return Err(HostError::Timeout),
+                },
+                None => Some(self.pool.acquire().await),
+            }
+        } else {
+            None
+        };
         let attempt_deadline = tokio::time::Instant::now() + deadline;
         let mut context = invocation.context.clone();
         context.outer_deadline = Some(match context.outer_deadline {
@@ -1161,19 +1307,18 @@ impl ProviderHost {
         match raw {
             Raw::Complete(bytes) => Ok(CallOutcome::Complete(bytes)),
             Raw::Stream(reader) => {
-                // Pipe the guest's returned stream into a host channel and peek the first
-                // item within the same attempt deadline (D59/D82).
-                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Option<Vec<u8>>>();
-                let consumer = ChannelConsumer { tx: Some(tx) };
+                // Pipe the guest's returned stream into a bounded host channel and peek the
+                // first item within the same attempt deadline (D59/D82, S-04/M-6).
+                let (consumer, rx, waker) = ChannelConsumer::channel();
                 reader
                     .pipe(&mut store, consumer)
                     .map_err(|error| HostError::Protocol(error.to_string()))?;
                 let mut stream = InvokeStream {
                     store,
                     rx,
+                    waker,
                     first: None,
                     eof: false,
-                    cpu_budget_ms: self.config.cpu_budget_ms,
                     _permit: permit,
                 };
                 match tokio::time::timeout_at(attempt_deadline, stream.next_item()).await {
@@ -1193,7 +1338,7 @@ impl ProviderHost {
                 Ok(CallOutcome::Session(InvokeSession {
                     store,
                     outbound,
-                    permit,
+                    permit: permit.expect("a session invoke is top-level"),
                 }))
             }
         }

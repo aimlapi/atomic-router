@@ -2,6 +2,7 @@
 //! admin remove guard/views, conformance fixtures, boot repair.
 
 mod harness;
+mod support;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -39,14 +40,25 @@ fn build_wasm(package: &str, features: Option<&str>, target_dir: &str, file: &st
         args.push("--features".to_string());
         args.push(features.to_string());
     }
-    let status = Command::new(cargo())
+    let output = Command::new(cargo())
         .current_dir(&root)
         .args(&args)
-        .status()
+        // A nested cargo under `cargo llvm-cov` inherits the coverage rustc wrapper, which
+        // aborts for a crate that is not in the outer build (F8).
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_LLVM_COV")
+        .env_remove("CARGO_LLVM_COV_TARGET_DIR")
+        .env_remove("CARGO_LLVM_COV_BUILD_DIR")
+        .env_remove("LLVM_PROFILE_FILE")
+        .output()
         .expect("run cargo build");
     assert!(
-        status.success(),
-        "wasm build failed: {package} {features:?}"
+        output.status.success(),
+        "wasm build failed: {package} {features:?} ({})\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
     );
     std::fs::read(
         root.join(target_dir)
@@ -109,28 +121,7 @@ fn install_fail_wasm() -> Vec<u8> {
 fn ensure_install_stub() {
     static STUB: OnceLock<()> = OnceLock::new();
     STUB.get_or_init(|| {
-        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:18080") else {
-            return;
-        };
-        listener.set_nonblocking(true).expect("nonblocking stub");
-        std::thread::Builder::new()
-            .name("p12-install-stub".to_string())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("stub runtime");
-                runtime.block_on(async move {
-                    let listener =
-                        tokio::net::TcpListener::from_std(listener).expect("tokio listener");
-                    let app = axum::Router::new().route(
-                        "/install",
-                        axum::routing::get(|| async { axum::Json(json!({})) }),
-                    );
-                    let _ = axum::serve(listener, app).await;
-                });
-            })
-            .expect("spawn install stub");
+        support::spawn_install_stub("p12");
     });
 }
 
@@ -443,7 +434,7 @@ async fn mcp_tools_call(h: &Harness, name: &str, arguments: Value) -> (bool, Str
 }
 
 async fn latest_record(h: &Harness) -> Value {
-    let deadline = std::time::Instant::now() + Duration::from_secs(4);
+    let deadline = std::time::Instant::now() + harness::ready_timeout();
     loop {
         let (status, body) = admin_request(h, reqwest::Method::GET, "/records", None).await;
         assert_eq!(status, 200, "{body}");
@@ -1083,5 +1074,44 @@ async fn p12_boot_transitive_default_and_repair() {
             .any(|line| line.contains("boot dependency repair")),
         "expected a boot repair warning: {:?}",
         h3.stderr_lines()
+    );
+}
+
+#[tokio::test]
+async fn p12_nested_calls_do_not_starve_a_small_pool() {
+    let stub = Stub::new();
+    // A tiny pool (4) with 32 concurrent depth-2 calls: before H-1 every caller held one
+    // permit while queuing for a nested one and all timed out at the attempt deadline.
+    let h = Harness::start_with_env(
+        "[limits]\nmax_instances = 4\nmax_realtime_sessions = 4\n\n[timeouts]\ntool_run_ms = 60000\n",
+        &[("ATOMIC_ROUTER_GITHUB_BASE_URL", &stub.base)],
+    );
+    install_dep(&h).await;
+    let (status, body) = install_local(
+        &h,
+        &dep_caller_wasm(),
+        "caller_pool",
+        caller_settings(&stub),
+    )
+    .await;
+    assert_eq!(status, 200, "install caller: {body}");
+    let name = naming::mcp_name("local:caller_pool", "call_dep");
+    let started = std::time::Instant::now();
+    let futures: Vec<_> = (0..32)
+        .map(|index| {
+            let name = name.clone();
+            let h = &h;
+            async move { mcp_tools_call(h, &name, json!({"message": format!("m{index}")})).await }
+        })
+        .collect();
+    let results = futures_util::future::join_all(futures).await;
+    for (index, (is_error, text, _)) in results.into_iter().enumerate() {
+        assert!(!is_error, "call {index} failed: {text}");
+        assert!(text.contains("dep_echo: m"), "call {index}: {text}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(50),
+        "nested calls took {:?}",
+        started.elapsed()
     );
 }

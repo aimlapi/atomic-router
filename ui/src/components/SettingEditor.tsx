@@ -1,5 +1,7 @@
+import { focusRing } from './ui/button-variants';
 import { Show, createEffect, createSignal } from 'solid-js';
 import { ApiError, errorMessage } from '../lib/api';
+import { cn } from '../lib/cn';
 import type { Setting } from '../lib/types';
 import { Badge } from './ui/Badge';
 import { Button } from './ui/Button';
@@ -172,7 +174,7 @@ export function SettingEditorDialog(props: {
               <Show when={setting()?.kind === 'secret'}>
                 <button
                   type="button"
-                  class="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  class={cn('absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground', focusRing)}
                   aria-label={reveal() ? 'Hide secret' : 'Show secret'}
                   onClick={() => setReveal((value) => !value)}
                 >
