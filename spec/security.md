@@ -26,7 +26,9 @@ v1 posture, with what is accepted explicitly.
 
 ## Request identity and auth surfaces
 
-- **Data plane** (`127.0.0.1:8787`): any key or none (D15). Optional `[auth] data_tokens =
+- **Data plane** (`127.0.0.1:8787`): any key or none (D15) — `atomic-router-local` is the
+  documented sample key; the Connect page, `atomic-router connect` and `admin_connect_info`
+  report the mode and sample but never token values (D190, D192). Optional `[auth] data_tokens =
   [..]` (each ≥ 8 ASCII graphic chars): when non-empty, every route except `/healthz` and
   `/readyz` requires `Authorization: Bearer <token>` or `x-api-key: <token>` matching an
   entry (constant-time), else 401 `unauthorized`; optional `[limits] rate_limit_rpm` caps
@@ -85,7 +87,9 @@ v1 posture, with what is accepted explicitly.
 
 Every admin op (REST and MCP) writes one INFO `admin op` line with `op`, `surface`, `ok`
 and on failure `error_code`; admin REST bearer rejections log `admin auth rejected`.
-Arguments, bodies and secret values are never logged.
+Arguments, bodies and secret values are never logged. Logs go to stderr; under the login
+service (`atomic-router service install`, started by `install.sh` unless
+`ATOMIC_ROUTER_NO_SERVICE=1`) they are written to `~/.atomic-router/logs/` (D182, D183).
 
 ## Third-party data flows (D149–D151)
 

@@ -7480,3 +7480,113 @@ and did not tell operators that aliases merge fallback chains.
 
 **Tests.** `cd ui && npm ci && npm run build && npm run typecheck`; `p7_admin_ui` embedded
 dist checks; alias API behaviour covered by `p15_alias_fallback`.
+
+---
+
+## D193 — README slimming, user-docs consolidation and bundled-skills refresh (budget held at 40 KiB)
+
+*2026-12-25*
+
+**Context.** The README had grown to 320 lines with large tables (asset tables, a media
+table, curl examples, architecture tables) and did not load comfortably on a phone. The
+user-facing "how do I / how does it work / what are the risks" material was spread
+between the README and the bundled skills, and the skills still described the pre-fix
+behaviour (no service mode, no port fallback, no connect, old sync triggers, old alias
+wording). The D153 byte budget for the four embedded router skills is 40 KiB.
+
+**Decision.**
+- `README.md` is a landing page (about 100 lines / 6 KB): one-paragraph pitch, install
+  one-liner, 60-second quickstart (service status/logs → admin UI Connect page → agent
+  data/MCP URLs and the `atomic-router-local` key rule → provider key + auto-sync),
+  compact eight-plugin one-line list, four bundled skill URIs, doc pointers, contributing
+  and license. No wide tables.
+- User-side detail moves to `docs/usage.md` (listeners/URLs, connect and client key
+  rule, standardized surfaces and request examples, aliases/fallback/failover, MCP tools
+  and media, fal entries and `/v1/images/generations`, plugins/keys, admin UI and 20 admin
+  ops, records/costs/budgets, architecture at a glance, caveats and risks) and
+  `docs/plugins.md` (eight shipped plugins, install/update/remove, settings/sync states,
+  dynamic catalogs and triggers, dependencies/combo plugins, writing a plugin, caveats).
+  `docs/self-hosting.md` gains service mode, ports/fallback/readiness/overrides, connect,
+  logs and uninstall; `docs/keys-needed.md` gets the auto-sync note and rounded catalog
+  counts; `llms.txt` is a short four-skills + docs/spec index.
+- Bundled skills are updated to D180–D192 behaviour: `atomic-router` (install progress +
+  service auto-start, service commands/log path, busy-port fallback/readiness line/
+  CLI overrides/`--help`, `connect` CLI + Connect page + client key rule, provider key
+  setting and auto-sync/`missing_settings`, alias chain merge/shadowing, 20 admin ops
+  incl. `admin_connect_info`, costs/records), `atomic-router-plugins` (keyless no-op
+  stays due, `missing_settings`, setting change wakes the loop, Sync now, counts),
+  `atomic-router-security` (client key/data_tokens rule, 20 admin tools, service logs),
+  `add-a-plugin` (sync triggers and `Plugin` fields; contract unchanged by D180–D192).
+- The four skills total 40,281 bytes — inside the existing 40 KiB (40,960 B) budget, so
+  the cap and its test stay unchanged (no 48 KiB bump needed).
+
+**Why.** A phone-friendly README with the docs/skills carrying depth keeps the front page
+loadable while every user-side "how / what / caveats / risks" question still has one
+canonical place.
+
+**Refs.** D153, D180–D192; `README.md`; `docs/usage.md`; `docs/plugins.md`;
+`docs/self-hosting.md`; `docs/keys-needed.md`; `llms.txt`; `skills/*/SKILL.md`;
+`crates/mcp/src/skills.rs` (`bundled_skills_are_embedded_under_router`).
+
+**Tests.** `cargo test -p atomic-router-mcp --lib` (skills count/URI/size); markdown link
+check of README/docs/llms.txt; `wc -l -c README.md` (103 lines / 6,338 B).
+
+---
+
+## D194 — v0.2.0 release prep: workspace version 0.2.0 and `[plugins] default` ids at v0.2.0
+
+*2026-12-25*
+
+**Decision.** Bump the workspace package version to `0.2.0`
+(`Cargo.toml`, with `Cargo.lock` updated by cargo) and point the eight `[plugins]
+default` GitHub ids at the `v0.2.0` tag in `config/default.toml` and the embedded
+`PluginsConfig::default()` in `crates/config/src/schema.rs`; the config test
+`default_plugin_list_is_the_eight_shipped_github_ids` and the spec default-config block
+(`spec/data-shapes.md` §2) move to `v0.2.0`. `ui/package.json` and
+`ui/package-lock.json` move to `0.2.0` too (`ui/dist` is unchanged by the version). The `p13_distribution` fake binary fixture
+prints `atomic-router 0.2.0` to match. `install.sh` is unchanged (it installs the latest
+release or `ATOMIC_ROUTER_VERSION`); README install examples stay tagless. Release
+preconditions: tag `v0.2.0` and let the release workflow publish the 8 wasms, 3 binaries,
+`install.sh` and `SHA256SUMS`; a first boot on an older config keeps its own
+`[plugins] default` ids, and a fresh install resolves the `v0.2.0` ids once the tag
+exists.
+
+**Why.** The fix streams D180–D192 change default behaviour (port fallback, service,
+connect, sync states, alias chain merge, pre-failover stream errors), so the shipped
+binary and the plugin ids users install by default move to the `v0.2.0` release together.
+
+**Refs.** D152, D158, D179; `Cargo.toml`; `Cargo.lock`; `config/default.toml`;
+`crates/config/src/schema.rs`; `crates/atomic-router/tests/p13_distribution.rs`;
+`spec/data-shapes.md` §2.
+
+**Tests.** `cargo test -p atomic-router-config --lib`;
+`cargo test -p atomic-router --test p13_distribution`; the AGENTS.md verification
+sequence (fmt, clippy, check, wasm builds, workspace tests, conformance) and
+`cd ui && npm ci && npm run typecheck`.
+
+---
+
+## D195 — Docs and spec brought to D180–D192 truth; ADR bounds to D1–D195
+
+*2026-12-25*
+
+**Decision.** Update the living docs/spec where D180–D192 changed truth (old ADRs stay
+untouched): `docs/architecture.md` (bind fallback/readiness/CLI overrides, service mode,
+`connect`, sync triggers and `missing_settings`/counts, `admin_connect_info`/Connect page,
+CLI scope, clap flags, ADR bound D1–D195, ledger Q1–Q87), `docs/vision.md` (port
+fallback/service/connect, alias chain merge, bound D1–D195), `spec/data-shapes.md`
+(bound D79–D195, default ids `v0.2.0`), `spec/implementation-plan.md` (stream D187–D195
+history), `spec/L1-containers.md` (busy-port fallback, CLI-only process management, logs
+dir, client key sample), `spec/L2-components.md` (alias chain merge, settings wake,
+connect info, sync fields), `spec/L3-flows/mcp-admin.md` (20 admin ops), `spec/L3-flows/
+provider-load.md` (keyless no-op, setting-change wake), `spec/security.md` (sample key,
+service log location), and `spec/open-questions.md` (state 2026-12-25: no new gaps, skill
+budget held). Headers carry the latest ADR (`D1–D195` / `D79–D195`).
+
+**Why.** The fixes changed observable behaviour and the op count; leaving the headers at
+`D1–D178`/`D79–D192` or the flow lists at 19 ops would make the spec lie.
+
+**Refs.** D51, D180–D192; `docs/architecture.md`; `docs/vision.md`; `spec/*.md`.
+
+**Tests.** `grep` for stale `19 admin`, `v0.1.0` default ids and `D1–D178`/`D79–D192`
+headers; full AGENTS.md verification sequence.

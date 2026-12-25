@@ -74,7 +74,7 @@ pub fn catalog_tool_definition(mcp_name: &str, description: &str, input_schema: 
     tool
 }
 
-/// Every MCP tool: catalog entries, `search_tool` and the 19 admin tools, sorted by
+/// Every MCP tool: catalog entries, `search_tool` and the 20 admin tools, sorted by
 /// name ascending (byte order, data-shapes §7).
 pub fn all_tools(catalog: &Catalog) -> Result<Vec<Tool>, RouterError> {
     let mut tools: Vec<Tool> = catalog

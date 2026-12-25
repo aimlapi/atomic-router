@@ -11,6 +11,11 @@ in an interview — marked `asked` until the answer lands.
 **State 2026-12-24.** Q81–Q87 added and answered in the design pass for dynamic catalogs,
 plugin dependencies, the mail/jev/jobs plugins and distribution (D147–D153).
 
+**State 2026-12-25.** No new gaps: the D180–D192 fixes (port fallback, service mode,
+connect, sync triggers, alias chain merge, pre-commit stream-error failover) landed inside
+existing answers; the bundled-skills byte budget stays at 40 KiB after the D193 update
+(40,281 bytes).
+
 **Ranking rule.** Least specified × largest blast radius. A question whose answer can move a
 higher layer (L0–L2) comes before one that only moves L3 or L4. Within a layer, prefer the
 question the most other questions depend on.

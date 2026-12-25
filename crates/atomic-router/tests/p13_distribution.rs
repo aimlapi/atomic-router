@@ -19,9 +19,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tempfile::TempDir;
 
-const FIXTURE_BIN: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.1.0\\n'\n  exit 0\nfi\nprintf 'atomic-router fixture\\n'\n";
+const FIXTURE_BIN: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.2.0\\n'\n  exit 0\nfi\nprintf 'atomic-router fixture\\n'\n";
 
-const FIXTURE_BIN_RECORDING: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.1.0\\n'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> \"${HOME}/atomic-router-calls.log\"\nif [ \"${1:-}\" = \"service\" ] && [ \"${2:-}\" = \"install\" ] && [ \"${FAKE_SERVICE_FAIL:-}\" = \"1\" ]; then\n  printf 'service install failed\\n' >&2\n  exit 1\nfi\nprintf 'atomic-router fixture\\n'\n";
+const FIXTURE_BIN_RECORDING: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.2.0\\n'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> \"${HOME}/atomic-router-calls.log\"\nif [ \"${1:-}\" = \"service\" ] && [ \"${2:-}\" = \"install\" ] && [ \"${FAKE_SERVICE_FAIL:-}\" = \"1\" ]; then\n  printf 'service install failed\\n' >&2\n  exit 1\nfi\nprintf 'atomic-router fixture\\n'\n";
 
 fn install_script_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh")
@@ -330,7 +330,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     assert!(
         out.contains(&format!(
-            "Installed atomic-router 0.1.0 to {}",
+            "Installed atomic-router 0.2.0 to {}",
             installed.display()
         )),
         "prints installed version and path:\n{out}"
@@ -372,7 +372,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     // Idempotent: a second run over the existing install succeeds and leaves no temp files.
     let again = run_install(shim.path(), home.path(), ("Linux", "x86_64"), &[]);
     assert_success(&again);
-    assert!(stdout(&again).contains("Installed atomic-router 0.1.0"));
+    assert!(stdout(&again).contains("Installed atomic-router 0.2.0"));
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     let names: Vec<String> = std::fs::read_dir(home.path().join(".local/bin"))
         .unwrap()
@@ -431,7 +431,7 @@ fn p13_install_pinned_version_platform_matrix_and_token() {
             "{os} {arch} installs to ATOMIC_ROUTER_INSTALL_DIR"
         );
         assert!(stdout(&output).contains(&format!(
-            "Installed atomic-router 0.1.0 to {}",
+            "Installed atomic-router 0.2.0 to {}",
             install_dir.join("atomic-router").display()
         )));
 
@@ -724,7 +724,7 @@ fn p13_install_no_service_env_skips_service_install() {
         out.contains("Skipping service installation (ATOMIC_ROUTER_NO_SERVICE=1)"),
         "skip line:\n{out}"
     );
-    assert!(out.contains("Installed atomic-router 0.1.0"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.2.0"), "{out}");
     assert!(!out.contains("Starting service ..."), "{out}");
     assert!(
         !home.path().join("atomic-router-calls.log").exists(),
@@ -756,7 +756,7 @@ fn p13_install_service_failure_prints_manual_command_and_continues() {
     assert_success(&output);
     let out = stdout(&output);
     let bin = home.path().join(".local/bin/atomic-router");
-    assert!(out.contains("Installed atomic-router 0.1.0"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.2.0"), "{out}");
     assert!(out.contains("Service installation failed"), "{out}");
     assert!(out.contains("Starting service ..."), "{out}");
     assert!(

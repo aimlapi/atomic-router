@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-24 to D1–D178. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D195. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -24,7 +24,7 @@ an MCP server (D26, D27).
 | [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
 | [`spec/L4-tech.md`](../spec/L4-tech.md) | Wire formats, surfaces, routes, stack and versions. |
 | [`spec/provider-contract.md`](../spec/provider-contract.md) | The WIT world, descriptor and normalized payloads (D57, D58). |
-| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105). |
+| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105, D147–D195). |
 | [`spec/security.md`](../spec/security.md) | Threat model and security posture (D69). |
 | [`spec/implementation-plan.md`](../spec/implementation-plan.md) | Workspace, phases, test plan, verification (D78). |
 | [`spec/glossary.md`](../spec/glossary.md) | The code's names (D54). |
@@ -44,7 +44,13 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   8789) (D46, D71, D76, D131, D132). Every listener also answers `/healthz` and `/readyz`
   (no auth); the admin listener serves `/metrics` (D136). Inside: the provider host
   (Wasmtime), the SQLite database (0600 with its `-wal`/`-shm` sidecars, D135), the boot
-  settings.
+  settings. A busy listener port falls back to an OS-assigned port on the same host and
+  the readiness line on stderr prints the actual addresses (`listening data=<addr>
+  mcp=<addr> admin=<addr>`); `--data-addr`/`--mcp-addr`/`--admin-addr` override one run
+  (D180). `atomic-router service install|status|start|stop|restart|uninstall` manages a
+  login service (macOS LaunchAgent / Linux systemd user unit, logs in
+  `~/.atomic-router/logs/`, D182); `atomic-router connect` prints the client connection
+  summary (D192).
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
   whole connector and the catalog entry, and the **only** extension point (D23). Installed
   from a GitHub release asset or a local `.wasm` file (D31, D40, D77).
@@ -150,7 +156,10 @@ the closed set `streaming|tools|vision|reasoning|audio_in|audio_out`, price), **
 supersedes D119's static models): `describe()` returns the static descriptor plus the
 plugin's last persisted `/data` snapshot; `sync()` pulls the provider's live list and
 rewrites the snapshot atomically; `catalog_ttl_s > 0` makes the host call `sync()` after
-install, on `admin_plugins_refresh` and from a background loop when the TTL expires. An
+install, on `admin_plugins_refresh`, on a setting change (the background loop is woken
+immediately, D185) and from the background loop when the TTL expires; while a required
+setting is unset the host skips `sync()` and the plugin stays due with `missing_settings`
+listing it (D184). An
 account allowlist is still not consulted at ingestion — a declared model the key cannot
 use surfaces as the upstream error on the request and its record; operator aliases rename
 names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`shared::validate`).
@@ -184,12 +193,17 @@ names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`sha
   sha256_hex(raw)[..8]` where `raw` is the normalized name before truncation. Truncation may
   drop `__`; collisions are caught by the `mcp_name` UNIQUE key (`conflict` 409). Router-owned
   names (`search_tool`, `admin_*`) are reserved.
-- **Refresh** (D49, D77, D86, D99, D147): install/reinstall, `admin_plugins_refresh` (which
-  also `sync()`s a dynamic plugin), the background `catalog_sync_loop` when a
-  `catalog_ttl_s` expires (every `catalog_check_interval_s = 60`, single flight), or
+- **Refresh** (D49, D77, D86, D99, D147, D184, D185): install/reinstall,
+  `admin_plugins_refresh` (which also `sync()`s a dynamic plugin), a setting change on a
+  dynamic plugin (resets `synced_at = 0` and wakes the background loop through a `Notify`),
+  the background `catalog_sync_loop` when a `catalog_ttl_s` expires (every
+  `catalog_check_interval_s = 60`, single flight; `0` disables the loop and the wake), or
   lazily on a model or tool lookup miss (once per plugin whose `described_at` is older than
   `refresh_min_interval_ms = 10000`, single flight, retry once; `tools/list` and
-  `search_tool` never refresh, and lazy refresh reads the snapshot only). Describe failure
+  `search_tool` never refresh, and lazy refresh reads the snapshot only). A sync with a
+  required setting unset is a no-op that leaves the plugin due and lists the setting in
+  `missing_settings`; the admin `Plugin` JSON also carries `models_count` and
+  `entries_count` (D184). Describe failure
   — trap, timeout or validation — sets `status = 'error'` with `status_error` and keeps
   the last good catalog and `described_at`; an admin refresh returns 200 `Plugin` with
   `status = 'error'` on a describe trap/timeout, and 400 `invalid_descriptor` /
@@ -427,16 +441,22 @@ and the removed D128 plugin).
   tools ride the any-key MCP plane (D79). The admin listener also serves unauthenticated
   `GET /healthz`, `/readyz`, `/metrics` (Prometheus text, aggregate counters, D136), as
   does every listener for `/healthz`/`/readyz`. Every admin op logs one INFO `admin op`
-  line (REST and MCP, D136). No CLI beyond `rotate-admin-token` (D19, D136); the same
-  listener serves the embedded admin UI SPA (D131, D132). Admin REST
+  line (REST and MCP, D136). The CLI is process management only — `rotate-admin-token`,
+  `service install|uninstall|status|start|stop|restart`, `connect`, and the
+  `--data-addr`/`--mcp-addr`/`--admin-addr` listener overrides (D19, D136, D180, D182,
+  D192) — all admin operations stay on REST/MCP; the same listener serves the embedded
+  admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
 - **Parity by construction** (D37, D63, D93): the 20 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
-  `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at` and
-  `sync_error`; `admin_plugins_install` resolves dependencies; `admin_plugins_remove` is
-  409 `details.dependents` unless `force=true` (D147, D148).
+  `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`,
+  `sync_error`, `missing_settings`, `models_count` and `entries_count`;
+  `admin_plugins_install` resolves dependencies; `admin_plugins_remove` is 409
+  `details.dependents` unless `force=true` (D147, D148, D184). The 20th op,
+  `admin_connect_info` (`GET /connect`, D190), returns the bound URLs, client key rule,
+  counts and client snippets (never secret values).
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
   committed `ui/dist`) and packed into the binary with `include_dir!` by
@@ -537,7 +557,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 (no `-libsy`) | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 (admin token) | decided (D75, D106) |
-| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config` only), `schemars` 1.2.3 | decided (D75, D106) |
+| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config`, listener overrides and `service`/`connect`/`rotate-admin-token` subcommands), `schemars` 1.2.3 | decided (D75, D106, D180, D182, D192) |
 | Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70, D104) |
 | Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
@@ -553,10 +573,10 @@ doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
 fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
-`AGENTS.md` carries the commands that run.
+`AGENTS.md` carries the commands that run. Contract 0.2.0 dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195.
 
 ## 16. Open questions
 
 None: the ledger in [`spec/open-questions.md`](../spec/open-questions.md) closed on
-2026-12-23 — every row (Q1–Q80) is answered, each pointing at the ADR or spec section that
+2026-12-23 — every row (Q1–Q87) is answered, each pointing at the ADR or spec section that
 carries the answer. New gaps are added there as new numbered rows.

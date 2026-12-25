@@ -22,6 +22,77 @@ curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.
 
 The router process uses the same token for plugin asset fetches and latest-tag lookups.
 
+The installer prints step lines (`Downloading`, `Verifying checksum`, `Installing`,
+`Starting service`) and uses `curl --progress-bar` when stderr is a terminal. After
+installing the binary it runs `atomic-router service install` by default so the router
+starts now and runs on every login; `ATOMIC_ROUTER_NO_SERVICE=1` skips that step (for
+containers without launchd or systemd, or when you manage the process yourself) and
+prints how to start or install the service later.
+
+## Service mode
+
+`atomic-router service install|uninstall|status|start|stop|restart` manages a login
+service running `atomic-router --config <absolute config path>` (the default config path
+when omitted). `install` first bootstraps the config (writing the embedded default if
+missing) and starts the service; `status` reports installed/running plus the unit path and
+the log directory; `start`, `stop` and `restart` require the installed unit; `uninstall`
+removes the unit and leaves config and data in place.
+
+- macOS: LaunchAgent `~/Library/LaunchAgents/com.aimlapi.atomic-router.plist` (label
+  `com.aimlapi.atomic-router`, `RunAtLoad`, `KeepAlive`), loaded with `launchctl bootstrap
+  gui/<uid>`.
+- Linux: systemd **user** unit `~/.config/systemd/user/atomic-router.service`
+  (`Restart=on-failure`, `WantedBy=default.target`). After `install` the command prints
+  the `loginctl enable-linger $USER` hint so the service keeps running without an active
+  login session.
+- Logs: `~/.atomic-router/logs/` on both platforms (stdout/stderr of the service;
+  `admin op` audit lines go there, no secret values).
+- Other OSes return a clear error — run `atomic-router` in the foreground instead.
+
+`atomic-router --help` documents every subcommand, flag and default.
+
+### Ports, fallback and the readiness line
+
+The default listeners are data `127.0.0.1:8787`, MCP `127.0.0.1:8788` and admin
+`127.0.0.1:8789` (`[listen]` in `config.toml`; port `0` means OS-assigned). If a
+configured address cannot be bound — most often another process holds the port — the
+router logs a WARN naming the listener, the configured address and the OS error, and
+binds the **same host on an OS-assigned port** instead (D180); only if that also fails
+does boot fail. Every self-reference follows the actual bound addresses (the injected
+system-prompt MCP URL, the MCP Host allowlist, `connect`, the admin UI), so a fallback
+port works without editing config. The readiness line on stderr prints the actual
+addresses once boot work is done:
+
+```
+listening data=<addr> mcp=<addr> admin=<addr>
+```
+
+For one run, override any listener without editing `config.toml`:
+
+```sh
+atomic-router --data-addr 127.0.0.1:9787 --mcp-addr 127.0.0.1:9788 --admin-addr 127.0.0.1:9789
+```
+
+The flags are validated by the same rules as `[listen]` (non-empty host, port
+`0..=65535`, no duplicate non-zero address) and are not written back to `config.toml`
+or the service unit. Use `atomic-router connect` or the readiness line to learn the
+addresses actually bound.
+
+### Connect clients
+
+- Admin UI → **Connect** (`/connect`), `atomic-router connect` in a terminal, or
+  `GET /api/v1/admin/connect` (MCP `admin_connect_info`) all return the bound URLs, the
+  client API key rule and copy-paste snippets for Freehand, Claude Code, Cursor, the
+  OpenAI SDK and generic MCP (D190–D192).
+- Client key rule: the data and MCP planes accept **any key or none** (D15) unless
+  `[auth] data_tokens` is non-empty, in which case a data-plane request must present one
+  of those tokens (`Authorization: Bearer <token>` or `x-api-key: <token>`). Paste the
+  non-secret sample `atomic-router-local` when `data_tokens` is empty. The MCP plane stays
+  any-key.
+- `admin_connect_info` never returns secret values: the admin token appears only as its
+  path (plus a `cat <path>` copy command in the UI/CLI), and `[auth] data_tokens` entries
+  appear only as a count.
+
 ## What is exposed by default
 
 - Three loopback listeners: data plane `127.0.0.1:8787`, MCP `127.0.0.1:8788/mcp`, admin
@@ -39,6 +110,10 @@ The router process uses the same token for plugin asset fetches and latest-tag l
 - No TLS: terminate TLS in a reverse proxy in front of the router.
 
 ## Running as a systemd service
+
+`atomic-router service install` already writes a systemd **user** unit (see
+[Service mode](#service-mode)). Use a system unit when you want a dedicated service user
+and system-wide start at boot:
 
 `/etc/systemd/system/atomic-router.service` (system unit; a `--user` unit works the same
 with `systemctl --user` and `%h` paths):
@@ -151,7 +226,7 @@ budget_usd = 50.0                       # spend cap in USD per budget_period (0 
 budget_period = "month"                 # "day" | "month" (UTC) | "total" (retained records)
 
 [tools]
-merge = "matching"                      # catalog tool merge: "all" (default) | "matching" | "off"
+merge = "matching"                      # catalog tool merge: "matching" (default) | "all" | "off"
 
 [cors]
 allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port]; browser clients only
@@ -166,8 +241,9 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
   aggregate request/cost counts are fine to share. A 429 `budget_exceeded` on the data
   plane means `[limits] budget_usd` is reached; `GET /api/v1/admin/records` carries the
   current `budget` object (`spent_usd`, `remaining_usd`).
-- Audit: every admin op logs one INFO `admin op` line (REST and MCP) on stderr; request
-  records stay in SQLite (retention `[telemetry] retention_days`).
+- Audit: every admin op logs one INFO `admin op` line (REST and MCP) on stderr (under
+  the service in `~/.atomic-router/logs/`); request records stay in SQLite (retention
+  `[telemetry] retention_days`).
 
 ## Admin token rotation
 
@@ -199,9 +275,14 @@ sudo -u atomic cat /home/atomic/.atomic-router/admin.token \
 The backup contains the provider keys in plaintext and `config.toml` can contain `[auth]
 data_tokens`: keep both mode 0600 in a 0700 directory.
 
-Restore: stop the service, replace `router.sqlite3` (remove stale `-wal`/`-shm`), restore
-`admin.token` (0600) if you want the old token, start the service. Do not copy only the
-`router.sqlite3` file while the router is running — the `-wal` holds committed data.
+Restore: stop the service (`atomic-router service stop` or `systemctl stop`), replace
+`router.sqlite3` (remove stale `-wal`/`-shm`), restore `admin.token` (0600) if you want
+the old token, start the service. Do not copy only the `router.sqlite3` file while the
+router is running — the `-wal` holds committed data.
+
+Uninstall: `atomic-router service uninstall` stops and removes the login service; config,
+database and logs stay in `~/.atomic-router/`. Remove the directory yourself if you also
+want to delete keys and records.
 
 ## Health and metrics quick check
 

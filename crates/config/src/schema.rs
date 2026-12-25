@@ -115,18 +115,18 @@ impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
             default: vec![
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm".to_string(),
             ],
         }
     }
@@ -1140,14 +1140,14 @@ mod tests {
     fn default_plugin_list_is_the_eight_shipped_github_ids() {
         let config = parse_toml(DEFAULT_CONFIG).unwrap();
         let expected = [
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm",
         ];
         assert_eq!(config.plugins.default, expected);
     }

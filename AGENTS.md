@@ -21,6 +21,9 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 
 | Path | What |
 | --- | --- |
+| `docs/usage.md` | User guide — connect, surfaces, MCP, media, admin, records/costs, caveats. |
+| `docs/plugins.md` | Plugins — the eight shipped, catalogs/sync, dependencies, writing one. |
+| `docs/self-hosting.md` | Service mode, ports/fallback, connect, exposure, Docker, backups, logs. |
 | `docs/vision.md` | Target picture — why this exists. |
 | `docs/architecture.md` | The architecture — the consolidated design. |
 | `docs/decisions.md` | ADR log, append-only (`D1`, `D2`, …). |

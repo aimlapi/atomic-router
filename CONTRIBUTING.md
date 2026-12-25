@@ -116,8 +116,7 @@ A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.
 3. Add the crate to `[workspace] members` in the root `Cargo.toml`. Add an `ALLOWED` row in
    `crates/atomic-router/tests/workspace_deps.rs` and update the member-count assertion there;
    the test pins every workspace crate and its internal dependencies. Keep the workspace
-   layout, dependency table and member counts in `spec/implementation-plan.md` (and the
-   count in `README.md`) in sync.
+   layout, dependency table and member counts in `spec/implementation-plan.md` in sync.
 4. Build the component and run the conformance kit:
 
    ```sh
@@ -132,11 +131,11 @@ A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.
    and `.github/workflows/ci.yml`; add any host-target unit-test line to those sequences and
    CI. Add the wasm build and artifact path to `.github/workflows/release.yml` so releases
    ship it.
-6. Update the README plugins table, record new keys in
-   [`docs/keys-needed.md`](./docs/keys-needed.md), and append an ADR to
+6. Update the plugin list in [`README.md`](./README.md) and [`docs/plugins.md`](./docs/plugins.md),
+   record new keys in [`docs/keys-needed.md`](./docs/keys-needed.md), and append an ADR to
    [`docs/decisions.md`](./docs/decisions.md).
 7. Test it live: boot the router, install the `.wasm` via `POST /api/v1/admin/plugins`, and
-   exercise its surfaces (see the README quickstart).
+   exercise its surfaces (see [`docs/usage.md`](./docs/usage.md)).
 
 ## UI changes
 
