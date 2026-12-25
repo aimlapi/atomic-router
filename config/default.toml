@@ -53,7 +53,7 @@ budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (al
 
 [tools]                    # catalog entry merge into chat `tools` (D88, D140, D147)
 merge = "matching"         # "matching" (default) | "all" | "off"; entries whose name/tags match request words
-merge_max = 64             # cap on merged catalog entries after filtering, mcp_name ascending (0 = uncapped; D147)
+merge_max = 32             # cap on merged catalog entries after filtering, mcp_name ascending (0 = uncapped; D147, D205)
 
 [telemetry]
 retention_days = 30        # 0 = keep forever

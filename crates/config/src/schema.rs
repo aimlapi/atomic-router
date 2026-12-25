@@ -246,7 +246,7 @@ impl Default for ToolsConfig {
     fn default() -> Self {
         Self {
             merge: "matching".to_string(),
-            merge_max: 64,
+            merge_max: 32,
         }
     }
 }
@@ -1097,7 +1097,7 @@ mod tests {
     fn tools_merge_defaults_and_values() {
         let config = Config::default();
         assert_eq!(config.tools.merge, "matching");
-        assert_eq!(config.tools.merge_max, 64);
+        assert_eq!(config.tools.merge_max, 32);
         for value in ["all", "matching", "off"] {
             let parsed = parse_toml(&format!("[tools]\nmerge = \"{value}\"\n")).unwrap();
             assert_eq!(parsed.tools.merge, value);
@@ -1113,7 +1113,7 @@ mod tests {
         let config = Config::default();
         assert_eq!(config.timeouts.sync_ms, 180000);
         assert_eq!(config.limits.catalog_check_interval_s, 60);
-        assert_eq!(config.tools.merge_max, 64);
+        assert_eq!(config.tools.merge_max, 32);
         let parsed = parse_toml(
             "[timeouts]\nsync_ms = 1000\n[limits]\ncatalog_check_interval_s = 0\n[tools]\nmerge_max = 0\n",
         )

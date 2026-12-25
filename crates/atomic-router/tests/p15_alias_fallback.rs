@@ -1427,3 +1427,144 @@ async fn p15_alias_rest_mcp_immediate_and_dangling() {
     let (_, list) = admin_get(&h, "/aliases").await;
     assert!(list["items"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn p15_alias_with_slash_shadows_canonical_model_and_merges_chain() {
+    let h = Harness::start();
+    let (alpha, _) = install_plugin(&h, "alpha", "slash-a").await;
+    let (beta, _) = install_plugin(&h, "beta", "slash-b").await;
+    configure_plugin(&h, &alpha, "ok").await;
+    configure_plugin(&h, &beta, "ok").await;
+
+    // Canonical model names that contain `/` (every real chat catalogue name does).
+    add_chat_model(&h, &alpha, "openai/gpt-4o-mini", 4.0, 4.0);
+    add_chat_model(&h, &beta, "mistralai/mistral-nemo", 1.0, 1.0);
+    let names = canonical_ids(&h).await;
+    assert!(
+        names.contains(&"openai/gpt-4o-mini".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"mistralai/mistral-nemo".to_string()),
+        "{names:?}"
+    );
+
+    // REST PUT with URL-encoded `%2F` accepts the slash alias (D200).
+    let (status, alias) = admin_put(
+        &h,
+        "/aliases/openai%2Fgpt-4o-mini",
+        json!({"target": "mistralai/mistral-nemo"}),
+    )
+    .await;
+    assert_eq!(status, 200, "{alias}");
+    assert_eq!(alias["alias"], "openai/gpt-4o-mini");
+    assert_eq!(alias["target"], "mistralai/mistral-nemo");
+
+    // The shadow renames alpha's row in the same transaction and folds it into beta's chain.
+    assert_eq!(
+        model_row(&h, &alpha, "chat", "openai/gpt-4o-mini").await["name"],
+        "mistralai/mistral-nemo"
+    );
+    let names = canonical_ids(&h).await;
+    assert!(
+        !names.contains(&"openai/gpt-4o-mini".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        names.contains(&"mistralai/mistral-nemo".to_string()),
+        "{names:?}"
+    );
+    assert_eq!(
+        model_aliases(&h, "mistralai/mistral-nemo").await,
+        vec!["openai/gpt-4o-mini"]
+    );
+
+    // Chain merge: beta is cheaper; when beta fails pre-commit alpha's shadowed row serves.
+    configure_plugin(&h, &beta, "error").await;
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/chat/completions"))
+        .json(&chat_body("openai/gpt-4o-mini", false))
+        .send()
+        .await
+        .unwrap();
+    let request_id = header_str(&response, "x-request-id").expect("X-Request-Id");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["choices"][0]["message"]["content"], "hello", "{body}");
+    assert_eq!(body["model"], "mistralai/mistral-nemo", "{body}");
+    let (request, attempts) = wait_for_request(&h, &request_id).await;
+    assert_eq!(request["model"], "openai/gpt-4o-mini");
+    assert_eq!(request["status"], "ok");
+    assert_eq!(request["attempts"], 2);
+    assert_eq!(attempts[0]["plugin_id"], beta.as_str());
+    assert_eq!(attempts[0]["provider_model"], "mistralai/mistral-nemo");
+    assert_eq!(attempts[1]["plugin_id"], alpha.as_str());
+    assert_eq!(attempts[1]["provider_model"], "openai/gpt-4o-mini");
+
+    // A target that is itself an alias key reports exactly that (D200).
+    let (status, body) = admin_put(
+        &h,
+        "/aliases/other-name",
+        json!({"target": "openai/gpt-4o-mini"}),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["error"]["code"], "invalid_request");
+    assert_eq!(body["error"]["details"]["field"], "target");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("itself an alias key"),
+        "{body}"
+    );
+
+    // MCP accepts a slash alias too, and both MCP and REST remove it by its slash name.
+    let (status, response) = mcp_call(
+        &h,
+        "admin_aliases_set",
+        json!({"alias": "openai/gpt-4o", "target": "mistralai/mistral-nemo"}),
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        mcp_ok_json(&response, "slash alias set")["alias"],
+        "openai/gpt-4o"
+    );
+    let (_, response) = mcp_call(
+        &h,
+        "admin_aliases_remove",
+        json!({"alias": "openai/gpt-4o"}),
+    )
+    .await;
+    assert_eq!(
+        mcp_ok_json(&response, "slash alias remove"),
+        json!({"removed": true})
+    );
+    let (status, removed) = admin_delete(&h, "/aliases/openai%2Fgpt-4o-mini").await;
+    assert_eq!(status, 200, "{removed}");
+    assert_eq!(removed, json!({"removed": true}));
+    let names = canonical_ids(&h).await;
+    assert!(
+        names.contains(&"openai/gpt-4o-mini".to_string()),
+        "{names:?}"
+    );
+    assert_eq!(
+        model_row(&h, &alpha, "chat", "openai/gpt-4o-mini").await["name"],
+        "openai/gpt-4o-mini"
+    );
+    assert!(model_aliases(&h, "mistralai/mistral-nemo").await.is_empty());
+
+    // Unknown model errors point at /v1/models and search_tool (D200).
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/chat/completions"))
+        .json(&chat_body("no/such-model", false))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "unknown_model");
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("/v1/models"), "{body}");
+    assert!(message.contains("search_tool"), "{body}");
+}

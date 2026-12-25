@@ -6,6 +6,11 @@
   `<managed_dir>/admin.token` (D69, D79; constant-time, rotatable live). The MCP admin
   tools are any-key (D79) but the MCP plane checks the `Host` allowlist (D135); anything
   reaching `/mcp` can call all `admin_*` tools.
+- **REST request rules (D203).** `Content-Type: application/json` is required only when
+  the request has a body; empty-body POST/PUT/DELETE needs no Content-Type. Plugin
+  references in `admin_plugins_get` and the settings routes accept the unique short name /
+  slug next to the full id, and a miss lists `details.candidates`. Alias path parameters
+  percent-encode `/` as `%2F` (D200).
 
 ```mermaid
 sequenceDiagram

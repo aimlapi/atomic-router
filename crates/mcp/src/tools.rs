@@ -74,19 +74,16 @@ pub fn catalog_tool_definition(mcp_name: &str, description: &str, input_schema: 
     tool
 }
 
-/// Every MCP tool: catalog entries, `search_tool` and the 20 admin tools, sorted by
-/// name ascending (byte order, data-shapes §7).
+/// Every MCP tool in `tools/list` order (data-shapes §7, D204): `search_tool` first, then
+/// the 20 admin tools sorted by name, then the catalog entries sorted by `mcp_name`.
 pub fn all_tools(catalog: &Catalog) -> Result<Vec<Tool>, RouterError> {
-    let mut tools: Vec<Tool> = catalog
-        .tools_for_merge()?
-        .into_iter()
-        .map(|entry| {
-            catalog_tool_definition(&entry.mcp_name, &entry.description, &entry.input_schema)
-        })
-        .collect();
-    tools.push(search_tool_definition());
-    tools.extend(admin_tool_definitions());
-    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut tools: Vec<Tool> = vec![search_tool_definition()];
+    let mut admin = admin_tool_definitions();
+    admin.sort_by(|a, b| a.name.cmp(&b.name));
+    tools.extend(admin);
+    tools.extend(catalog.tools_for_merge()?.into_iter().map(|entry| {
+        catalog_tool_definition(&entry.mcp_name, &entry.description, &entry.input_schema)
+    }));
     Ok(tools)
 }
 
@@ -111,24 +108,24 @@ impl std::fmt::Display for InvalidCursor {
 
 impl std::error::Error for InvalidCursor {}
 
-/// One page of tools: the sorted list filtered to names strictly after `cursor`, at most
-/// [`PAGE_SIZE`] items, plus the opaque cursor of the next page (D105).
+/// One page of tools in the order given (D204: `search_tool`, admin tools, catalog):
+/// filtered to the items after the tool named by `cursor`, at most [`PAGE_SIZE`] items,
+/// plus the opaque cursor of the next page (D105).
 pub fn paginate_tools(
-    mut tools: Vec<Tool>,
+    tools: Vec<Tool>,
     cursor: Option<&str>,
 ) -> Result<(Vec<Tool>, Option<String>), InvalidCursor> {
-    tools.sort_by(|a, b| a.name.cmp(&b.name));
-    let after = match cursor {
-        Some(cursor) => Some(decode_cursor(cursor).ok_or(InvalidCursor)?),
-        None => None,
+    let start = match cursor {
+        Some(cursor) => {
+            let after = decode_cursor(cursor).ok_or(InvalidCursor)?;
+            match tools.iter().position(|tool| tool.name.as_ref() == after) {
+                Some(position) => position + 1,
+                None => return Ok((Vec::new(), None)),
+            }
+        }
+        None => 0,
     };
-    let mut page: Vec<Tool> = tools
-        .into_iter()
-        .filter(|tool| match &after {
-            Some(after) => tool.name.as_ref() > after.as_str(),
-            None => true,
-        })
-        .collect();
+    let mut page: Vec<Tool> = tools.into_iter().skip(start).collect();
     let has_more = page.len() > PAGE_SIZE;
     page.truncate(PAGE_SIZE);
     let next = if has_more {
@@ -219,7 +216,9 @@ pub fn host_error(
                 (
                     RouterError::new(
                         ErrorKind::ConfigurationError,
-                        format!("missing required setting `{message}` for plugin {plugin_id}"),
+                        format!(
+                            "missing required setting `{message}` for plugin {plugin_id}; set it in the admin UI (Plugins) or call admin_settings_set (REST: PUT /api/v1/admin/settings/<plugin_id>/<name>)"
+                        ),
                     )
                     .with_details(json!({ "plugin_id": plugin_id, "setting": message })),
                     AttemptStatus::Error,
@@ -227,7 +226,8 @@ pub fn host_error(
                 )
             } else {
                 (
-                    RouterError::provider_error(status, code, message),
+                    RouterError::provider_error(status, code, message)
+                        .with_details(json!({ "provider": plugin_id })),
                     AttemptStatus::Error,
                     Some(status as i64),
                 )
@@ -310,9 +310,8 @@ mod tests {
 
     #[test]
     fn p4_mcp_pagination_order() {
-        // 205 synthetic entries, deliberately shuffled.
-        let mut tools: Vec<Tool> = (0..205).map(synthetic_tool).collect();
-        tools.reverse();
+        // 205 synthetic entries in list order (the caller's order is preserved, D204).
+        let tools: Vec<Tool> = (0..205).map(synthetic_tool).collect();
 
         let (page1, cursor1) = paginate_tools(tools.clone(), None).unwrap();
         assert_eq!(page1.len(), 100);
@@ -344,7 +343,11 @@ mod tests {
             page2.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>()
         );
         assert_eq!(again_cursor, Some(cursor2));
-        assert!(paginate_tools(tools, Some("!!not-base64!!")).is_err());
+        assert!(paginate_tools(tools.clone(), Some("!!not-base64!!")).is_err());
+        // An unknown cursor name yields an empty page; list order is not re-sorted.
+        let (empty, none) = paginate_tools(tools, Some(&encode_cursor("nope"))).unwrap();
+        assert!(empty.is_empty());
+        assert!(none.is_none());
     }
 
     #[test]

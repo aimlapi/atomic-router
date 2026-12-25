@@ -19,6 +19,10 @@ use crate::Control;
 /// key (D15, D136).
 pub const SAMPLE_CLIENT_KEY: &str = "atomic-router-local";
 
+/// Copy-paste placeholder used instead of [`SAMPLE_CLIENT_KEY`] when `[auth] data_tokens`
+/// requires a configured key (D203).
+pub const REQUIRED_KEY_PLACEHOLDER: &str = "<your data_token>";
+
 /// Canonical URI of the bundled `atomic-router` skill, printed by `atomic-router connect`.
 pub const SKILLS_URI: &str = "skill://router/atomic-router/SKILL.md";
 
@@ -74,14 +78,25 @@ pub fn client_key_info(required_keys_count: usize) -> Value {
     } else {
         "required"
     };
+    let sample = if required_keys_count == 0 {
+        SAMPLE_CLIENT_KEY
+    } else {
+        REQUIRED_KEY_PLACEHOLDER
+    };
     let note = if required_keys_count == 0 {
         "Any API key (or none) is accepted on the data and MCP planes — paste `atomic-router-local` or any other value. To require a key, set `[auth] data_tokens = [\"<long-random-token>\"]` in config.toml."
+            .to_string()
     } else {
-        "The data and MCP planes require one of the configured `[auth] data_tokens` values as the API key: replace `atomic-router-local` in the snippets with one of your configured tokens."
+        format!(
+            "The data and MCP planes require one of the {} configured `[auth] data_tokens` value(s) as the API key: replace `{REQUIRED_KEY_PLACEHOLDER}` in the snippets with one of them ({} configured token{}).",
+            required_keys_count,
+            required_keys_count,
+            if required_keys_count == 1 { "" } else { "s" },
+        )
     };
     json!({
         "mode": mode,
-        "sample": SAMPLE_CLIENT_KEY,
+        "sample": sample,
         "note": note,
         "required_keys_count": required_keys_count,
     })
@@ -180,6 +195,11 @@ pub fn connect_info_json(
     plugins: usize,
     tools: usize,
 ) -> Value {
+    let snippet_sample = if data_tokens_count == 0 {
+        SAMPLE_CLIENT_KEY
+    } else {
+        REQUIRED_KEY_PLACEHOLDER
+    };
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "data_url": data_url,
@@ -191,7 +211,7 @@ pub fn connect_info_json(
         "models": models,
         "counts": { "plugins": plugins, "tools": tools },
         "skills_uri": SKILLS_URI,
-        "snippets": connect_snippets(data_url, mcp_url, SAMPLE_CLIENT_KEY),
+        "snippets": connect_snippets(data_url, mcp_url, snippet_sample),
     })
 }
 

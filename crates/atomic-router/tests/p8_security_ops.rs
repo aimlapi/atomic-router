@@ -767,7 +767,7 @@ async fn p8_alias_charset_validation() {
     let plugin_id = install_plugin(&h, "alias1", "alias1").await;
     set_setting(&h, &plugin_id, "api_key", json!("k")).await;
 
-    for bad in ["a%2Fb", "a%20b", "a%25b"] {
+    for bad in ["a%20b", "a%25b", "%20"] {
         let (status, body) = admin_put(
             &h,
             &format!("/aliases/{bad}"),
@@ -938,8 +938,16 @@ async fn p8_data_plane_rate_limit() {
         .unwrap();
     assert_eq!(response.status(), 429);
     assert!(response.headers().contains_key("x-request-id"));
+    let retry_after = response
+        .headers()
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .expect("Retry-After header on rate-limit 429");
+    let retry_after: u64 = retry_after.parse().expect("Retry-After is integer seconds");
+    assert!((1..=60).contains(&retry_after), "{retry_after}");
     let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "overloaded");
+    assert_eq!(body["error"]["code"], "rate_limited");
+    assert_eq!(body["error"]["type"], "rate_limited");
     assert!(
         body["error"]["message"]
             .as_str()

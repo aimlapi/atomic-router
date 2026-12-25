@@ -65,9 +65,13 @@ impl Control {
     /// Lists setting descriptors with their operator values; secrets masked unless reveal=true.
     async fn settings_list(&self, args: SettingsListArgs) -> Result<Value, RouterError> {
         let reveal = args.reveal.unwrap_or(false);
+        let plugin_key = match args.plugin_id.as_deref() {
+            Some(reference) => Some(self.resolve_plugin_ref(reference)?.plugin_key),
+            None => None,
+        };
         let rows = self
             .db
-            .list_settings(args.plugin_id.as_deref())
+            .list_settings(plugin_key.as_deref())
             .map_err(store_internal)?;
         Ok(json!({
             "items": rows.iter().map(|row| setting_json(row, reveal)).collect::<Vec<_>>(),
@@ -81,11 +85,7 @@ impl Control {
     )]
     /// Sets the operator value of a declared setting; null clears it.
     async fn settings_set(&self, args: SettingSetArgs) -> Result<Value, RouterError> {
-        let plugin = self
-            .db
-            .get_plugin(&args.plugin_id)
-            .map_err(store_internal)?
-            .ok_or_else(|| RouterError::not_found("plugin", &args.plugin_id))?;
+        let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
         let existing = self
             .db
             .get_setting(&plugin.plugin_key, &args.name)

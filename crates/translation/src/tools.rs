@@ -67,17 +67,32 @@ fn words(text: &str) -> HashSet<String> {
         .collect()
 }
 
-/// `matching` rule (D140): an entry matches when one of its keywords — any tag, or a word
-/// of its plugin-local manifest name, at least 2 characters — equals a word of the client
-/// request text (case-insensitive) or that word plus a simple plural `s`.
+/// The meaningful request words for `matching` (D140, D205): 3+ character words that are
+/// not English stopwords, so ordinary agent prompts ("reply with exactly …", "say hi")
+/// match nothing unless a real catalog name/tag word is present.
+fn request_words(request_text: &str) -> HashSet<String> {
+    words(request_text)
+        .into_iter()
+        .filter(|word| word.len() >= 3 && !atomic_router_shared::text::is_stopword(word))
+        .collect()
+}
+
+/// `matching` rule (D140, D205): an entry matches when one of its whole keywords — a word
+/// of any tag or of its plugin-local manifest name, at least 2 characters and not a
+/// stopword — equals a meaningful word of the client request text (case-insensitive) or
+/// that word plus a simple plural `s`. Whole-word comparison only: substrings of other
+/// words never match.
 pub fn tool_matches_request(tool: &CatalogTool, request_text: &str) -> bool {
-    let request_words = words(request_text);
+    let request_words = request_words(request_text);
+    if request_words.is_empty() {
+        return false;
+    }
     let keywords = tool
         .tags
         .iter()
         .flat_map(|tag| words(tag).into_iter().collect::<Vec<_>>())
         .chain(words(&tool.local_name))
-        .filter(|keyword| keyword.len() >= 2);
+        .filter(|keyword| keyword.len() >= 2 && !atomic_router_shared::text::is_stopword(keyword));
     keywords.into_iter().any(|keyword| {
         if request_words.contains(&keyword) {
             return true;
@@ -650,14 +665,14 @@ mod tests {
             .collect();
         assert_eq!(names, vec!["a", "b", "c"]);
 
-        // matching + merge_max caps the matched set too (keywords need >= 2 chars).
-        let named = vec![tool("dd"), tool("aa"), tool("cc"), tool("bb")];
+        // matching + merge_max caps the matched set too (request words need >= 3 chars).
+        let named = vec![tool("ddd"), tool("aaa"), tool("ccc"), tool("bbb")];
         let mut matching = json!({"messages": []});
         let added = merge_catalog_tools_with_mode(
             &mut matching,
             &named,
             CatalogToolMode::Matching,
-            "aa bb cc dd",
+            "aaa bbb ccc ddd",
             3,
         );
         assert_eq!(added, 3);
@@ -667,6 +682,58 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, vec!["aa", "bb", "cc"]);
+        assert_eq!(names, vec!["aaa", "bbb", "ccc"]);
+    }
+
+    #[test]
+    fn matching_ignores_stopwords_and_short_words() {
+        let catalog = vec![
+            tool("echo"),
+            CatalogTool {
+                mcp_name: "with".to_string(),
+                local_name: "with".to_string(),
+                description: "with".to_string(),
+                input_schema: json!({"type": "object"}),
+                tags: vec!["with".to_string()],
+            },
+        ];
+        // An ordinary agent prompt with only stopwords/short words matches nothing.
+        for prompt in [
+            "Reply with exactly: hello from router",
+            "Say hi in three words",
+            "please make this",
+        ] {
+            let mut request = json!({"messages": []});
+            assert_eq!(
+                merge_catalog_tools_with_mode(
+                    &mut request,
+                    &catalog,
+                    CatalogToolMode::Matching,
+                    prompt,
+                    32
+                ),
+                0,
+                "prompt {prompt:?}"
+            );
+        }
+        // Whole-word matches still work, including the simple plural.
+        let mut request = json!({"messages": []});
+        assert_eq!(
+            merge_catalog_tools_with_mode(
+                &mut request,
+                &catalog,
+                CatalogToolMode::Matching,
+                "generate an image with echo",
+                32
+            ),
+            1
+        );
+        let names: Vec<&str> = request["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["echo"]);
     }
 }
