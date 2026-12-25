@@ -7590,3 +7590,172 @@ budget held). Headers carry the latest ADR (`D1–D195` / `D79–D195`).
 
 **Tests.** `grep` for stale `19 admin`, `v0.1.0` default ids and `D1–D178`/`D79–D192`
 headers; full AGENTS.md verification sequence.
+
+---
+
+## D196 — Runtime address file `<managed_dir>/run.json`; `connect` and `service status` read it
+
+*2026-12-25*
+
+**Decision.** At boot, after the listeners are bound and boot work finishes and before the
+readiness line, the router writes `<managed_dir>/run.json` (mode 0600, atomic temp+rename)
+with `{pid, started_at, data: "host:port", mcp, admin, version}` carrying the ACTUAL bound
+addresses; the file is removed on clean shutdown (SIGINT/SIGTERM graceful stop) and by a
+drop guard on an early serve/boot error. A record is *live* only when its pid is alive and
+its recorded admin listener answers `GET /healthz` (500 ms probe). `atomic-router connect`
+reads it first: live → fetches `GET /api/v1/admin/connect` from the recorded admin address
+(or renders the recorded addresses without catalog counts if that endpoint does not
+answer); `--data-addr`/`--mcp-addr`/`--admin-addr` given to `connect` are validated like
+`[listen]`, applied to the configured fallback and tried as admin candidates. Only when
+`run.json` is absent, stale or unreadable does `connect` fall back to the configured (or
+overridden) addresses, with a note naming `run.json`, the `listening data=… mcp=… admin=…`
+readiness line / service log and the admin UI Connect page — never the false "not
+answering on the configured admin listener" note for a live router. `service status`
+reports `running: yes` from the same live check (not label presence), prints the live
+addresses when running, and reports a loaded-but-unanswering service as `running: no` with
+the last log lines.
+
+**Why.** With port-0/busy-port fallback and `--*-addr` overrides, the configured addresses
+are not the bound ones; all six v0.2.0 tryout reports hit `connect` printing the wrong URLs
+(and a misleading note) while the router was live on other ports. `run.json` is the single
+runtime source of truth for the CLI and service status; the admin `/connect` endpoint
+already had the truth for HTTP/admin-UI clients, and `connect` now reads it through the
+recorded address.
+
+**Cost.** One extra state file in the managed directory (addresses only, no secrets, 0600)
+and a pid + loopback probe on `connect`/`status`; a killed process (`SIGKILL`) leaves a
+stale `run.json` that is detected by the pid and `/healthz` checks rather than removed.
+
+**Refs.** D180, D182, D190, D192; `crates/atomic-router/src/runinfo.rs`,
+`crates/atomic-router/src/lib.rs` (`connect`, `serve`), `crates/atomic-router/src/service.rs`;
+`spec/data-shapes.md` §2 "Runtime address file and discovery".
+
+**Tests.** `p17_run_json_live_addresses_connect_and_clean_shutdown`,
+`p17_connect_reports_busy_port_fallback_and_listen_overrides`,
+`p16_connect_cli_summary_live_and_fallback`.
+
+---
+
+## D197 — Service mode hardening: per-config launchd label, install-time HOME, idempotent install, verified status, honest installer
+
+*2026-12-25*
+
+**Decision.** (1) The launchd label is unique per canonical config path:
+`com.aimlapi.atomic-router.<8 hex of SHA-256(canonical config path)>`; the plist is
+`~/Library/LaunchAgents/<label>.plist`, so parallel/temp-HOME installs coexist. (2) The
+launchd plist sets `EnvironmentVariables` `HOME=<install-time HOME>` and
+`PATH=/usr/bin:/bin:/usr/sbin:/sbin`, and `Umask` 63 (0077); the systemd user unit keeps
+`atomic-router.service` but sets `Environment` HOME/PATH and `UMask=0077`. (3) macOS
+install is idempotent and race-free: write the plist → bootout an existing job and poll
+`launchctl print` until gone → bootstrap (fallback `load -w`, one unload/retry if already
+loaded) → enable → `kickstart -k` with backoff retries (100/250/500/1000/2000 ms) and a
+loaded check; failures return nonzero with a clear message, restore the previous plist and
+re-bootstrap/kickstart a previously loaded job (a fresh failure removes the plist); it
+also migrates a pre-D197 fixed-label job (`com.aimlapi.atomic-router` in this HOME:
+bootout, remove its plist, restore on failure), `status` warns while a legacy job is
+loaded and `uninstall` removes it; `start`/`stop`/`restart` are idempotent. (4) `status` reports installed/loaded from the
+unit + service manager and `running` from `run.json` + `/healthz`, warns when the loaded
+launchd job's plist path is not this install's unit, and for a loaded-but-unanswering
+(crash-looping) service reports `running: no` with a note and the last log lines. (5)
+`install.sh` waits (`ATOMIC_ROUTER_START_TIMEOUT`, default 30 s) for `run.json` after a
+successful `service install`, prints the ACTUAL bound URLs with a loud WARNING per
+configured port that fell back, the admin token path and the client-key line ("Client key:
+any value, e.g. atomic-router-local — see `atomic-router connect`"); when running, its
+`Next steps` omits the stale "Start the router" line; a failed `service install` or a
+service that never answers exits nonzero (1) and says the router is not running.
+
+**Why.** Tryouts exposed a fixed per-user label owned by another temp HOME's install,
+launchd dropping the install-time `HOME` (config/logs in the temp HOME, admin token/DB in
+the real one), `service install` over a running service booting it out and failing
+(kickstart 113) while leaving it down, `status` reporting `running: yes` from label
+presence or for a crash-looping config error, `install.sh` exiting 0 on service failure
+and printing configured URLs/"Start the router" after starting the service.
+
+**Cost.** Labels are no longer a single fixed string (docs/scripts naming the plist must
+read `service status`); launchd builds a hash of the canonical config path; install and
+restart can take a few seconds of retry backoff on a real launchd race; Linux keeps one
+unit name per user and relies on `run.json` + `/healthz` for `running`.
+
+**Refs.** D182, D183, D196; `crates/atomic-router/src/service.rs`,
+`crates/atomic-router/src/main.rs`, `install.sh`; `spec/data-shapes.md` §2 "Service mode".
+
+**Tests.** `p14_launch_agent_plist_contents`, `p14_systemd_unit_contents`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim`,
+`p14_linux_service_install_status_uninstall_with_systemctl_shim`,
+`p17_service_status_uses_run_json_warns_foreign_job_and_shows_crash_loop_log`,
+`p17_macos_install_failure_restores_previous_service_and_returns_nonzero`,
+`p13_install_reports_progress_steps_and_installs_service`,
+`p13_install_service_fallback_warns_and_prints_bound_urls`,
+`p13_install_service_failure_prints_manual_command_and_exits_nonzero`,
+`p13_install_service_not_ready_exits_nonzero_and_says_not_running`,
+`p17_macos_install_migrates_and_restores_legacy_label`.
+
+---
+
+## D198 — Backup restore self-heal, effective plugin status in list/get, documented backup set
+
+*2026-12-25*
+
+**Decision.** (1) Boot self-heal: for every active plugin whose
+`plugins/<slug>/module.wasm` is missing (e.g. a database restored without `plugins/`) the
+router re-fetches the wasm from its recorded source id (`plugins.source_ref`/`id`, with
+the same GitHub token and `ATOMIC_ROUTER_GITHUB_BASE_URL` rules as install) and
+reinstalls it keeping settings and operator prices; a failed fetch/reinstall marks the
+plugin `status = "error"` with `status_error` and logs a WARN, and boot continues. (2)
+`admin_plugins_list` and `admin_plugins_get` share an effective status: an active row
+whose `module.wasm` is missing on disk is reported `error` with the read error as
+`status_error` (never `active` for an undescribable plugin); `admin_plugins_refresh` on a
+missing/unreadable module marks the plugin error and returns the `Plugin` (200) instead of
+a 500. (3) The backup set is `router.sqlite3` (SQLite `.backup` while running, or
+stop-and-copy), `admin.token`, `config.toml` and `plugins/` (every `module.wasm` and
+`data/`), restored while the router is stopped; a database-only restore is healed by (1)
+when the network/recorded sources are available.
+
+**Why.** A documented DB-only restore left all eight plugins with missing modules but
+listed `active`, boot only logged a describe WARN, the list and single GET disagreed, and
+refreshing returned 500; restored catalogs looked healthy while every call failed
+`chain_exhausted`.
+
+**Cost.** Boot may perform network fetches for missing GitHub modules (bounded by
+`install_ms`; a dynamic plugin may also sync once after reinstall) and can take longer on
+a DB-only restore; a missing module is surfaced as an error state instead of a silent
+row.
+
+**Refs.** D82, D147, D148, D199; `crates/control/src/plugins.rs`,
+`crates/control/src/lib.rs`, `crates/atomic-router/src/lib.rs`;
+`spec/data-shapes.md` §2 "Backup and restore" and §6 plugin ops.
+
+**Tests.** `p17_missing_module_self_heals_from_recorded_source`,
+`p17_missing_module_failed_refetch_marks_error_and_list_get_parity`.
+
+---
+
+## D199 — File permission hardening: `umask(0o077)` and 0700 dirs / 0600 files
+
+*2026-12-25*
+
+**Decision.** The router sets `umask(0o077)` at startup (`main.rs`) and boot tightens the
+managed tree: `managed_dir`, `plugins/`, `models/`, `logs/`, each `plugins/<slug>/` and
+its `data/` are mode `0700`; `config.toml`, `admin.token`, `run.json`, `router.sqlite3` +
+`-wal`/`-shm`, `module.wasm`, plugin `/data` files and log files are `0600`. Install paths
+create plugin/data dirs `0700` and write `module.wasm` `0600` (and tighten the data tree
+after an install hook); config bootstrap creates the state dirs `0700` and keeps
+`config.toml` `0600`; service install creates the log dir `0700` and log files `0600`
+(plus `Umask 0077`/`Umask` 63 in the unit). Guest-written `/data` files inherit `0600`
+from the process umask (verified for the jobs profile/resume/applications files).
+
+**Why.** Tryouts found `~/.atomic-router` 0755, plugin dirs 0755, `module.wasm` 0644,
+`profile.json`/`resume.md`/`applications.jsonl` 0644 (PII) and service logs 0644, while
+docs only promised 0600 for sqlite/admin.token/config.
+
+**Cost.** State files/dirs are no longer group/world-readable (shared-user setups must
+chown/copy as the service user); a boot pass chmods existing state files (symlinks
+skipped) and logs a WARN on failure.
+
+**Refs.** D135, D136, D197; `crates/atomic-router/src/{main.rs,lib.rs,service.rs}`,
+`crates/config/src/bootstrap.rs`, `crates/control/src/{lib.rs,plugins.rs}`;
+`spec/security.md`, `spec/data-shapes.md` §2.
+
+**Tests.** `p17_permissions_tightened_to_0700_and_0600`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim` (log dir/file modes),
+`p14_linux_service_install_status_uninstall_with_systemctl_shim`.

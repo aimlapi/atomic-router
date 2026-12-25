@@ -60,6 +60,15 @@ pub fn load(cli_config: Option<&Path>, home: &Path) -> Result<ResolvedConfig, Co
         (DEFAULT_CONFIG.to_string(), true)
     };
     let config = parse_toml(&text)?;
+    if !missing {
+        // D199: config.toml can hold `[auth] data_tokens`; keep it 0600 even if an older
+        // install created it world-readable.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
 
     let managed_dir = expand_tilde(&config.paths.managed_dir, home);
     let expanded_db = expand_tilde(&config.database.path, home);
@@ -77,6 +86,20 @@ pub fn load(cli_config: Option<&Path>, home: &Path) -> Result<ResolvedConfig, Co
         std::fs::create_dir_all(&dir).map_err(|error| {
             ConfigError::file(format!("cannot create {}: {error}", dir.display()))
         })?;
+        // D199: state directories are private to the user (0700) regardless of the
+        // caller's umask.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).map_err(
+                |error| {
+                    ConfigError::file(format!(
+                        "cannot set permissions on {}: {error}",
+                        dir.display()
+                    ))
+                },
+            )?;
+        }
     }
 
     if missing {

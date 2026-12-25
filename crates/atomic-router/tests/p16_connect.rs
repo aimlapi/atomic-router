@@ -421,6 +421,15 @@ async fn p16_connect_cli_summary_live_and_fallback() {
         "{stdout}"
     );
     assert!(stdout.contains("atomic-router-local"), "{stdout}");
-    assert!(stdout.contains("not answering"), "{stdout}");
+    // Accurate fallback note: names run.json, the readiness line and the Connect page; no
+    // false "not answering on the configured admin listener" claim.
+    assert!(stdout.contains("configured addresses"), "{stdout}");
+    assert!(stdout.contains("run.json"), "{stdout}");
+    assert!(stdout.contains("readiness line"), "{stdout}");
+    assert!(stdout.contains("Connect page"), "{stdout}");
+    assert!(
+        !stdout.contains("not answering on the configured admin listener"),
+        "{stdout}"
+    );
     assert!(!stdout.contains("secret-token-1"), "{stdout}");
 }

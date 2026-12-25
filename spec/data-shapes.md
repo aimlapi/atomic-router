@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D195). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D199). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -420,60 +420,125 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   written at that path (parent directories created); with no `--config`, at
   `~/.atomic-router/config.toml` (D105). A file that fails to parse → exit non-zero naming
   the key (D101).
+- Permissions (D199): the process sets `umask(0o077)` at startup; boot tightens the
+  managed tree (`0700` for `managed_dir`, `plugins/`, `models/`, `logs/`, every
+  `plugins/<slug>/` and its `data/`; `0600` for `config.toml`, `admin.token`, `run.json`,
+  `router.sqlite3` + sidecars, `module.wasm`, plugin `/data` files and log files); install
+  paths create plugin/data dirs `0700` and `module.wasm` `0600`. Guest-created `/data`
+  files are `0600` via the process umask.
 - First-boot order: parse config (absent → embedded default) → create `managed_dir`,
-  `plugins/`, `models/` → write the default `config.toml` at the effective config path if
-  absent → open the database (create `0600`, WAL, migrate, tighten `-wal`/`-shm`) → load
+  `plugins/`, `models/` (0700) → write the default `config.toml` at the effective config
+  path if absent (0600) → tighten state permissions → open the database (create `0600`,
+  WAL, migrate, tighten `-wal`/`-shm`) → load
   or create `admin.token` (32 random bytes hex, 0600; an existing token must be ≥ 32 ASCII
   graphic chars or boot fails) → bind the three listeners (`host:port`; port `0` accepted;
   when a configured address cannot be bound, e.g. the port is busy, log WARN naming the
   listener, configured address, bound address and error, and bind the same host on an
   OS-assigned port `:0`, D180) → log INFO the MCP Host allowlist and WARN for every
   non-loopback listener → install
-  `[plugins] default` (dependencies resolved transitively, D148) → ensure every active
-  plugin's declared dependencies are installed (missing ones resolved/installed, warning on
-  failure) → describe active plugins (snapshot catalogs only, no sync) → log INFO
-  `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the readiness
-  line, D105) → start the background `catalog_sync_loop` (first pass immediately, D147).
-  Logs go to **stderr** (D105). The readiness addresses are the actual bound ones; every
-  self-reference uses them: the injected system-prompt MCP URL (unless overridden), the
-  MCP Host allowlist, the non-loopback WARNs, while the admin UI uses relative URLs
-  (D180).
+  `[plugins] default` (dependencies resolved transitively, D148) → boot module self-heal:
+  for every active plugin whose `plugins/<slug>/module.wasm` is missing (e.g. a database
+  restored without `plugins/`) re-fetch the wasm from its recorded source id
+  (`plugins.source_ref`/`id`; GitHub token and `ATOMIC_ROUTER_GITHUB_BASE_URL` rules as
+  install) and reinstall it keeping settings and operator prices; a failed reinstall marks
+  the plugin `status = "error"` with `status_error` and logs a WARN (D199) → ensure every
+  active plugin's declared dependencies are installed (missing ones resolved/installed,
+  warning on failure) → describe active plugins (snapshot catalogs only, no sync; an
+  undescribable plugin is `status = "error"` with `status_error`) → write
+  `<managed_dir>/run.json` (0600, atomic temp+rename) with the actual bound addresses →
+  log INFO `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the
+  readiness line, D105) → start the background `catalog_sync_loop` (first pass
+  immediately, D147). On clean shutdown (SIGINT/SIGTERM, e.g. service stop) the listeners
+  stop gracefully and `run.json` is removed (D196). Logs go to **stderr** (D105). The
+  readiness addresses are the actual bound ones; every self-reference uses them: the
+  injected system-prompt MCP URL (unless overridden), the MCP Host allowlist, the
+  non-loopback WARNs, `run.json`, `admin_connect_info` and `connect`, while the admin UI
+  uses relative URLs (D180, D196).
 
-**Managed directory layout** (`~/.atomic-router/`):
+**Managed directory layout** (`~/.atomic-router/`, directories `0700`, files `0600`, D199):
 
 ```
-config.toml                       boot config, 0600 on first boot (it can hold data_tokens)
+config.toml                       boot config, 0600 (it can hold data_tokens); tightened on every load
 router.sqlite3                    SQLite database (+ -wal, -shm), mode 0600 (D135)
 admin.token                       admin bearer token, 32 random bytes hex, mode 0600 (first boot; `atomic-router rotate-admin-token` rewrites it)
-plugins/<slug>/module.wasm        the copied wasm component
-plugins/<slug>/data/              the plugin's private data dir, the only WASI preopen (/data); holds plugin-owned catalog snapshots (JSON)
+run.json                          runtime address file: {pid, started_at, data: "host:port", mcp, admin, version} with the ACTUAL bound addresses, 0600, written at boot after the listeners/boot work and removed on clean shutdown (D196)
+plugins/<slug>/module.wasm        the copied wasm component, 0600 (D199)
+plugins/<slug>/data/              0700; the plugin's private data dir, the only WASI preopen (/data); holds plugin-owned files (JSON snapshots, profile/resume/application data), created 0600 by the router's umask (D199)
 models/                           reserved (empty in v1)
-logs/                             service logs (created by `service install`, D182)
+logs/                             service logs, 0700, files 0600 (created by `service install`, D182, D199)
 ```
 
-**Service mode (D182, D183).** `atomic-router service install|uninstall|status|start|stop|restart`
+**Runtime address file and discovery (D196).** `run.json` is the source of truth for the
+bound listener addresses. `atomic-router connect` reads it: when its pid is alive and the
+recorded admin listener answers `/healthz` (500 ms probe) it is live and `connect` fetches
+`GET /api/v1/admin/connect` from the recorded admin address (or, if that endpoint does not
+answer, renders the recorded addresses without catalog counts); `--data-addr`, `--mcp-addr`
+and `--admin-addr` given to `connect` are applied to the configured fallback (and tried as
+admin candidates) and validated like `[listen]`. When `run.json` is absent, stale or
+unreadable, `connect` tries the configured/overridden admin listener and otherwise prints
+the configured (or overridden) addresses with a note naming `run.json`, the
+`listening data=<addr> mcp=<addr> admin=<addr>` readiness line / service log and the admin
+UI Connect page — never a false "not answering" note while the router is live.
+`service status` likewise reports `running: yes` only from a live `run.json` + `/healthz`
+probe (not from label presence), adds `loaded:` from the service manager, prints the live
+addresses when running, and warns when the loaded launchd job's plist path is not this
+install's unit; a loaded job that is not answering is reported `running: no` with a note
+and the last lines of the log (`crash-looping`, D197).
+
+**Backup and restore (D199).** The complete backup set is: `router.sqlite3` (SQLite online
+`.backup` while running, or a stop-and-copy of the database), `admin.token`, `config.toml`,
+and the whole `plugins/` directory (every `plugins/<slug>/module.wasm` and
+`plugins/<slug>/data/`). Restore the files while the router is **stopped** (the service is
+stopped via `atomic-router service stop`), then start it. A database-only restore (without
+`plugins/`) still boots: boot self-heal re-fetches each active plugin's `module.wasm` from
+its recorded source id and reinstalls it (network required for GitHub ids); if a fetch or
+reinstall fails the plugin is marked `status = "error"` with `status_error` and reported by
+both `admin_plugins_list` and `admin_plugins_get` (never `active` for an undescribable
+plugin).
+
+**Service mode (D182, D183, D197).** `atomic-router service install|uninstall|status|start|stop|restart`
 manages a login service that runs `atomic-router --config <absolute config path>`; `--config`
 is respected and `install` first ensures the config exists (writing the embedded default if
-missing, via the bootstrap). macOS: LaunchAgent
-`~/Library/LaunchAgents/com.aimlapi.atomic-router.plist` (Label `com.aimlapi.atomic-router`,
-`ProgramArguments = [exe, --config, abs_config]`, `RunAtLoad = true`, `KeepAlive = true`,
-`StandardOutPath`/`StandardErrorPath` under `~/.atomic-router/logs/`), installed with
-`launchctl bootout` (ignored) → `launchctl bootstrap gui/<uid> <plist>` (fallback
-`launchctl load -w`) → `enable gui/<uid>/com.aimlapi.atomic-router` → `kickstart -k
-gui/<uid>/com.aimlapi.atomic-router`. Linux: systemd user unit
+missing, via the bootstrap). The unit carries the install-time environment so `~` paths
+resolve to the real config/data: `HOME=<install-time HOME>` and
+`PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `Umask 0077` (launchd `Umask` 63 / systemd
+`UMask=0077`), log directory `0700`, log files `0600`. macOS: LaunchAgent
+`~/Library/LaunchAgents/<label>.plist`, `<label> = com.aimlapi.atomic-router.<8 hex of
+the canonical config path>` (two installs/HOMEs get distinct labels and plists and
+coexist), with `ProgramArguments = [exe, --config, abs_config]`, `EnvironmentVariables`,
+`Umask`, `RunAtLoad = true`, `KeepAlive = true`, `StandardOutPath`/`StandardErrorPath`
+under `~/.atomic-router/logs/`. Install is idempotent and race-free: write the plist
+atomically → `launchctl bootout` an existing job and poll `launchctl print` until it is
+gone → `launchctl bootstrap gui/<uid> <plist>` (fallback `load -w`, one unload/retry when
+the job is already loaded) → `enable gui/<uid>/<label>` → `kickstart -k` with backoff
+retries (100/250/500/1000/2000 ms) and verify the job is loaded; a real failure returns
+nonzero with a clear message, restores the previous plist and, when it was running,
+bootstraps/kickstarts it again (a fresh failed install removes the plist); it migrates a
+pre-D197 fixed-label job (`com.aimlapi.atomic-router` in this HOME: bootout, remove its
+plist, restore on failure), `status` warns while a legacy job is loaded and `uninstall`
+removes it. `start`/`stop`/`restart` are likewise idempotent and require the unit. Linux: systemd user unit
 `~/.config/systemd/user/atomic-router.service` (`ExecStart=<exe> --config <abs_config>`,
-`Restart=on-failure`, `WantedBy=default.target`, output appended under
-`~/.atomic-router/logs/`), installed with `systemctl --user daemon-reload` and
-`systemctl --user enable --now atomic-router.service`, printing the
-`loginctl enable-linger $USER` hint. Other OSes return a clear error. `status` reports
-installed/not (unit file) and running/not (`launchctl print gui/<uid>/<label>` /
-`systemctl --user is-active --quiet atomic-router.service`), plus unit path and log dir;
-`start`/`stop`/`restart` require the unit; `uninstall` boots out / disables, removes the
-unit and leaves config and data. `install.sh` runs `service install` by default after
-installing the binary (`ATOMIC_ROUTER_NO_SERVICE=1` skips it; a failed service install
-prints the manual commands and still exits 0) and prints step lines
+`Environment` HOME/PATH, `UMask=0077`, `Restart=on-failure`, `WantedBy=default.target`,
+output appended under `~/.atomic-router/logs/`), installed with `systemctl --user
+daemon-reload` and `systemctl --user enable --now atomic-router.service` (a failure
+restores the previous unit and nonzero-exits), printing the `loginctl enable-linger $USER`
+hint. Other OSes return a clear error. `status` prints `installed:`, `loaded:` (service
+manager: `launchctl print gui/<uid>/<label>` / `systemctl --user is-active`), `running:`
+(from `run.json` + `/healthz`, D196), the live `addresses:`/`admin_ui:` when answering,
+the unit path and log dir; it warns when the loaded launchd job uses another plist than
+this install's unit and, when the job is loaded but not answering (crash loop), reports
+`running: no` with a note and the last log lines. `uninstall` boots out / disables,
+removes the unit and leaves config and data. `install.sh` runs `service install` by default
+after installing the binary (`ATOMIC_ROUTER_NO_SERVICE=1` skips it), prints step lines
 (Downloading/Verifying checksum/Installing/Starting service) with `curl --progress-bar` on
-a terminal stderr (D183).
+a terminal stderr (D183); after a successful `service install` it waits briefly
+(`ATOMIC_ROUTER_START_TIMEOUT`, default 30 s) for `<managed_dir>/run.json`, prints the
+ACTUAL bound URLs (warning loudly for each configured port that fell back), the admin token
+path and the client-key line (`Client key: any value, e.g. atomic-router-local — see the
+`atomic-router connect` command), and prints `Next steps` without the stale "Start the router"
+line when the service is running; a failed `service install` or a service that never
+answers exits nonzero (1) saying the router is not running, with the manual start/retry
+commands and log path.
 
 `<slug>`: `github_<org>_<repo>__<asset>` or `local_<stem>`, lowercased, chars outside
 `[a-z0-9._-]` → `_` (D77).
@@ -817,11 +882,11 @@ the previous page), exclusive under that order (D105).
 
 | # | MCP admin tool | REST | request → response |
 | --- | --- | --- | --- |
-| 1 | `admin_plugins_list` | GET `/plugins` | — → `{"items":[Plugin]}` |
-| 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`) |
+| 1 | `admin_plugins_list` | GET `/plugins` | — → `{"items":[Plugin]}`; each `Plugin.status`/`status_error` is the effective state (an active plugin whose `plugins/<slug>/module.wasm` is missing is `error` with the read error, same as `admin_plugins_get`, D199) |
+| 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`; same effective `status`/`status_error` as the list, D199) |
 | 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm", "settings"?: {<name>: <string>}}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107; missing dependencies install first, D148) |
 | 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}?force=true?` | → `{"removed":true}` (data dir removed too); 409 `conflict` `details.dependents` when installed dependents exist and `force` is not true (D148) |
-| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`; missing required setting is a 200 no-op with `synced_at` unchanged, D147, D184) |
+| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout or a missing/unreadable `module.wasm` → `status = error` + `status_error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`; missing required setting is a 200 no-op with `synced_at` unchanged, D147, D184, D199) |
 | 6 | `admin_settings_list` | GET `/settings` | query `plugin_id?`, `reveal?` (bool, default false) → `{"items":[Setting]}` |
 | 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102; dynamic plugin: `synced_at = 0` + wake the sync loop, D185) |
 | 8 | `admin_aliases_list` | GET `/aliases` | — → `{"items":[Alias]}` |
@@ -1064,5 +1129,7 @@ start; D55, D89, D109).
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers) | D136 |
 | admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation | D69, D136 |
-| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` mode 0600 | D135 |
+| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `module.wasm` + `/data` files + logs mode 0600; state/plugin/data/log directories mode 0700; process `umask(0o077)` | D135, D199 |
+| runtime address file | `<managed_dir>/run.json` `{pid, started_at, data, mcp, admin, version}` (actual bound addresses), removed on clean shutdown | D196 |
+| service unit | launchd label `com.aimlapi.atomic-router.<8 hex of canonical config path>`; `EnvironmentVariables` HOME/PATH; `Umask 0077`; status from `run.json` + `/healthz` | D182, D197 |
 | ops endpoints | `/healthz`, `/readyz` all listeners; `/metrics` admin listener; no auth | D136 |
