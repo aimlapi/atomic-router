@@ -8,7 +8,10 @@ import { Icon } from '../components/ui/Icon';
 import { Spinner } from '../components/ui/Spinner';
 import { ErrorState } from '../components/ui/States';
 import { adminApi } from '../lib/api';
-import type { ConnectInfo } from '../lib/types';
+import type { ConnectInfo, Model } from '../lib/types';
+
+const DATA_TOKEN_PLACEHOLDER = '<your data_token>';
+const SECURITY_SKILL_URI = 'skill://router/atomic-router-security/SKILL.md';
 
 function CopyField(props: { label: string; value: string; hint?: string }) {
   return (
@@ -44,23 +47,76 @@ function SnippetCard(props: { title: string; description: string; code: string }
   );
 }
 
-function freehandSnippet(info: ConnectInfo): string {
-  return `api_base: ${info.snippets.freehand.api_base}
-api_key: ${info.snippets.freehand.api_key}
-mcp_url: ${info.snippets.freehand.mcp_url}`;
+/** API key value the snippets show: the sample in any-key mode, a clear placeholder in required mode. */
+function clientKeyValue(info: ConnectInfo): string {
+  return info.client_key.mode === 'required' ? DATA_TOKEN_PLACEHOLDER : info.client_key.sample;
+}
+
+/** Rewrites backend snippets that carry the sample key to the required-mode placeholder. */
+function adaptSnippet(snippet: string, info: ConnectInfo): string {
+  if (info.client_key.mode !== 'required') return snippet;
+  return snippet.split(info.client_key.sample).join(DATA_TOKEN_PLACEHOLDER);
+}
+
+function freehandCommands(info: ConnectInfo, model: string): string {
+  const key = clientKeyValue(info);
+  return `export ATOMIC_ROUTER_API_KEY=${key}
+
+# One session through the router (OpenAI chat, no config edit):
+freehand --provider openai-chat --api-base ${info.snippets.freehand.api_base} --api-key-env ATOMIC_ROUTER_API_KEY --model ${model} -p "Say hi"
+
+# Add the router's MCP tools to Freehand:
+freehand mcp add atomic-router --url ${info.snippets.freehand.mcp_url} --header "Authorization=Bearer ${key}"`;
+}
+
+function freehandConfig(info: ConnectInfo, model: string): string {
+  const key = clientKeyValue(info);
+  return JSON.stringify(
+    {
+      connections: {
+        'atomic-router': {
+          name: 'atomic-router',
+          config: {
+            provider: 'openai-chat',
+            api_base: info.snippets.freehand.api_base,
+            auth: 'api_key',
+            api_key_env: 'ATOMIC_ROUTER_API_KEY',
+            model,
+          },
+        },
+      },
+      active_connection: 'atomic-router',
+      provider: 'openai-chat',
+      api_base: info.snippets.freehand.api_base,
+      auth: 'api_key',
+      api_key_env: 'ATOMIC_ROUTER_API_KEY',
+      model,
+      mcp_servers: {
+        'atomic-router': {
+          url: info.snippets.freehand.mcp_url,
+          headers: { Authorization: `Bearer ${key}` },
+        },
+      },
+    },
+    null,
+    2,
+  );
 }
 
 function cursorSnippet(info: ConnectInfo): string {
   const cursor = info.snippets.cursor;
+  const key = clientKeyValue(info);
   return `base_url: ${cursor.base_url}
-api_key: ${cursor.api_key}
+api_key: ${key}
 mcp_url: ${cursor.mcp.url}
-Authorization: ${cursor.mcp.headers.Authorization ?? ''}`;
+Authorization: Bearer ${key}`;
 }
 
-function ConnectBody(props: { info: ConnectInfo }) {
+function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
   const info = () => props.info;
   const models = () => Object.entries(info().models);
+  const requiredMode = () => info().client_key.mode === 'required';
+  const keyCount = () => info().client_key.required_keys_count;
   return (
     <div class="flex flex-col gap-6">
       <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
@@ -125,33 +181,67 @@ function ConnectBody(props: { info: ConnectInfo }) {
         </CardContent>
       </Card>
 
+      <Card class="border-warning/50 bg-warning/10">
+        <CardHeader>
+          <div class="flex items-center gap-2">
+            <Icon name="shield" class="size-4 text-warning" />
+            <CardTitle>MCP is admin: the MCP endpoint exposes all 20 admin_* tools</CardTitle>
+          </div>
+          <CardDescription>
+            Any agent connected to the MCP endpoint can call <code class="text-foreground">admin_settings_set</code>{' '}
+            (write API keys), <code class="text-foreground">admin_plugins_install</code> /{' '}
+            <code class="text-foreground">admin_plugins_remove</code>, change prices and aliases, and read all
+            records — without the admin token.{' '}
+            <Show
+              when={requiredMode()}
+              fallback={
+                <>
+                  API keys are optional on the MCP plane in this mode, so anyone who can reach the port can call
+                  these tools.
+                </>
+              }
+            >
+              In <code class="text-foreground">[auth] data_tokens</code> mode the MCP plane requires one of your{' '}
+              {keyCount()} configured data tokens, but that same token then grants all 20 admin tools.
+            </Show>{' '}
+            Keep the listeners on loopback (the default), or restrict access; read the{' '}
+            <code class="text-foreground">atomic-router-security</code> skill ({SECURITY_SKILL_URI}) for the caveats.
+          </CardDescription>
+        </CardHeader>
+      </Card>
+
       <Card>
         <CardHeader>
           <div class="flex flex-wrap items-center gap-2">
             <CardTitle>Client API key</CardTitle>
-            <Badge color={info().client_key.mode === 'any' ? 'green' : 'amber'}>
-              {info().client_key.mode === 'any'
-                ? 'any key accepted'
-                : `${info().client_key.required_keys_count} key${info().client_key.required_keys_count === 1 ? '' : 's'} required`}
+            <Badge color={requiredMode() ? 'amber' : 'green'}>
+              {requiredMode()
+                ? `${keyCount()} data token${keyCount() === 1 ? '' : 's'} required`
+                : 'any key accepted'}
             </Badge>
           </div>
           <CardDescription>{info().client_key.note}</CardDescription>
         </CardHeader>
         <CardContent class="flex flex-col gap-3">
           <Show
-            when={info().client_key.mode === 'any'}
+            when={!requiredMode()}
             fallback={
               <div class="flex flex-col gap-2">
                 <p class="text-sm text-muted-foreground">
                   <code class="text-foreground">[auth] data_tokens</code> is configured: the data and MCP
-                  planes require one of your {info().client_key.required_keys_count} configured token
-                  {info().client_key.required_keys_count === 1 ? '' : 's'}. Paste one of them as the API
-                  key — the snippets below use <code class="text-foreground">{info().client_key.sample}</code>{' '}
-                  as a placeholder you replace. The token values stay in <code class="text-foreground">config.toml</code>.
+                  planes require one of your <span class="font-semibold text-foreground">{keyCount()}</span>{' '}
+                  configured token{keyCount() === 1 ? '' : 's'}. Every snippet below shows{' '}
+                  <code class="text-foreground">{DATA_TOKEN_PLACEHOLDER}</code> — replace it with one of those
+                  tokens. The token values stay in <code class="text-foreground">config.toml</code> and are
+                  never shown here.
                 </p>
                 <div class="flex flex-wrap gap-1.5">
-                  <For each={Array.from({ length: info().client_key.required_keys_count })}>
-                    {() => <code class="rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs">••••••••</code>}
+                  <For each={Array.from({ length: keyCount() })}>
+                    {(_item, index) => (
+                      <code class="rounded border border-border bg-muted/40 px-2 py-0.5 font-mono text-xs">
+                        data token {index() + 1}: ••••••••
+                      </code>
+                    )}
                   </For>
                 </div>
               </div>
@@ -166,9 +256,13 @@ function ConnectBody(props: { info: ConnectInfo }) {
             </p>
           </Show>
           <CopyField
-            label="Sample API key"
-            value={info().client_key.sample}
-            hint="Non-secret placeholder; data-plane auth is off unless [auth] data_tokens is set."
+            label={requiredMode() ? 'API key placeholder' : 'Sample API key'}
+            value={clientKeyValue(info())}
+            hint={
+              requiredMode()
+                ? `Replace with one of your ${keyCount()} configured [auth] data_tokens values (kept in config.toml).`
+                : 'Non-secret placeholder; data-plane auth is off unless [auth] data_tokens is set.'
+            }
           />
         </CardContent>
       </Card>
@@ -176,15 +270,41 @@ function ConnectBody(props: { info: ConnectInfo }) {
       <div>
         <h2 class="mb-3 text-lg font-semibold tracking-tight">Client setup</h2>
         <div class="flex flex-col gap-4">
-          <SnippetCard
-            title={info().snippets.freehand.title}
-            description={info().snippets.freehand.description}
-            code={freehandSnippet(info())}
-          />
+          <Card>
+            <CardHeader class="flex-row items-start justify-between gap-3">
+              <div class="min-w-0">
+                <CardTitle>{info().snippets.freehand.title}</CardTitle>
+                <CardDescription class="mt-1.5">
+                  Run these in a terminal, then paste the printed setup into Freehand. The first command starts
+                  one session against the router's OpenAI-chat endpoint; the second adds the router's MCP
+                  tools to Freehand. Export <code class="text-foreground">ATOMIC_ROUTER_API_KEY</code> in the
+                  environment Freehand starts from.
+                </CardDescription>
+              </div>
+              <CopyButton value={freehandCommands(info(), props.chatModel)} label="Copy Freehand commands" />
+            </CardHeader>
+            <CardContent class="flex flex-col gap-4">
+              <pre class="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre">
+                {freehandCommands(info(), props.chatModel)}
+              </pre>
+              <div>
+                <div class="mb-1.5 flex items-center justify-between gap-2">
+                  <div class="text-xs font-medium text-muted-foreground">
+                    Or save it permanently in <code class="text-foreground">~/.freehand/config.json</code>{' '}
+                    (merge these keys into the existing file):
+                  </div>
+                  <CopyButton value={freehandConfig(info(), props.chatModel)} label="Copy Freehand config JSON" />
+                </div>
+                <pre class="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre">
+                  {freehandConfig(info(), props.chatModel)}
+                </pre>
+              </div>
+            </CardContent>
+          </Card>
           <SnippetCard
             title={info().snippets.claude_code.title}
             description={info().snippets.claude_code.description}
-            code={info().snippets.claude_code.shell}
+            code={adaptSnippet(info().snippets.claude_code.shell, info())}
           />
           <SnippetCard
             title={info().snippets.cursor.title}
@@ -194,17 +314,17 @@ function ConnectBody(props: { info: ConnectInfo }) {
           <SnippetCard
             title={`${info().snippets.openai_sdk.title} (Python)`}
             description={info().snippets.openai_sdk.description}
-            code={info().snippets.openai_sdk.python}
+            code={adaptSnippet(info().snippets.openai_sdk.python, info())}
           />
           <SnippetCard
             title={`${info().snippets.openai_sdk.title} (Node)`}
             description="Same base_url and api_key as the Python client."
-            code={info().snippets.openai_sdk.node}
+            code={adaptSnippet(info().snippets.openai_sdk.node, info())}
           />
           <SnippetCard
             title={info().snippets.mcp.title}
-            description={info().snippets.mcp.description}
-            code={info().snippets.mcp.json}
+            description="Streamable HTTP MCP server at /mcp. Every POST must send Accept: application/json, text/event-stream and the Authorization header. Remember: this endpoint exposes all 20 admin_* tools without the admin token."
+            code={adaptSnippet(info().snippets.mcp.json, info())}
           />
         </div>
       </div>
@@ -253,8 +373,8 @@ function ConnectBody(props: { info: ConnectInfo }) {
               tools, admin API
             </div>
             <div>
-              <code class="text-foreground">skill://router/atomic-router-security/SKILL.md</code> — caveats,
-              secrets, what leaves the machine
+              <code class="text-foreground">{SECURITY_SKILL_URI}</code> — caveats, MCP = admin, secrets,
+              what leaves the machine
             </div>
             <div>
               <code class="text-foreground">skill://router/atomic-router-plugins/SKILL.md</code> — install,
@@ -273,11 +393,22 @@ function ConnectBody(props: { info: ConnectInfo }) {
 
 export function Connect() {
   const [info, { refetch }] = createResource(() => adminApi.connect.info());
+  const [models] = createResource(async () => {
+    try {
+      return (await adminApi.models.list()).items;
+    } catch {
+      return [] as Model[];
+    }
+  });
+  const chatModel = () => {
+    const chat = (models() ?? []).find((model) => model.surface === 'chat');
+    return chat?.name ?? '<chat model>';
+  };
   return (
     <div>
       <PageHeader
         title="Connect"
-        description="Point Freehand, Claude Code, Cursor, the OpenAI SDK or any MCP client at this router. Copy a URL or snippet below."
+        description="Point Freehand, Claude Code, Cursor, the OpenAI SDK or any MCP client at this router. Copy a URL or snippet below — run atomic-router connect in a terminal for the same URLs and the admin token path."
       />
       <Show when={info.error}>
         <ErrorState error={info.error} onRetry={() => void refetch()} class="mb-6" />
@@ -285,7 +416,7 @@ export function Connect() {
       <Show when={info.loading && !info()}>
         <Spinner label="Loading connection details…" />
       </Show>
-      <Show when={info()}>{(value) => <ConnectBody info={value()} />}</Show>
+      <Show when={info()}>{(value) => <ConnectBody info={value()} chatModel={chatModel()} />}</Show>
     </div>
   );
 }

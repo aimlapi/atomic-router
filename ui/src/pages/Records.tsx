@@ -310,7 +310,7 @@ export function Records() {
                 <TH>Started</TH>
                 <TH>Id</TH>
                 <TH>Kind</TH>
-                <TH>Model</TH>
+                <TH>Model / entry</TH>
                 <TH>Status</TH>
                 <TH class="text-right">HTTP</TH>
                 <TH class="text-right">Latency</TH>
@@ -339,7 +339,14 @@ export function Records() {
                     <TD>
                       <Badge color="gray">{record.kind}</Badge>
                     </TD>
-                    <TD class="max-w-[180px] truncate font-mono text-xs">{record.model ?? '—'}</TD>
+                    <TD class="max-w-[200px]">
+                      <div class="truncate font-mono text-xs" title={record.model ?? record.entry ?? undefined}>
+                        {record.model ?? record.entry ?? '—'}
+                      </div>
+                      <Show when={record.model && record.entry}>
+                        <div class="truncate font-mono text-[11px] text-muted-foreground">{record.entry}</div>
+                      </Show>
+                    </TD>
                     <TD>
                       <Badge color={recordStatusColor(record.status)}>{record.status}</Badge>
                     </TD>

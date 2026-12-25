@@ -57,6 +57,21 @@ export function Login() {
         </div>
 
         <div class="rounded-xl border border-border bg-card p-6 shadow-sm">
+          <div class="mb-4 rounded-lg border border-brand/30 bg-brand/5 p-3">
+            <div class="flex items-center gap-2 text-sm font-medium">
+              <Icon name="key" class="size-4 text-brand" />
+              Read the admin token on this machine
+            </div>
+            <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
+              <code class="truncate font-mono text-xs">cat ~/.atomic-router/admin.token</code>
+              <CopyButton value="cat ~/.atomic-router/admin.token" label="Copy command" />
+            </div>
+            <p class="mt-1.5 text-xs text-muted-foreground">
+              Default path. If <code class="text-foreground">[paths] managed_dir</code> is custom, run{' '}
+              <code class="text-foreground">atomic-router connect</code> — it prints the exact token path, the{' '}
+              <code class="text-foreground">cat</code> command and the live admin UI URL.
+            </p>
+          </div>
           <form onSubmit={submit} class="flex flex-col gap-4">
             <div class="flex flex-col gap-1.5">
               <Label for="admin-token">Admin token</Label>
@@ -99,22 +114,18 @@ export function Login() {
         <div class="mt-4 rounded-xl border border-dashed border-border bg-muted/30 p-4 text-sm">
           <div class="flex items-center gap-2 font-medium">
             <Icon name="key" class="size-4 text-brand" />
-            First run? Find the token here
+            First run?
           </div>
           <p class="mt-1.5 text-muted-foreground">
-            The router writes a 64-character token on first boot to{' '}
+            On first boot the router writes a 64-character admin token to{' '}
             <code class="text-foreground">&lt;managed_dir&gt;/admin.token</code> — by default{' '}
-            <code class="text-foreground">~/.atomic-router/admin.token</code>. Copy it in a terminal
-            and paste it into the field above:
+            <code class="text-foreground">~/.atomic-router/admin.token</code>. Run{' '}
+            <code class="text-foreground">atomic-router connect</code> in a terminal to print the live
+            URLs, the exact token path and the <code class="text-foreground">cat</code> command; rotate it
+            with <code class="text-foreground">atomic-router rotate-admin-token</code>.
           </p>
-          <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
-            <code class="truncate font-mono text-xs">cat ~/.atomic-router/admin.token</code>
-            <CopyButton value="cat ~/.atomic-router/admin.token" label="Copy command" />
-          </div>
           <p class="mt-2 text-xs text-muted-foreground">
-            A custom <code class="text-foreground">[paths] managed_dir</code> moves the file;{' '}
-            <code class="text-foreground">atomic-router connect</code> prints the exact path. The token
-            stays in this browser's localStorage and is sent as{' '}
+            The token stays in this browser's localStorage and is sent as{' '}
             <code class="text-foreground">Authorization: Bearer &lt;token&gt;</code>; a 401 returns
             here. After signing in, open <span class="font-medium text-foreground">Connect</span> for
             copy-paste client setup (Freehand, Claude Code, Cursor, OpenAI SDK, MCP).

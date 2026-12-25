@@ -160,7 +160,13 @@ export function Overview() {
       <Show when={data()}>
         {(value) => {
           const s = () => stats()!;
-          const firstRun = () => value().plugins.length === 0 || s().unsavedSettings > 0;
+          const connected = () => value().records.length > 0;
+          const hasKey = () => value().plugins.length > 0 && s().unsavedSettings === 0;
+          const firstRun = () => !connected() || !hasKey();
+          const stepDone = (done: boolean) =>
+            `flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
+              done ? 'bg-success/15 text-success' : 'bg-brand/15 text-brand'
+            }`;
           return (
             <div class="flex flex-col gap-6">
               <Show when={firstRun()}>
@@ -168,24 +174,26 @@ export function Overview() {
                   <CardHeader>
                     <CardTitle>Get started</CardTitle>
                     <CardDescription>
-                      Connect a client, install a plugin and add provider keys to start routing.
+                      Three steps from a fresh install to your first routed request — no agent experience
+                      needed. The router is already running and you are signed in.
                     </CardDescription>
                   </CardHeader>
-                  <CardContent>
+                  <CardContent class="flex flex-col gap-3">
                     <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <A
                         href="/connect"
                         class="flex flex-col gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/50"
                       >
                         <div class="flex items-center gap-2 text-sm font-medium">
-                          <span class="flex size-5 items-center justify-center rounded-full bg-brand/15 text-xs font-bold text-brand">
-                            1
+                          <span class={stepDone(true)}>
+                            <Icon name="check" class="size-3" />
                           </span>
-                          Connect an agent
+                          1. Start &amp; connect an agent
                         </div>
                         <span class="text-xs text-muted-foreground">
-                          Copy the data/MCP URLs, client key rule and a snippet for Freehand, Claude
-                          Code, Cursor, the OpenAI SDK or MCP.
+                          The router is started — <code class="text-foreground">atomic-router connect</code>{' '}
+                          prints its live URLs and the admin token path. On Connect, copy a ready snippet for
+                          Freehand, Claude Code, Cursor, the OpenAI SDK or any MCP client.
                         </span>
                       </A>
                       <A
@@ -193,30 +201,37 @@ export function Overview() {
                         class="flex flex-col gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/50"
                       >
                         <div class="flex items-center gap-2 text-sm font-medium">
-                          <span class="flex size-5 items-center justify-center rounded-full bg-brand/15 text-xs font-bold text-brand">
-                            2
+                          <span class={stepDone(hasKey())}>
+                            <Show when={hasKey()} fallback={<>2</>}>
+                              <Icon name="check" class="size-3" />
+                            </Show>
                           </span>
-                          {value().plugins.length === 0 ? 'Install a plugin' : 'Add plugin keys'}
+                          {value().plugins.length === 0 ? '2. Add a provider plugin' : '2. Set a provider key'}
                         </div>
                         <span class="text-xs text-muted-foreground">
                           {value().plugins.length === 0
-                            ? 'Install a provider module to add chat models, tools and media entries.'
-                            : `${s().unsavedSettings} required setting${s().unsavedSettings === 1 ? '' : 's'} still unset.`}
+                            ? 'Install a provider plugin to add chat models, tools and media entries. The default install ships eight plugins.'
+                            : s().unsavedSettings > 0
+                              ? `${s().unsavedSettings} required setting${s().unsavedSettings === 1 ? '' : 's'} still unset. Each plugin page says what it does, what it costs and where to get its key.`
+                              : 'All required plugin keys are set.'}
                         </span>
                       </A>
                       <A
-                        href="/settings"
+                        href={connected() ? '/records' : '/tools'}
                         class="flex flex-col gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/50"
                       >
                         <div class="flex items-center gap-2 text-sm font-medium">
-                          <span class="flex size-5 items-center justify-center rounded-full bg-brand/15 text-xs font-bold text-brand">
-                            3
+                          <span class={stepDone(connected())}>
+                            <Show when={connected()} fallback={<>3</>}>
+                              <Icon name="check" class="size-3" />
+                            </Show>
                           </span>
-                          Add a plugin key
+                          3. Try a tool or model
                         </div>
                         <span class="text-xs text-muted-foreground">
-                          Set each provider's API key on the Settings or Plugin detail page (secrets are
-                          masked in the API).
+                          {connected()
+                            ? 'Requests are flowing — see them under Records.'
+                            : 'Ask your connected agent to search a tool, or call one from Tools & media over MCP. Every request shows up in Records with its cost.'}
                         </span>
                       </A>
                     </div>
@@ -331,8 +346,15 @@ export function Overview() {
                                 <TD>
                                   <Badge color="gray">{record.kind}</Badge>
                                 </TD>
-                                <TD class="max-w-[220px] truncate font-mono text-xs">
-                                  {record.model ?? '—'}
+                                <TD class="max-w-[220px]">
+                                  <div class="truncate font-mono text-xs">
+                                    {record.model ?? record.entry ?? '—'}
+                                  </div>
+                                  <Show when={record.model && record.entry}>
+                                    <div class="truncate font-mono text-[11px] text-muted-foreground">
+                                      {record.entry}
+                                    </div>
+                                  </Show>
                                 </TD>
                                 <TD>
                                   <Badge color={recordStatusColor(record.status)}>{record.status}</Badge>
