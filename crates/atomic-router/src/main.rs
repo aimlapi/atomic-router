@@ -18,6 +18,10 @@ enum Command {
     /// Generate a new admin token and rewrite <managed_dir>/admin.token (0600); the old
     /// token stops working immediately.
     RotateAdminToken,
+    /// Print copy-pasteable client connection details: data/MCP/admin URLs, client API
+    /// key guidance, the admin token path, a snippet per client (Freehand, Claude Code,
+    /// Cursor, OpenAI SDK, generic MCP) and the MCP skills URI.
+    Connect,
 }
 
 #[tokio::main]
@@ -26,6 +30,7 @@ async fn main() {
     let result = match cli.command {
         None => atomic_router::run(cli.config).await,
         Some(Command::RotateAdminToken) => atomic_router::rotate_admin_token(cli.config).await,
+        Some(Command::Connect) => atomic_router::connect(cli.config).await,
     };
     if let Err(error) = result {
         eprintln!("error: {error:#}");
@@ -37,6 +42,13 @@ async fn main() {
 mod tests {
     use super::*;
     use clap::CommandFactory;
+
+    #[test]
+    fn connect_subcommand_is_listed_in_help() {
+        let help = Cli::command().render_help().to_string();
+        assert!(help.contains("connect"), "{help}");
+        assert!(help.contains("rotate-admin-token"), "{help}");
+    }
 
     #[test]
     fn version_flag_prints_name_and_cargo_version() {

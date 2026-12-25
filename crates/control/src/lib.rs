@@ -1,8 +1,9 @@
-//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 19 admin
+//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 20 admin
 //! operations as annotated functions, the bearer token check and the axum router.
 
 pub mod aliases;
 pub mod auth;
+pub mod connect;
 pub mod models;
 pub mod ops;
 pub mod plugins;
@@ -101,6 +102,10 @@ pub struct Control {
     pub pending_spend_micros: Arc<AtomicU64>,
     /// Serializes plugin lifecycle mutations (install / update / remove / refresh).
     pub lifecycle: Arc<tokio::sync::Mutex<()>>,
+    /// The listener addresses actually bound at boot (`admin_connect_info`, D190).
+    pub listen: connect::ListenAddrs,
+    /// Number of configured `[auth] data_tokens` entries (never the values; D136, D190).
+    pub data_tokens_count: usize,
 }
 
 impl Control {
@@ -129,7 +134,18 @@ impl Control {
             budget_period,
             pending_spend_micros,
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
+            listen: connect::ListenAddrs::default(),
+            data_tokens_count: 0,
         }
+    }
+
+    /// Sets the bound listener addresses and the `[auth] data_tokens` count used by
+    /// `admin_connect_info` (D190). Called once at boot; a test-built `Control` keeps the
+    /// default loopback addresses and any-key mode.
+    pub fn with_connect(mut self, listen: connect::ListenAddrs, data_tokens_count: usize) -> Self {
+        self.listen = listen;
+        self.data_tokens_count = data_tokens_count;
+        self
     }
 
     /// The lifecycle mutex shared with the background `catalog_sync_loop` (D147).
@@ -427,10 +443,11 @@ impl Control {
         let router = Self::__admin_op_tools_set_price_route(router);
         let router = Self::__admin_op_tools_reset_price_route(router);
         let router = Self::__admin_op_records_list_route(router);
-        Self::__admin_op_records_get_route(router)
+        let router = Self::__admin_op_records_get_route(router);
+        Self::__admin_op_connect_info_route(router)
     }
 
-    /// Metadata of all 19 admin operations (data-shapes §6), in table order: the MCP
+    /// Metadata of all 20 admin operations (data-shapes §6), in table order: the MCP
     /// admin tool name, REST method/path, description (doc comment) and flat input schema.
     pub fn admin_ops() -> Vec<router::AdminOpMeta> {
         vec![
@@ -453,6 +470,7 @@ impl Control {
             Self::__admin_op_tools_reset_price_meta(),
             Self::__admin_op_records_list_meta(),
             Self::__admin_op_records_get_meta(),
+            Self::__admin_op_connect_info_meta(),
         ]
     }
 
@@ -495,6 +513,7 @@ impl Control {
             }
             "admin_records_list" => Some(Self::__admin_op_records_list_call(self, args).await),
             "admin_records_get" => Some(Self::__admin_op_records_get_call(self, args).await),
+            "admin_connect_info" => Some(Self::__admin_op_connect_info_call(self, args).await),
             _ => None,
         }
     }

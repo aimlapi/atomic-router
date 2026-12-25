@@ -249,3 +249,70 @@ export interface ErrorBody {
     details?: unknown;
   };
 }
+
+export interface ConnectClientKey {
+  mode: 'any' | 'required';
+  sample: string;
+  note: string;
+  required_keys_count: number;
+}
+
+export interface ConnectFreehandSnippet {
+  title: string;
+  description: string;
+  api_base: string;
+  api_key: string;
+  mcp_url: string;
+}
+
+export interface ConnectClaudeCodeSnippet {
+  title: string;
+  description: string;
+  env: Record<string, string>;
+  shell: string;
+}
+
+export interface ConnectCursorSnippet {
+  title: string;
+  description: string;
+  base_url: string;
+  api_key: string;
+  mcp: { url: string; headers: Record<string, string> };
+}
+
+export interface ConnectOpenAiSdkSnippet {
+  title: string;
+  description: string;
+  base_url: string;
+  api_key: string;
+  python: string;
+  node: string;
+}
+
+export interface ConnectMcpSnippet {
+  title: string;
+  description: string;
+  config: Record<string, unknown>;
+  json: string;
+}
+
+/** `GET /connect` (`admin_connect_info`, D190): bound URLs, client key rule, counts, snippets. */
+export interface ConnectInfo {
+  version: string;
+  data_url: string;
+  mcp_url: string;
+  admin_url: string;
+  ui_url: string;
+  admin_token_path: string;
+  client_key: ConnectClientKey;
+  models: Record<string, number>;
+  counts: { plugins: number; tools: number };
+  skills_uri: string;
+  snippets: {
+    freehand: ConnectFreehandSnippet;
+    claude_code: ConnectClaudeCodeSnippet;
+    cursor: ConnectCursorSnippet;
+    openai_sdk: ConnectOpenAiSdkSnippet;
+    mcp: ConnectMcpSnippet;
+  };
+}

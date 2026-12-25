@@ -183,8 +183,8 @@ than the window (attempts cascade) at boot and every 24 h (D68).
 ## 2. Boot config (`config.toml`)
 
 TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
-`--config <path>` flag (besides `--version` and the `rotate-admin-token` subcommand,
-D136, D152) (D45, D71, D82). The default contents live in the repo at
+`--config <path>` flag (besides `--version`, the `rotate-admin-token` and `connect`
+subcommands, D136, D152, D192) (D45, D71, D82). The default contents live in the repo at
 `config/default.toml`, embedded in the binary and written on first boot if the file is
 absent. It is the only configuration **file**; all other configuration is in the database
 (D24). Keys absent take the default shown; unknown keys, bad TOML or bad values fail boot
@@ -637,7 +637,7 @@ Realtime server `error` event + close 1011; the commit point is the first server
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79) — compared in constant time against the file re-read on each request, so
-`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 19
+`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 20
 `admin_*` MCP tools ride the any-key MCP plane (D79): anything reaching `/mcp` can call
 all of them. Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
 only when the MCP request carries `Authorization: Bearer <admin token>` or `[mcp]
@@ -694,7 +694,38 @@ Attempt     { id, request_id, attempt_index, kind: "model"|"tool"|"media", plugi
               latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd,
               usage: object|null, error_code: string|null, error_message: string|null, started_at }
 Price       { currency: "USD", rules: [{ measure, rate, per }] }
+ConnectInfo { version, data_url, mcp_url, admin_url, ui_url, admin_token_path,
+              client_key: { mode: "any"|"required", sample: "atomic-router-local",
+                            note, required_keys_count },
+              models: { chat, realtime, decision, audio_tts, audio_stt, embedding }, // counts, 0 when none
+              counts: { plugins, tools },   // installed plugin rows; catalog tool+media entries
+              skills_uri: "skill://router/atomic-router/SKILL.md",
+              snippets: { freehand, claude_code, cursor, openai_sdk, mcp } }   // D190
+ConnectFreehand  { title, description, api_base, api_key, mcp_url }
+ConnectClaudeCode { title, description, env: { ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN }, shell }
+ConnectCursor    { title, description, base_url, api_key, mcp: { url, headers: { Authorization } } }
+ConnectOpenAiSdk { title, description, base_url, api_key, python, node }
+ConnectMcp       { title, description, config: { mcpServers: { "atomic-router": { url, headers: { Authorization } } } }, json }
 ```
+
+**`admin_connect_info` (`GET /connect`, D190).** Client connection UX: the URLs are
+derived from the listener addresses actually bound at boot (port 0 resolved, wildcard
+hosts mapped to loopback `127.0.0.1` / `[::1]`): `data_url = http://<data addr>` (no
+`/v1`), `mcp_url = http://<mcp addr>/mcp`, `admin_url = http://<admin addr>/api/v1/admin`,
+`ui_url = http://<admin addr>/`. `client_key.mode` is `"any"` when `[auth] data_tokens` is
+empty (D15) and `"required"` when non-empty (D136); `required_keys_count` is the number of
+configured tokens, `sample` is always the non-secret `atomic-router-local`, and `note`
+states the rule (`required` mode tells clients to replace the sample with a configured
+token). Snippets always use the sample as the API key and contain the bound URLs:
+Freehand (`api_base: <data_url>/v1`, `api_key`, `mcp_url`), Claude Code
+(`ANTHROPIC_BASE_URL=<data_url>`, `ANTHROPIC_AUTH_TOKEN=<sample>`), Cursor (`base_url:
+<data_url>/v1`, `api_key`, MCP url + `Authorization: Bearer <sample>`), OpenAI SDK
+(`base_url`, `api_key`, Python + Node snippets), generic MCP (`mcpServers` config with
+the MCP URL and `Authorization: Bearer <sample>` header + pretty JSON). No secret values
+appear in the response over REST or MCP: the admin token is returned only as
+`admin_token_path` (the local UI shows the path and a `cat <path>` copy command; the
+value never leaves the file), and `[auth] data_tokens` entries appear only as
+`required_keys_count`.
 
 **Admin UI serving (D131, D132).** The same listener serves the embedded SolidJS SPA
 (`ui/dist`, crate `atomic-router-admin-ui`) on every non-API `GET`/`HEAD` path: `GET /`
@@ -738,6 +769,7 @@ the previous page), exclusive under that order (D105).
 | 17 | `admin_tools_reset_price` | DELETE `/tools/{plugin_id}/{kind}/{local_name}/price` | — → `ToolEntry` |
 | 18 | `admin_records_list` | GET `/records` | query `limit?` (1..500, default 50), `before?` (cursor `"<started_at>:<id>"`, exclusive), `model?`, `alias?` (requested model equals alias), `plugin?` (an attempt has this `plugin_id`), `kind?`, `status?` → `{"items":[Record],"counts":Counts,"budget":Budget}` (ordered `started_at DESC, id DESC`); REST also `format?=json|csv` or `Accept: text/csv` → CSV (D141) |
 | 19 | `admin_records_get` | GET `/records/{id}` | — → `{"request":Record,"attempts":[Attempt]}` |
+| 20 | `admin_connect_info` | GET `/connect` | — → `ConnectInfo` (bound listener URLs, client key mode/sample/count, per-surface model counts, plugin/tool counts, skill URI and client snippets; never secret values, D190) |
 
 `admin_records_list` counts and budget (D141): `Counts = {requests, tokens_in, tokens_out,
 cached_tokens_in, cost_usd, by_model: [{model, requests, cost_usd}], by_alias: [{alias,
@@ -869,7 +901,7 @@ no other installed entry has it).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is an opaque string; total
   order is `name` ascending byte order) and lists every catalog entry by registered MCP
   name with its manifest's `description` and `inputSchema` (object, parsed from the stored
-  JSON text), plus `search_tool` and the 19 `admin_*` tools. With dynamic catalogs (D147)
+  JSON text), plus `search_tool` and the 20 `admin_*` tools. With dynamic catalogs (D147)
   the list can be thousands of entries (monid 5,202 → 53 pages); clients that need one
   tool use `search_tool` rather than walking every page. `tools/call` resolves an entry
   by registered `mcp_name`, else a normalized registered name, else the declared
@@ -960,7 +992,7 @@ start; D55, D89, D109).
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; unique declared name; unique `skill://<skill>/SKILL.md` | D137 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 40 KiB total | D65, D153 |
-| admin ops | 19 | D63 |
+| admin ops | 20 | D63, D190 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers) | D136 |

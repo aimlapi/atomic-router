@@ -25,12 +25,13 @@ npm run dev         # Vite dev server; proxies /api to the admin listener at 127
 
 ## Pages and ops
 
-Every page is wired to the real REST API (19 admin ops, `spec/data-shapes.md` §6):
+Every page is wired to the real REST API (20 admin ops, `spec/data-shapes.md` §6):
 
 | Page | Route | Ops |
 | --- | --- | --- |
 | Login | (no token) | `GET /plugins` token probe |
-| Overview | `/` | plugins, models, tools, aliases, settings, records (latest 500) |
+| Overview | `/` | plugins, models, tools, aliases, settings, records (latest 500); first-run Get started guidance |
+| Connect | `/connect` | `admin_connect_info` (`GET /connect`): bound URLs with copy buttons, client API key rule/mode, per-client snippets (Freehand, Claude Code, Cursor, OpenAI SDK, generic MCP), admin token path, bundled skill URIs |
 | Plugins | `/plugins` | `admin_plugins_list/install/refresh/remove` |
 | Plugin detail | `/plugins/:id` | `admin_plugins_get`, `admin_plugins_refresh/remove`, `admin_settings_set` |
 | Models | `/models` | `admin_models_list/set_price/reset_price` |

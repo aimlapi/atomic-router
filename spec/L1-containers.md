@@ -37,7 +37,7 @@ flowchart TB
 ## Annotations
 
 - **Two faces to agents.** The standardized API listeners and the MCP server (D26, D27). The
-  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 19
+  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 20
   router-admin tools with feature parity with the admin HTTP API (D63), Agent Skills over the
   MCP Skills extension (D41), and the `instructions` field pointing at them (D47).
   Standardized models are not MCP tools in v1 (D74).

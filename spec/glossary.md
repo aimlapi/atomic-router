@@ -32,8 +32,8 @@ early ADRs (which are append-only).
 | **Plugin data directory** | `plugins/<slug>/data/`, the single WASI preopen (`/data`) a module sees (D48, D57); holds a plugin's private state, including its catalog snapshot when it syncs (D147). |
 | **Slug** | Directory-safe plugin key: `github_<org>_<repo>__<asset>` or `local_<stem>` (D77). |
 | **Entry** (opaque) | A tool or media model row in `entries`, addressed by its registered MCP name; invoked with `entry = manifest.name` (D90). |
-| **Admin operation** | One of the 19 annotated Rust functions that generate an `/api/v1/admin` route and an `admin_*` MCP tool (D37, D63). |
-| **Admin UI** | The embedded SolidJS + Tailwind SPA (`ui/dist`, crate `atomic-router-admin-ui`) served on the admin listener outside `/api/v1/admin`; covers all 19 admin operations (D131, D132) and shows plugin dependencies/missing state and sync status (D147, D148). |
+| **Admin operation** | One of the 20 annotated Rust functions that generate an `/api/v1/admin` route and an `admin_*` MCP tool (D37, D63). |
+| **Admin UI** | The embedded SolidJS + Tailwind SPA (`ui/dist`, crate `atomic-router-admin-ui`) served on the admin listener outside `/api/v1/admin`; covers all 20 admin operations (D131, D132, D190) and a Connect page (D191) and shows plugin dependencies/missing state and sync status (D147, D148). |
 | **Router error** | The closed `RouterError` kinds (`code` = kind, provider errors excepted) and per-listener envelopes (D67, D81). |
 | **WIT** | WebAssembly Interface Types — the component-model interface definition language the provider contract is written in (D57); package `atomic-router:provider@0.2.0` since D147/D148. |
 | **WASI** | WebAssembly System Interface — capability-based host APIs; default-deny, one filesystem preopen (`/data`), outbound HTTP only via the host `http-fetch` call (D31, D57, D85). |

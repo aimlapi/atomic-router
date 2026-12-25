@@ -104,15 +104,20 @@ export function Login() {
           <p class="mt-1.5 text-muted-foreground">
             The router writes a 64-character token on first boot to{' '}
             <code class="text-foreground">&lt;managed_dir&gt;/admin.token</code> — by default{' '}
-            <code class="text-foreground">~/.atomic-router/admin.token</code>.
+            <code class="text-foreground">~/.atomic-router/admin.token</code>. Copy it in a terminal
+            and paste it into the field above:
           </p>
           <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
             <code class="truncate font-mono text-xs">cat ~/.atomic-router/admin.token</code>
             <CopyButton value="cat ~/.atomic-router/admin.token" label="Copy command" />
           </div>
           <p class="mt-2 text-xs text-muted-foreground">
-            The token stays in this browser's localStorage and is sent as{' '}
-            <code>Authorization: Bearer &lt;token&gt;</code>; a 401 returns here.
+            A custom <code class="text-foreground">[paths] managed_dir</code> moves the file;{' '}
+            <code class="text-foreground">atomic-router connect</code> prints the exact path. The token
+            stays in this browser's localStorage and is sent as{' '}
+            <code class="text-foreground">Authorization: Bearer &lt;token&gt;</code>; a 401 returns
+            here. After signing in, open <span class="font-medium text-foreground">Connect</span> for
+            copy-paste client setup (Freehand, Claude Code, Cursor, OpenAI SDK, MCP).
           </p>
         </div>
       </div>

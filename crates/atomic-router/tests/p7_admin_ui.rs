@@ -132,6 +132,7 @@ async fn p7_admin_ui_serves_spa_without_auth() {
         "/plugins/github%3Aorg%2Frepo%3Av1%3Aprovider.wasm",
         "/records/019a0000-0000-7000-8000-000000000000",
         "/settings",
+        "/connect",
         "/some/unknown/client/route",
     ] {
         let response = client.get(h.admin_url(route)).send().await.unwrap();
@@ -377,6 +378,12 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "Installed plugins depend on this one",
         "Force remove",
         "dynamic catalog, TTL",
+        // D191: the Connect page and first-run Overview guidance are in the bundle.
+        "atomic-router-local",
+        "data_tokens",
+        "Client API key",
+        "Get started",
+        "Connect a client",
     ] {
         assert!(
             js.contains(needle),

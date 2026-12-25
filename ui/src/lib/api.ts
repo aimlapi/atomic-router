@@ -4,6 +4,7 @@
 import { signOut, token } from './auth';
 import type {
   Alias,
+  ConnectInfo,
   ErrorBody,
   Items,
   Model,
@@ -179,6 +180,9 @@ function recordQuery(filter: RecordFilter): Record<string, string | number | und
 }
 
 export const adminApi = {
+  connect: {
+    info: () => request<ConnectInfo>('/connect'),
+  },
   plugins: {
     list: () => request<Items<Plugin>>('/plugins'),
     get: (id: string) => request<PluginDetail>(`/plugins/${enc(id)}`),

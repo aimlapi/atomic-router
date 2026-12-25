@@ -7043,3 +7043,92 @@ The `v0.1.0` tag is re-pointed at this fix before any release is published.
 
 **Tests.** Local cross-build + `file` + `tar -tzf`; YAML parse of
 `.github/workflows/release.yml`; `cargo fmt --check`.
+
+## D190 — `admin_connect_info` (`GET /connect`): bound URLs, client key rule, snippets, no secret values
+
+*2026-12-25*
+
+**Context.** A person connecting Freehand to the running router failed because nothing in
+the UI or API said which API key to paste or which base URL/MCP endpoint to use. Data and
+MCP accept any key or none unless `[auth] data_tokens` is set (D15, D136), so the gap was
+presentation, not auth.
+
+**Decision.** Add the 20th admin op `admin_connect_info` — REST `GET /connect`, MCP
+`admin_connect_info` (the existing 19 unchanged) — returning:
+`{version, data_url, mcp_url, admin_url, ui_url, admin_token_path, client_key: {mode:
+"any"|"required", sample: "atomic-router-local", note, required_keys_count}, models:
+{chat, realtime, decision, audio_tts, audio_stt, embedding} (counts), counts: {plugins,
+tools}, skills_uri: "skill://router/atomic-router/SKILL.md", snippets: {freehand,
+claude_code, cursor, openai_sdk, mcp}}`. URLs are derived from the listener addresses the
+router actually bound (port 0 resolved by the OS; wildcard binds map to loopback
+`127.0.0.1` / `[::1]`): `data_url` is `http://<data addr>` (no `/v1`), `mcp_url` is
+`http://<mcp addr>/mcp`, `admin_url` is `http://<admin addr>/api/v1/admin`, `ui_url` is
+`http://<admin addr>/`. `mode` is `"required"` iff `[auth] data_tokens` is non-empty and
+`required_keys_count` is its length; `sample` is always the non-secret
+`atomic-router-local`, and in required mode `note` tells the client to replace it with a
+configured token. Snippets use the bound URLs and the sample: Freehand
+(`api_base: <data>/v1`, `api_key`, `mcp_url`), Claude Code (`ANTHROPIC_BASE_URL`,
+`ANTHROPIC_AUTH_TOKEN`, plus export lines), Cursor (`base_url`, `api_key`, MCP url +
+`Authorization: Bearer <sample>`), OpenAI SDK (`base_url`, `api_key`, Python and Node
+code), generic MCP (`mcpServers` config with URL + Authorization header and pretty JSON).
+No secret value is ever returned, over REST or MCP: the admin token appears only as
+`admin_token_path` (the UI is already bearer-authenticated and shows the path + a
+`cat <path>` copy command), and `[auth] data_tokens` entries appear only as the count.
+
+**Why.** One authenticated introspection op gives the UI, the CLI and agents the same
+truth without duplicating config parsing; returning the token value would leak it onto
+the any-key MCP plane (D79), so path-only is both sufficient locally and safe remotely.
+
+**Refs.** D15, D79, D136; `spec/data-shapes.md` §6 (`ConnectInfo`, op 20).
+
+**Tests.** `crates/atomic-router/tests/p16_connect.rs`, `p4_admin_all_ops_parity`.
+
+## D191 — Admin UI Connect page, first-run Overview guidance and Login token hint
+
+*2026-12-25*
+
+**Decision.** The embedded SPA gains a top-level **Connect** page (`/connect`, second in
+the sidebar with brand emphasis, linked from Overview and Login) that renders
+`admin_connect_info`: the OpenAI/Anthropic/MCP/admin/UI URLs with copy buttons, a
+plain-language client key card (`any key accepted — paste atomic-router-local`, or the
+`required` state with the key count and masked placeholders), copyable per-client
+snippets (Freehand, Claude Code, Cursor, OpenAI SDK Python/Node, generic MCP JSON), the
+admin token path with a `cat <path>` copy command (never the token value, D190), and the
+bundled skill URIs. Overview shows a first-run **Get started** card (connect an agent,
+install a plugin, add provider keys) whenever no plugin is installed or a required
+setting is unset, plus a persistent "Connect a client" header action. Login keeps the
+`cat ~/.atomic-router/admin.token` copy hint and points at Connect after sign-in.
+
+**Why.** The failed connection was a discoverability failure: the first screen (Overview)
+and the first action (adding a client) should answer "what URL and what key" without
+reading the repository docs.
+
+**Refs.** D131, D132, D190; `ui/src/pages/Connect.tsx`, `ui/src/pages/Overview.tsx`,
+`ui/src/pages/Login.tsx`, `ui/src/components/Layout.tsx`.
+
+**Tests.** `p7_admin_ui` bundle/route checks buffered in `p7_admin_ui.rs`;
+`crates/atomic-router/tests/p16_connect.rs`.
+
+## D192 — `atomic-router connect` CLI subcommand
+
+*2026-12-25*
+
+**Decision.** Add `atomic-router connect` (global `--config` accepted). It prints a short
+copy-paste summary: version, data/OpenAI/Anthropic/MCP/admin REST/admin UI URLs, admin
+token path and `cat` command, the client API key mode/note, a catalog line when live,
+one snippet per client (Freehand, Claude Code, Cursor, OpenAI SDK Python/Node, generic
+MCP) and `skill://router/atomic-router/SKILL.md`. It first tries the running router's
+`GET /api/v1/admin/connect` with `<managed_dir>/admin.token` (800 ms timeout) to print
+actual bound URLs and counts; when unreachable (or `listen.admin` is port 0) it falls
+back to URLs from `config.toml` and prints a note to start the router (or open the admin
+UI Connect page) for live values. It never prints the admin token or data token values.
+
+**Why.** Terminal users and scripts can get the same connection details as the UI
+without opening a browser; reusing the admin op avoids a second copy of the snippet
+strings.
+
+**Refs.** D190; `crates/atomic-router/src/main.rs` (`Command::Connect`),
+`crates/atomic-router/src/lib.rs` (`connect`, `fetch_connect_info`),
+`crates/control/src/connect.rs` (`render_connect_summary`).
+
+**Tests.** `p16_connect_cli_summary_live_and_fallback`.
