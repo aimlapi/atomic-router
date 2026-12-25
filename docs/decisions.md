@@ -7381,3 +7381,102 @@ no error) or `synced`.
 
 **Tests.** `cargo test -p atomic-router --test p11_dynamic_catalogs --test p7_admin_ui`
 (8 + 5 tests); full AGENTS.md verification sequence.
+
+---
+
+## D187 — Aliases merge rows into the target's chain immediately (D72 clarified)
+
+*2026-12-25*
+
+**Context.** D72 defines aliases as a single-step rename map and D105 keeps dangling
+aliases; the D18 operator escape hatch relies on aliasing a misnamed model so it joins the
+right chain. Whether an alias `X → Y` across providers/model families merges rows, and
+when the rename becomes visible, needed confirmation and end-to-end coverage.
+
+**Decision.** Semantics are unchanged from D72 and are locked by tests: `routing.plan`
+resolves the incoming model name once (`alias(name)` else `name`), and every `models.name`
+is `alias(declared_name)` else `declared_name`, recomputed in the same SQLite transaction
+on `set_alias` / `remove_alias` (and applied by `catalog::prepare` on describe/refresh).
+Alias `X → Y` renames rows declared `X` to `Y`, so requests for `X` resolve to `Y` and a
+request for either name plans the same `(surface, Y)` chain sorted by `sort_price` (D62) —
+provider rows from different plugins/families merge and fail over before commit (D56). An
+alias may shadow a real model name (the alias wins; the shadowed name stops being
+canonical); removing the alias restores the rows' names and splits the chains immediately,
+with no refresh or cache invalidation. `aliases_set` still requires an existing canonical
+target that is not itself an alias key and `alias != target` (400 `invalid_request`,
+`details.field = "target"`); `/v1/models` lists canonical names only and
+`?include=aliases` attaches sorted alias names to their target; a dangling alias stays
+stored and resolves to `unknown_model` 404 (D105).
+
+**Why.** Records the cross-family chain-merge behaviour the operator relies on without
+weakening D72's single-hop validation.
+
+**Refs.** D18, D56, D62, D72, D105, D141; `crates/store/src/aliases.rs`;
+`crates/catalog/src/ingest.rs`; `crates/routing/src/lib.rs`; `spec/data-shapes.md`;
+`spec/L3-flows/llm-chat-request.md`.
+
+**Tests.** `p15_alias_fallback` (`p15_alias_merges_chains_across_providers_and_removes`,
+`p15_alias_shadow_embedding_chain_and_restore`, `p15_alias_rest_mcp_immediate_and_dangling`):
+two test-plugin copies with distinct prices, immediate recompute on set/remove, shadowing,
+new-name alias, cross-provider chain order/flip, failover provider Y → row X,
+`/v1/models?include=aliases`, dangling `unknown_model`, costs/records/`by_plugin`, REST +
+MCP parity.
+
+---
+
+## D188 — In-band provider stream error before commit fails over (amends D56, D81, D109)
+
+*2026-12-25*
+
+**Context.** A provider stream whose first event is `finish` with `reason = "error"` (and
+an error object, provider-contract.md) arrives before any client frame was written. The
+streaming chat loop previously encoded it directly as an in-protocol error even when the
+commit point (first response event written to the client) had not been reached and further
+targets remained in the chain, contradicting D56.
+
+**Decision.** In `ingress`'s streaming chat attempt loop, a provider `finish` error event
+while `committed == false` is a pre-commit failure (`AttemptFailure::ProviderEvent
+{code, message}`): the attempt is discarded, its row has `status = error`, `http_status =
+NULL` (no HTTP status was observed; D109), `error_code`/`error_message` from the event and
+any usage/cost it reported, and the next chain target is tried. If the chain is exhausted
+before commit, last-failure-wins (D81) maps it to `provider_error` with HTTP 502 (the
+provider supplied no status) and the event's code/message unchanged. Once any client
+frame has been written the commit point holds: the event is encoded in-protocol and the
+stream ends, with no failover (D67). Other pre-commit failures (HTTP/provider error,
+connect error, `first_event_ms` timeout, trap, protocol) are unchanged.
+
+**Why.** Commit-point failover must cover every upstream failure that occurs before a
+client event; an immediate error event is one of them.
+
+**Refs.** D56, D59, D67, D81, D109; `crates/ingress/src/{attempts.rs,tool_loop.rs}`;
+`spec/provider-contract.md`; `spec/data-shapes.md`; `spec/L3-flows/llm-chat-request.md`;
+`docs/architecture.md` §7/§11.
+
+**Tests.** `p15_alias_fallback` failover tests across `/v1/chat/completions` (non-stream
+provider error + streaming connect error + price flip), `/v1/responses` (non-stream
+timeout + streaming pre-commit error event, including chain-exhausted 502), `/v1/messages`
+(non-stream provider error + streaming pre-commit error event); `p2_post_commit_error`
+remains the post-commit no-failover case.
+
+---
+
+## D189 — Admin Aliases page clarifies fallback semantics and refreshes canonical targets
+
+*2026-12-25*
+
+**Decision.** `ui/src/pages/Aliases.tsx` adds a short help block explaining routing
+(single resolution before planning), shadowing a real model (rows renamed, both providers
+join one price-sorted fallback chain, pre-commit failover) and new-name aliases (target
+validation and immediate restore on delete). Refresh reloads both aliases and canonical
+models; saving or removing an alias reloads both (shadowing changes the canonical list);
+opening the editor refreshes canonical models and surfaces a model-load error in the
+dialog; PageHeader/dialog descriptions are user-facing instead of raw HTTP text. `ui/dist`
+is rebuilt and committed with the source (D131).
+
+**Why.** The page could leave stale canonical model choices after a shadowing alias edit
+and did not tell operators that aliases merge fallback chains.
+
+**Refs.** D72, D131, D187; `ui/src/pages/Aliases.tsx`; `ui/dist`.
+
+**Tests.** `cd ui && npm ci && npm run build && npm run typecheck`; `p7_admin_ui` embedded
+dist checks; alias API behaviour covered by `p15_alias_fallback`.

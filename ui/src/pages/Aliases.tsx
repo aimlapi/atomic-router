@@ -16,7 +16,7 @@ import type { Alias } from '../lib/types';
 
 export function Aliases() {
   const [aliases, { refetch }] = createResource(async () => (await adminApi.aliases.list()).items);
-  const [models] = createResource(async () => (await adminApi.models.list()).items);
+  const [models, { refetch: refetchModels }] = createResource(async () => (await adminApi.models.list()).items);
 
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [editing, setEditing] = createSignal<Alias | null>(null);
@@ -34,10 +34,14 @@ export function Aliases() {
     return [...set].sort();
   });
 
+  const reload = async () => {
+    await Promise.all([refetch(), refetchModels()]);
+  };
+
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await refetch();
+      await reload();
     } finally {
       setRefreshing(false);
     }
@@ -48,6 +52,7 @@ export function Aliases() {
     setAliasInput('');
     setTargetInput('');
     setFormError(null);
+    void refetchModels();
     setEditorOpen(true);
   };
 
@@ -56,6 +61,7 @@ export function Aliases() {
     setAliasInput(alias.alias);
     setTargetInput(alias.target);
     setFormError(null);
+    void refetchModels();
     setEditorOpen(true);
   };
 
@@ -72,7 +78,7 @@ export function Aliases() {
       await adminApi.aliases.set(alias, target);
       toast.success(`Alias ${alias} → ${target}`);
       setEditorOpen(false);
-      await refetch();
+      await reload();
     } catch (err) {
       setFormError(errorMessage(err));
     } finally {
@@ -88,7 +94,7 @@ export function Aliases() {
       await adminApi.aliases.remove(alias.alias);
       toast.success(`Removed alias ${alias.alias}`);
       setRemoveTarget(null);
-      await refetch();
+      await reload();
     } catch (err) {
       toast.error(errorMessage(err));
     } finally {
@@ -100,7 +106,7 @@ export function Aliases() {
     <div>
       <PageHeader
         title="Aliases"
-        description="Single-step renames applied before catalog lookup. Aliases are stored as alias → canonical model name; the target must already exist in the catalog."
+        description="Single-step renames applied before catalog lookup and fallback planning. An alias either routes a new name to an existing model or shadows a real model name and folds its providers into the target's chain."
         actions={
           <>
             <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
@@ -115,8 +121,29 @@ export function Aliases() {
         }
       />
 
+      <div class="mb-4 flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
+        <Icon name="info" class="mt-0.5 size-4 shrink-0" />
+        <div class="space-y-1">
+          <p>
+            <span class="font-medium text-foreground">Routing:</span> requests resolve the alias once before the
+            fallback chain is planned, so a request for either the alias or the target uses the target's chain.
+          </p>
+          <p>
+            <span class="font-medium text-foreground">Shadowing a real model:</span> if the alias equals an existing
+            model name, that model's rows are renamed to the target immediately. Both providers' rows then join one
+            price-sorted fallback chain — the alias wins for requests, and a failure before the first response event
+            fails over to the next provider.
+          </p>
+          <p>
+            <span class="font-medium text-foreground">New name:</span> a name no model declares simply routes to the
+            target's chain. The target must be an existing canonical model name and not another alias; removing an
+            alias restores shadowed names immediately.
+          </p>
+        </div>
+      </div>
+
       <Show when={aliases.error}>
-        <ErrorState error={aliases.error} onRetry={() => void refetch()} class="mb-4" />
+        <ErrorState error={aliases.error} onRetry={() => void reload()} class="mb-4" />
       </Show>
       <Show when={aliases.loading && !aliases()}>
         <Spinner label="Loading aliases…" />
@@ -190,8 +217,8 @@ export function Aliases() {
         title={editing() ? 'Edit alias' : 'New alias'}
         description={
           editing()
-            ? 'PUT /aliases/{alias} — change the target or save the same pair again.'
-            : 'PUT /aliases/{alias} with {"target": "<canonical model>"}.'
+            ? 'Change the canonical target. Routing and chain membership update immediately.'
+            : 'Choose a client-facing name and an existing canonical model target. Saving takes effect immediately; shadowing a real model folds its provider rows into the target fallback chain.'
         }
         footer={
           <>
@@ -239,9 +266,12 @@ export function Aliases() {
               <For each={canonicalNames()}>{(name) => <option value={name} />}</For>
             </datalist>
             <p class="text-xs text-muted-foreground">
-              Must be an existing canonical model name (not another alias). {canonicalNames().length} names in the
-              catalog.
+              Must be an existing canonical model name (not another alias). {canonicalNames().length} canonical names
+              in the catalog.
             </p>
+            <Show when={models.error}>
+              <p class="text-xs text-destructive">Could not load canonical models: {errorMessage(models.error)}</p>
+            </Show>
           </div>
           <Show when={formError()}>
             <div class="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive">

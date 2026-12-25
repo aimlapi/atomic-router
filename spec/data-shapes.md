@@ -1,11 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-<<<<<<< HEAD
-D79–D183). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
-=======
-D79–D186). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
->>>>>>> fix-sB
+D79–D192). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -109,6 +105,17 @@ CREATE TABLE aliases (
   target     TEXT NOT NULL,        -- canonical bare model name
   updated_at INTEGER NOT NULL
 );
+-- Single-step rename map (D72, D187): `routing` resolves an incoming model name once
+-- (`alias(name)` else `name`), and every `models.name` is `alias(declared_name)` else
+-- `declared_name`, recomputed in the same transaction on `set_alias`/`remove_alias`.
+-- An alias may shadow a real model name (the alias wins; the name is no longer canonical),
+-- and a row declared `alias` is renamed to `target`, so rows from different provider
+-- plugins join the target's price-sorted fallback chain and requests for the alias or the
+-- target use that chain. Alias changes take effect immediately (no refresh/cache);
+-- `aliases_set` requires an existing canonical target that is not itself an alias key and
+-- `alias != target`. Dangling aliases stay stored and resolve to `unknown_model` 404
+-- (D105); `/v1/models` lists canonical `models.name` values and `?include=aliases`
+-- attaches alias names to their target.
 
 CREATE TABLE requests (
   id                TEXT PRIMARY KEY,   -- UUIDv7
@@ -538,13 +545,15 @@ message names the deadline, setting or limit where relevant), and the request re
 | `chain_exhausted` | 502 | every target failed before commit and the last failure was a module protocol failure (no more specific kind) |
 | `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: an attempt deadline, see details, D105) |
 | `wasm_trap` | 502 | module trapped, exceeded `cpu_budget_ms`, or ran out of memory |
-| `provider_error` | provider status | the provider's own error, message unchanged (D16) |
+| `provider_error` | provider status (502 when an in-band pre-commit stream `finish` error had no HTTP status, D188) | the provider's own error, message unchanged (D16) |
 | `internal` | 500 | router bug |
 | `cancelled` | 499 | client disconnected (record only) |
 
 **Terminal-failure rule (last-failure-wins, D81)** — the same text in architecture §11 and
 the flows: chain exhausted before commit → the last attempt's failure in its own kind:
-provider error → `provider_error`; deadline (`first_event_ms` or the surface deadline) →
+provider error (module `provider-error`, or a stream `finish` with `reason = "error"` before
+any client event was written, whose attempt row has `http_status` NULL, D188) →
+`provider_error`; deadline (`first_event_ms` or the surface deadline) →
 `timeout` 504; trap / `cpu_budget` / memory → `wasm_trap` 502; missing setting →
 `configuration_error` 400; session limit → `overloaded` 503; module protocol failure
 (undecodable or schema-less result envelope) → `chain_exhausted` 502; `total_ms` expiry

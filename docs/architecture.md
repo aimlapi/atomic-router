@@ -317,16 +317,21 @@ and the removed D128 plugin).
 ## 7. Routing, models, tools
 
 - **Bare model names** (D14): `catalog` maps a canonical name to every plugin that serves
-  it. **Aliases** (D18, D72) are a single-step rename applied before the lookup; an alias may
-  shadow a model name.
+  it. **Aliases** (D18, D72, D187) are a single-step rename applied before the lookup; an
+  alias may shadow a model name — the shadowed model's rows are renamed to the target in
+  the same transaction on every alias set/remove, so provider rows from both names join one
+  price-sorted chain (no refresh needed); `aliases_set` requires an existing canonical
+  target that is not another alias, and dangling aliases resolve to `unknown_model` 404
+  (D105).
 - **Fallback chain** (D18, D22, D62, D86, D91): `routing.plan(surface, model_name)` sorts
   targets by `sort_price` — the cost of the surface's canonical call, computed by the one
   pure `shared::price::sort_price` function (`catalog` on catalog writes, `control` on
   operator edits); operator price edits change it. Ties break by plugin id, then declared
   name. No reliability re-ordering in v1 (D78).
-- **Failover** (D22, D56): the chain is ordered once per round; `ingress` walks it, failing
-  over at once on any error or timeout **before the commit point** (first response event
-  written to the client); no retries; after the commit point errors are in-protocol (D67).
+- **Failover** (D22, D56, D188): the chain is ordered once per round; `ingress` walks it,
+  failing over at once on any error or timeout **before the commit point** (first response
+  event written to the client), including a provider stream whose first event is `finish`
+  `reason=error`; no retries; after the commit point errors are in-protocol (D67).
 - **Prices** (D53, D62, D147): rate rules over usage measures (`input_tokens`, `output_tokens`,
   `cached_input_tokens`, custom `measures`), written from the descriptor, editable by the
   operator (`price_source = 'operator'` survives refresh), reset to the plugin default on
@@ -448,10 +453,13 @@ and the removed D128 plugin).
 
 ## 11. Failure, observability, security
 
-- **Failure** (D56, D59, D67, D81): fail over before the commit point on any error, timeout,
-  trap or missing setting; no retries. **Chain exhausted before commit (last-failure-wins)**:
-  the client receives the last attempt's failure in its own kind — provider error →
-  `provider_error` (provider status), deadline → `timeout` 504, trap/`cpu_budget`/memory →
+- **Failure** (D56, D59, D67, D81, D188): fail over before the commit point on any error,
+  timeout, trap or missing setting (including an in-band provider stream `finish`
+  `reason=error` before any client event; its attempt row has `http_status` NULL); no
+  retries. **Chain exhausted before commit (last-failure-wins)**: the client receives the
+  last attempt's failure in its own kind — provider error → `provider_error` (provider
+  status; 502 for an in-band pre-commit stream error), deadline → `timeout` 504,
+  trap/`cpu_budget`/memory →
   `wasm_trap` 502, missing setting → `configuration_error` 400, session limit →
   `overloaded` 503, module protocol failure → `chain_exhausted` 502 (only when no more
   specific kind applies); `total_ms` expiry before commit is `timeout` 504 (`details.deadline:

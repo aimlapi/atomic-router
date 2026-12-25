@@ -1564,35 +1564,41 @@ impl ChatSession {
     }
 
     fn handle_finish(&mut self, event: &Value) {
-        self.stream = None;
-        let meta = self.current_meta.take();
-        self.recorder.clear_pending();
-        let round_usage = self.round_usage.take();
-        if let Some(usage) = &round_usage {
-            self.saw_usage = true;
-            add_usage(&mut self.total_usage, usage);
-        }
         let error_obj = event.get("error").filter(|error| !error.is_null());
         let reason = event
             .get("reason")
             .and_then(Value::as_str)
             .unwrap_or("stop");
-        if error_obj.is_some() || reason == "error" {
-            let (code, message) = match error_obj {
-                Some(error) => (
-                    error
-                        .get("code")
-                        .and_then(Value::as_str)
-                        .unwrap_or("error")
-                        .to_string(),
-                    error
-                        .get("message")
-                        .and_then(Value::as_str)
-                        .unwrap_or("provider stream error")
-                        .to_string(),
-                ),
-                None => ("error".to_string(), "provider stream failed".to_string()),
-            };
+        let error = (error_obj.is_some() || reason == "error").then(|| match error_obj {
+            Some(error) => (
+                error
+                    .get("code")
+                    .and_then(Value::as_str)
+                    .unwrap_or("error")
+                    .to_string(),
+                error
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("provider stream error")
+                    .to_string(),
+            ),
+            None => ("error".to_string(), "provider stream failed".to_string()),
+        });
+        if let Some((code, message)) = error {
+            if !self.committed {
+                // Nothing reached the client yet: a provider error event is a pre-commit
+                // failure, so discard the attempt and fail over (D56, D188).
+                self.round_attempt_failure(AttemptFailure::ProviderEvent { code, message });
+                return;
+            }
+            self.stream = None;
+            let meta = self.current_meta.take();
+            self.recorder.clear_pending();
+            let round_usage = self.round_usage.take();
+            if let Some(usage) = &round_usage {
+                self.saw_usage = true;
+                add_usage(&mut self.total_usage, usage);
+            }
             if let Some(meta) = &meta {
                 self.recorder.push_attempt(model_error_draft(
                     meta,
@@ -1607,6 +1613,14 @@ impl ChatSession {
                 .finish(RequestStatus::Error, Some(200), Some(code), Some(message));
             self.finished = true;
             return;
+        }
+        self.stream = None;
+        let meta = self.current_meta.take();
+        self.recorder.clear_pending();
+        let round_usage = self.round_usage.take();
+        if let Some(usage) = &round_usage {
+            self.saw_usage = true;
+            add_usage(&mut self.total_usage, usage);
         }
         if let Some(meta) = &meta {
             self.recorder
