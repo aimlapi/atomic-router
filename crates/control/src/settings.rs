@@ -118,12 +118,15 @@ impl Control {
         if !updated {
             return Err(RouterError::not_found("setting", &args.name));
         }
-        // A setting change on a dynamic plugin marks its catalog TTL expired so the next
-        // background sync tick picks up the new configuration (D147, D149).
+        // A setting change on a dynamic plugin marks its catalog TTL expired and wakes the
+        // background sync loop so the new configuration is synced immediately instead of
+        // waiting for the next tick (D147, D149, D155, D185). The call returns before the
+        // sync runs; single flight and `sync_ms` bound it.
         if plugin.catalog_ttl_s > 0 {
             self.db
                 .reset_plugin_synced(&plugin.plugin_key)
                 .map_err(store_internal)?;
+            self.wake_catalog_sync();
         }
         let row = self
             .db

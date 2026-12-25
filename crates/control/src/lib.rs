@@ -101,6 +101,8 @@ pub struct Control {
     pub pending_spend_micros: Arc<AtomicU64>,
     /// Serializes plugin lifecycle mutations (install / update / remove / refresh).
     pub lifecycle: Arc<tokio::sync::Mutex<()>>,
+    /// Wake handle of the background `catalog_sync_loop` (D185); set by the composition root.
+    catalog_wake: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
 }
 
 impl Control {
@@ -129,12 +131,25 @@ impl Control {
             budget_period,
             pending_spend_micros,
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
+            catalog_wake: std::sync::OnceLock::new(),
         }
     }
 
     /// The lifecycle mutex shared with the background `catalog_sync_loop` (D147).
     pub fn lifecycle_handle(&self) -> Arc<tokio::sync::Mutex<()>> {
         self.lifecycle.clone()
+    }
+
+    /// Registers the background `catalog_sync_loop` wake handle (D185).
+    pub fn set_catalog_wake(&self, wake: Arc<tokio::sync::Notify>) {
+        let _ = self.catalog_wake.set(wake);
+    }
+
+    /// Wakes the background `catalog_sync_loop` for an immediate due-check (D185).
+    pub(crate) fn wake_catalog_sync(&self) {
+        if let Some(wake) = self.catalog_wake.get() {
+            wake.notify_one();
+        }
     }
 
     /// Installs a plugin from already-fetched wasm bytes — the fresh-install path used by

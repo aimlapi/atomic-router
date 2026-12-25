@@ -7043,3 +7043,125 @@ The `v0.1.0` tag is re-pointed at this fix before any release is published.
 
 **Tests.** Local cross-build + `file` + `tar -tzf`; YAML parse of
 `.github/workflows/release.yml`; `cargo fmt --check`.
+
+---
+
+## D184 — Keyless no-op sync leaves a dynamic catalog due; `missing_settings`, catalog counts (Fix B)
+
+*2026-12-25*
+
+**Context.** A fresh v0.1.0 default install shows only static baselines (aimlapi 12
+models, fal 9 entries, monid 8, openrouter 16). Measured: install-time `sync_and_ingest`
+ran `sync()` with the required `api_key` unset (a no-op that returns `ok`) and still
+applied the descriptor with `synced_at = now` (D155), so the TTL loop skipped the plugin
+for `catalog_ttl_s = 86400`; `admin_settings_set` did reset `synced_at = 0` (D155) but
+only the next `catalog_sync_loop` tick could act on it (up to 60 s) and the admin UI
+showed "synced 0 s ago" with no hint that a key was required.
+
+**Decision.**
+- `catalog::refresh::sync_and_ingest` checks `missing_required_settings(db, key)`
+  (declared settings with `required = 1`, operator `value IS NULL` and no default). When
+  non-empty it does not call `sync()` at all: `synced_at` is left unchanged (0 after a
+  keyless install → still due), `sync_error` is cleared, and the plugin row is returned.
+  `admin_plugins_refresh` on such a plugin is a 200 no-op with `synced_at` unchanged.
+- Admin `Plugin` JSON gains three computed-on-read fields: `missing_settings: [string]`
+  (sorted names above, `[]` when satisfied), `models_count` and `entries_count` (catalog
+  rows currently stored for the plugin). `plugin_json` takes the precomputed values so
+  `admin_plugins_list` scans settings/models/entries once per call.
+- Settings that have a default or an operator value count as satisfied; the check is
+  host-side, so every provider gets the same behavior without a contract change.
+
+**Why.** The no-op is deterministic from the descriptor and settings, so the host can
+skip a pointless wasm call and keep the plugin due instead of mislabeling it synced;
+`missing_settings` gives the UI and MCP clients an exact "Needs api_key" signal, and the
+counts let the UI show what a sync produced.
+
+**Refs.** D147, D149, D155; `crates/catalog/src/refresh.rs`;
+`crates/control/src/plugins.rs`; `spec/data-shapes.md` §2, §6.
+
+**Tests.** `cargo test -p atomic-router --test p11_dynamic_catalogs --test p7_admin_ui`.
+
+---
+
+## D185 — `admin_settings_set` wakes the background sync loop; in-flight setting changes stay due (Fix B)
+
+*2026-12-25*
+
+**Decision.** `admin_settings_set` on a dynamic plugin (`catalog_ttl_s > 0`) still sets
+`synced_at = 0` and additionally notifies the background `catalog_sync_loop` through a
+`tokio::sync::Notify` shared between `Control` (`OnceLock<Arc<Notify>>`, installed by the
+composition root; `Control::new` signature unchanged) and `spawn_catalog_sync_loop`. The
+loop `select!`s its ticker against the notify and runs `sync_stale_plugins` immediately;
+the settings call returns before the sync starts, and the pass keeps its existing
+guards: per-plugin single flight (`plugin_lock`), lifecycle mutex, `catalog_ttl_s > 0`
+due check, and `sync_ms`. `[limits] catalog_check_interval_s = 0` still disables the loop
+and therefore the wake. `admin_plugins_refresh` remains the explicit "Sync now" path and
+is unchanged. If a setting changes while a sync is in flight, `sync_and_ingest` compares
+the plugin's operator setting values before and after `sync()`/`describe()` and applies
+the descriptor with `synced_at = 0` when they differ, so the next pass (the stored notify
+permit) re-syncs the new configuration instead of waiting a full TTL.
+
+**Why.** Waking the loop keeps the TTL/staleness contract as the single source of truth
+(one due-check, one single-flight path, `sync_error` semantics untouched) while making
+"paste key → full catalog" start immediately rather than waiting up to 60 s; the
+in-flight guard closes the race where a slow old-key sync would otherwise overwrite the
+reset.
+
+**Refs.** D147, D155, D184; `crates/catalog/src/refresh.rs`;
+`crates/control/src/{lib,settings}.rs`; `crates/atomic-router/src/lib.rs`;
+`spec/data-shapes.md` §2, §6.
+
+**Tests.** `p11_dynamic_keyless_noop_then_background_ttl_sync`,
+`p11_dynamic_setting_change_wakes_sync_and_refresh_still_works` (3600 s tick: entries
+appear within 20 s of setting the key without `admin_plugins_refresh`; refresh still
+syncs).
+
+---
+
+## D186 — Admin UI catalog sync states, "Sync now" progress, settings-save feedback and live verification (Fix B)
+
+*2026-12-25*
+
+**Decision.** The admin SPA derives a `CatalogState` per plugin from the D184/D186
+fields (`catalogState`): `static` (`catalog_ttl_s = 0`), `needs-settings`
+(`missing_settings` non-empty), `failed` (`sync_error`), `syncing` (`synced_at = 0` with
+no error) or `synced`.
+
+- **Plugins list.** Dynamic plugins with a missing required setting show the prominent
+  amber "Needs api_key — set the key to sync the full catalog" block with a "Set api_key →"
+  link to `/plugins/<id>?tab=settings`; syncing shows a spinner and "Syncing…"; synced
+  and static rows show `N models · M entries`, last sync relative time (timestamp in
+  the tooltip) and `sync_error`. The list polls every 1.5 s while any plugin is
+  `syncing`.
+- **Plugin detail.** `?tab=` selects the initial tab. A `needs-settings` banner explains
+  the unset required settings and has an "Open settings" button; a `syncing` banner shows
+  elapsed seconds and the slow-sync hint (fal ~44 s, monid ~80 s) and polls every 1.5 s
+  until counts appear. The refresh button is labelled "Sync now" for dynamic plugins,
+  is wired to `admin_plugins_refresh`, stays disabled/loading while a sync is in flight,
+  and the record card adds `Missing settings` and catalog counts.
+- **Settings page.** Saving a setting of a dynamic plugin shows "Sync started for
+  <slug> — the catalog refreshes in the background" and refetches the plugin list; other
+  saves keep the plain "Saved <name>" toast. Settings saved from the detail page toast
+  "catalog sync started" and refetch (the detail view then shows `Syncing…`).
+- **Live verification (2026-12-25, branch build, fresh temp DB/managed dir, the six
+  dynamic provider wasms installed locally with no settings, `catalog_check_interval_s =
+  2`, no keys at boot):** baseline after install — aimlapi 12 models/8 entries,
+  openrouter 16 models, fal 9 entries, monid 8 entries, atomic-mail 0 entries, jev 3
+  models; all six `synced_at = 0`, `missing_settings = ["api_key"]`, `sync_error =
+  null`. Six `admin_settings_set` calls (`api_key` from `dev-vault.env`) returned in
+  1–2 ms each; with no `admin_plugins_refresh` call the wake syncs them serially, first
+  observed full counts at 2.6 s aimlapi **448 models / 982 entries**, 3.15 s atomic-mail
+  **14 entries**, 46.51 s fal **1,504 entries**, 47.08 s jev **5 models**, 81.31 s monid
+  **5,291 entries**, 84.25 s openrouter **532 models** (all `sync_error = null`,
+  `missing_settings = []`). Live upstream catalog drift since D178: aimlapi tools 987 →
+  982, monid 5,210 → 5,291; fal/openrouter/atomic-mail/jev unchanged. An explicit
+  `admin_plugins_refresh` on jev still syncs (200, `active`, 5.1 s). `cd ui && npm ci &&
+  npm run build && npm run typecheck` passes and `ui/dist` is committed with the source.
+
+**Refs.** D174, D184, D185; `ui/src/lib/{types,status,api}.ts`;
+`ui/src/pages/{Plugins,PluginDetail,Settings}.tsx`; `ui/dist/**`;
+`crates/atomic-router/tests/{p11_dynamic_catalogs,p7_admin_ui}.rs`;
+`spec/data-shapes.md` §6; `spec/implementation-plan.md`.
+
+**Tests.** `cargo test -p atomic-router --test p11_dynamic_catalogs --test p7_admin_ui`
+(8 + 5 tests); full AGENTS.md verification sequence.

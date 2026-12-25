@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D178). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D186). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -331,22 +331,31 @@ never altered and shadow a same-name catalog entry. With monid's 5,202 entries, 
 uncapped would merge megabytes; `matching` + 64 keeps the merge to tens of KB and
 `prompt_breakdown.merged_tools` reports the capped merge.
 
-**Dynamic catalog sync (D147).** A plugin declares `catalog_ttl_s` (0 = static) and
-implements `sync()` (provider-contract.md). Host triggers: (1) after a successful
-`install()` hook when `catalog_ttl_s > 0` — `sync()` under `sync_ms`, then `describe()`
-and re-ingest; a sync failure or timeout keeps the pre-sync catalog, sets
-`plugins.sync_error`, and leaves the plugin `active` (install still succeeds); with
-required settings unset `sync()` is a no-op, so default installs stay fast; (2)
-`admin_plugins_refresh` — describe, then for `catalog_ttl_s > 0` sync + describe +
-re-ingest; sync failure keeps the catalog, sets `sync_error`, returns 200 `Plugin`
-(`status = active`); (3) the background `catalog_sync_loop` (composition root, first pass
-right after the readiness line, then every `[limits] catalog_check_interval_s = 60`, 0
-disables): for each active plugin with `catalog_ttl_s > 0` and
+**Dynamic catalog sync (D147, D184, D185).** A plugin declares `catalog_ttl_s` (0 = static)
+and implements `sync()` (provider-contract.md). The host treats a plugin with a required
+setting that has neither an operator value nor a default as **not syncable**: `sync()` is
+not called (it would be a no-op), `synced_at` is left unchanged (still due, 0 after
+install), `sync_error` is cleared, and `Plugin.missing_settings` lists those settings. The
+install path therefore keeps keyless default installs fast and offline and leaves the
+plugin due. Host triggers: (1) after a successful `install()` hook when `catalog_ttl_s > 0`
+— for a syncable plugin `sync()` under `sync_ms`, then `describe()` and re-ingest; a sync
+failure or timeout keeps the pre-sync catalog, sets `plugins.sync_error`, and leaves the
+plugin `active` (install still succeeds); (2) `admin_plugins_refresh` — describe, then for
+`catalog_ttl_s > 0` and a syncable plugin sync + describe + re-ingest; a missing required
+setting returns 200 `Plugin` with `synced_at` unchanged and no `sync_error`; sync failure
+keeps the catalog, sets `sync_error`, returns 200 `Plugin` (`status = active`); (3) the
+background `catalog_sync_loop` (composition root, first pass right after the readiness
+line, then every `[limits] catalog_check_interval_s = 60`, 0 disables the loop and the
+wake): for each active plugin with `catalog_ttl_s > 0` and
 `now - synced_at >= catalog_ttl_s * 1000`, single flight, `sync()` → `describe()` →
-ingest, warnings on failure; success sets `synced_at = now` and clears `sync_error`.
-Boot describe and lazy lookup-miss refresh read the snapshot only (no sync). A setting
-change through `admin_settings_set` on a plugin with `catalog_ttl_s > 0` sets
-`synced_at = 0` so the next loop tick re-syncs (D155).
+ingest, warnings on failure; success sets `synced_at = now` and clears `sync_error`. A
+setting change through `admin_settings_set` on a plugin with `catalog_ttl_s > 0` sets
+`synced_at = 0` and wakes the loop immediately (`Notify`) so the new configuration syncs
+without waiting for the tick (D155, D185); the call returns before the sync runs and the
+sync is bounded by `sync_ms`. If a setting changes while a `sync()` is in flight, that
+sync applies its descriptor with `synced_at = 0` so the next pass re-syncs the new
+configuration (D185). Boot describe and lazy lookup-miss refresh read the snapshot only
+(no sync).
 
 **Spend budget (D141).** With `[limits] budget_usd > 0`, every billable data-plane request
 (chat, embeddings, audio, decisions, images, realtime; not `/v1/models`, `/healthz`,
@@ -667,7 +676,8 @@ Plugin      { id, plugin_key, slug, source: "github"|"local", source_ref, versio
               sha256, status: "active"|"error"|"incompatible", status_error: string|null,
               contract, hosts: [string], installed_at, updated_at, described_at,
               dependencies: [string], missing_dependencies: [string],  // D148
-              catalog_ttl_s: number, synced_at: number, sync_error: string|null }  // D147
+              catalog_ttl_s: number, synced_at: number, sync_error: string|null,  // D147
+              missing_settings: [string], models_count: number, entries_count: number }  // D184, D186
 Descriptor  the descriptor JSON view in provider-contract.md (input_schema/output_schema are objects)
 SettingDesc { name, kind: "string"|"secret"|"bool"|"number"|"url", required: bool,
               default: string|null, description: string|null }
@@ -713,7 +723,13 @@ MCP only with the admin bearer or `[mcp] reveal_secrets = true` (D135). Alias na
 read, exceeds `max_plugin_bytes` or fails describe is 400 `invalid_request` (`details.field
 = "source"`); a failed fresh install removes `plugins/<slug>/` and its rows (D136). `admin_settings_set` with `{"value": null}` clears the operator
 value back to unset (kind validation skipped, D102); on a plugin with `catalog_ttl_s > 0`
-it sets `synced_at = 0` so the next `catalog_sync_loop` tick re-syncs (D155). `admin_records_list` order is
+it sets `synced_at = 0` and wakes the background `catalog_sync_loop` immediately so the
+plugin re-syncs in the background without waiting for the tick (D155, D185); the response
+is the updated `Setting` and returns before the sync finishes. `Plugin.missing_settings` is
+the sorted list of required settings with no operator value and no default
+(`sync_error` is null and a dynamic plugin with any entry is shown as needing its key);
+`models_count` / `entries_count` are the catalog rows currently stored for the plugin
+(D184, D186). `admin_records_list` order is
 `started_at DESC, id DESC`; `before` is the cursor `"<started_at>:<id>"` (the last item of
 the previous page), exclusive under that order (D105).
 
@@ -723,9 +739,9 @@ the previous page), exclusive under that order (D105).
 | 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`) |
 | 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm", "settings"?: {<name>: <string>}}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107; missing dependencies install first, D148) |
 | 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}?force=true?` | → `{"removed":true}` (data dir removed too); 409 `conflict` `details.dependents` when installed dependents exist and `force` is not true (D148) |
-| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`, D147) |
+| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`; missing required setting is a 200 no-op with `synced_at` unchanged, D147, D184) |
 | 6 | `admin_settings_list` | GET `/settings` | query `plugin_id?`, `reveal?` (bool, default false) → `{"items":[Setting]}` |
-| 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102) |
+| 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102; dynamic plugin: `synced_at = 0` + wake the sync loop, D185) |
 | 8 | `admin_aliases_list` | GET `/aliases` | — → `{"items":[Alias]}` |
 | 9 | `admin_aliases_set` | PUT `/aliases/{alias}` | body `{"target":"…"}` → `Alias` (validates target, D72) |
 | 10 | `admin_aliases_remove` | DELETE `/aliases/{alias}` | — → `{"removed":true}` |

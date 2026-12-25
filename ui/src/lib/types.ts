@@ -39,6 +39,13 @@ export interface Plugin {
   synced_at: number;
   /** Last sync failure message; null when the last sync succeeded or never ran (D147). */
   sync_error: string | null;
+  /** Required settings with no operator value and no default; a dynamic plugin with one
+   * cannot sync (D184). */
+  missing_settings: string[];
+  /** Standardized-surface model rows in the catalog for this plugin (D186). */
+  models_count: number;
+  /** Tool/media entry rows in the catalog for this plugin (D186). */
+  entries_count: number;
 }
 
 export type SettingKind = 'string' | 'secret' | 'bool' | 'number' | 'url';
