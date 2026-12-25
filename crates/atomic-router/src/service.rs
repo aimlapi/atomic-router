@@ -8,6 +8,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+#[cfg(target_os = "macos")]
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
@@ -349,6 +350,7 @@ fn tail_lines(path: &Path, count: usize) -> Option<Vec<String>> {
     if lines.is_empty() { None } else { Some(lines) }
 }
 
+#[cfg(target_os = "macos")]
 fn same_path(left: &Path, right: &Path) -> bool {
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,

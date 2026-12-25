@@ -482,7 +482,7 @@ fn p17_connect_reports_busy_port_fallback_and_listen_overrides() {
     assert!(out.contains("readiness line"), "{out}");
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn write_exec(path: &Path, contents: &str) {
     use std::os::unix::fs::PermissionsExt;
     std::fs::write(path, contents).expect("write shim");
@@ -491,6 +491,7 @@ fn write_exec(path: &Path, contents: &str) {
 
 /// A loopback listener that answers `GET /healthz` with 200 only while `state` exists
 /// (simulating a live router process for service-status tests).
+#[cfg(target_os = "macos")]
 fn health_listener(state: PathBuf) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind health listener");
     let addr = listener.local_addr().unwrap().to_string();
@@ -510,6 +511,7 @@ fn health_listener(state: PathBuf) -> String {
     addr
 }
 
+#[cfg(target_os = "macos")]
 fn live_run_json(admin: &str) -> String {
     serde_json::json!({
         "pid": std::process::id(),

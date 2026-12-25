@@ -67,10 +67,10 @@ async fn mcp_rpc(h: &Harness, method: &str, mut params: Value) -> (u16, Value) {
             "method": method,
             "params": params,
         }));
-    if method == "tools/call" {
-        if let Some(name) = params.get("name").and_then(Value::as_str) {
-            request = request.header("Mcp-Name", name);
-        }
+    if method == "tools/call"
+        && let Some(name) = params.get("name").and_then(Value::as_str)
+    {
+        request = request.header("Mcp-Name", name);
     }
     let response = request.send().await.expect("mcp request");
     let status = response.status().as_u16();
