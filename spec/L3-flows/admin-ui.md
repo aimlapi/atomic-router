@@ -21,7 +21,7 @@ sequenceDiagram
         Ctl->>S: read
         S-->>Ctl: data
         Ctl-->>B: 200 {"items":[...]}
-        B->>Ctl: the 19 admin ops (Bearer token, same-origin fetch)
+        B->>Ctl: the 20 admin ops (Bearer token, same-origin fetch); Connect page calls GET /connect
         Ctl-->>B: JSON, or {"error":{code,message,details?}}
     else missing/wrong token
         Ctl-->>B: 401 {"error":{"code":"unauthorized",...}}
@@ -35,12 +35,18 @@ sequenceDiagram
 - `GET /healthz`, `GET /readyz` and `GET /metrics` on the admin listener are explicit
   unauthenticated routes before the SPA fallback (JSON status; Prometheus text, aggregate
   counters only) — never `index.html` (D136).
-- `/api/v1/admin/*` stays exactly as before (bearer auth, 19 ops, admin JSON 404/405
+- `/api/v1/admin/*` stays exactly as before (bearer auth, 20 ops, admin JSON 404/405
   envelopes); unknown `/api/...` paths stay JSON 404 and are never swallowed by the SPA
   fallback. Static assets and `index.html` need no auth.
 - The SPA keeps the token in `localStorage` (`atomic-router.admin-token`) and sends
   `Authorization: Bearer <token>` on every API call; any 401 clears it and returns to
   Login. Same-origin fetch — no CORS.
+- The Connect page (`ui/src/pages/Connect.tsx`, D191) calls `admin_connect_info`
+  (`GET /connect`) and shows the bound data/MCP/admin URLs with copy buttons, the client
+  API key rule (`any` vs `required` from `[auth] data_tokens`), per-client snippets
+  (Freehand, Claude Code, Cursor, OpenAI SDK, generic MCP), the admin token path with a
+  `cat` copy command (never the token value) and the bundled skill URIs; Overview shows a
+  first-run Get started card linking to Connect, Plugins and Settings.
 - Records (`ui/src/pages/Records.tsx`) filters by kind/status/model/alias/plugin, shows the
   filter-wide counts and remaining budget from `admin_records_list`, and exports CSV with
   the same filters (REST `?format=csv`, all matching rows; D141, D142); record detail shows the estimated

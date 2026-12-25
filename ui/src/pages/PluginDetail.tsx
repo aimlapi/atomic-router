@@ -1,5 +1,5 @@
 import { A, useNavigate, useParams } from '@solidjs/router';
-import { For, Show, createResource, createSignal } from 'solid-js';
+import { For, Show, createEffect, createResource, createSignal, onCleanup } from 'solid-js';
 import { DependencyBadges } from '../components/DependencyBadges';
 import { PageHeader } from '../components/PageHeader';
 import { RemovePluginDialog } from '../components/RemovePluginDialog';
@@ -18,7 +18,15 @@ import { formatPrice, formatRelative, formatTimestamp, formatTtl, prettyJson } f
 import { surfaceColor } from '../lib/status';
 import { toast } from '../lib/toast';
 import type { Setting } from '../lib/types';
-import { pluginDependents, pluginStatusColor, refreshTooltip } from '../lib/status';
+import {
+  SYNC_POLL_MS,
+  catalogCountsLabel,
+  catalogState,
+  needsSettingsMessage,
+  pluginDependents,
+  pluginStatusColor,
+  refreshTooltip,
+} from '../lib/status';
 
 function InfoRow(props: { label: string; children: any; mono?: boolean; title?: string }) {
   return (
@@ -35,7 +43,12 @@ export function PluginDetail() {
   // @solidjs/router keeps the path param percent-encoded; the admin API expects the raw id
   // (it percent-decodes path segments once itself).
   const pluginId = () => decodeURIComponent(params.id ?? '');
-  const [tab, setTab] = createSignal('models');
+  const requestedTab = new URLSearchParams(window.location.search).get('tab');
+  const [tab, setTab] = createSignal(
+    requestedTab && ['models', 'entries', 'skills', 'settings', 'descriptor'].includes(requestedTab)
+      ? requestedTab
+      : 'models',
+  );
   const [busy, setBusy] = createSignal(false);
   const [removeOpen, setRemoveOpen] = createSignal(false);
   const [removeDependents, setRemoveDependents] = createSignal<string[]>([]);
@@ -53,6 +66,33 @@ export function PluginDetail() {
       return { ...detail, settingRows: settings };
     },
   );
+
+  const syncState = () => {
+    const plugin = data()?.plugin;
+    return plugin ? catalogState(plugin) : null;
+  };
+  const syncing = () => syncState() === 'syncing';
+  const syncActive = () => busy() || syncing();
+  const [elapsed, setElapsed] = createSignal(0);
+
+  // Elapsed-seconds feedback while a sync runs (fal ~44 s, monid ~80 s, D186).
+  createEffect(() => {
+    if (!syncActive()) {
+      setElapsed(0);
+      return;
+    }
+    const started = Date.now();
+    setElapsed(0);
+    const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    onCleanup(() => window.clearInterval(timer));
+  });
+
+  // Poll while the background sync is running so "Syncing…" turns into counts (D186).
+  createEffect(() => {
+    if (!syncing()) return;
+    const timer = window.setInterval(() => void refetch(), SYNC_POLL_MS);
+    onCleanup(() => window.clearInterval(timer));
+  });
 
   const refresh = async () => {
     const id = pluginId();
@@ -150,12 +190,12 @@ export function PluginDetail() {
                     <Button
                       variant="outline"
                       size="sm"
-                      loading={busy()}
+                      loading={syncActive()}
                       onClick={() => void refresh()}
                       title={refreshTooltip(plugin())}
                     >
                       <Icon name="refresh" />
-                      Refresh
+                      {plugin().catalog_ttl_s > 0 ? 'Sync now' : 'Refresh'}
                     </Button>
                     <Button variant="danger" size="sm" onClick={() => void openRemove()}>
                       <Icon name="trash" />
@@ -171,6 +211,39 @@ export function PluginDetail() {
                   <div>
                     <div class="font-semibold text-destructive">Status error</div>
                     <div class="mt-0.5 break-words text-foreground">{plugin().status_error}</div>
+                  </div>
+                </div>
+              </Show>
+
+              <Show when={syncState() === 'needs-settings'}>
+                <div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
+                  <Icon name="alert" class="size-4 shrink-0 text-warning" />
+                  <div class="min-w-0 flex-1">
+                    <div class="font-semibold text-foreground">{needsSettingsMessage(plugin())}</div>
+                    <div class="mt-0.5 text-muted-foreground">
+                      Required settings unset:{' '}
+                      <span class="font-mono">{plugin().missing_settings.join(', ')}</span>. Only the static baseline is
+                      in the catalog until they are set.
+                    </div>
+                  </div>
+                  <Button size="sm" onClick={() => setTab('settings')}>
+                    <Icon name="sliders" />
+                    Open settings
+                  </Button>
+                </div>
+              </Show>
+
+              <Show when={syncActive()}>
+                <div class="mb-4 flex items-start gap-2 rounded-xl border border-brand/40 bg-brand/5 px-4 py-3 text-sm">
+                  <Spinner class="size-4 shrink-0 py-0" />
+                  <div>
+                    <div class="font-semibold text-brand">
+                      Syncing catalog…{elapsed() > 0 ? ` ${elapsed()}s` : ''}
+                    </div>
+                    <div class="mt-0.5 text-muted-foreground">
+                      Sync now runs <code>sync()</code> then <code>describe()</code>. Large catalogs can take about a
+                      minute (fal ~44 s, monid ~80 s); this page refreshes automatically.
+                    </div>
                   </div>
                 </div>
               </Show>
@@ -239,6 +312,7 @@ export function PluginDetail() {
                             TTL {formatTtl(plugin().catalog_ttl_s)} ({plugin().catalog_ttl_s} s)
                           </span>
                         </Show>
+                        <div class="mt-0.5 text-xs text-muted-foreground">{catalogCountsLabel(plugin())}</div>
                       </InfoRow>
                       <InfoRow label="Last sync">
                         <Show when={plugin().catalog_ttl_s > 0} fallback={<span class="text-muted-foreground">—</span>}>
@@ -246,6 +320,14 @@ export function PluginDetail() {
                             {formatTimestamp(plugin().synced_at)}{' '}
                             <span class="text-muted-foreground">({formatRelative(plugin().synced_at)})</span>
                           </Show>
+                        </Show>
+                      </InfoRow>
+                      <InfoRow label="Missing settings">
+                        <Show
+                          when={plugin().missing_settings.length > 0}
+                          fallback={<span class="text-muted-foreground">none</span>}
+                        >
+                          <span class="font-mono text-xs text-warning">{plugin().missing_settings.join(', ')}</span>
                         </Show>
                       </InfoRow>
                       <InfoRow label="Sync error">
@@ -496,8 +578,12 @@ export function PluginDetail() {
                   if (!current) throw new Error('no setting selected');
                   return adminApi.settings.set(current.plugin_id, current.name, value);
                 }}
-                onSaved={() => {
-                  toast.success('Setting saved');
+                onSaved={(updated) => {
+                  if (plugin().catalog_ttl_s > 0) {
+                    toast.info(`Saved ${updated.name} — catalog sync started`);
+                  } else {
+                    toast.success('Setting saved');
+                  }
                   void refetch();
                 }}
               />

@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "atomic-router-admin-ui",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-admin-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-control",
  "axum",
@@ -164,7 +164,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-catalog"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-host",
  "atomic-router-shared",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-shared",
  "serde",
@@ -186,7 +186,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-conformance"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-host",
  "atomic-router-shared",
@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-control"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-control-macros",
@@ -216,7 +216,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-control-macros"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -224,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-ingress"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-provider-host",
@@ -242,7 +242,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-mcp"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-control",
@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-aimlapi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "base64 0.23.1",
@@ -269,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-atomic-mail"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde",
@@ -278,7 +278,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-fal"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-hirebase"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "base64 0.23.1",
@@ -295,7 +295,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-host"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-shared",
  "futures-util",
@@ -310,7 +310,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-jev"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -318,7 +318,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-jobs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "base64 0.23.1",
@@ -328,7 +328,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-monid"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -337,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-openrouter"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -345,14 +345,14 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-sdk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "wit-bindgen 0.64.1",
 ]
 
 [[package]]
 name = "atomic-router-routing"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-shared",
@@ -361,7 +361,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-shared"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -370,7 +370,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-shared",
  "rusqlite",
@@ -383,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-telemetry"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-host",
  "atomic-router-shared",
@@ -397,7 +397,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-test-dep-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -405,7 +405,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-test-plugin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-translation"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atomic-router-shared",
  "base64 0.23.1",

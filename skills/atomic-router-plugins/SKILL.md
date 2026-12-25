@@ -1,6 +1,6 @@
 ---
 name: atomic-router-plugins
-description: Operate atomic-router plugins — install by GitHub id or local wasm, default plugins, dynamic catalog sync and TTL, dependencies and combo plugins, settings, refresh, remove guard, local development.
+description: Operate atomic-router plugins — install by GitHub id or local wasm, default plugins, dynamic catalog sync (auto-sync on key set, missing-key states, sync-now), dependencies and combo plugins, settings, remove guard, local development.
 ---
 
 # atomic-router plugins (operator guide)
@@ -23,7 +23,8 @@ protocol shape needs one.
   `admin_plugins_install`; optional `settings` map sets values in the same call.
 - Reinstalling the same key with a new tag is the update (data dir, settings, operator
   prices survive); reinstall an old tag to roll back. One installed version per key.
-- `admin_plugins_refresh` re-describes and, for a dynamic plugin, calls `sync()` first.
+- `admin_plugins_refresh` ("Sync now") re-describes and, for a dynamic plugin, calls
+  `sync()` first — the explicit force path; a setting change syncs automatically (below).
 - `admin_plugins_remove` deletes record, catalog rows, module and data dir; **409
   `conflict` with `details.dependents`** when another installed plugin depends on it —
   pass `force=true` to remove anyway (dependents then show `missing_dependencies` and
@@ -35,20 +36,28 @@ protocol shape needs one.
 
 - `descriptor.catalog_ttl_s` (seconds; 0 = static) declares when the snapshot is stale.
 - `sync()` pulls the provider's live list and rewrites the snapshot; `sync_ms` (default
-  180 s) bounds one sync. With a required setting (API key) unset, `sync()` is a no-op —
-  a keyless default install succeeds quickly.
-- Sync triggers: after `install()` with the TTL set, on `admin_plugins_refresh`, and from
-  the background loop every `catalog_check_interval_s` (60 s) when
-  `now - synced_at >= catalog_ttl_s`. Setting an API key makes the catalog appear on the
-  next loop tick (≤ 60 s) or immediately via `admin_plugins_refresh`.
+  180 s) bounds one sync. With a required setting (API key) unset, `sync()` is a no-op
+  and `synced_at` stays 0 — the plugin stays due and a keyless default install succeeds
+  quickly (D184).
+- **Needs api_key:** the admin `Plugin` JSON carries `missing_settings` (sorted unset
+  required setting names, `[]` when satisfied), `models_count` and `entries_count`; the
+  admin UI shows "Needs api_key — set the key to sync the full catalog" until the key is
+  set. A static plugin (`catalog_ttl_s = 0`) stays `synced_at = 0` with the static catalog.
+- **Sync triggers (D184, D185):** after `install()` with the TTL set; on
+  `admin_plugins_refresh` ("Sync now"); **on `admin_settings_set` for a dynamic plugin —
+  the background loop is woken immediately**, no refresh needed; and from the background
+  loop every `catalog_check_interval_s` (60 s) when `now - synced_at >= catalog_ttl_s`.
+  `catalog_check_interval_s = 0` disables the loop and the wake. A setting change while a
+  sync is in flight keeps the plugin due and re-syncs the new configuration.
 - A sync failure keeps the previous snapshot, sets `Plugin.sync_error` and leaves
   `status = active`; a describe failure keeps the last good catalog and sets
   `status = error` (D99, D109). Removed provider entries disappear on the next ingest;
   operator price edits on surviving rows are kept.
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
-  dependencies, ≤ 16 MiB descriptor. Measured: fal 1,500 endpoints, aimlapi 1,511 rows / 793 ids →
-  448 models + 979 Agent Tools, openrouter 489 models, monid 5,202 endpoints, hirebase 16
-  static tools, Atomic Mail 14 MCP tools, Jev 2 aliases + 3 versioned ids.
+  dependencies, ≤ 16 MiB descriptor. Observed full catalogs (counts drift with upstream):
+  fal ~1,500 endpoints, aimlapi ~448 models + ~982 Agent Tools, openrouter ~532 models,
+  monid ~5,291 endpoints, hirebase 16 static tools, Atomic Mail 14 MCP tools, Jev 5
+  models. Slow syncs (fal ~45 s, monid ~80 s, openrouter ~85 s) are expected.
 - Large catalogs: `tools/list` is 100 per page (53 pages for monid); `search_tool` picks
   one entry. Chat tool merge defaults to `[tools] merge = "matching"` with
   `merge_max = 64`; `all`/`off` and `merge_max` are in `config.toml` (D140, D147).
@@ -74,4 +83,6 @@ protocol shape needs one.
 `admin_settings_list` / `admin_settings_set` (REST or MCP) or the admin UI; secret values
 are masked `"••••"` (`reveal=true` plaintext only over REST with the bearer, or over MCP
 with the admin bearer or `[mcp] reveal_secrets = true`). A setting change hot-swaps for
-the next invocation. Keys needed per workflow: `docs/keys-needed.md` in the repository.
+the next invocation, and on a dynamic plugin it resets the sync state and wakes the
+catalog sync loop immediately (D185). Keys needed per workflow: `docs/keys-needed.md` in
+the repository.

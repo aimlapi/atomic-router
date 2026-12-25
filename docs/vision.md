@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-24 to D1–D178. The record is [`architecture.md`](./architecture.md),
+> 2026-12-25 to D1–D195. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q87).
@@ -42,7 +42,10 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 - **Rust, one binary, local, one developer (D1, D10, D46).** Three loopback listeners — data
   plane, MCP plane, admin API — one SQLite database, one Wasmtime host; binding off
   loopback is allowed and warned, with opt-in data-plane tokens/CORS, an MCP Host
-  allowlist and live admin-token rotation for self-hosting (D135, D136).
+  allowlist and live admin-token rotation for self-hosting (D135, D136). A busy port falls
+  back to an OS-assigned port with the readiness line printing actual addresses, the
+  installer sets up a login service, and `atomic-router connect` / the admin UI Connect
+  page hand a client the exact URLs and key rule (D180–D183, D190–D192).
 - **Two faces to agents (D26, D27).** Standardized APIs adopted exactly — chat (OpenAI Chat
   Completions, OpenAI Responses, Anthropic Messages), realtime (OpenAI Realtime, adapted
   inside the module, D42/D44), decision models (Typesafe Decisions API with `model`, D92),
@@ -64,7 +67,8 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 - **Same-name models form a price-sorted fallback chain (D14, D18, D62).** Bare names; the
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
   first (plugin rate rules, operator-editable); fail over before the response starts;
-  aliases fix misnamed models.
+  aliases rename rows into the target name so cross-provider rows join one chain
+  immediately, and may shadow a real model name (D72, D187).
 - **A transparent pipe (D16, D60, D88, D103, D129, D140).** No policy validation, no
   rewriting; the provider's answer — success or error — is what the client gets, in its
   wire format; unknown top-level fields survive in `extensions`; the request additions are
@@ -81,7 +85,7 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   boot settings file (D33, D45) holds only what start needs.
 - **The router edits itself (D27, D37, D63).** Each admin operation is one annotated Rust
   function generating both the REST route (`/api/v1/admin`, bearer token) and the MCP admin
-  tool — parity by construction; 19 operations in v1. The same binary serves an embedded
+  tool — parity by construction; 20 operations in v1 (the 20th, `admin_connect_info` / `GET /connect`, prints client connection details, D190). The same binary serves an embedded
   SolidJS + Tailwind admin UI on the admin listener (D131, D132) — every admin operation
   is a page, and static assets need no token.
 - **Skills and pricing travel with plugins (D41, D47, D53, D62, D65, D153).** Agent Skills
@@ -156,7 +160,7 @@ The same picture, as the best-effort system-context layer:
   fal/aimlapi), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
   the output URL/metadata on the record (`media_output`) for the admin UI preview (D143).
 - **An agent edits the router.** `admin_plugins_install`, `admin_settings_set`,
-  `admin_aliases_set` … are MCP admin tools — the same 19 operations as `/api/v1/admin` (D37,
+  `admin_aliases_set` … are MCP admin tools — the same 20 operations as `/api/v1/admin` (D37,
   D63).
 - **An agent reads a skill.** The MCP `instructions` told it the router's own skills exist;
   it loads one with `skills/get` and `resources/read` (D41, D47).

@@ -330,9 +330,9 @@ async fn surface_post(
         let delay = entry.delays.get(&surface).copied().unwrap_or_default();
         let (body, content_type) = match scripted {
             Some(body) => {
-                let content_type = if surface == "chat" && !body.trim_start().starts_with('{') {
-                    "application/x-ndjson"
-                } else if surface == "chat" && body.lines().count() > 1 {
+                let content_type = if surface == "chat"
+                    && (!body.trim_start().starts_with('{') || body.lines().count() > 1)
+                {
                     "application/x-ndjson"
                 } else {
                     "application/json"

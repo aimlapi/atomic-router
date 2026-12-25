@@ -23,9 +23,7 @@ fn asset_urls(index: &str) -> Vec<String> {
     let mut rest = index;
     while let Some(start) = rest.find("/assets/") {
         let tail = &rest[start..];
-        let end = tail
-            .find(|c: char| matches!(c, '"' | '\'' | '>' | ')'))
-            .unwrap_or(tail.len());
+        let end = tail.find(['"', '\'', '>', ')']).unwrap_or(tail.len());
         out.push(tail[..end].to_string());
         rest = &tail[end..];
     }
@@ -132,6 +130,7 @@ async fn p7_admin_ui_serves_spa_without_auth() {
         "/plugins/github%3Aorg%2Frepo%3Av1%3Aprovider.wasm",
         "/records/019a0000-0000-7000-8000-000000000000",
         "/settings",
+        "/connect",
         "/some/unknown/client/route",
     ] {
         let response = client.get(h.admin_url(route)).send().await.unwrap();
@@ -377,6 +376,20 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "Installed plugins depend on this one",
         "Force remove",
         "dynamic catalog, TTL",
+        // D191: the Connect page and first-run Overview guidance are in the bundle.
+        "atomic-router-local",
+        "data_tokens",
+        "Client API key",
+        "Get started",
+        "Connect a client",
+        "missing_settings",
+        "models_count",
+        "entries_count",
+        "set the key to sync the full catalog",
+        "Open settings",
+        "Sync now",
+        "Syncing catalog",
+        "Sync started for",
     ] {
         assert!(
             js.contains(needle),
@@ -408,17 +421,24 @@ async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
     assert_eq!(plugin["status"], "active", "{plugin}");
 
     // The fields the admin UI plugin views read (D147, D148).
-    for body in [&plugin] {
-        assert_eq!(body["dependencies"], serde_json::json!([]), "{body}");
-        assert_eq!(
-            body["missing_dependencies"],
-            serde_json::json!([]),
-            "{body}"
-        );
-        assert_eq!(body["catalog_ttl_s"], 0, "{body}");
-        assert_eq!(body["synced_at"], 0, "{body}");
-        assert_eq!(body["sync_error"], Value::Null, "{body}");
-    }
+    let body = &plugin;
+    assert_eq!(body["dependencies"], serde_json::json!([]), "{body}");
+    assert_eq!(
+        body["missing_dependencies"],
+        serde_json::json!([]),
+        "{body}"
+    );
+    assert_eq!(body["catalog_ttl_s"], 0, "{body}");
+    assert_eq!(body["synced_at"], 0, "{body}");
+    assert_eq!(body["sync_error"], Value::Null, "{body}");
+    // D184/D186: required setting unset is reported; catalog counts are the static rows.
+    assert_eq!(
+        body["missing_settings"],
+        serde_json::json!(["api_key"]),
+        "{body}"
+    );
+    assert_eq!(body["models_count"], 6, "{body}");
+    assert_eq!(body["entries_count"], 2, "{body}");
     let list: Value = client
         .get(h.admin_url("/api/v1/admin/plugins"))
         .bearer_auth(&h.admin_token)
@@ -438,6 +458,13 @@ async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
     assert_eq!(item["catalog_ttl_s"], 0, "{list}");
     assert_eq!(item["synced_at"], 0, "{list}");
     assert_eq!(item["sync_error"], Value::Null, "{list}");
+    assert_eq!(
+        item["missing_settings"],
+        serde_json::json!(["api_key"]),
+        "{list}"
+    );
+    assert_eq!(item["models_count"], 6, "{list}");
+    assert_eq!(item["entries_count"], 2, "{list}");
     let detail: Value = client
         .get(h.admin_url(&format!(
             "/api/v1/admin/plugins/{}",
@@ -463,4 +490,11 @@ async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
     assert_eq!(detail["plugin"]["catalog_ttl_s"], 0, "{detail}");
     assert_eq!(detail["plugin"]["synced_at"], 0, "{detail}");
     assert_eq!(detail["plugin"]["sync_error"], Value::Null, "{detail}");
+    assert_eq!(
+        detail["plugin"]["missing_settings"],
+        serde_json::json!(["api_key"]),
+        "{detail}"
+    );
+    assert_eq!(detail["plugin"]["models_count"], 6, "{detail}");
+    assert_eq!(detail["plugin"]["entries_count"], 2, "{detail}");
 }

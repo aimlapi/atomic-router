@@ -7043,3 +7043,550 @@ The `v0.1.0` tag is re-pointed at this fix before any release is published.
 
 **Tests.** Local cross-build + `file` + `tar -tzf`; YAML parse of
 `.github/workflows/release.yml`; `cargo fmt --check`.
+
+## D190 — `admin_connect_info` (`GET /connect`): bound URLs, client key rule, snippets, no secret values
+
+*2026-12-25*
+
+**Context.** A person connecting Freehand to the running router failed because nothing in
+the UI or API said which API key to paste or which base URL/MCP endpoint to use. Data and
+MCP accept any key or none unless `[auth] data_tokens` is set (D15, D136), so the gap was
+presentation, not auth.
+
+**Decision.** Add the 20th admin op `admin_connect_info` — REST `GET /connect`, MCP
+`admin_connect_info` (the existing 19 unchanged) — returning:
+`{version, data_url, mcp_url, admin_url, ui_url, admin_token_path, client_key: {mode:
+"any"|"required", sample: "atomic-router-local", note, required_keys_count}, models:
+{chat, realtime, decision, audio_tts, audio_stt, embedding} (counts), counts: {plugins,
+tools}, skills_uri: "skill://router/atomic-router/SKILL.md", snippets: {freehand,
+claude_code, cursor, openai_sdk, mcp}}`. URLs are derived from the listener addresses the
+router actually bound (port 0 resolved by the OS; wildcard binds map to loopback
+`127.0.0.1` / `[::1]`): `data_url` is `http://<data addr>` (no `/v1`), `mcp_url` is
+`http://<mcp addr>/mcp`, `admin_url` is `http://<admin addr>/api/v1/admin`, `ui_url` is
+`http://<admin addr>/`. `mode` is `"required"` iff `[auth] data_tokens` is non-empty and
+`required_keys_count` is its length; `sample` is always the non-secret
+`atomic-router-local`, and in required mode `note` tells the client to replace it with a
+configured token. Snippets use the bound URLs and the sample: Freehand
+(`api_base: <data>/v1`, `api_key`, `mcp_url`), Claude Code (`ANTHROPIC_BASE_URL`,
+`ANTHROPIC_AUTH_TOKEN`, plus export lines), Cursor (`base_url`, `api_key`, MCP url +
+`Authorization: Bearer <sample>`), OpenAI SDK (`base_url`, `api_key`, Python and Node
+code), generic MCP (`mcpServers` config with URL + Authorization header and pretty JSON).
+No secret value is ever returned, over REST or MCP: the admin token appears only as
+`admin_token_path` (the UI is already bearer-authenticated and shows the path + a
+`cat <path>` copy command), and `[auth] data_tokens` entries appear only as the count.
+
+**Why.** One authenticated introspection op gives the UI, the CLI and agents the same
+truth without duplicating config parsing; returning the token value would leak it onto
+the any-key MCP plane (D79), so path-only is both sufficient locally and safe remotely.
+
+**Refs.** D15, D79, D136; `spec/data-shapes.md` §6 (`ConnectInfo`, op 20).
+
+**Tests.** `crates/atomic-router/tests/p16_connect.rs`, `p4_admin_all_ops_parity`.
+
+## D191 — Admin UI Connect page, first-run Overview guidance and Login token hint
+
+*2026-12-25*
+
+**Decision.** The embedded SPA gains a top-level **Connect** page (`/connect`, second in
+the sidebar with brand emphasis, linked from Overview and Login) that renders
+`admin_connect_info`: the OpenAI/Anthropic/MCP/admin/UI URLs with copy buttons, a
+plain-language client key card (`any key accepted — paste atomic-router-local`, or the
+`required` state with the key count and masked placeholders), copyable per-client
+snippets (Freehand, Claude Code, Cursor, OpenAI SDK Python/Node, generic MCP JSON), the
+admin token path with a `cat <path>` copy command (never the token value, D190), and the
+bundled skill URIs. Overview shows a first-run **Get started** card (connect an agent,
+install a plugin, add provider keys) whenever no plugin is installed or a required
+setting is unset, plus a persistent "Connect a client" header action. Login keeps the
+`cat ~/.atomic-router/admin.token` copy hint and points at Connect after sign-in.
+
+**Why.** The failed connection was a discoverability failure: the first screen (Overview)
+and the first action (adding a client) should answer "what URL and what key" without
+reading the repository docs.
+
+**Refs.** D131, D132, D190; `ui/src/pages/Connect.tsx`, `ui/src/pages/Overview.tsx`,
+`ui/src/pages/Login.tsx`, `ui/src/components/Layout.tsx`.
+
+**Tests.** `p7_admin_ui` bundle/route checks buffered in `p7_admin_ui.rs`;
+`crates/atomic-router/tests/p16_connect.rs`.
+
+## D192 — `atomic-router connect` CLI subcommand
+
+*2026-12-25*
+
+**Decision.** Add `atomic-router connect` (global `--config` accepted). It prints a short
+copy-paste summary: version, data/OpenAI/Anthropic/MCP/admin REST/admin UI URLs, admin
+token path and `cat` command, the client API key mode/note, a catalog line when live,
+one snippet per client (Freehand, Claude Code, Cursor, OpenAI SDK Python/Node, generic
+MCP) and `skill://router/atomic-router/SKILL.md`. It first tries the running router's
+`GET /api/v1/admin/connect` with `<managed_dir>/admin.token` (800 ms timeout) to print
+actual bound URLs and counts; when unreachable (or `listen.admin` is port 0) it falls
+back to URLs from `config.toml` and prints a note to start the router (or open the admin
+UI Connect page) for live values. It never prints the admin token or data token values.
+
+**Why.** Terminal users and scripts can get the same connection details as the UI
+without opening a browser; reusing the admin op avoids a second copy of the snippet
+strings.
+
+**Refs.** D190; `crates/atomic-router/src/main.rs` (`Command::Connect`),
+`crates/atomic-router/src/lib.rs` (`connect`, `fetch_connect_info`),
+`crates/control/src/connect.rs` (`render_connect_summary`).
+
+**Tests.** `p16_connect_cli_summary_live_and_fallback`.
+
+## D180 — Busy listener port falls back to an OS-assigned port on the same host; CLI listener overrides
+
+*2026-12-25*
+
+**Context.** A real user reported that `atomic-router` fails at boot with `bind data listener
+127.0.0.1:8787: Address already in use` when another process holds one of the `[listen]`
+ports. Port `0` already worked (`[listen]` validation accepts it and the readiness line
+prints the bound addresses), but a non-zero busy port aborted startup.
+
+**Decision.** The composition root binds each listener through `bind_listener(name,
+configured)` (`crates/atomic-router/src/lib.rs`): it tries the configured `host:port`; on any
+bind failure (busy port, privileged port, unresolvable host) it logs a WARN naming the
+listener, the configured address, the bound address and the OS error, then binds the same
+host on port `0` (OS-assigned). If the fallback bind also fails, boot fails with both
+addresses named. Every self-reference uses the actual bound addresses, which are unchanged
+in the readiness line (`listening data=<addr> mcp=<addr> admin=<addr>` on stderr): the
+default system-prompt MCP URL is derived from the bound MCP listener, the MCP Host allowlist
+from the bound MCP IP, the non-loopback WARNs from the bound addresses, and the admin UI
+uses relative URLs only. New global CLI flags `--data-addr`, `--mcp-addr`, `--admin-addr`
+(`host:port`) override `[listen]` for one run; `Config::apply_listen_overrides`
+(`crates/config/src/schema.rs`) applies them in memory and re-validates with the same rules
+as `[listen]` (non-empty host, port `0..=65535`, no duplicate non-zero address), naming the
+CLI flag in errors. Overrides are not written back to `config.toml` and are not stored in
+the service unit.
+
+**Refs.** D82, D105, D129, D135, D136; `crates/atomic-router/src/{main.rs,lib.rs}`,
+`crates/config/src/schema.rs`, `spec/data-shapes.md` §2.
+
+**Tests.** `p14_boot_busy_port_falls_back_and_admin_is_reachable` (occupied data port →
+another port on 127.0.0.1, fallback WARN, admin `/healthz` 200 on the actual address),
+`p14_data_addr_override_zero_works_and_avoids_fallback`,
+`p14_cli_addr_overrides_are_validated_like_config`; config unit tests
+`listen_overrides_apply_and_validate_like_config`.
+
+## D181 — `--help` documents config discovery, listeners, readiness line, flags and the service subcommands
+
+*2026-12-25*
+
+**Context.** `--help` only listed `--config`, `--version` and `rotate-admin-token`. Users
+could not discover where the config lives, what the default ports are, that port `0` or a
+busy port yields the actual addresses in the readiness line, or how the service commands
+work.
+
+**Decision.** `crates/atomic-router/src/main.rs` carries a long help (`long_about` +
+`after_help`/`after_long_help`): config discovery (`--config`, default
+`~/.atomic-router/config.toml`, first-run default config written, key errors fail boot),
+`[listen]` ports with defaults (`127.0.0.1:8787/8788/8789`), port `0` = OS-assigned, busy
+port → WARN + OS-assigned fallback and the actual addresses in the readiness line, the
+readiness line on stderr (`listening data=<addr> mcp=<addr> admin=<addr>`), `--version`,
+`rotate-admin-token`, the `--data-addr`/`--mcp-addr`/`--admin-addr` overrides, and the
+`service install|uninstall|status|start|stop|restart` subcommands with the macOS/Linux
+mechanisms and log paths. (`connect` is added by its own branch and is not present on this
+branch; its help doc lands with it.) Examples end the help. Each
+subcommand and flag has a user-facing doc comment.
+
+**Refs.** D180, D182; `crates/atomic-router/src/main.rs`.
+
+**Tests.** `help_documents_config_ports_readiness_and_service` (unit) and
+`p14_help_documents_config_ports_readiness_and_service` (binary `--help` output);
+`cargo run -- --help` inspected.
+
+## D182 — `atomic-router service install|uninstall|status|start|stop|restart` (launchd / systemd user unit)
+
+*2026-12-25*
+
+**Context.** `install.sh` left the binary installed but not running; users had to start the
+router by hand and re-start it after every login. `docs/self-hosting.md` only described a
+hand-written system unit.
+
+**Decision.** New `crates/atomic-router/src/service.rs` adds the `service` subcommand.
+`--config` is resolved like the router (default `~/.atomic-router/config.toml`); `install`
+first loads the config through the existing bootstrap, writing the embedded default config
+when missing and creating the managed dirs, and stores the canonical absolute config path
+plus the canonical `current_exe` path in the unit. macOS: LaunchAgent
+`~/Library/LaunchAgents/com.aimlapi.atomic-router.plist` (Label `com.aimlapi.atomic-router`,
+`ProgramArguments = [exe, --config, abs_config]`, `RunAtLoad`, `KeepAlive`,
+`StandardOutPath`/`StandardErrorPath` under `~/.atomic-router/logs/`), installed with
+`launchctl bootout` (idempotent, ignored) → `launchctl bootstrap gui/<uid> <plist>`
+(fallback `launchctl load -w` when bootstrap fails) → `enable gui/<uid>/<label>` →
+`kickstart -k gui/<uid>/<label>`. Linux: systemd **user** unit
+`~/.config/systemd/user/atomic-router.service` (`ExecStart=<exe> --config <abs_config>`,
+`Restart=on-failure`, `WantedBy=default.target`, output appended under
+`~/.atomic-router/logs/`), installed with `systemctl --user daemon-reload` and
+`systemctl --user enable --now atomic-router.service`, then prints the
+`loginctl enable-linger $USER` hint. Other OSes fail with a clear message. `status` reports
+installed/not from the unit file and running/not via `launchctl print gui/<uid>/<label>` /
+`systemctl --user is-active --quiet atomic-router.service`, plus the unit path and log dir.
+`start`/`stop`/`restart` require the unit; stop boots the job out (macOS) or stops the unit
+(Linux) and keeps it installed; `uninstall` boots out, removes the unit file and leaves
+config and data. Unit generation is pure and unit-tested (`launch_agent_plist`,
+`systemd_unit`).
+
+**Refs.** D45, D71, D152, D180; `crates/atomic-router/src/service.rs`,
+`crates/atomic-router/src/main.rs`.
+
+**Tests.** `p14_launch_agent_plist_contents`, `p14_systemd_unit_contents`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim` (temp HOME + fake
+`launchctl` on PATH), `p14_linux_service_install_status_uninstall_with_systemctl_shim`
+(temp HOME + fake `systemctl` on PATH).
+
+## D183 — `install.sh`: step progress + download progress bar, service auto-install (`ATOMIC_ROUTER_NO_SERVICE=1` opts out)
+
+*2026-12-25*
+
+**Context.** A real user reported `install.sh` gives no progress feedback while
+downloading/verifying/installing, and after installation the router was neither running nor
+started at login.
+
+**Decision.** `install.sh` prints clear step lines on stdout (`Downloading <asset> ...`,
+`Downloading SHA256SUMS ...`, `Verifying checksum ...`, `Installing atomic-router to
+<path> ...`, `Starting service ...`) and uses `curl --progress-bar` when stderr is a
+terminal (`[ -t 2 ]`), falling back to the plain lines when piped (pipe-safe for `curl |
+sh`); checksum verification stays fail-closed and the install stays atomic and idempotent.
+After installing the binary it runs `"$bin" service install` by default (starts now and on
+every login, using the default config path; D182), prints `service status`, the log
+directory `~/.atomic-router/logs/` and the `atomic-router service uninstall` command. If
+service install fails (e.g. a container without launchd/systemd) it prints the manual
+start and `service install` commands and continues with exit 0.
+`ATOMIC_ROUTER_NO_SERVICE=1` skips the service step entirely and prints how to start or
+install the service later.
+
+**Refs.** D152, D182; `install.sh`.
+
+**Tests.** `p13_install_reports_progress_steps_and_installs_service`,
+`p13_install_no_service_env_skips_service_install`,
+`p13_install_service_failure_prints_manual_command_and_continues`; `shellcheck install.sh`.
+
+---
+
+## D184 — Keyless no-op sync leaves a dynamic catalog due; `missing_settings`, catalog counts (Fix B)
+
+*2026-12-25*
+
+**Context.** A fresh v0.1.0 default install shows only static baselines (aimlapi 12
+models, fal 9 entries, monid 8, openrouter 16). Measured: install-time `sync_and_ingest`
+ran `sync()` with the required `api_key` unset (a no-op that returns `ok`) and still
+applied the descriptor with `synced_at = now` (D155), so the TTL loop skipped the plugin
+for `catalog_ttl_s = 86400`; `admin_settings_set` did reset `synced_at = 0` (D155) but
+only the next `catalog_sync_loop` tick could act on it (up to 60 s) and the admin UI
+showed "synced 0 s ago" with no hint that a key was required.
+
+**Decision.**
+- `catalog::refresh::sync_and_ingest` checks `missing_required_settings(db, key)`
+  (declared settings with `required = 1`, operator `value IS NULL` and no default). When
+  non-empty it does not call `sync()` at all: `synced_at` is left unchanged (0 after a
+  keyless install → still due), `sync_error` is cleared, and the plugin row is returned.
+  `admin_plugins_refresh` on such a plugin is a 200 no-op with `synced_at` unchanged.
+- Admin `Plugin` JSON gains three computed-on-read fields: `missing_settings: [string]`
+  (sorted names above, `[]` when satisfied), `models_count` and `entries_count` (catalog
+  rows currently stored for the plugin). `plugin_json` takes the precomputed values so
+  `admin_plugins_list` scans settings/models/entries once per call.
+- Settings that have a default or an operator value count as satisfied; the check is
+  host-side, so every provider gets the same behavior without a contract change.
+
+**Why.** The no-op is deterministic from the descriptor and settings, so the host can
+skip a pointless wasm call and keep the plugin due instead of mislabeling it synced;
+`missing_settings` gives the UI and MCP clients an exact "Needs api_key" signal, and the
+counts let the UI show what a sync produced.
+
+**Refs.** D147, D149, D155; `crates/catalog/src/refresh.rs`;
+`crates/control/src/plugins.rs`; `spec/data-shapes.md` §2, §6.
+
+**Tests.** `cargo test -p atomic-router --test p11_dynamic_catalogs --test p7_admin_ui`.
+
+---
+
+## D185 — `admin_settings_set` wakes the background sync loop; in-flight setting changes stay due (Fix B)
+
+*2026-12-25*
+
+**Decision.** `admin_settings_set` on a dynamic plugin (`catalog_ttl_s > 0`) still sets
+`synced_at = 0` and additionally notifies the background `catalog_sync_loop` through a
+`tokio::sync::Notify` shared between `Control` (`OnceLock<Arc<Notify>>`, installed by the
+composition root; `Control::new` signature unchanged) and `spawn_catalog_sync_loop`. The
+loop `select!`s its ticker against the notify and runs `sync_stale_plugins` immediately;
+the settings call returns before the sync starts, and the pass keeps its existing
+guards: per-plugin single flight (`plugin_lock`), lifecycle mutex, `catalog_ttl_s > 0`
+due check, and `sync_ms`. `[limits] catalog_check_interval_s = 0` still disables the loop
+and therefore the wake. `admin_plugins_refresh` remains the explicit "Sync now" path and
+is unchanged. If a setting changes while a sync is in flight, `sync_and_ingest` compares
+the plugin's operator setting values before and after `sync()`/`describe()` and applies
+the descriptor with `synced_at = 0` when they differ, so the next pass (the stored notify
+permit) re-syncs the new configuration instead of waiting a full TTL.
+
+**Why.** Waking the loop keeps the TTL/staleness contract as the single source of truth
+(one due-check, one single-flight path, `sync_error` semantics untouched) while making
+"paste key → full catalog" start immediately rather than waiting up to 60 s; the
+in-flight guard closes the race where a slow old-key sync would otherwise overwrite the
+reset.
+
+**Refs.** D147, D155, D184; `crates/catalog/src/refresh.rs`;
+`crates/control/src/{lib,settings}.rs`; `crates/atomic-router/src/lib.rs`;
+`spec/data-shapes.md` §2, §6.
+
+**Tests.** `p11_dynamic_keyless_noop_then_background_ttl_sync`,
+`p11_dynamic_setting_change_wakes_sync_and_refresh_still_works` (3600 s tick: entries
+appear within 20 s of setting the key without `admin_plugins_refresh`; refresh still
+syncs).
+
+---
+
+## D186 — Admin UI catalog sync states, "Sync now" progress, settings-save feedback and live verification (Fix B)
+
+*2026-12-25*
+
+**Decision.** The admin SPA derives a `CatalogState` per plugin from the D184/D186
+fields (`catalogState`): `static` (`catalog_ttl_s = 0`), `needs-settings`
+(`missing_settings` non-empty), `failed` (`sync_error`), `syncing` (`synced_at = 0` with
+no error) or `synced`.
+
+- **Plugins list.** Dynamic plugins with a missing required setting show the prominent
+  amber "Needs api_key — set the key to sync the full catalog" block with a "Set api_key →"
+  link to `/plugins/<id>?tab=settings`; syncing shows a spinner and "Syncing…"; synced
+  and static rows show `N models · M entries`, last sync relative time (timestamp in
+  the tooltip) and `sync_error`. The list polls every 1.5 s while any plugin is
+  `syncing`.
+- **Plugin detail.** `?tab=` selects the initial tab. A `needs-settings` banner explains
+  the unset required settings and has an "Open settings" button; a `syncing` banner shows
+  elapsed seconds and the slow-sync hint (fal ~44 s, monid ~80 s) and polls every 1.5 s
+  until counts appear. The refresh button is labelled "Sync now" for dynamic plugins,
+  is wired to `admin_plugins_refresh`, stays disabled/loading while a sync is in flight,
+  and the record card adds `Missing settings` and catalog counts.
+- **Settings page.** Saving a setting of a dynamic plugin shows "Sync started for
+  <slug> — the catalog refreshes in the background" and refetches the plugin list; other
+  saves keep the plain "Saved <name>" toast. Settings saved from the detail page toast
+  "catalog sync started" and refetch (the detail view then shows `Syncing…`).
+- **Live verification (2026-12-25, branch build, fresh temp DB/managed dir, the six
+  dynamic provider wasms installed locally with no settings, `catalog_check_interval_s =
+  2`, no keys at boot):** baseline after install — aimlapi 12 models/8 entries,
+  openrouter 16 models, fal 9 entries, monid 8 entries, atomic-mail 0 entries, jev 3
+  models; all six `synced_at = 0`, `missing_settings = ["api_key"]`, `sync_error =
+  null`. Six `admin_settings_set` calls (`api_key` from `dev-vault.env`) returned in
+  1–2 ms each; with no `admin_plugins_refresh` call the wake syncs them serially, first
+  observed full counts at 2.6 s aimlapi **448 models / 982 entries**, 3.15 s atomic-mail
+  **14 entries**, 46.51 s fal **1,504 entries**, 47.08 s jev **5 models**, 81.31 s monid
+  **5,291 entries**, 84.25 s openrouter **532 models** (all `sync_error = null`,
+  `missing_settings = []`). Live upstream catalog drift since D178: aimlapi tools 987 →
+  982, monid 5,210 → 5,291; fal/openrouter/atomic-mail/jev unchanged. An explicit
+  `admin_plugins_refresh` on jev still syncs (200, `active`, 5.1 s). `cd ui && npm ci &&
+  npm run build && npm run typecheck` passes and `ui/dist` is committed with the source.
+
+**Refs.** D174, D184, D185; `ui/src/lib/{types,status,api}.ts`;
+`ui/src/pages/{Plugins,PluginDetail,Settings}.tsx`; `ui/dist/**`;
+`crates/atomic-router/tests/{p11_dynamic_catalogs,p7_admin_ui}.rs`;
+`spec/data-shapes.md` §6; `spec/implementation-plan.md`.
+
+**Tests.** `cargo test -p atomic-router --test p11_dynamic_catalogs --test p7_admin_ui`
+(8 + 5 tests); full AGENTS.md verification sequence.
+
+---
+
+## D187 — Aliases merge rows into the target's chain immediately (D72 clarified)
+
+*2026-12-25*
+
+**Context.** D72 defines aliases as a single-step rename map and D105 keeps dangling
+aliases; the D18 operator escape hatch relies on aliasing a misnamed model so it joins the
+right chain. Whether an alias `X → Y` across providers/model families merges rows, and
+when the rename becomes visible, needed confirmation and end-to-end coverage.
+
+**Decision.** Semantics are unchanged from D72 and are locked by tests: `routing.plan`
+resolves the incoming model name once (`alias(name)` else `name`), and every `models.name`
+is `alias(declared_name)` else `declared_name`, recomputed in the same SQLite transaction
+on `set_alias` / `remove_alias` (and applied by `catalog::prepare` on describe/refresh).
+Alias `X → Y` renames rows declared `X` to `Y`, so requests for `X` resolve to `Y` and a
+request for either name plans the same `(surface, Y)` chain sorted by `sort_price` (D62) —
+provider rows from different plugins/families merge and fail over before commit (D56). An
+alias may shadow a real model name (the alias wins; the shadowed name stops being
+canonical); removing the alias restores the rows' names and splits the chains immediately,
+with no refresh or cache invalidation. `aliases_set` still requires an existing canonical
+target that is not itself an alias key and `alias != target` (400 `invalid_request`,
+`details.field = "target"`); `/v1/models` lists canonical names only and
+`?include=aliases` attaches sorted alias names to their target; a dangling alias stays
+stored and resolves to `unknown_model` 404 (D105).
+
+**Why.** Records the cross-family chain-merge behaviour the operator relies on without
+weakening D72's single-hop validation.
+
+**Refs.** D18, D56, D62, D72, D105, D141; `crates/store/src/aliases.rs`;
+`crates/catalog/src/ingest.rs`; `crates/routing/src/lib.rs`; `spec/data-shapes.md`;
+`spec/L3-flows/llm-chat-request.md`.
+
+**Tests.** `p15_alias_fallback` (`p15_alias_merges_chains_across_providers_and_removes`,
+`p15_alias_shadow_embedding_chain_and_restore`, `p15_alias_rest_mcp_immediate_and_dangling`):
+two test-plugin copies with distinct prices, immediate recompute on set/remove, shadowing,
+new-name alias, cross-provider chain order/flip, failover provider Y → row X,
+`/v1/models?include=aliases`, dangling `unknown_model`, costs/records/`by_plugin`, REST +
+MCP parity.
+
+---
+
+## D188 — In-band provider stream error before commit fails over (amends D56, D81, D109)
+
+*2026-12-25*
+
+**Context.** A provider stream whose first event is `finish` with `reason = "error"` (and
+an error object, provider-contract.md) arrives before any client frame was written. The
+streaming chat loop previously encoded it directly as an in-protocol error even when the
+commit point (first response event written to the client) had not been reached and further
+targets remained in the chain, contradicting D56.
+
+**Decision.** In `ingress`'s streaming chat attempt loop, a provider `finish` error event
+while `committed == false` is a pre-commit failure (`AttemptFailure::ProviderEvent
+{code, message}`): the attempt is discarded, its row has `status = error`, `http_status =
+NULL` (no HTTP status was observed; D109), `error_code`/`error_message` from the event and
+any usage/cost it reported, and the next chain target is tried. If the chain is exhausted
+before commit, last-failure-wins (D81) maps it to `provider_error` with HTTP 502 (the
+provider supplied no status) and the event's code/message unchanged. Once any client
+frame has been written the commit point holds: the event is encoded in-protocol and the
+stream ends, with no failover (D67). Other pre-commit failures (HTTP/provider error,
+connect error, `first_event_ms` timeout, trap, protocol) are unchanged.
+
+**Why.** Commit-point failover must cover every upstream failure that occurs before a
+client event; an immediate error event is one of them.
+
+**Refs.** D56, D59, D67, D81, D109; `crates/ingress/src/{attempts.rs,tool_loop.rs}`;
+`spec/provider-contract.md`; `spec/data-shapes.md`; `spec/L3-flows/llm-chat-request.md`;
+`docs/architecture.md` §7/§11.
+
+**Tests.** `p15_alias_fallback` failover tests across `/v1/chat/completions` (non-stream
+provider error + streaming connect error + price flip), `/v1/responses` (non-stream
+timeout + streaming pre-commit error event, including chain-exhausted 502), `/v1/messages`
+(non-stream provider error + streaming pre-commit error event); `p2_post_commit_error`
+remains the post-commit no-failover case.
+
+---
+
+## D189 — Admin Aliases page clarifies fallback semantics and refreshes canonical targets
+
+*2026-12-25*
+
+**Decision.** `ui/src/pages/Aliases.tsx` adds a short help block explaining routing
+(single resolution before planning), shadowing a real model (rows renamed, both providers
+join one price-sorted fallback chain, pre-commit failover) and new-name aliases (target
+validation and immediate restore on delete). Refresh reloads both aliases and canonical
+models; saving or removing an alias reloads both (shadowing changes the canonical list);
+opening the editor refreshes canonical models and surfaces a model-load error in the
+dialog; PageHeader/dialog descriptions are user-facing instead of raw HTTP text. `ui/dist`
+is rebuilt and committed with the source (D131).
+
+**Why.** The page could leave stale canonical model choices after a shadowing alias edit
+and did not tell operators that aliases merge fallback chains.
+
+**Refs.** D72, D131, D187; `ui/src/pages/Aliases.tsx`; `ui/dist`.
+
+**Tests.** `cd ui && npm ci && npm run build && npm run typecheck`; `p7_admin_ui` embedded
+dist checks; alias API behaviour covered by `p15_alias_fallback`.
+
+---
+
+## D193 — README slimming, user-docs consolidation and bundled-skills refresh (budget held at 40 KiB)
+
+*2026-12-25*
+
+**Context.** The README had grown to 320 lines with large tables (asset tables, a media
+table, curl examples, architecture tables) and did not load comfortably on a phone. The
+user-facing "how do I / how does it work / what are the risks" material was spread
+between the README and the bundled skills, and the skills still described the pre-fix
+behaviour (no service mode, no port fallback, no connect, old sync triggers, old alias
+wording). The D153 byte budget for the four embedded router skills is 40 KiB.
+
+**Decision.**
+- `README.md` is a landing page (about 100 lines / 6 KB): one-paragraph pitch, install
+  one-liner, 60-second quickstart (service status/logs → admin UI Connect page → agent
+  data/MCP URLs and the `atomic-router-local` key rule → provider key + auto-sync),
+  compact eight-plugin one-line list, four bundled skill URIs, doc pointers, contributing
+  and license. No wide tables.
+- User-side detail moves to `docs/usage.md` (listeners/URLs, connect and client key
+  rule, standardized surfaces and request examples, aliases/fallback/failover, MCP tools
+  and media, fal entries and `/v1/images/generations`, plugins/keys, admin UI and 20 admin
+  ops, records/costs/budgets, architecture at a glance, caveats and risks) and
+  `docs/plugins.md` (eight shipped plugins, install/update/remove, settings/sync states,
+  dynamic catalogs and triggers, dependencies/combo plugins, writing a plugin, caveats).
+  `docs/self-hosting.md` gains service mode, ports/fallback/readiness/overrides, connect,
+  logs and uninstall; `docs/keys-needed.md` gets the auto-sync note and rounded catalog
+  counts; `llms.txt` is a short four-skills + docs/spec index.
+- Bundled skills are updated to D180–D192 behaviour: `atomic-router` (install progress +
+  service auto-start, service commands/log path, busy-port fallback/readiness line/
+  CLI overrides/`--help`, `connect` CLI + Connect page + client key rule, provider key
+  setting and auto-sync/`missing_settings`, alias chain merge/shadowing, 20 admin ops
+  incl. `admin_connect_info`, costs/records), `atomic-router-plugins` (keyless no-op
+  stays due, `missing_settings`, setting change wakes the loop, Sync now, counts),
+  `atomic-router-security` (client key/data_tokens rule, 20 admin tools, service logs),
+  `add-a-plugin` (sync triggers and `Plugin` fields; contract unchanged by D180–D192).
+- The four skills total 40,281 bytes — inside the existing 40 KiB (40,960 B) budget, so
+  the cap and its test stay unchanged (no 48 KiB bump needed).
+
+**Why.** A phone-friendly README with the docs/skills carrying depth keeps the front page
+loadable while every user-side "how / what / caveats / risks" question still has one
+canonical place.
+
+**Refs.** D153, D180–D192; `README.md`; `docs/usage.md`; `docs/plugins.md`;
+`docs/self-hosting.md`; `docs/keys-needed.md`; `llms.txt`; `skills/*/SKILL.md`;
+`crates/mcp/src/skills.rs` (`bundled_skills_are_embedded_under_router`).
+
+**Tests.** `cargo test -p atomic-router-mcp --lib` (skills count/URI/size); markdown link
+check of README/docs/llms.txt; `wc -l -c README.md` (103 lines / 6,338 B).
+
+---
+
+## D194 — v0.2.0 release prep: workspace version 0.2.0 and `[plugins] default` ids at v0.2.0
+
+*2026-12-25*
+
+**Decision.** Bump the workspace package version to `0.2.0`
+(`Cargo.toml`, with `Cargo.lock` updated by cargo) and point the eight `[plugins]
+default` GitHub ids at the `v0.2.0` tag in `config/default.toml` and the embedded
+`PluginsConfig::default()` in `crates/config/src/schema.rs`; the config test
+`default_plugin_list_is_the_eight_shipped_github_ids` and the spec default-config block
+(`spec/data-shapes.md` §2) move to `v0.2.0`. `ui/package.json` and
+`ui/package-lock.json` move to `0.2.0` too (`ui/dist` is unchanged by the version). The `p13_distribution` fake binary fixture
+prints `atomic-router 0.2.0` to match. `install.sh` is unchanged (it installs the latest
+release or `ATOMIC_ROUTER_VERSION`); README install examples stay tagless. Release
+preconditions: tag `v0.2.0` and let the release workflow publish the 8 wasms, 3 binaries,
+`install.sh` and `SHA256SUMS`; a first boot on an older config keeps its own
+`[plugins] default` ids, and a fresh install resolves the `v0.2.0` ids once the tag
+exists.
+
+**Why.** The fix streams D180–D192 change default behaviour (port fallback, service,
+connect, sync states, alias chain merge, pre-failover stream errors), so the shipped
+binary and the plugin ids users install by default move to the `v0.2.0` release together.
+
+**Refs.** D152, D158, D179; `Cargo.toml`; `Cargo.lock`; `config/default.toml`;
+`crates/config/src/schema.rs`; `crates/atomic-router/tests/p13_distribution.rs`;
+`spec/data-shapes.md` §2.
+
+**Tests.** `cargo test -p atomic-router-config --lib`;
+`cargo test -p atomic-router --test p13_distribution`; the AGENTS.md verification
+sequence (fmt, clippy, check, wasm builds, workspace tests, conformance) and
+`cd ui && npm ci && npm run typecheck`.
+
+---
+
+## D195 — Docs and spec brought to D180–D192 truth; ADR bounds to D1–D195
+
+*2026-12-25*
+
+**Decision.** Update the living docs/spec where D180–D192 changed truth (old ADRs stay
+untouched): `docs/architecture.md` (bind fallback/readiness/CLI overrides, service mode,
+`connect`, sync triggers and `missing_settings`/counts, `admin_connect_info`/Connect page,
+CLI scope, clap flags, ADR bound D1–D195, ledger Q1–Q87), `docs/vision.md` (port
+fallback/service/connect, alias chain merge, bound D1–D195), `spec/data-shapes.md`
+(bound D79–D195, default ids `v0.2.0`), `spec/implementation-plan.md` (stream D187–D195
+history), `spec/L1-containers.md` (busy-port fallback, CLI-only process management, logs
+dir, client key sample), `spec/L2-components.md` (alias chain merge, settings wake,
+connect info, sync fields), `spec/L3-flows/mcp-admin.md` (20 admin ops), `spec/L3-flows/
+provider-load.md` (keyless no-op, setting-change wake), `spec/security.md` (sample key,
+service log location), and `spec/open-questions.md` (state 2026-12-25: no new gaps, skill
+budget held). Headers carry the latest ADR (`D1–D195` / `D79–D195`).
+
+**Why.** The fixes changed observable behaviour and the op count; leaving the headers at
+`D1–D178`/`D79–D192` or the flow lists at 19 ops would make the spec lie.
+
+**Refs.** D51, D180–D192; `docs/architecture.md`; `docs/vision.md`; `spec/*.md`.
+
+**Tests.** `grep` for stale `19 admin`, `v0.1.0` default ids and `D1–D178`/`D79–D192`
+headers; full AGENTS.md verification sequence.

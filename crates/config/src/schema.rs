@@ -115,18 +115,18 @@ impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
             default: vec![
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm"
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm".to_string(),
+                "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm".to_string(),
             ],
         }
     }
@@ -629,27 +629,11 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         ));
     }
 
-    let listeners = [
-        ("data", config.listen.data.as_str()),
-        ("mcp", config.listen.mcp.as_str()),
-        ("admin", config.listen.admin.as_str()),
-    ];
-    let mut parsed: Vec<(&str, &str, u16)> = Vec::new();
-    for (name, value) in listeners {
-        let (host, port) = parse_listen(value)
-            .map_err(|reason| ConfigError::new(format!("listen.{name}"), reason))?;
-        if port != 0
-            && parsed
-                .iter()
-                .any(|(other_host, _, other_port)| *other_host == host && *other_port == port)
-        {
-            return Err(ConfigError::new(
-                format!("listen.{name}"),
-                format!("duplicates another listener address {host}:{port}"),
-            ));
-        }
-        parsed.push((host, value, port));
-    }
+    validate_listeners([
+        ("listen.data", config.listen.data.as_str()),
+        ("listen.mcp", config.listen.mcp.as_str()),
+        ("listen.admin", config.listen.admin.as_str()),
+    ])?;
 
     if config.database.path.is_empty() {
         return Err(ConfigError::new("database.path", "must not be empty"));
@@ -670,6 +654,79 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 format!("entry {i} is not a plugin id: {id:?}"),
             ));
         }
+    }
+    Ok(())
+}
+
+/// Validates the three `[listen]` values: each must be `host:port` (non-empty host, port
+/// 0..=65535) and two listeners may not share a non-zero address; errors name `key` (the
+/// config key or the CLI flag that supplied the value).
+fn validate_listeners(listeners: [(&str, &str); 3]) -> Result<(), ConfigError> {
+    let mut parsed: Vec<(&str, &str, u16)> = Vec::new();
+    for (key, value) in listeners {
+        let (host, port) = parse_listen(value).map_err(|reason| ConfigError::new(key, reason))?;
+        if port != 0
+            && parsed
+                .iter()
+                .any(|(other_host, _, other_port)| *other_host == host && *other_port == port)
+        {
+            return Err(ConfigError::new(
+                key,
+                format!("duplicates another listener address {host}:{port}"),
+            ));
+        }
+        parsed.push((host, value, port));
+    }
+    Ok(())
+}
+
+/// Applies the CLI listener overrides (`--data-addr`, `--mcp-addr`, `--admin-addr`) over the
+/// boot config and re-validates the three listener addresses like `[listen]` (D180). `None`
+/// leaves the configured value; an invalid override or a duplicate non-zero address fails
+/// naming the flag (or `listen.<name>` when the value came from the config file).
+pub fn apply_listen_overrides(
+    config: &mut Config,
+    data: Option<&str>,
+    mcp: Option<&str>,
+    admin: Option<&str>,
+) -> Result<(), ConfigError> {
+    let proposed_data = data.unwrap_or(config.listen.data.as_str());
+    let proposed_mcp = mcp.unwrap_or(config.listen.mcp.as_str());
+    let proposed_admin = admin.unwrap_or(config.listen.admin.as_str());
+    validate_listeners([
+        (
+            if data.is_some() {
+                "--data-addr"
+            } else {
+                "listen.data"
+            },
+            proposed_data,
+        ),
+        (
+            if mcp.is_some() {
+                "--mcp-addr"
+            } else {
+                "listen.mcp"
+            },
+            proposed_mcp,
+        ),
+        (
+            if admin.is_some() {
+                "--admin-addr"
+            } else {
+                "listen.admin"
+            },
+            proposed_admin,
+        ),
+    ])?;
+    if let Some(value) = data {
+        config.listen.data = value.to_string();
+    }
+    if let Some(value) = mcp {
+        config.listen.mcp = value.to_string();
+    }
+    if let Some(value) = admin {
+        config.listen.admin = value.to_string();
     }
     Ok(())
 }
@@ -1083,14 +1140,14 @@ mod tests {
     fn default_plugin_list_is_the_eight_shipped_github_ids() {
         let config = parse_toml(DEFAULT_CONFIG).unwrap();
         let expected = [
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm",
-            "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm",
+            "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm",
         ];
         assert_eq!(config.plugins.default, expected);
     }
@@ -1113,5 +1170,34 @@ mod tests {
         assert!(err.to_string().contains("limits.budget_period"), "{err}");
         let err = parse_toml("[limits]\nbudget_usd = \"ten\"\n").unwrap_err();
         assert!(err.to_string().contains("limits.budget_usd"), "{err}");
+    }
+    #[test]
+    fn listen_overrides_apply_and_validate_like_config() {
+        let mut config = parse_toml("[listen]\ndata = \"127.0.0.1:9000\"\n").unwrap();
+        apply_listen_overrides(&mut config, Some("127.0.0.1:0"), None, None).unwrap();
+        assert_eq!(config.listen.data, "127.0.0.1:0");
+        assert_eq!(config.listen.mcp, "127.0.0.1:8788");
+
+        let err = apply_listen_overrides(&mut config, Some("nope"), None, None).unwrap_err();
+        assert_eq!(err.key.as_deref(), Some("--data-addr"), "{err}");
+        assert!(err.to_string().contains("host:port"), "{err}");
+        let err =
+            apply_listen_overrides(&mut config, None, Some("127.0.0.1:99999"), None).unwrap_err();
+        assert_eq!(err.key.as_deref(), Some("--mcp-addr"), "{err}");
+
+        // A duplicate non-zero address across an override and the config names the flag.
+        let mut config = parse_toml("[listen]\ndata = \"127.0.0.1:9000\"\n").unwrap();
+        let err =
+            apply_listen_overrides(&mut config, None, Some("127.0.0.1:9000"), None).unwrap_err();
+        assert_eq!(err.key.as_deref(), Some("--mcp-addr"), "{err}");
+        assert!(err.to_string().contains("duplicates"), "{err}");
+        // Port 0 may repeat across overrides and config.
+        let err = apply_listen_overrides(
+            &mut config,
+            Some("127.0.0.1:0"),
+            Some("127.0.0.1:0"),
+            Some("127.0.0.1:0"),
+        );
+        assert!(err.is_ok(), "{err:?}");
     }
 }

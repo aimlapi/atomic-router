@@ -102,8 +102,9 @@ sequenceDiagram
     participant S as store
 
     Note over Ctl: install: resolve dependencies first (topological, each atomic); a dependency failure → install_failed stage=dependency, dependent rolled back (D148)
-    Note over Ctl: install with catalog_ttl_s > 0 after install(): sync() → describe() → re-ingest; sync failure keeps catalog, sets sync_error, plugin stays active (D147)
-    Loop->>S: active plugins where catalog_ttl_s > 0 and now − synced_at ≥ ttl·1000
+    Note over Ctl: install with catalog_ttl_s > 0 and required settings satisfied: sync() → describe() → re-ingest; sync failure keeps catalog, sets sync_error, plugin stays active (D147); unset required setting → no sync(), synced_at unchanged, missing_settings (D184)
+    Note over Ctl: admin_settings_set on a dynamic plugin sets synced_at = 0 and notifies the loop (D185)
+    Loop->>S: active plugins where catalog_ttl_s > 0, missing_settings empty and now − synced_at ≥ ttl·1000
     Loop->>Ctl: refresh_plugin (single flight)
     Ctl->>H: describe() (snapshot) → sync() (sync_ms) → describe()
     H->>P: sync(); describe()
@@ -119,9 +120,12 @@ sequenceDiagram
     H->>S: nested request_attempts row on the caller's request (plugin_id = dependency, usage, cost)
 ```
 
-- **Sync**: `sync()` runs under `sync_ms` with the standard CPU/memory budget; missing
-  required settings → `ok`, snapshot unchanged. Admin refresh and the background loop call
-  it; boot and lazy lookup-miss refresh read the snapshot only.
+- **Sync**: `sync()` runs under `sync_ms` with the standard CPU/memory budget; while a
+  required setting is unset the host skips `sync()` (no-op), leaves `synced_at` unchanged
+  (still due) and lists the setting in `missing_settings` (D184). Admin refresh, a setting
+  change on a dynamic plugin (wakes the loop through a `Notify`, D185) and the background
+  loop call it; boot and lazy lookup-miss refresh read the snapshot only. An in-flight
+  setting change leaves the plugin due for the next pass.
 - **Errors**: dependency not declared `400 dependency_not_declared`; dependency not
   installed/incompatible `502 dependency_unavailable`; missing entry/model
   `404 unknown_entry` / `unknown_model`; `realtime` nested `400 unsupported_surface`; depth

@@ -16,8 +16,10 @@ Outbound HTTP/WS hosts must be listed in the descriptor's `hosts`.
 tools, media, pricing — must be synced from the provider: `sync()` fetches the live list,
 writes a JSON snapshot atomically under `/data`, and `describe()` returns that snapshot
 (static descriptor + snapshot entries). Set `catalog_ttl_s > 0` so the host calls `sync()`
-after install, on `admin_plugins_refresh` and from the background loop when the TTL
-expires. Static lists are only for fixed protocol surfaces (e.g. Hirebase's 16 API tools).
+after install, on `admin_plugins_refresh`, when the operator sets a required setting (the
+background loop wakes immediately, D185) and from the background loop when the TTL
+expires; with a required setting unset the host skips `sync()` (keyless no-op, the plugin
+stays due and reports `missing_settings`). Static lists are only for fixed protocol surfaces (e.g. Hirebase's 16 API tools).
 A new model/tool/price on an existing surface needs **no new plugin version**; only a new
 API surface or protocol shape does. Keep the snapshot format versioned and tolerate a
 missing/corrupt snapshot (describe returns the static descriptor); `sync()` with a required
@@ -178,9 +180,10 @@ tool:
   `sync()` first; `admin_plugins_remove` deletes it (record, catalog rows, module, data
   directory; 409 with `details.dependents` unless `force=true`);
   `admin_plugins_get` shows the record (`status`, `contract`, `hosts`, `sha256`,
-  `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`) and
-  descriptor. `admin_plugins_refresh` is also how to make a new snapshot appear right
-  after setting a key.
+  `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`,
+  `missing_settings`, `models_count`, `entries_count`) and descriptor. Setting a required
+  key on a dynamic plugin syncs automatically (D185); `admin_plugins_refresh` ("Sync
+  now") forces it.
 
 ## Test before shipping
 

@@ -46,6 +46,29 @@ fn read_wasm(managed_dir: &Path, plugin: &PluginRow) -> Result<Vec<u8>, String> 
     std::fs::read(&module_path).map_err(|error| format!("read {}: {error}", module_path.display()))
 }
 
+/// Required settings of a plugin that have neither an operator value nor a default, ordered
+/// by name (D184). A dynamic plugin with a missing required setting cannot sync: `sync()` is
+/// a no-op, so the host leaves `synced_at` untouched (still due) and clears `sync_error`.
+pub fn missing_required_settings(db: &Db, plugin_key: &str) -> Result<Vec<String>, RouterError> {
+    let rows = db
+        .list_settings(Some(plugin_key))
+        .map_err(catalog_internal)?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| row.required && row.value.is_none() && row.default.is_none())
+        .map(|row| row.name)
+        .collect())
+}
+
+/// Operator setting values of a plugin, ordered by name — an in-flight sync whose settings
+/// changed must leave the plugin due (`synced_at = 0`) so the next pass re-syncs (D185).
+fn settings_state(db: &Db, plugin_key: &str) -> Result<Vec<(String, Option<String>)>, RouterError> {
+    let rows = db
+        .list_settings(Some(plugin_key))
+        .map_err(catalog_internal)?;
+    Ok(rows.into_iter().map(|row| (row.name, row.value)).collect())
+}
+
 /// Re-describes every active plugin whose `described_at` is older than
 /// `min_interval_ms` (at least it), single flight per plugin key. A failure keeps the
 /// last good catalog and `described_at` and sets `status = 'error'` with `status_error`
@@ -145,6 +168,17 @@ pub async fn sync_and_ingest(
 ) -> Result<PluginRow, String> {
     let lock = plugin_lock(&plugin.plugin_key);
     let _guard = lock.lock().await;
+    // D184: a missing required setting makes sync() a no-op; do not advance `synced_at` so
+    // the plugin stays due and the next tick / wake syncs once the setting arrives.
+    let missing = missing_required_settings(db, &plugin.plugin_key).map_err(|e| e.to_string())?;
+    if !missing.is_empty() {
+        db.set_plugin_synced(&plugin.plugin_key, plugin.synced_at)
+            .map_err(|error| error.to_string())?;
+        let mut row = plugin.clone();
+        row.sync_error = None;
+        return Ok(row);
+    }
+    let settings_before = settings_state(db, &plugin.plugin_key).map_err(|e| e.to_string())?;
     let wasm = match read_wasm(managed_dir, plugin) {
         Ok(wasm) => wasm,
         Err(message) => {
@@ -178,7 +212,15 @@ pub async fn sync_and_ingest(
             return Err(message);
         }
     };
-    match apply_descriptor(db, plugin, &descriptor_json, &wasm, now_ms, now_ms, None) {
+    // D185: if a setting changed while sync()/describe() ran, keep the plugin due so the
+    // new configuration is synced on the next pass instead of waiting for the TTL.
+    let settings_after = settings_state(db, &plugin.plugin_key).map_err(|e| e.to_string())?;
+    let synced_at = if settings_before != settings_after {
+        0
+    } else {
+        now_ms
+    };
+    match apply_descriptor(db, plugin, &descriptor_json, &wasm, now_ms, synced_at, None) {
         Ok(updated) => Ok(updated),
         Err(error) => {
             let message = error.to_string();
@@ -188,8 +230,9 @@ pub async fn sync_and_ingest(
     }
 }
 
-/// The background `catalog_sync_loop` (D147): runs one pass immediately, then every
-/// `interval_s` seconds (`0` disables the loop): for each active plugin with
+/// The background `catalog_sync_loop` (D147, D185): runs one pass immediately, then every
+/// `interval_s` seconds (`0` disables the loop), or immediately when `wake` is notified
+/// (`admin_settings_set` on a dynamic plugin): for each active plugin with
 /// `catalog_ttl_s > 0` and `now - synced_at >= catalog_ttl_s * 1000`, single flight,
 /// `sync()` → `describe()` → ingest; failures log WARN and set `sync_error`.
 pub fn spawn_catalog_sync_loop(
@@ -198,6 +241,7 @@ pub fn spawn_catalog_sync_loop(
     managed_dir: PathBuf,
     interval_s: u64,
     lifecycle: Arc<tokio::sync::Mutex<()>>,
+    wake: Arc<tokio::sync::Notify>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if interval_s == 0 {
@@ -207,7 +251,10 @@ pub fn spawn_catalog_sync_loop(
         let mut ticker = tokio::time::interval(period);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
-            ticker.tick().await;
+            tokio::select! {
+                _ = ticker.tick() => {}
+                _ = wake.notified() => {}
+            }
             sync_stale_plugins(&db, &host, &managed_dir, &lifecycle).await;
         }
     })

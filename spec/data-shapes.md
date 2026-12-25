@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D178). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D195). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -105,6 +105,17 @@ CREATE TABLE aliases (
   target     TEXT NOT NULL,        -- canonical bare model name
   updated_at INTEGER NOT NULL
 );
+-- Single-step rename map (D72, D187): `routing` resolves an incoming model name once
+-- (`alias(name)` else `name`), and every `models.name` is `alias(declared_name)` else
+-- `declared_name`, recomputed in the same transaction on `set_alias`/`remove_alias`.
+-- An alias may shadow a real model name (the alias wins; the name is no longer canonical),
+-- and a row declared `alias` is renamed to `target`, so rows from different provider
+-- plugins join the target's price-sorted fallback chain and requests for the alias or the
+-- target use that chain. Alias changes take effect immediately (no refresh/cache);
+-- `aliases_set` requires an existing canonical target that is not itself an alias key and
+-- `alias != target`. Dangling aliases stay stored and resolve to `unknown_model` 404
+-- (D105); `/v1/models` lists canonical `models.name` values and `?include=aliases`
+-- attaches alias names to their target.
 
 CREATE TABLE requests (
   id                TEXT PRIMARY KEY,   -- UUIDv7
@@ -183,12 +194,18 @@ than the window (attempts cascade) at boot and every 24 h (D68).
 ## 2. Boot config (`config.toml`)
 
 TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
-`--config <path>` flag (besides `--version` and the `rotate-admin-token` subcommand,
-D136, D152) (D45, D71, D82). The default contents live in the repo at
+`--config <path>` flag (besides `--version`, the `rotate-admin-token` and `connect`
+subcommands and the `service install|uninstall|status|start|stop|restart` subcommands, D136,
+D152, D182, D192) (D45, D71, D82). The default contents live in the repo at
 `config/default.toml`, embedded in the binary and written on first boot if the file is
 absent. It is the only configuration **file**; all other configuration is in the database
 (D24). Keys absent take the default shown; unknown keys, bad TOML or bad values fail boot
-with a message naming the key (D82, D101).
+with a message naming the key (D82, D101). The global `--data-addr`, `--mcp-addr` and
+`--admin-addr` (`host:port`) flags override `[listen]` for one run in memory (not written
+back to `config.toml`), validated with the same rules as `[listen]`; errors name the flag
+(D180). `--help` documents config discovery, the listeners (port `0` = OS-assigned,
+busy-port fallback), the readiness line, `--version`, `rotate-admin-token`, `connect` and
+the `service` subcommands with examples (D181).
 
 **Validation (D101).** Every key is type-checked; a value is invalid when: a timeout or
 `cpu_budget_ms` is <= 0; `max_instances < 1`; `max_realtime_sessions` is outside
@@ -196,8 +213,9 @@ with a message naming the key (D82, D101).
 or `tool_rounds` < 1; `refresh_min_interval_ms < 0` or `retention_days < 0`; `[system_prompt]
 enabled` is not a boolean, `text` is non-empty but all whitespace, or `mcp_url` is non-empty
 and not an `http://`/`https://` URL with a non-empty host and no whitespace (D129); a
-`[listen]` value is not `host:port` (non-empty host, port 0..=65535; two listeners may not
-share a non-zero address); `[database] path` is empty; `[paths] managed_dir` is neither
+`[listen]` value (or its `--data-addr`/`--mcp-addr`/`--admin-addr` override) is not
+`host:port` (non-empty host, port 0..=65535; two listeners may not share a non-zero
+address); `[database] path` is empty; `[paths] managed_dir` is neither
 absolute nor `~`-rooted; `[plugins] default` is not an array of plugin-id strings;
 `[limits] rate_limit_rpm` < 0; `[limits] budget_usd` negative or non-finite, or
 `budget_period` outside `"day"`/`"month"`/`"total"` (D141); `[limits] catalog_check_interval_s` < 0
@@ -221,14 +239,14 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_aimlapi.wasm",
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_openrouter.wasm",
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_fal.wasm",
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_monid.wasm",
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_hirebase.wasm",
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_atomic_mail.wasm",
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jev.wasm",
-  "github:aimlapi/atomic-router:v0.1.0:atomic_router_provider_jobs.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm",
+  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm",
 ]
 
 [timeouts]                 # ms unless suffixed _s (D59, D82) — scope table below
@@ -331,22 +349,31 @@ never altered and shadow a same-name catalog entry. With monid's 5,202 entries, 
 uncapped would merge megabytes; `matching` + 64 keeps the merge to tens of KB and
 `prompt_breakdown.merged_tools` reports the capped merge.
 
-**Dynamic catalog sync (D147).** A plugin declares `catalog_ttl_s` (0 = static) and
-implements `sync()` (provider-contract.md). Host triggers: (1) after a successful
-`install()` hook when `catalog_ttl_s > 0` — `sync()` under `sync_ms`, then `describe()`
-and re-ingest; a sync failure or timeout keeps the pre-sync catalog, sets
-`plugins.sync_error`, and leaves the plugin `active` (install still succeeds); with
-required settings unset `sync()` is a no-op, so default installs stay fast; (2)
-`admin_plugins_refresh` — describe, then for `catalog_ttl_s > 0` sync + describe +
-re-ingest; sync failure keeps the catalog, sets `sync_error`, returns 200 `Plugin`
-(`status = active`); (3) the background `catalog_sync_loop` (composition root, first pass
-right after the readiness line, then every `[limits] catalog_check_interval_s = 60`, 0
-disables): for each active plugin with `catalog_ttl_s > 0` and
+**Dynamic catalog sync (D147, D184, D185).** A plugin declares `catalog_ttl_s` (0 = static)
+and implements `sync()` (provider-contract.md). The host treats a plugin with a required
+setting that has neither an operator value nor a default as **not syncable**: `sync()` is
+not called (it would be a no-op), `synced_at` is left unchanged (still due, 0 after
+install), `sync_error` is cleared, and `Plugin.missing_settings` lists those settings. The
+install path therefore keeps keyless default installs fast and offline and leaves the
+plugin due. Host triggers: (1) after a successful `install()` hook when `catalog_ttl_s > 0`
+— for a syncable plugin `sync()` under `sync_ms`, then `describe()` and re-ingest; a sync
+failure or timeout keeps the pre-sync catalog, sets `plugins.sync_error`, and leaves the
+plugin `active` (install still succeeds); (2) `admin_plugins_refresh` — describe, then for
+`catalog_ttl_s > 0` and a syncable plugin sync + describe + re-ingest; a missing required
+setting returns 200 `Plugin` with `synced_at` unchanged and no `sync_error`; sync failure
+keeps the catalog, sets `sync_error`, returns 200 `Plugin` (`status = active`); (3) the
+background `catalog_sync_loop` (composition root, first pass right after the readiness
+line, then every `[limits] catalog_check_interval_s = 60`, 0 disables the loop and the
+wake): for each active plugin with `catalog_ttl_s > 0` and
 `now - synced_at >= catalog_ttl_s * 1000`, single flight, `sync()` → `describe()` →
-ingest, warnings on failure; success sets `synced_at = now` and clears `sync_error`.
-Boot describe and lazy lookup-miss refresh read the snapshot only (no sync). A setting
-change through `admin_settings_set` on a plugin with `catalog_ttl_s > 0` sets
-`synced_at = 0` so the next loop tick re-syncs (D155).
+ingest, warnings on failure; success sets `synced_at = now` and clears `sync_error`. A
+setting change through `admin_settings_set` on a plugin with `catalog_ttl_s > 0` sets
+`synced_at = 0` and wakes the loop immediately (`Notify`) so the new configuration syncs
+without waiting for the tick (D155, D185); the call returns before the sync runs and the
+sync is bounded by `sync_ms`. If a setting changes while a `sync()` is in flight, that
+sync applies its descriptor with `synced_at = 0` so the next pass re-syncs the new
+configuration (D185). Boot describe and lazy lookup-miss refresh read the snapshot only
+(no sync).
 
 **Spend budget (D141).** With `[limits] budget_usd > 0`, every billable data-plane request
 (chat, embeddings, audio, decisions, images, realtime; not `/v1/models`, `/healthz`,
@@ -397,14 +424,20 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   `plugins/`, `models/` → write the default `config.toml` at the effective config path if
   absent → open the database (create `0600`, WAL, migrate, tighten `-wal`/`-shm`) → load
   or create `admin.token` (32 random bytes hex, 0600; an existing token must be ≥ 32 ASCII
-  graphic chars or boot fails) → bind the three listeners (`host:port`; port `0` accepted)
-  → log INFO the MCP Host allowlist and WARN for every non-loopback listener → install
+  graphic chars or boot fails) → bind the three listeners (`host:port`; port `0` accepted;
+  when a configured address cannot be bound, e.g. the port is busy, log WARN naming the
+  listener, configured address, bound address and error, and bind the same host on an
+  OS-assigned port `:0`, D180) → log INFO the MCP Host allowlist and WARN for every
+  non-loopback listener → install
   `[plugins] default` (dependencies resolved transitively, D148) → ensure every active
   plugin's declared dependencies are installed (missing ones resolved/installed, warning on
   failure) → describe active plugins (snapshot catalogs only, no sync) → log INFO
   `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the readiness
   line, D105) → start the background `catalog_sync_loop` (first pass immediately, D147).
-  Logs go to **stderr** (D105).
+  Logs go to **stderr** (D105). The readiness addresses are the actual bound ones; every
+  self-reference uses them: the injected system-prompt MCP URL (unless overridden), the
+  MCP Host allowlist, the non-loopback WARNs, while the admin UI uses relative URLs
+  (D180).
 
 **Managed directory layout** (`~/.atomic-router/`):
 
@@ -415,7 +448,32 @@ admin.token                       admin bearer token, 32 random bytes hex, mode 
 plugins/<slug>/module.wasm        the copied wasm component
 plugins/<slug>/data/              the plugin's private data dir, the only WASI preopen (/data); holds plugin-owned catalog snapshots (JSON)
 models/                           reserved (empty in v1)
+logs/                             service logs (created by `service install`, D182)
 ```
+
+**Service mode (D182, D183).** `atomic-router service install|uninstall|status|start|stop|restart`
+manages a login service that runs `atomic-router --config <absolute config path>`; `--config`
+is respected and `install` first ensures the config exists (writing the embedded default if
+missing, via the bootstrap). macOS: LaunchAgent
+`~/Library/LaunchAgents/com.aimlapi.atomic-router.plist` (Label `com.aimlapi.atomic-router`,
+`ProgramArguments = [exe, --config, abs_config]`, `RunAtLoad = true`, `KeepAlive = true`,
+`StandardOutPath`/`StandardErrorPath` under `~/.atomic-router/logs/`), installed with
+`launchctl bootout` (ignored) → `launchctl bootstrap gui/<uid> <plist>` (fallback
+`launchctl load -w`) → `enable gui/<uid>/com.aimlapi.atomic-router` → `kickstart -k
+gui/<uid>/com.aimlapi.atomic-router`. Linux: systemd user unit
+`~/.config/systemd/user/atomic-router.service` (`ExecStart=<exe> --config <abs_config>`,
+`Restart=on-failure`, `WantedBy=default.target`, output appended under
+`~/.atomic-router/logs/`), installed with `systemctl --user daemon-reload` and
+`systemctl --user enable --now atomic-router.service`, printing the
+`loginctl enable-linger $USER` hint. Other OSes return a clear error. `status` reports
+installed/not (unit file) and running/not (`launchctl print gui/<uid>/<label>` /
+`systemctl --user is-active --quiet atomic-router.service`), plus unit path and log dir;
+`start`/`stop`/`restart` require the unit; `uninstall` boots out / disables, removes the
+unit and leaves config and data. `install.sh` runs `service install` by default after
+installing the binary (`ATOMIC_ROUTER_NO_SERVICE=1` skips it; a failed service install
+prints the manual commands and still exits 0) and prints step lines
+(Downloading/Verifying checksum/Installing/Starting service) with `curl --progress-bar` on
+a terminal stderr (D183).
 
 `<slug>`: `github_<org>_<repo>__<asset>` or `local_<stem>`, lowercased, chars outside
 `[a-z0-9._-]` → `_` (D77).
@@ -487,13 +545,15 @@ message names the deadline, setting or limit where relevant), and the request re
 | `chain_exhausted` | 502 | every target failed before commit and the last failure was a module protocol failure (no more specific kind) |
 | `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: an attempt deadline, see details, D105) |
 | `wasm_trap` | 502 | module trapped, exceeded `cpu_budget_ms`, or ran out of memory |
-| `provider_error` | provider status | the provider's own error, message unchanged (D16) |
+| `provider_error` | provider status (502 when an in-band pre-commit stream `finish` error had no HTTP status, D188) | the provider's own error, message unchanged (D16) |
 | `internal` | 500 | router bug |
 | `cancelled` | 499 | client disconnected (record only) |
 
 **Terminal-failure rule (last-failure-wins, D81)** — the same text in architecture §11 and
 the flows: chain exhausted before commit → the last attempt's failure in its own kind:
-provider error → `provider_error`; deadline (`first_event_ms` or the surface deadline) →
+provider error (module `provider-error`, or a stream `finish` with `reason = "error"` before
+any client event was written, whose attempt row has `http_status` NULL, D188) →
+`provider_error`; deadline (`first_event_ms` or the surface deadline) →
 `timeout` 504; trap / `cpu_budget` / memory → `wasm_trap` 502; missing setting →
 `configuration_error` 400; session limit → `overloaded` 503; module protocol failure
 (undecodable or schema-less result envelope) → `chain_exhausted` 502; `total_ms` expiry
@@ -637,7 +697,7 @@ Realtime server `error` event + close 1011; the commit point is the first server
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79) — compared in constant time against the file re-read on each request, so
-`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 19
+`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 20
 `admin_*` MCP tools ride the any-key MCP plane (D79): anything reaching `/mcp` can call
 all of them. Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
 only when the MCP request carries `Authorization: Bearer <admin token>` or `[mcp]
@@ -667,7 +727,8 @@ Plugin      { id, plugin_key, slug, source: "github"|"local", source_ref, versio
               sha256, status: "active"|"error"|"incompatible", status_error: string|null,
               contract, hosts: [string], installed_at, updated_at, described_at,
               dependencies: [string], missing_dependencies: [string],  // D148
-              catalog_ttl_s: number, synced_at: number, sync_error: string|null }  // D147
+              catalog_ttl_s: number, synced_at: number, sync_error: string|null,  // D147
+              missing_settings: [string], models_count: number, entries_count: number }  // D184, D186
 Descriptor  the descriptor JSON view in provider-contract.md (input_schema/output_schema are objects)
 SettingDesc { name, kind: "string"|"secret"|"bool"|"number"|"url", required: bool,
               default: string|null, description: string|null }
@@ -694,7 +755,38 @@ Attempt     { id, request_id, attempt_index, kind: "model"|"tool"|"media", plugi
               latency_ms, tokens_in, tokens_out, cached_tokens_in, cost_usd,
               usage: object|null, error_code: string|null, error_message: string|null, started_at }
 Price       { currency: "USD", rules: [{ measure, rate, per }] }
+ConnectInfo { version, data_url, mcp_url, admin_url, ui_url, admin_token_path,
+              client_key: { mode: "any"|"required", sample: "atomic-router-local",
+                            note, required_keys_count },
+              models: { chat, realtime, decision, audio_tts, audio_stt, embedding }, // counts, 0 when none
+              counts: { plugins, tools },   // installed plugin rows; catalog tool+media entries
+              skills_uri: "skill://router/atomic-router/SKILL.md",
+              snippets: { freehand, claude_code, cursor, openai_sdk, mcp } }   // D190
+ConnectFreehand  { title, description, api_base, api_key, mcp_url }
+ConnectClaudeCode { title, description, env: { ANTHROPIC_BASE_URL, ANTHROPIC_AUTH_TOKEN }, shell }
+ConnectCursor    { title, description, base_url, api_key, mcp: { url, headers: { Authorization } } }
+ConnectOpenAiSdk { title, description, base_url, api_key, python, node }
+ConnectMcp       { title, description, config: { mcpServers: { "atomic-router": { url, headers: { Authorization } } } }, json }
 ```
+
+**`admin_connect_info` (`GET /connect`, D190).** Client connection UX: the URLs are
+derived from the listener addresses actually bound at boot (port 0 resolved, wildcard
+hosts mapped to loopback `127.0.0.1` / `[::1]`): `data_url = http://<data addr>` (no
+`/v1`), `mcp_url = http://<mcp addr>/mcp`, `admin_url = http://<admin addr>/api/v1/admin`,
+`ui_url = http://<admin addr>/`. `client_key.mode` is `"any"` when `[auth] data_tokens` is
+empty (D15) and `"required"` when non-empty (D136); `required_keys_count` is the number of
+configured tokens, `sample` is always the non-secret `atomic-router-local`, and `note`
+states the rule (`required` mode tells clients to replace the sample with a configured
+token). Snippets always use the sample as the API key and contain the bound URLs:
+Freehand (`api_base: <data_url>/v1`, `api_key`, `mcp_url`), Claude Code
+(`ANTHROPIC_BASE_URL=<data_url>`, `ANTHROPIC_AUTH_TOKEN=<sample>`), Cursor (`base_url:
+<data_url>/v1`, `api_key`, MCP url + `Authorization: Bearer <sample>`), OpenAI SDK
+(`base_url`, `api_key`, Python + Node snippets), generic MCP (`mcpServers` config with
+the MCP URL and `Authorization: Bearer <sample>` header + pretty JSON). No secret values
+appear in the response over REST or MCP: the admin token is returned only as
+`admin_token_path` (the local UI shows the path and a `cat <path>` copy command; the
+value never leaves the file), and `[auth] data_tokens` entries appear only as
+`required_keys_count`.
 
 **Admin UI serving (D131, D132).** The same listener serves the embedded SolidJS SPA
 (`ui/dist`, crate `atomic-router-admin-ui`) on every non-API `GET`/`HEAD` path: `GET /`
@@ -713,7 +805,13 @@ MCP only with the admin bearer or `[mcp] reveal_secrets = true` (D135). Alias na
 read, exceeds `max_plugin_bytes` or fails describe is 400 `invalid_request` (`details.field
 = "source"`); a failed fresh install removes `plugins/<slug>/` and its rows (D136). `admin_settings_set` with `{"value": null}` clears the operator
 value back to unset (kind validation skipped, D102); on a plugin with `catalog_ttl_s > 0`
-it sets `synced_at = 0` so the next `catalog_sync_loop` tick re-syncs (D155). `admin_records_list` order is
+it sets `synced_at = 0` and wakes the background `catalog_sync_loop` immediately so the
+plugin re-syncs in the background without waiting for the tick (D155, D185); the response
+is the updated `Setting` and returns before the sync finishes. `Plugin.missing_settings` is
+the sorted list of required settings with no operator value and no default
+(`sync_error` is null and a dynamic plugin with any entry is shown as needing its key);
+`models_count` / `entries_count` are the catalog rows currently stored for the plugin
+(D184, D186). `admin_records_list` order is
 `started_at DESC, id DESC`; `before` is the cursor `"<started_at>:<id>"` (the last item of
 the previous page), exclusive under that order (D105).
 
@@ -723,9 +821,9 @@ the previous page), exclusive under that order (D105).
 | 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`) |
 | 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm", "settings"?: {<name>: <string>}}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107; missing dependencies install first, D148) |
 | 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}?force=true?` | → `{"removed":true}` (data dir removed too); 409 `conflict` `details.dependents` when installed dependents exist and `force` is not true (D148) |
-| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`, D147) |
+| 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout → `status = error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`; missing required setting is a 200 no-op with `synced_at` unchanged, D147, D184) |
 | 6 | `admin_settings_list` | GET `/settings` | query `plugin_id?`, `reveal?` (bool, default false) → `{"items":[Setting]}` |
-| 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102) |
+| 7 | `admin_settings_set` | PUT `/settings/{plugin_id}/{name}` | body `{"value":"…" \| null}` → `Setting` (null clears; else validates kind, D73, D102; dynamic plugin: `synced_at = 0` + wake the sync loop, D185) |
 | 8 | `admin_aliases_list` | GET `/aliases` | — → `{"items":[Alias]}` |
 | 9 | `admin_aliases_set` | PUT `/aliases/{alias}` | body `{"target":"…"}` → `Alias` (validates target, D72) |
 | 10 | `admin_aliases_remove` | DELETE `/aliases/{alias}` | — → `{"removed":true}` |
@@ -738,6 +836,7 @@ the previous page), exclusive under that order (D105).
 | 17 | `admin_tools_reset_price` | DELETE `/tools/{plugin_id}/{kind}/{local_name}/price` | — → `ToolEntry` |
 | 18 | `admin_records_list` | GET `/records` | query `limit?` (1..500, default 50), `before?` (cursor `"<started_at>:<id>"`, exclusive), `model?`, `alias?` (requested model equals alias), `plugin?` (an attempt has this `plugin_id`), `kind?`, `status?` → `{"items":[Record],"counts":Counts,"budget":Budget}` (ordered `started_at DESC, id DESC`); REST also `format?=json|csv` or `Accept: text/csv` → CSV (D141) |
 | 19 | `admin_records_get` | GET `/records/{id}` | — → `{"request":Record,"attempts":[Attempt]}` |
+| 20 | `admin_connect_info` | GET `/connect` | — → `ConnectInfo` (bound listener URLs, client key mode/sample/count, per-surface model counts, plugin/tool counts, skill URI and client snippets; never secret values, D190) |
 
 `admin_records_list` counts and budget (D141): `Counts = {requests, tokens_in, tokens_out,
 cached_tokens_in, cost_usd, by_model: [{model, requests, cost_usd}], by_alias: [{alias,
@@ -869,7 +968,7 @@ no other installed entry has it).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is an opaque string; total
   order is `name` ascending byte order) and lists every catalog entry by registered MCP
   name with its manifest's `description` and `inputSchema` (object, parsed from the stored
-  JSON text), plus `search_tool` and the 19 `admin_*` tools. With dynamic catalogs (D147)
+  JSON text), plus `search_tool` and the 20 `admin_*` tools. With dynamic catalogs (D147)
   the list can be thousands of entries (monid 5,202 → 53 pages); clients that need one
   tool use `search_tool` rather than walking every page. `tools/call` resolves an entry
   by registered `mcp_name`, else a normalized registered name, else the declared
@@ -948,7 +1047,7 @@ start; D55, D89, D109).
 
 | thing | default | ADR |
 | --- | --- | --- |
-| data / MCP / admin ports | 8787 / 8788 / 8789 on 127.0.0.1 (port 0 = OS-assigned) | D71, D82 |
+| data / MCP / admin ports | 8787 / 8788 / 8789 on 127.0.0.1 (port 0 = OS-assigned; busy port → same host OS-assigned + WARN, D180) | D71, D82 |
 | managed directory | `~/.atomic-router` | D71 |
 | database | `~/.atomic-router/router.sqlite3` | D71 |
 | timeouts | `first_event_ms` 30000, `idle_ms` 60000, `total_ms` 600000, `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000, `sync_ms` 180000 (scopes in §2) | D59, D82, D147 |
@@ -960,7 +1059,7 @@ start; D55, D89, D109).
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; unique declared name; unique `skill://<skill>/SKILL.md` | D137 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 40 KiB total | D65, D153 |
-| admin ops | 19 | D63 |
+| admin ops | 20 | D63, D190 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers) | D136 |

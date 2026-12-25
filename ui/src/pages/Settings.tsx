@@ -21,7 +21,7 @@ export function Settings() {
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false);
 
-  const [plugins] = createResource(async () => (await adminApi.plugins.list()).items as Plugin[]);
+  const [plugins, { refetch: refetchPlugins }] = createResource(async () => (await adminApi.plugins.list()).items as Plugin[]);
 
   const [settings, { refetch, mutate }] = createResource(
     () => ({ plugin: pluginFilter(), reveal: reveal() }),
@@ -171,7 +171,17 @@ export function Settings() {
           return adminApi.settings.set(current.plugin_id, current.name, value);
         }}
         onSaved={(updated) => {
-          toast.success(`Saved ${updated.name}`);
+          const plugin = (plugins() ?? []).find(
+            (item) => item.id === updated.plugin_id || item.plugin_key === updated.plugin_key,
+          );
+          if (plugin && plugin.catalog_ttl_s > 0) {
+            // A dynamic plugin with a required setting just set (or cleared) syncs in the
+            // background; tell the operator and refresh the plugin state (D186).
+            toast.info(`Sync started for ${plugin.slug} — the catalog refreshes in the background`);
+            void refetchPlugins();
+          } else {
+            toast.success(`Saved ${updated.name}`);
+          }
           mutate((items) => (items ? items.map((s) => (s.plugin_key === updated.plugin_key && s.name === updated.name ? updated : s)) : items));
           void refetch();
         }}

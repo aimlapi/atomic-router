@@ -5,7 +5,7 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -20,7 +20,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 
 | crate dir | package | owns | component |
 | --- | --- | --- | --- |
-| `crates/atomic-router` | `atomic-router` | binary `atomic-router`; bootstrap: parse `--config`, load config, open store, build components, bind three listeners, boot default plugins, run | composition root |
+| `crates/atomic-router` | `atomic-router` | binary `atomic-router`; bootstrap: parse `--config` and listener overrides, load config, open store, build components, bind three listeners (busy port → OS-assigned fallback, D180), boot default plugins, run; `service` login-service management (D182) | composition root |
 | `crates/config` | `atomic-router-config` | boot config schema (`config/default.toml` embedded), first-boot write, path resolution, validation, bootstrap order | `config` |
 | `crates/store` | `atomic-router-store` | SQLite connection, migrations (`migrations/0001_init.sql`), typed queries, all writes, the `SettingsSource` implementation (D102) | `store` |
 | `crates/telemetry` | `atomic-router-telemetry` | request/attempt records, bounded channel + writer task, drop counter, cost computation (D62), retention prune | `telemetry` |
@@ -30,7 +30,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-host` | `atomic-router-provider-host` | Wasmtime engine, WIT bindings (`wit/provider.wit`), instance pool, `describe`/`install`/`invoke`, streams, realtime sessions, host imports (settings snapshot via injected `SettingsSource`, `http-fetch` allowlist, WS, log, clock), budgets, deadlines, cancellation | `provider_host` |
 | `crates/ingress` | `atomic-router-ingress` | data-plane axum router (route table D76), wire-format detection, the system-prompt injection (D129) and catalog tool merge into chat `tools` (D88), attempt loop + commit point (D56), tool-resolution loop (D61/D88/D90), SSE/WS encoding, request id, error encoding, realtime WebSocket | `ingress` |
 | `crates/mcp` | `atomic-router-mcp` | `rmcp` 3.x Streamable HTTP server at `/mcp`: tools/list, tools/call, `search_tool`, admin tools (from `control`), skills, `instructions` | `mcp` |
-| `crates/control` | `atomic-router-control` | the 19 admin operations as annotated functions, axum admin router, REST bearer token check | `control` |
+| `crates/control` | `atomic-router-control` | the 20 admin operations as annotated functions, axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
 | `crates/control-macros` | `atomic-router-control-macros` | `#[admin_op]` proc-macro: REST route + MCP tool schema from one function | `control` |
 | `crates/shared` | `atomic-router-shared` | `RouterError` + envelopes, surface/wire-format/kind enums, ids (UUIDv7), `price`/`sort_price`, naming/slug normalization, `validate` (D84 descriptor rules, D97), `settings::SettingsSource` (D102) | cross-cutting |
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
@@ -63,6 +63,7 @@ skills/add-a-plugin/SKILL.md
 crates/atomic-router/Cargo.toml
 crates/atomic-router/src/main.rs
 crates/atomic-router/src/lib.rs
+crates/atomic-router/src/service.rs
 crates/atomic-router/tests/harness.rs
 crates/atomic-router/tests/support/mod.rs
 crates/atomic-router/tests/p0_boot.rs
@@ -77,6 +78,7 @@ crates/atomic-router/tests/p7_admin_ui.rs
 crates/atomic-router/tests/p8_security_ops.rs
 crates/atomic-router/tests/p9_cost_prompt.rs
 crates/atomic-router/tests/p10_wire_media.rs
+crates/atomic-router/tests/p16_connect.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -124,6 +126,7 @@ crates/control/src/auth.rs    crates/control/src/router.rs
 crates/control/src/plugins.rs crates/control/src/settings.rs
 crates/control/src/aliases.rs crates/control/src/models.rs
 crates/control/src/tools.rs   crates/control/src/records.rs
+crates/control/src/connect.rs
 
 crates/control-macros/Cargo.toml  crates/control-macros/src/lib.rs
 
@@ -163,6 +166,7 @@ crates/test-dep-plugin/Cargo.toml  crates/test-dep-plugin/src/lib.rs
 crates/store/migrations/0004_dynamic_catalogs_dependencies.sql
 crates/atomic-router/tests/p11_dynamic_catalogs.rs  crates/atomic-router/tests/p12_dependencies.rs
 crates/atomic-router/tests/p13_distribution.rs
+crates/atomic-router/tests/p14_service.rs
 skills/atomic-router-plugins/SKILL.md  skills/atomic-router-security/SKILL.md
 install.sh
 
@@ -251,6 +255,14 @@ consistent):
   `crates/atomic-router/tests/p4_mcp_admin.rs` updated the skills counts 1→3;
   `crates/atomic-router/Cargo.toml` moved `reqwest` to dependencies; `telemetry` gained a
   `tempfile` dev-dependency.
+- **fix-sA (D180–D183)**: `crates/atomic-router/src/lib.rs` (busy-port fallback,
+  `ListenOverrides`, `bind_listener`), `crates/config/src/schema.rs`
+  (`apply_listen_overrides`, listener validation helper), `crates/atomic-router/src/main.rs`
+  (listener flags, `--help` docs, `service` subcommand), new
+  `crates/atomic-router/src/service.rs`, `install.sh` (step lines, `--progress-bar` on a
+  tty, `service install` by default, `ATOMIC_ROUTER_NO_SERVICE=1`), tests `p13_distribution`
+  (progress/service cases) and new `p14_service`; no new dependencies, workflow unchanged
+  (shellcheck already runs `install.sh`; the workspace test runs the new tests).
 
 ## Test doubles and harness
 
@@ -389,7 +401,7 @@ opaque envelope; tool-call events suppressed; `tool_rounds = 1`); `p3_tool_loop_
 fed back); `p3_media_entry_uses_media_ms` (attempt `kind = media`, `surface = media`).
 
 **P4** `p4_admin_rest_auth` (no/wrong token 401, token ok); `p4_admin_all_ops_parity` (all
-19 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
+20 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
 (unit with synthetic entries: sorted by name, page 100, cursor stable); `p4_price_edit`
 (set operator price → survives refresh → reset restores plugin price; `sort_price`
 recomputed); `p4_search_tool_fts` (mapping, phrase quoting, empty query, limit clamp,
@@ -431,7 +443,11 @@ with token; unknown `/api/v1/admin/*` 404 admin envelope still bearer-gated; wro
 405; unknown `/api/...` paths stay JSON 404/405, never `index.html`);
 `p7_admin_ui_embedded_dist_matches_disk` (every committed file under `ui/dist` is served
 byte-identical to disk; embedded index equals `ui/dist/index.html`; referenced assets
-exist on disk).
+exist on disk); `p7_admin_ui_bundle_covers_dependency_and_sync_views` (D147, D148, D184,
+D186 UI strings in the committed bundle); `p7_admin_ui_plugin_json_carries_dependency_and_sync_fields`
+(Plugin JSON carries D147/D148/D184/D186 fields: `dependencies`, `missing_dependencies`,
+`catalog_ttl_s`, `synced_at`, `sync_error`, `missing_settings`, `models_count`,
+`entries_count`).
 
 **P7** `p7_system_prompt_every_client_format_stream_and_non_stream` (all three chat routes ×
 stream/non-stream: the fake upstream sees the injected instruction as `messages[0]`, before
@@ -518,10 +534,13 @@ exceed the defaults.
 
 **Golden fixtures** are compared in `p3_golden_chat_formats` and by the kit.
 
-**D147–D153** `p11_dynamic_catalogs` (test-plugin dynamic fixture: static before sync,
-snapshot entries after, install/admin-refresh/background TTL sync, sync failure keeps the
-snapshot and sets `sync_error`, missing settings no-op; caps 8192/8192/16 MiB; merge
-default `matching`, `merge_max` cap and `merged_tools`; empty price rules null pricing);
+**D147–D153, D184–D186** `p11_dynamic_catalogs` (test-plugin dynamic fixture: static
+before sync, snapshot entries after, install/admin-refresh/background TTL sync, sync
+failure keeps the snapshot and sets `sync_error`, missing settings no-op leaves
+`synced_at = 0` and lists `missing_settings`, setting the key wakes the loop immediately
+(3600 s tick) and fills the catalog without `admin_plugins_refresh`, `admin_plugins_refresh`
+still syncs; caps 8192/8192/16 MiB; merge default `matching`, `merge_max` cap and
+`merged_tools`; empty price rules null pricing);
 `p12_dependencies` (closure over the loopback GitHub stub: pinned id, same-repo key → same
 tag, `/releases/latest` redirect, already installed, missing local dep, dependency failure
 `stage = dependency`; `call-plugin` success/undeclared/unavailable/unknown entry/depth/
@@ -530,7 +549,37 @@ and `force`; boot transitive default install; conformance `dependencies` + `call
 `p13_distribution` (default config = 8 GitHub ids; `ATOMIC_ROUTER_GITHUB_TOKEN` sent to
 the stub and 404 message; `install.sh` fixture checksum/OS-arch/version/install-dir;
 `--version`; bundled skills 4 + ≤ 40 KiB; `jobs` install pulls its three dependencies and
-its first opaque call passes the conformance kit).
+its first opaque call passes the conformance kit; D183: install step lines
+Downloading/Verifying checksum/Installing/Starting service, service install by default,
+`ATOMIC_ROUTER_NO_SERVICE=1` skips it, a failed service install prints the manual command
+and still exits 0).
+
+**D180–D183** `p14_service`: `p14_boot_busy_port_falls_back_and_admin_is_reachable`
+(occupied data port → same host on another OS-assigned port, fallback WARN, admin
+`/healthz` 200 on the actual address); `p14_data_addr_override_zero_works_and_avoids_fallback`
+(`--data-addr 127.0.0.1:0` replaces a busy configured port, no fallback WARN);
+`p14_cli_addr_overrides_are_validated_like_config` (bad override / duplicate names the
+flag); `p14_launch_agent_plist_contents` and `p14_systemd_unit_contents` (pure unit
+generation, XML/systemd escaping); `p14_help_documents_config_ports_readiness_and_service`
+(binary `--help` names config discovery, `[listen]` ports/port 0/busy fallback, the
+readiness line on stderr, `--version`, `rotate-admin-token`, `service` subcommands and the
+listener flags); `p14_macos_service_install_status_uninstall_with_launchctl_shim` and
+`p14_linux_service_install_status_uninstall_with_systemctl_shim` (temp HOME + fake
+`launchctl`/`systemctl` on PATH: install writes the default config and unit, install is
+idempotent, status installed/running, stop/start/restart, uninstall removes the unit and
+keeps config/data).
+
+**P16 client connection UX (D190–D192)** `p16_connect_rest_and_mcp_any_key_mode` (REST
+`GET /connect` bearer-gated; MCP `admin_connect_info` parity; URLs from the bound
+listeners incl. port-0 ports in every snippet; `client_key.mode = "any"`, sample
+`atomic-router-local`; counts after installing the test plugin: 1 plugin / 2 tools / six
+models; no admin token in REST or MCP output; wrong method 405);
+`p16_connect_required_data_tokens_mode` (`[auth] data_tokens` of 2 → `mode =
+"required"`, `required_keys_count = 2`, note, no token values in REST or MCP output);
+`p16_connect_cli_summary_live_and_fallback` (`atomic-router --help` lists `connect`;
+`atomic-router connect` against a live router prints bound URLs, count line, admin token
+path, sample key, five client snippets and the skills URI, and never the admin token
+value; with no router running it falls back to config-derived URLs and notes the gap).
 
 ## Verification commands
 
@@ -594,3 +643,5 @@ rebuild the SPA only when `ui/src` changes with `cd ui && npm ci && npm run buil
 and commits `crates/conformance/fixtures/wasm/incompatible.wasm` with the `incompatible`
 recipe above (rebuilt for contract 0.2.0 in D147).
 `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the integration tests.
+The `--help` contract is checked by `cargo run -p atomic-router -- --help` and by
+`p14_help_documents_config_ports_readiness_and_service` (the workspace test runs it).

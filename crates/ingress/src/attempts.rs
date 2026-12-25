@@ -19,6 +19,9 @@ pub enum AttemptFailure {
     MissingSetting { plugin_id: String, setting: String },
     /// Module protocol failure (undecodable or schema-less envelope).
     Protocol(String),
+    /// In-band provider stream `finish` with `reason = "error"` before any response
+    /// event was written to the client (no HTTP status was observed).
+    ProviderEvent { code: String, message: String },
 }
 
 impl AttemptFailure {
@@ -41,6 +44,9 @@ impl AttemptFailure {
             .with_details(json!({ "plugin_id": plugin_id, "setting": setting })),
             AttemptFailure::Protocol(message) => {
                 RouterError::new(ErrorKind::ChainExhausted, message.clone())
+            }
+            AttemptFailure::ProviderEvent { code, message } => {
+                RouterError::provider_error(502, code.clone(), message.clone())
             }
         }
     }
@@ -70,12 +76,16 @@ impl AttemptFailure {
             AttemptFailure::Trap(_) => "wasm_trap".to_string(),
             AttemptFailure::MissingSetting { .. } => "configuration_error".to_string(),
             AttemptFailure::Protocol(_) => "chain_exhausted".to_string(),
+            AttemptFailure::ProviderEvent { code, .. } => code.clone(),
         }
     }
 
     /// `error_message`: the router error message (never content or secrets).
     pub fn error_message(&self) -> String {
-        self.to_router_error().message
+        match self {
+            AttemptFailure::ProviderEvent { message, .. } => message.clone(),
+            _ => self.to_router_error().message,
+        }
     }
 }
 

@@ -315,7 +315,8 @@ async fn p3_extensions() {
             "x_trace": "keep-me"
         })
     }
-    let routes: [(&str, fn(bool) -> Value); 3] = [
+    type BodyBuilder = fn(bool) -> Value;
+    let routes: [(&str, BodyBuilder); 3] = [
         ("/v1/chat/completions", chat_ext_body),
         ("/v1/responses", responses_ext_body),
         ("/v1/messages", anthropic_ext_body),

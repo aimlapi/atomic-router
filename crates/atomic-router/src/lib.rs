@@ -1,5 +1,7 @@
 //! The composition root: boot order, the three listeners and the readiness line
-//! (data-shapes §2, D71, D82, D105).
+//! (data-shapes §2, D71, D82, D105, D180).
+
+pub mod service;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,12 +15,28 @@ use atomic_router_shared::settings::SettingsSource;
 use atomic_router_shared::surface::PluginStatus;
 use tokio::net::TcpListener;
 
-/// Runs the router: resolves the boot config, boots, and serves until killed.
-pub async fn run(cli_config: Option<PathBuf>) -> anyhow::Result<()> {
+/// CLI listener overrides (`--data-addr`, `--mcp-addr`, `--admin-addr`), applied over the
+/// boot config and validated like `[listen]` (D180).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListenOverrides {
+    pub data: Option<String>,
+    pub mcp: Option<String>,
+    pub admin: Option<String>,
+}
+
+/// Runs the router: resolves the boot config, applies CLI listener overrides, boots, and
+/// serves until killed.
+pub async fn run(cli_config: Option<PathBuf>, overrides: ListenOverrides) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let mut resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    atomic_router_config::schema::apply_listen_overrides(
+        &mut resolved.config,
+        overrides.data.as_deref(),
+        overrides.mcp.as_deref(),
+        overrides.admin.as_deref(),
+    )?;
     init_tracing();
     serve(resolved).await
 }
@@ -38,15 +56,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         load_or_create_admin_token(&resolved.managed_dir).context("load admin.token")?;
 
     let listen = &resolved.config.listen;
-    let data_listener = TcpListener::bind(&listen.data)
-        .await
-        .with_context(|| format!("bind data listener {}", listen.data))?;
-    let mcp_listener = TcpListener::bind(&listen.mcp)
-        .await
-        .with_context(|| format!("bind mcp listener {}", listen.mcp))?;
-    let admin_listener = TcpListener::bind(&listen.admin)
-        .await
-        .with_context(|| format!("bind admin listener {}", listen.admin))?;
+    let data_listener = bind_listener("data", &listen.data).await?;
+    let mcp_listener = bind_listener("mcp", &listen.mcp).await?;
+    let admin_listener = bind_listener("admin", &listen.admin).await?;
 
     let data_addr = data_listener.local_addr().context("data local_addr")?;
     let mcp_addr = mcp_listener.local_addr().context("mcp local_addr")?;
@@ -131,18 +143,29 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         db.clone(),
         limits.telemetry_queue.max(1) as usize,
     ));
-    let control = Arc::new(atomic_router_control::Control::new(
-        db.clone(),
-        host.clone(),
-        resolved.managed_dir.clone(),
-        admin_token,
-        limits.max_plugin_bytes.max(1) as u64,
-        limits.refresh_min_interval_ms.max(0) as u64,
-        limits.body_limit_bytes.max(1) as usize,
-        limits.budget_usd.max(0.0),
-        limits.budget_period.clone(),
-        telemetry.pending_spend_micros(),
-    ));
+    let data_tokens_count = resolved.config.auth.data_tokens.len();
+    let control = Arc::new(
+        atomic_router_control::Control::new(
+            db.clone(),
+            host.clone(),
+            resolved.managed_dir.clone(),
+            admin_token,
+            limits.max_plugin_bytes.max(1) as u64,
+            limits.refresh_min_interval_ms.max(0) as u64,
+            limits.body_limit_bytes.max(1) as usize,
+            limits.budget_usd.max(0.0),
+            limits.budget_period.clone(),
+            telemetry.pending_spend_micros(),
+        )
+        .with_connect(
+            atomic_router_control::connect::ListenAddrs {
+                data: data_addr,
+                mcp: mcp_addr,
+                admin: admin_addr,
+            },
+            data_tokens_count,
+        ),
+    );
     // Retention prune at boot and every 24 h (data-shapes §1, D68; dropped counter D89).
     let retention_days = resolved.config.telemetry.retention_days;
     atomic_router_telemetry::prune::prune_at_boot(&db, retention_days, &telemetry);
@@ -220,9 +243,12 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
 
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
 
-    // D147: the background dynamic-catalog sync loop starts right after the readiness line
-    // (first pass immediately, then every `catalog_check_interval_s`; 0 disables it).
+    // D147, D185: the background dynamic-catalog sync loop starts right after the readiness
+    // line (first pass immediately, then every `catalog_check_interval_s`; 0 disables it).
+    // `admin_settings_set` wakes it for an immediate pass on a setting change.
     let catalog_check_interval_s = limits.catalog_check_interval_s.max(0) as u64;
+    let catalog_wake = Arc::new(tokio::sync::Notify::new());
+    control.set_catalog_wake(catalog_wake.clone());
     if catalog_check_interval_s > 0 {
         atomic_router_catalog::refresh::spawn_catalog_sync_loop(
             db.clone(),
@@ -230,6 +256,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             resolved.managed_dir.clone(),
             catalog_check_interval_s,
             control.lifecycle_handle(),
+            catalog_wake,
         );
     }
 
@@ -358,6 +385,41 @@ fn fetch_default_asset(
     Ok(bytes)
 }
 
+/// Binds one listener on its configured `host:port`. When the configured address cannot be
+/// bound (e.g. another process holds the port), logs a WARN and binds the same host on an
+/// OS-assigned port (`:0`) instead (D180); the actual bound address is what the readiness
+/// line, the system-prompt MCP URL and the MCP Host allowlist use.
+async fn bind_listener(name: &str, configured: &str) -> anyhow::Result<TcpListener> {
+    match TcpListener::bind(configured).await {
+        Ok(listener) => Ok(listener),
+        Err(error) => {
+            let fallback = fallback_addr(configured)?;
+            let listener = TcpListener::bind(&fallback).await.with_context(|| {
+                format!("bind {name} listener {configured} (and fallback {fallback}): {error}")
+            })?;
+            let bound = listener
+                .local_addr()
+                .with_context(|| format!("{name} local_addr"))?;
+            tracing::warn!(
+                listener = name,
+                configured = %configured,
+                bound = %bound,
+                error = %error,
+                "configured listener address unavailable; fell back to an OS-assigned port on the same host"
+            );
+            Ok(listener)
+        }
+    }
+}
+
+/// The same host as `configured` (`host:port`) on port 0 (OS-assigned).
+fn fallback_addr(configured: &str) -> anyhow::Result<String> {
+    let Some((host, _port)) = configured.rsplit_once(':') else {
+        anyhow::bail!("listen address {configured:?} must be host:port");
+    };
+    Ok(format!("{host}:0"))
+}
+
 /// Logs a WARN line when a listener bound a non-loopback address (D136).
 fn warn_non_loopback(name: &str, addr: std::net::SocketAddr, note: &str) {
     if !addr.ip().is_loopback() {
@@ -444,6 +506,90 @@ pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> 
     }
     let (_path, token) = write_admin_token(managed_dir)?;
     Ok(token)
+}
+
+/// `atomic-router connect`: prints a copy-pasteable connection summary (data/MCP/admin
+/// URLs, client API key guidance, admin token path, a snippet per client and the MCP
+/// skills URI; D192). Uses the running router's `GET /connect` (actual bound URLs and
+/// catalog counts) when the admin listener answers with the local token, else the
+/// config-derived URLs (port 0 is noted as OS-assigned).
+pub async fn connect(cli_config: Option<PathBuf>) -> anyhow::Result<()> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let token_path = resolved.managed_dir.join("admin.token");
+    let token = std::fs::read_to_string(&token_path)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty());
+    let info = match fetch_connect_info(&resolved, token.as_deref()).await {
+        Some(info) => info,
+        None => {
+            let data_url =
+                atomic_router_control::connect::http_base_from_str(&resolved.config.listen.data);
+            let admin_base =
+                atomic_router_control::connect::http_base_from_str(&resolved.config.listen.admin);
+            let mcp_url = format!(
+                "{}/mcp",
+                atomic_router_control::connect::http_base_from_str(&resolved.config.listen.mcp)
+            );
+            let admin_url = format!("{admin_base}/api/v1/admin");
+            let ui_url = format!("{admin_base}/");
+            atomic_router_control::connect::connect_info_json(
+                &data_url,
+                &mcp_url,
+                &admin_url,
+                &ui_url,
+                &token_path.display().to_string(),
+                resolved.config.auth.data_tokens.len(),
+                serde_json::json!({}),
+                0,
+                0,
+            )
+        }
+    };
+    print!(
+        "{}",
+        atomic_router_control::connect::render_connect_summary(&info)
+    );
+    if info["models"]
+        .as_object()
+        .is_none_or(|models| models.is_empty())
+    {
+        println!(
+            "\nNote: the router is not answering on the configured admin listener (or a port is 0); start it and re-run `atomic-router connect`, or open the admin UI Connect page, for live bound URLs and catalog counts."
+        );
+    }
+    Ok(())
+}
+
+/// Fetches `GET /api/v1/admin/connect` from the configured admin listener when it has a
+/// non-zero port and the local admin token is present; `None` otherwise (CLI fallback).
+async fn fetch_connect_info(
+    resolved: &ResolvedConfig,
+    token: Option<&str>,
+) -> Option<serde_json::Value> {
+    let token = token?;
+    let listen = &resolved.config.listen.admin;
+    if listen.rsplit_once(':').is_some_and(|(_, port)| port == "0") {
+        return None;
+    }
+    let base = atomic_router_control::connect::http_base_from_str(listen);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(800))
+        .build()
+        .ok()?;
+    let response = client
+        .get(format!("{base}/api/v1/admin/connect"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    response.json::<serde_json::Value>().await.ok()
 }
 
 /// `atomic-router rotate-admin-token`: writes a fresh 32-byte hex token to

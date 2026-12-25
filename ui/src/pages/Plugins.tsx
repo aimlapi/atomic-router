@@ -1,5 +1,5 @@
 import { A, useNavigate } from '@solidjs/router';
-import { For, Show, createResource, createSignal } from 'solid-js';
+import { For, Show, createEffect, createResource, createSignal, onCleanup } from 'solid-js';
 import { DependencyBadges } from '../components/DependencyBadges';
 import { PageHeader } from '../components/PageHeader';
 import { RemovePluginDialog } from '../components/RemovePluginDialog';
@@ -17,7 +17,16 @@ import { adminApi, errorDependents, errorMessage } from '../lib/api';
 import { formatRelative, formatTimestamp, formatTtl, shortHash } from '../lib/format';
 import { toast } from '../lib/toast';
 import type { Plugin } from '../lib/types';
-import { pluginDependents, pluginDisplayName, pluginStatusColor, refreshTooltip } from '../lib/status';
+import {
+  SYNC_POLL_MS,
+  catalogCountsLabel,
+  catalogState,
+  needsSettingsMessage,
+  pluginDependents,
+  pluginDisplayName,
+  pluginStatusColor,
+  refreshTooltip,
+} from '../lib/status';
 
 interface SettingPair {
   key: string;
@@ -28,6 +37,15 @@ export function Plugins() {
   const navigate = useNavigate();
   const [plugins, { refetch }] = createResource(async () => (await adminApi.plugins.list()).items);
   const [refreshing, setRefreshing] = createSignal(false);
+
+  // While a dynamic catalog sync is running (for example right after a key was set), poll so
+  // "Syncing…" turns into counts without a manual refresh (D186).
+  const anySyncing = () => (plugins() ?? []).some((plugin) => catalogState(plugin) === 'syncing');
+  createEffect(() => {
+    if (!anySyncing()) return;
+    const timer = window.setInterval(() => void refetch(), SYNC_POLL_MS);
+    onCleanup(() => window.clearInterval(timer));
+  });
 
   const [installOpen, setInstallOpen] = createSignal(false);
   const [source, setSource] = createSignal('');
@@ -225,11 +243,42 @@ export function Plugins() {
                         <Show when={plugin.catalog_ttl_s > 0} fallback={<Badge color="gray">static</Badge>}>
                           <Badge color="blue">dynamic</Badge>
                           <div class="mt-1 text-xs text-muted-foreground">TTL {formatTtl(plugin.catalog_ttl_s)}</div>
+                        </Show>
+                        <Show when={catalogState(plugin) === 'needs-settings'}>
+                          <div class="mt-1.5 max-w-[260px] rounded-lg border border-warning/40 bg-warning/10 px-2 py-1 text-xs">
+                            <div class="flex items-start gap-1">
+                              <Icon name="alert" class="mt-0.5 size-3.5 shrink-0 text-warning" />
+                              <span class="whitespace-normal">{needsSettingsMessage(plugin)}</span>
+                            </div>
+                            <A
+                              href={`/plugins/${encodeURIComponent(plugin.id)}?tab=settings`}
+                              class="mt-0.5 inline-flex font-medium text-brand hover:underline"
+                            >
+                              Set {plugin.missing_settings.join(', ')} →
+                            </A>
+                          </div>
+                        </Show>
+                        <Show when={catalogState(plugin) === 'syncing'}>
+                          <div class="mt-1 flex items-center gap-1.5 text-xs text-brand">
+                            <Spinner class="size-3.5 py-0" />
+                            Syncing…
+                          </div>
+                        </Show>
+                        <Show
+                          when={
+                            catalogState(plugin) !== 'needs-settings' &&
+                            catalogState(plugin) !== 'syncing' &&
+                            (plugin.catalog_ttl_s === 0 || plugin.synced_at > 0)
+                          }
+                        >
+                          <div class="mt-1 text-xs text-muted-foreground">{catalogCountsLabel(plugin)}</div>
+                        </Show>
+                        <Show when={plugin.catalog_ttl_s > 0 && plugin.synced_at > 0}>
                           <div
                             class="mt-0.5 text-xs text-muted-foreground"
-                            title={plugin.synced_at ? formatTimestamp(plugin.synced_at) : undefined}
+                            title={formatTimestamp(plugin.synced_at)}
                           >
-                            {plugin.synced_at ? `synced ${formatRelative(plugin.synced_at)}` : 'never synced'}
+                            synced {formatRelative(plugin.synced_at)}
                           </div>
                         </Show>
                         <Show when={plugin.sync_error}>

@@ -1,25 +1,37 @@
 ---
 name: atomic-router-security
-description: atomic-router caveats and risks — any-key MCP equals admin, loopback defaults, secrets and 0600 state, plugin sandbox and dependencies, what data leaves the machine per plugin, confirmation-before-send, budgets, unsigned plugins.
+description: atomic-router caveats and risks — client key rule (any key unless data_tokens), any-key MCP equals admin, loopback defaults, secrets and 0600 state, service logs, plugin sandbox and dependencies, what data leaves the machine per plugin, confirmation-before-send, budgets, unsigned plugins.
 ---
 
 # atomic-router security, caveats and risks
 
-- **Any key, no key.** The data plane (`:8787`) and MCP plane (`:8788/mcp`) accept any key
-  or none (D15); only the admin REST plane (`:8789/api/v1/admin`) requires the bearer token
-  from `<managed_dir>/admin.token` (mode 0600, rotate live with
-  `atomic-router rotate-admin-token`).
-- **Anything reaching `/mcp` is admin.** All 19 `admin_*` tools are callable over MCP, so
-  a local process or web page that can POST to `/mcp` can read settings (secrets masked;
-  plaintext `reveal=true` only with the admin bearer on the request or
-  `[mcp] reveal_secrets = true`) and change configuration (install/remove plugins, prices,
-  aliases). Bind loopback (default; non-loopback logs a WARN), use `[mcp] allowed_hosts`
-  and `[auth] data_tokens` + `[limits] rate_limit_rpm` + `[cors] allowed_origins` when
-  exposing the router.
+- **Client key rule: any key, no key.** The data plane (`:8787`) and MCP plane
+  (`:8788/mcp`) accept any key or none (D15) — clients paste the non-secret sample
+  `atomic-router-local`. Setting `[auth] data_tokens` (each ≥ 8 chars) switches the data
+  plane to required mode: every data-plane request must carry `Authorization: Bearer
+  <token>` or `x-api-key: <token>` matching one configured entry; MCP stays any-key. Only
+  the admin REST plane (`:8789/api/v1/admin`) requires the bearer token from
+  `<managed_dir>/admin.token` (mode 0600, rotate live with
+  `atomic-router rotate-admin-token`). The Connect page, `atomic-router connect` and
+  `admin_connect_info` (`GET /connect`) report the mode, the sample key and the token
+  path — never the admin token or `data_tokens` values (only a count).
+- **Anything reaching `/mcp` is admin.** All 20 `admin_*` tools (including
+  `admin_connect_info`) are callable over MCP, so a local process or web page that can
+  POST to `/mcp` can read settings (secrets masked; plaintext `reveal=true` only with the
+  admin bearer on the request or `[mcp] reveal_secrets = true`) and change configuration
+  (install/remove plugins, prices, aliases). Bind loopback (default; non-loopback logs a
+  WARN), use `[mcp] allowed_hosts` and `[auth] data_tokens` + `[limits] rate_limit_rpm` +
+  `[cors] allowed_origins` when exposing the router. `atomic-router connect` and the
+  Connect page fall back to configured URLs when the router is down; that is display
+  only, no auth bypass.
 - **Secrets and state.** Secrets live in `~/.atomic-router/router.sqlite3` (plus `-wal`/
   `-shm`, mode 0600) — no encryption at rest; `admin.token` and the first-boot
   `config.toml` are 0600 too. Keys never appear in records, error messages or logs;
-  `/metrics` carries aggregate counters only.
+  `/metrics` carries aggregate counters only. The login service
+  (`atomic-router service install`, started by `install.sh` unless
+  `ATOMIC_ROUTER_NO_SERVICE=1`) runs as your user and writes stdout/stderr to
+  `~/.atomic-router/logs/` — admin op audit lines land there (no secret values); rotate
+  the admin token or stop the service with `atomic-router service uninstall`.
 - **Plugins are unsigned.** The trust anchor is the GitHub tag you install; sha256 is
   recorded and shown by `admin_plugins_get`. A plugin runs sandboxed: default-deny WASI
   with one preopen `/data` (its own directory), no env/stdio/sockets, outbound HTTP/WS only

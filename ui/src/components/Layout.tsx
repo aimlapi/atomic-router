@@ -5,8 +5,9 @@ import { cn } from '../lib/cn';
 import { theme, toggleTheme } from '../lib/theme';
 import { Icon } from './ui/Icon';
 
-const NAV = [
+const NAV: { href: string; label: string; icon: string; prominent?: boolean }[] = [
   { href: '/', label: 'Overview', icon: 'dashboard' },
+  { href: '/connect', label: 'Connect', icon: 'key', prominent: true },
   { href: '/plugins', label: 'Plugins', icon: 'plug' },
   { href: '/models', label: 'Models', icon: 'cpu' },
   { href: '/tools', label: 'Tools & media', icon: 'wrench' },
@@ -48,7 +49,9 @@ export function Layout(props: ParentProps) {
                 'mb-[2px] flex items-center gap-2 rounded-md p-2 text-sm transition-all duration-200 ease-in hover:bg-sidebar-accent',
                 isActive(location.pathname, item.href)
                   ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
-                  : 'text-sidebar-foreground',
+                  : item.prominent
+                    ? 'bg-brand/10 font-medium text-brand hover:bg-brand/15'
+                    : 'text-sidebar-foreground',
               )}
             >
               <Icon name={item.icon} class="size-4" />

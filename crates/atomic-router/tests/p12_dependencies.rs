@@ -920,10 +920,7 @@ async fn p12_depth_limit() {
     // Chain A: 8 caller copies (depth 8 allowed).
     let mut stems_a = Vec::new();
     for index in 0..8 {
-        stems_a.push(format!(
-            "atomic_router_test_dep_plug{}",
-            format!("a{index}")
-        ));
+        stems_a.push(format!("atomic_router_test_dep_pluga{index}"));
     }
     for (index, stem) in stems_a.iter().enumerate() {
         let bytes = if index == 0 {
@@ -947,10 +944,7 @@ async fn p12_depth_limit() {
     // Chain B: 9 caller copies (depth 9 exceeds the limit).
     let mut stems_b = Vec::new();
     for index in 0..9 {
-        stems_b.push(format!(
-            "atomic_router_test_dep_plug{}",
-            format!("b{index}")
-        ));
+        stems_b.push(format!("atomic_router_test_dep_plugb{index}"));
     }
     for (index, stem) in stems_b.iter().enumerate() {
         let bytes = if index == 0 {

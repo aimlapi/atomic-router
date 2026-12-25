@@ -1,6 +1,6 @@
 # Flow — Admin operations: MCP admin tools and admin REST (D37, D63)
 
-- **Trigger.** An agent calls one of the 19 `admin_*` MCP tools, or an operator/script calls
+- **Trigger.** An agent calls one of the 20 `admin_*` MCP tools, or an operator/script calls
   the matching route under `/api/v1/admin`.
 - **Preconditions.** Router running; for REST, `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (D69, D79; constant-time, rotatable live). The MCP admin
@@ -31,7 +31,7 @@ sequenceDiagram
 
 ## Notes
 
-- **Parity by construction** (D37, D63): 19 functions, each annotated `#[admin_op]`, generate
+- **Parity by construction** (D37, D63): 20 functions, each annotated `#[admin_op]`, generate
   the axum route and the MCP tool (name, description from the function's doc comment, JSON
   input schema, text-JSON result; D105).
   The list, REST paths and MCP names are the table in
@@ -64,7 +64,7 @@ sequenceDiagram
 
 The admin listener also serves the embedded SolidJS SPA (`ui/dist`, crate
 `atomic-router-admin-ui`) on every non-API `GET`/`HEAD` path (`/`, client routes,
-`/assets/*`); the SPA calls the same 19 REST routes with the same bearer token from
+`/assets/*`); the SPA calls the same 20 REST routes with the same bearer token from
 `<managed_dir>/admin.token`, stored in the browser's `localStorage`. `/api/v1/admin/*`
 behavior is unchanged and unknown `/api/...` paths stay JSON 404. Flow:
 [`admin-ui.md`](./admin-ui.md).

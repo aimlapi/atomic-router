@@ -56,7 +56,45 @@ fn missing_dependencies(plugin: &PluginRow, all: &[PluginRow]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn plugin_json(plugin: &PluginRow, all: &[PluginRow]) -> Value {
+/// Required setting names with neither an operator value nor a default, per plugin key
+/// (D184); computed on read so the UI can show "Needs api_key".
+fn missing_settings_by_plugin(db: &Db) -> HashMap<String, Vec<String>> {
+    let mut out: HashMap<String, Vec<String>> = HashMap::new();
+    if let Ok(rows) = db.list_settings(None) {
+        for row in rows {
+            if row.required && row.value.is_none() && row.default.is_none() {
+                out.entry(row.plugin_key).or_default().push(row.name);
+            }
+        }
+    }
+    out
+}
+
+/// Catalog row counts per plugin key: `(models, entries)`.
+fn catalog_counts_by_plugin(db: &Db) -> (HashMap<String, usize>, HashMap<String, usize>) {
+    let mut models: HashMap<String, usize> = HashMap::new();
+    if let Ok(rows) = db.list_models() {
+        for row in rows {
+            *models.entry(row.plugin_key).or_insert(0) += 1;
+        }
+    }
+    let mut entries: HashMap<String, usize> = HashMap::new();
+    if let Ok(rows) = db.list_entries() {
+        for row in rows {
+            *entries.entry(row.plugin_key).or_insert(0) += 1;
+        }
+    }
+    (models, entries)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn plugin_json(
+    plugin: &PluginRow,
+    all: &[PluginRow],
+    missing_settings: Vec<String>,
+    models_count: usize,
+    entries_count: usize,
+) -> Value {
     json!({
         "id": plugin.id,
         "plugin_key": plugin.plugin_key,
@@ -77,12 +115,25 @@ pub(crate) fn plugin_json(plugin: &PluginRow, all: &[PluginRow]) -> Value {
         "catalog_ttl_s": plugin.catalog_ttl_s,
         "synced_at": plugin.synced_at,
         "sync_error": plugin.sync_error,
+        "missing_settings": missing_settings,
+        "models_count": models_count,
+        "entries_count": entries_count,
     })
 }
 
 pub(crate) fn plugin_json_single(db: &Db, plugin: &PluginRow) -> Value {
     let all = db.list_plugins().unwrap_or_default();
-    plugin_json(plugin, &all)
+    let missing_settings = missing_settings_by_plugin(db)
+        .remove(&plugin.plugin_key)
+        .unwrap_or_default();
+    let (mut models, mut entries) = catalog_counts_by_plugin(db);
+    plugin_json(
+        plugin,
+        &all,
+        missing_settings,
+        models.remove(&plugin.plugin_key).unwrap_or(0),
+        entries.remove(&plugin.plugin_key).unwrap_or(0),
+    )
 }
 
 pub(crate) fn setting_desc_json(desc: &SettingDesc) -> Value {
@@ -955,10 +1006,18 @@ impl Control {
     /// Lists installed plugins ordered by plugin_key ascending.
     async fn plugins_list(&self, _args: PluginsListArgs) -> Result<Value, RouterError> {
         let plugins = self.db.list_plugins().map_err(store_internal)?;
+        let mut missing = missing_settings_by_plugin(&self.db);
+        let (mut models, mut entries) = catalog_counts_by_plugin(&self.db);
         Ok(json!({
             "items": plugins
                 .iter()
-                .map(|plugin| plugin_json(plugin, &plugins))
+                .map(|plugin| plugin_json(
+                    plugin,
+                    &plugins,
+                    missing.remove(&plugin.plugin_key).unwrap_or_default(),
+                    models.remove(&plugin.plugin_key).unwrap_or(0),
+                    entries.remove(&plugin.plugin_key).unwrap_or(0),
+                ))
                 .collect::<Vec<_>>(),
         }))
     }

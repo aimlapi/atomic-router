@@ -164,7 +164,8 @@ async fn p7_system_prompt_every_client_format_stream_and_non_stream() {
     assert!(instruction.contains(&format!("http://{}/mcp", h.mcp_addr)));
 
     let client = reqwest::Client::new();
-    let routes: [(&str, fn(bool) -> Value); 3] = [
+    type BodyBuilder = fn(bool) -> Value;
+    let routes: [(&str, BodyBuilder); 3] = [
         ("/v1/chat/completions", chat_request),
         ("/v1/responses", responses_request),
         ("/v1/messages", anthropic_request),
