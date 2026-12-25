@@ -1,14 +1,87 @@
 use std::path::PathBuf;
 
+use atomic_router::ListenOverrides;
+use atomic_router::service::ServiceAction as ServiceActionImpl;
 use clap::{Parser, Subcommand};
+
+const AFTER_HELP: &str = r#"CONFIG
+  The boot config is TOML, read once at start. By default atomic-router reads
+  ~/.atomic-router/config.toml. On first run (file missing) the built-in default config is
+  written there (mode 0600) and parent directories are created. Use --config <PATH> to
+  point at another file; a missing --config file is written the same way. Keys absent from
+  the file take their documented defaults; unknown keys or bad values fail boot naming the
+  key.
+
+LISTENERS
+  [listen] data, mcp and admin are host:port addresses bound at boot:
+    data  = "127.0.0.1:8787"   standardized OpenAI/Anthropic/embedding/audio/decision APIs
+    mcp   = "127.0.0.1:8788"   MCP Streamable HTTP at /mcp
+    admin = "127.0.0.1:8789"   admin REST /api/v1/admin + admin UI
+  Port 0 binds an OS-assigned free port. When a configured port is busy (or cannot be
+  bound), atomic-router logs a WARN and binds the same host on an OS-assigned port (:0);
+  the actual addresses appear in the readiness line and are used everywhere the router
+  refers to itself (the injected system-prompt MCP URL, the MCP Host allowlist).
+  Override a listener for one run with --data-addr, --mcp-addr or --admin-addr
+  (host:port, validated like [listen]; not written back to the config file).
+
+READINESS
+  When boot finishes (database, admin token, listeners, default plugins), atomic-router
+  prints one INFO readiness line to stderr:
+    listening data=<addr> mcp=<addr> admin=<addr>
+  The addresses are the real bound ones (use them when a port was 0 or fell back).
+
+SERVICE
+  atomic-router service install     install the login service and start it now (runs on
+                                    every login; writes the default config if missing)
+  atomic-router service uninstall   stop it and remove the unit (config and data stay)
+  atomic-router service status      print installed/running, unit path and log directory
+  atomic-router service start | stop | restart
+  macOS: LaunchAgent ~/Library/LaunchAgents/com.aimlapi.atomic-router.plist managed with
+  launchctl (Label com.aimlapi.atomic-router, RunAtLoad, KeepAlive).
+  Linux: systemd user unit ~/.config/systemd/user/atomic-router.service managed with
+  systemctl --user (Restart=on-failure, WantedBy=default.target); run
+  `loginctl enable-linger $USER` to keep it running without logging in.
+  The unit runs `atomic-router --config <absolute config path>`; logs go to
+  ~/.atomic-router/logs/. Other operating systems report a clear error.
+
+EXAMPLES
+  atomic-router                                   # first run writes the default config, serves
+  atomic-router --config ./router.toml            # use another boot config
+  atomic-router --data-addr 127.0.0.1:0 --mcp-addr 127.0.0.1:0 --admin-addr 127.0.0.1:0
+  atomic-router rotate-admin-token                # new admin token; old token stops working
+  atomic-router --version                         # print the version
+  atomic-router service install                   # start now and on every login
+  atomic-router service status                    # installed? running? which unit and logs?
+  atomic-router service uninstall                 # remove the unit, keep config and data
+"#;
 
 /// atomic-router — a local router for everything an agent needs.
 #[derive(Debug, Parser)]
-#[command(name = "atomic-router", version = env!("CARGO_PKG_VERSION"), about)]
+#[command(
+    name = "atomic-router",
+    version = env!("CARGO_PKG_VERSION"),
+    about,
+    long_about = "atomic-router — a local router for everything an agent needs.\n\nOne binary: OpenAI/Anthropic-compatible data plane, MCP server, admin REST API + UI, SQLite telemetry.",
+    after_help = AFTER_HELP,
+    after_long_help = AFTER_HELP
+)]
 struct Cli {
-    /// Path to the boot config (default: ~/.atomic-router/config.toml).
+    /// Path to the boot config (default: ~/.atomic-router/config.toml; written with the
+    /// built-in defaults on first run when missing).
     #[arg(long, value_name = "PATH", global = true)]
     config: Option<PathBuf>,
+    /// Override [listen] data for this run (host:port; port 0 = OS-assigned; a busy port
+    /// falls back to an OS-assigned port with a WARN).
+    #[arg(long, value_name = "HOST:PORT", global = true)]
+    data_addr: Option<String>,
+    /// Override [listen] mcp for this run (host:port; port 0 = OS-assigned; a busy port
+    /// falls back to an OS-assigned port with a WARN).
+    #[arg(long, value_name = "HOST:PORT", global = true)]
+    mcp_addr: Option<String>,
+    /// Override [listen] admin for this run (host:port; port 0 = OS-assigned; a busy port
+    /// falls back to an OS-assigned port with a WARN).
+    #[arg(long, value_name = "HOST:PORT", global = true)]
+    admin_addr: Option<String>,
     #[command(subcommand)]
     command: Option<Command>,
 }
@@ -22,15 +95,57 @@ enum Command {
     /// key guidance, the admin token path, a snippet per client (Freehand, Claude Code,
     /// Cursor, OpenAI SDK, generic MCP) and the MCP skills URI.
     Connect,
+    /// Install, remove, inspect or control the login service (macOS LaunchAgent or Linux
+    /// systemd user unit) that runs `atomic-router --config <config>`.
+    Service {
+        #[command(subcommand)]
+        action: ServiceAction,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+enum ServiceAction {
+    /// Install the service unit, enable it and start it now (starts on every login too);
+    /// writes the default config if it does not exist yet.
+    Install,
+    /// Stop the service, boot it out and remove the unit file; config and data are kept.
+    Uninstall,
+    /// Report whether the service is installed and running, with the unit and log paths.
+    Status,
+    /// Start the installed service.
+    Start,
+    /// Stop the running service (it stays installed; `start` brings it back).
+    Stop,
+    /// Restart the installed service.
+    Restart,
+}
+
+impl From<ServiceAction> for ServiceActionImpl {
+    fn from(action: ServiceAction) -> Self {
+        match action {
+            ServiceAction::Install => ServiceActionImpl::Install,
+            ServiceAction::Uninstall => ServiceActionImpl::Uninstall,
+            ServiceAction::Status => ServiceActionImpl::Status,
+            ServiceAction::Start => ServiceActionImpl::Start,
+            ServiceAction::Stop => ServiceActionImpl::Stop,
+            ServiceAction::Restart => ServiceActionImpl::Restart,
+        }
+    }
 }
 
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
+    let overrides = ListenOverrides {
+        data: cli.data_addr,
+        mcp: cli.mcp_addr,
+        admin: cli.admin_addr,
+    };
     let result = match cli.command {
-        None => atomic_router::run(cli.config).await,
+        None => atomic_router::run(cli.config, overrides).await,
         Some(Command::RotateAdminToken) => atomic_router::rotate_admin_token(cli.config).await,
         Some(Command::Connect) => atomic_router::connect(cli.config).await,
+        Some(Command::Service { action }) => atomic_router::service::run(action.into(), cli.config),
     };
     if let Err(error) = result {
         eprintln!("error: {error:#}");
@@ -60,5 +175,33 @@ mod tests {
             error.to_string().trim(),
             format!("atomic-router {}", env!("CARGO_PKG_VERSION"))
         );
+    }
+
+    #[test]
+    fn help_documents_config_ports_readiness_and_service() {
+        let help = Cli::command().render_long_help().to_string();
+        for needle in [
+            "--config",
+            "~/.atomic-router/config.toml",
+            "first run",
+            "[listen]",
+            "host:port",
+            "port 0",
+            "OS-assigned",
+            "busy",
+            "listening data=<addr> mcp=<addr> admin=<addr>",
+            "stderr",
+            "--version",
+            "rotate-admin-token",
+            "service install",
+            "service uninstall",
+            "service status",
+            "service start",
+            "--data-addr",
+            "--mcp-addr",
+            "--admin-addr",
+        ] {
+            assert!(help.contains(needle), "help missing {needle:?}:\n{help}");
+        }
     }
 }

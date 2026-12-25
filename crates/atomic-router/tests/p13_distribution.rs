@@ -21,6 +21,8 @@ use tempfile::TempDir;
 
 const FIXTURE_BIN: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.1.0\\n'\n  exit 0\nfi\nprintf 'atomic-router fixture\\n'\n";
 
+const FIXTURE_BIN_RECORDING: &str = "#!/bin/sh\nif [ \"${1:-}\" = \"--version\" ]; then\n  printf 'atomic-router 0.1.0\\n'\n  exit 0\nfi\nprintf '%s\\n' \"$*\" >> \"${HOME}/atomic-router-calls.log\"\nif [ \"${1:-}\" = \"service\" ] && [ \"${2:-}\" = \"install\" ] && [ \"${FAKE_SERVICE_FAIL:-}\" = \"1\" ]; then\n  printf 'service install failed\\n' >&2\n  exit 1\nfi\nprintf 'atomic-router fixture\\n'\n";
+
 fn install_script_path() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../install.sh")
 }
@@ -640,4 +642,142 @@ fn p13_install_http_error_fails_cleanly() {
         "{err}"
     );
     assert!(!home.path().join(".local/bin/atomic-router").exists());
+}
+
+#[test]
+fn p13_install_reports_progress_steps_and_installs_service() {
+    let asset = "atomic-router-x86_64-unknown-linux-gnu.tar.gz";
+    let tarball = fixture_tarball(FIXTURE_BIN_RECORDING);
+    let mut files = HashMap::new();
+    files.insert(asset.to_string(), tarball.clone());
+    files.insert(
+        "SHA256SUMS".to_string(),
+        sums_with(&[(&sha256_hex(&tarball), asset)]),
+    );
+    let stub = spawn_stub(files);
+    let shim = shim_dir(&stub.base);
+    let home = tempfile::tempdir().expect("temp home");
+
+    let output = run_install(shim.path(), home.path(), ("Linux", "x86_64"), &[]);
+    assert_success(&output);
+    let out = stdout(&output);
+    for step in [
+        format!("Downloading {asset} ..."),
+        "Downloading SHA256SUMS ...".to_string(),
+        "Verifying checksum ...".to_string(),
+        "Installing atomic-router to ".to_string(),
+        "Starting service ...".to_string(),
+        "Service installed and started".to_string(),
+        "Service status:".to_string(),
+        "~/.atomic-router/logs/".to_string(),
+        "service uninstall".to_string(),
+    ] {
+        assert!(out.contains(&step), "missing step {step:?}:\n{out}");
+    }
+    let download = out.find("Downloading ").expect("download step");
+    let verify = out.find("Verifying checksum ...").expect("verify step");
+    let install = out
+        .find("Installing atomic-router to ")
+        .expect("install step");
+    let service = out.find("Starting service ...").expect("service step");
+    assert!(
+        download < verify && verify < install && install < service,
+        "{out}"
+    );
+
+    // Not a terminal on stderr: the plain "Downloading ..." lines replace the bar.
+    assert!(
+        !out.contains("###"),
+        "no progress bar bytes without a tty:\n{out}"
+    );
+
+    let calls = std::fs::read_to_string(home.path().join("atomic-router-calls.log"))
+        .expect("fixture recorded service calls");
+    let lines: Vec<&str> = calls.lines().collect();
+    assert_eq!(lines.first(), Some(&"service install"), "{calls}");
+    assert!(lines.contains(&"service status"), "{calls}");
+}
+
+#[test]
+fn p13_install_no_service_env_skips_service_install() {
+    let asset = "atomic-router-x86_64-unknown-linux-gnu.tar.gz";
+    let tarball = fixture_tarball(FIXTURE_BIN_RECORDING);
+    let mut files = HashMap::new();
+    files.insert(asset.to_string(), tarball.clone());
+    files.insert(
+        "SHA256SUMS".to_string(),
+        sums_with(&[(&sha256_hex(&tarball), asset)]),
+    );
+    let stub = spawn_stub(files);
+    let shim = shim_dir(&stub.base);
+    let home = tempfile::tempdir().expect("temp home");
+
+    let output = run_install(
+        shim.path(),
+        home.path(),
+        ("Linux", "x86_64"),
+        &[("ATOMIC_ROUTER_NO_SERVICE", "1")],
+    );
+    assert_success(&output);
+    let out = stdout(&output);
+    assert!(
+        out.contains("Skipping service installation (ATOMIC_ROUTER_NO_SERVICE=1)"),
+        "skip line:\n{out}"
+    );
+    assert!(out.contains("Installed atomic-router 0.1.0"), "{out}");
+    assert!(!out.contains("Starting service ..."), "{out}");
+    assert!(
+        !home.path().join("atomic-router-calls.log").exists(),
+        "the binary is not called for service install"
+    );
+    assert!(home.path().join(".local/bin/atomic-router").is_file());
+}
+
+#[test]
+fn p13_install_service_failure_prints_manual_command_and_continues() {
+    let asset = "atomic-router-x86_64-unknown-linux-gnu.tar.gz";
+    let tarball = fixture_tarball(FIXTURE_BIN_RECORDING);
+    let mut files = HashMap::new();
+    files.insert(asset.to_string(), tarball.clone());
+    files.insert(
+        "SHA256SUMS".to_string(),
+        sums_with(&[(&sha256_hex(&tarball), asset)]),
+    );
+    let stub = spawn_stub(files);
+    let shim = shim_dir(&stub.base);
+    let home = tempfile::tempdir().expect("temp home");
+
+    let output = run_install(
+        shim.path(),
+        home.path(),
+        ("Linux", "x86_64"),
+        &[("FAKE_SERVICE_FAIL", "1")],
+    );
+    assert_success(&output);
+    let out = stdout(&output);
+    let bin = home.path().join(".local/bin/atomic-router");
+    assert!(out.contains("Installed atomic-router 0.1.0"), "{out}");
+    assert!(out.contains("Service installation failed"), "{out}");
+    assert!(out.contains("Starting service ..."), "{out}");
+    assert!(
+        out.contains(&format!("{} service install", bin.display())),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("{} service uninstall", bin.display())),
+        "{out}"
+    );
+    assert!(out.contains("~/.atomic-router/logs/"), "{out}");
+    assert!(bin.is_file(), "binary stays installed");
+
+    let calls = std::fs::read_to_string(home.path().join("atomic-router-calls.log"))
+        .expect("fixture recorded service calls");
+    assert!(
+        calls.lines().any(|line| line == "service install"),
+        "{calls}"
+    );
+    assert!(
+        calls.lines().any(|line| line == "service status"),
+        "{calls}"
+    );
 }

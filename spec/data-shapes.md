@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D178). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D183). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -184,11 +184,17 @@ than the window (attempts cascade) at boot and every 24 h (D68).
 
 TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
 `--config <path>` flag (besides `--version`, the `rotate-admin-token` and `connect`
-subcommands, D136, D152, D192) (D45, D71, D82). The default contents live in the repo at
+subcommands and the `service install|uninstall|status|start|stop|restart` subcommands, D136,
+D152, D182, D192) (D45, D71, D82). The default contents live in the repo at
 `config/default.toml`, embedded in the binary and written on first boot if the file is
 absent. It is the only configuration **file**; all other configuration is in the database
 (D24). Keys absent take the default shown; unknown keys, bad TOML or bad values fail boot
-with a message naming the key (D82, D101).
+with a message naming the key (D82, D101). The global `--data-addr`, `--mcp-addr` and
+`--admin-addr` (`host:port`) flags override `[listen]` for one run in memory (not written
+back to `config.toml`), validated with the same rules as `[listen]`; errors name the flag
+(D180). `--help` documents config discovery, the listeners (port `0` = OS-assigned,
+busy-port fallback), the readiness line, `--version`, `rotate-admin-token`, `connect` and
+the `service` subcommands with examples (D181).
 
 **Validation (D101).** Every key is type-checked; a value is invalid when: a timeout or
 `cpu_budget_ms` is <= 0; `max_instances < 1`; `max_realtime_sessions` is outside
@@ -196,8 +202,9 @@ with a message naming the key (D82, D101).
 or `tool_rounds` < 1; `refresh_min_interval_ms < 0` or `retention_days < 0`; `[system_prompt]
 enabled` is not a boolean, `text` is non-empty but all whitespace, or `mcp_url` is non-empty
 and not an `http://`/`https://` URL with a non-empty host and no whitespace (D129); a
-`[listen]` value is not `host:port` (non-empty host, port 0..=65535; two listeners may not
-share a non-zero address); `[database] path` is empty; `[paths] managed_dir` is neither
+`[listen]` value (or its `--data-addr`/`--mcp-addr`/`--admin-addr` override) is not
+`host:port` (non-empty host, port 0..=65535; two listeners may not share a non-zero
+address); `[database] path` is empty; `[paths] managed_dir` is neither
 absolute nor `~`-rooted; `[plugins] default` is not an array of plugin-id strings;
 `[limits] rate_limit_rpm` < 0; `[limits] budget_usd` negative or non-finite, or
 `budget_period` outside `"day"`/`"month"`/`"total"` (D141); `[limits] catalog_check_interval_s` < 0
@@ -397,14 +404,20 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   `plugins/`, `models/` → write the default `config.toml` at the effective config path if
   absent → open the database (create `0600`, WAL, migrate, tighten `-wal`/`-shm`) → load
   or create `admin.token` (32 random bytes hex, 0600; an existing token must be ≥ 32 ASCII
-  graphic chars or boot fails) → bind the three listeners (`host:port`; port `0` accepted)
-  → log INFO the MCP Host allowlist and WARN for every non-loopback listener → install
+  graphic chars or boot fails) → bind the three listeners (`host:port`; port `0` accepted;
+  when a configured address cannot be bound, e.g. the port is busy, log WARN naming the
+  listener, configured address, bound address and error, and bind the same host on an
+  OS-assigned port `:0`, D180) → log INFO the MCP Host allowlist and WARN for every
+  non-loopback listener → install
   `[plugins] default` (dependencies resolved transitively, D148) → ensure every active
   plugin's declared dependencies are installed (missing ones resolved/installed, warning on
   failure) → describe active plugins (snapshot catalogs only, no sync) → log INFO
   `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the readiness
   line, D105) → start the background `catalog_sync_loop` (first pass immediately, D147).
-  Logs go to **stderr** (D105).
+  Logs go to **stderr** (D105). The readiness addresses are the actual bound ones; every
+  self-reference uses them: the injected system-prompt MCP URL (unless overridden), the
+  MCP Host allowlist, the non-loopback WARNs, while the admin UI uses relative URLs
+  (D180).
 
 **Managed directory layout** (`~/.atomic-router/`):
 
@@ -415,7 +428,32 @@ admin.token                       admin bearer token, 32 random bytes hex, mode 
 plugins/<slug>/module.wasm        the copied wasm component
 plugins/<slug>/data/              the plugin's private data dir, the only WASI preopen (/data); holds plugin-owned catalog snapshots (JSON)
 models/                           reserved (empty in v1)
+logs/                             service logs (created by `service install`, D182)
 ```
+
+**Service mode (D182, D183).** `atomic-router service install|uninstall|status|start|stop|restart`
+manages a login service that runs `atomic-router --config <absolute config path>`; `--config`
+is respected and `install` first ensures the config exists (writing the embedded default if
+missing, via the bootstrap). macOS: LaunchAgent
+`~/Library/LaunchAgents/com.aimlapi.atomic-router.plist` (Label `com.aimlapi.atomic-router`,
+`ProgramArguments = [exe, --config, abs_config]`, `RunAtLoad = true`, `KeepAlive = true`,
+`StandardOutPath`/`StandardErrorPath` under `~/.atomic-router/logs/`), installed with
+`launchctl bootout` (ignored) → `launchctl bootstrap gui/<uid> <plist>` (fallback
+`launchctl load -w`) → `enable gui/<uid>/com.aimlapi.atomic-router` → `kickstart -k
+gui/<uid>/com.aimlapi.atomic-router`. Linux: systemd user unit
+`~/.config/systemd/user/atomic-router.service` (`ExecStart=<exe> --config <abs_config>`,
+`Restart=on-failure`, `WantedBy=default.target`, output appended under
+`~/.atomic-router/logs/`), installed with `systemctl --user daemon-reload` and
+`systemctl --user enable --now atomic-router.service`, printing the
+`loginctl enable-linger $USER` hint. Other OSes return a clear error. `status` reports
+installed/not (unit file) and running/not (`launchctl print gui/<uid>/<label>` /
+`systemctl --user is-active --quiet atomic-router.service`), plus unit path and log dir;
+`start`/`stop`/`restart` require the unit; `uninstall` boots out / disables, removes the
+unit and leaves config and data. `install.sh` runs `service install` by default after
+installing the binary (`ATOMIC_ROUTER_NO_SERVICE=1` skips it; a failed service install
+prints the manual commands and still exits 0) and prints step lines
+(Downloading/Verifying checksum/Installing/Starting service) with `curl --progress-bar` on
+a terminal stderr (D183).
 
 `<slug>`: `github_<org>_<repo>__<asset>` or `local_<stem>`, lowercased, chars outside
 `[a-z0-9._-]` → `_` (D77).
@@ -980,7 +1018,7 @@ start; D55, D89, D109).
 
 | thing | default | ADR |
 | --- | --- | --- |
-| data / MCP / admin ports | 8787 / 8788 / 8789 on 127.0.0.1 (port 0 = OS-assigned) | D71, D82 |
+| data / MCP / admin ports | 8787 / 8788 / 8789 on 127.0.0.1 (port 0 = OS-assigned; busy port → same host OS-assigned + WARN, D180) | D71, D82 |
 | managed directory | `~/.atomic-router` | D71 |
 | database | `~/.atomic-router/router.sqlite3` | D71 |
 | timeouts | `first_event_ms` 30000, `idle_ms` 60000, `total_ms` 600000, `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000, `sync_ms` 180000 (scopes in §2) | D59, D82, D147 |

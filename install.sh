@@ -72,14 +72,30 @@ sha256_hex() {
   fi
 }
 
-download() {
-  url="$1"
-  dest="$2"
-  if [ -n "${ATOMIC_ROUTER_GITHUB_TOKEN:-}" ]; then
-    curl -fsSL -H "Authorization: Bearer ${ATOMIC_ROUTER_GITHUB_TOKEN}" -o "$dest" "$url" ||
-      die "download failed: ${url}"
+curl_fetch() {
+  progress="$1"
+  shift
+  if [ -n "$progress" ]; then
+    curl -fsSL "$progress" "$@"
   else
-    curl -fsSL -o "$dest" "$url" || die "download failed: ${url}"
+    curl -fsSL "$@"
+  fi
+}
+
+download() {
+  dl_url="$1"
+  dl_dest="$2"
+  dl_label="$3"
+  info "Downloading ${dl_label} ..."
+  dl_progress=""
+  if [ -t 2 ]; then
+    dl_progress="--progress-bar"
+  fi
+  if [ -n "${ATOMIC_ROUTER_GITHUB_TOKEN:-}" ]; then
+    curl_fetch "$dl_progress" -H "Authorization: Bearer ${ATOMIC_ROUTER_GITHUB_TOKEN}" -o "$dl_dest" "$dl_url" ||
+      die "download failed: ${dl_url}"
+  else
+    curl_fetch "$dl_progress" -o "$dl_dest" "$dl_url" || die "download failed: ${dl_url}"
   fi
 }
 
@@ -121,8 +137,9 @@ tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/atomic-router-install.XXXXXX") ||
 tarball="${tmp_dir}/${asset}"
 sums="${tmp_dir}/SHA256SUMS"
 
-download "${base_url}/${asset}" "$tarball"
-download "${base_url}/SHA256SUMS" "$sums"
+download "${base_url}/${asset}" "$tarball" "$asset"
+download "${base_url}/SHA256SUMS" "$sums" "SHA256SUMS"
+info "Verifying checksum ..."
 verify_checksum "$sums" "$tarball" "$asset"
 
 extract_dir="${tmp_dir}/extract"
@@ -130,6 +147,7 @@ mkdir -p "$extract_dir" || die "cannot create a temporary directory"
 tar -xzf "$tarball" -C "$extract_dir" || die "cannot extract ${asset}"
 [ -f "${extract_dir}/${BIN_NAME}" ] || die "${asset} does not contain ${BIN_NAME}"
 
+info "Installing ${BIN_NAME} to ${install_dir}/${BIN_NAME} ..."
 if ! mkdir -p "$install_dir" 2>/dev/null; then
   die "cannot create install directory ${install_dir}; set ATOMIC_ROUTER_INSTALL_DIR to a writable directory"
 fi
@@ -150,6 +168,26 @@ fi
 [ -n "$installed_version" ] || die "${install_dir}/${BIN_NAME} --version printed nothing"
 
 info "Installed ${installed_version} to ${install_dir}/${BIN_NAME}"
+
+if [ "${ATOMIC_ROUTER_NO_SERVICE:-}" = "1" ]; then
+  info "Skipping service installation (ATOMIC_ROUTER_NO_SERVICE=1)"
+  info "  Start the router:  ${install_dir}/${BIN_NAME}"
+  info "  Install service:   ${install_dir}/${BIN_NAME} service install"
+else
+  info "Starting service ..."
+  if "${install_dir}/${BIN_NAME}" service install; then
+    info "Service installed and started (runs now and on every login)"
+  else
+    info "Service installation failed (no launchd/systemd?); start the router manually:"
+    info "  ${install_dir}/${BIN_NAME}"
+    info "  ${install_dir}/${BIN_NAME} service install"
+  fi
+  info "Service status:"
+  "${install_dir}/${BIN_NAME}" service status || true
+  info "  Service logs:      ~/.atomic-router/logs/"
+  info "  Uninstall service: ${install_dir}/${BIN_NAME} service uninstall"
+fi
+
 info ""
 info "Next steps:"
 info "  Start the router:  atomic-router   (first boot writes ~/.atomic-router/config.toml)"
