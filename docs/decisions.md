@@ -9006,3 +9006,114 @@ by the docs stream).
 `--lib` suites, `cargo test -p atomic-router-conformance`; corrected coverage
 `cargo llvm-cov --workspace <excludes> --summary-only` = 86.57 % lines / 85.90 %
 functions (branch run: 71.39 %); conformance crate 73.11 % lines (its CLI 100 %).
+
+---
+
+## D242 — v0.3.0 prep and the three v0.2.1 acceptance lows
+
+*2026-12-25*
+
+**Decision.**
+- `atomic-router service status` / `service install` are best-effort when the config is
+  syntactically invalid: `bootstrap::load` errors are caught in `service::run`, a
+  `warning: config error: …` is printed to stderr, the config path resolves like the
+  router's (`--config` or `~/.atomic-router/config.toml`) and the managed dir falls back
+  to `$HOME/.atomic-router`, then `status` still prints installed/loaded/running, live
+  addresses or crash-loop note + log tail, and `install` still writes the unit. Other
+  service actions still return the config error.
+- `admin_plugins_refresh` resolves short plugin references through `resolve_plugin_ref`
+  like the other plugin ops: `/plugins/fal/refresh` works; an unknown ref is 404
+  `not_found` with `details.candidates`, an ambiguous ref 409 `conflict`.
+- `search_tool` (`Db::search_entries_fts`) weights `bm25` with name/tags at 8×
+  description (`bm25(entries_fts, 1.0, 8.0, 1.0, 8.0, 0.2)` for `mcp_name, name,
+  description, tags, schema_text`) and uses prefix phrases only for tokens ≥ 4 chars
+  (shorter tokens are exact phrases, so `cat` no longer matches `catalog`/`category`).
+  Priced-first ordering, OR terms, the zero-result hint, and `mcp_name`/`sort_price`
+  tie-breaks stay.
+- Version v0.3.0: workspace `Cargo.toml` + `Cargo.lock`, `ui/package.json` +
+  `ui/package-lock.json`, `config/default.toml` `[plugins] default` ids (`v0.3.0`),
+  `PluginsConfig::default()` and its config tests, `p13_distribution` fixtures (version
+  output, run.json, installer assertions), `runinfo` unit fixture, and the
+  `spec/data-shapes.md` default block. The WIT contract stays `0.2.0`.
+
+**Why.** The v0.2.1 acceptance run (10/10 pass) left three low-severity defects, and the
+next release is v0.3.0 after D215–D241.
+
+**Cost.** `status`/`install` can succeed with a broken config (the router then logs the
+config error); `search_tool` is slightly less forgiving for 2–3 char tokens; plugins must
+be fetched from the `v0.3.0` release assets on a fresh boot.
+
+**Refs.** `crates/atomic-router/src/service.rs`, `crates/control/src/plugins.rs`,
+`crates/store/src/catalog.rs`, `crates/config/src/schema.rs`, `config/default.toml`,
+`ui/package.json`, `Cargo.toml`, `spec/data-shapes.md`; acceptance report
+`~/.freehand/atomic-router-work/accept-v0.2.1/report.md` defects 1–3.
+
+**Tests.** `p17_service_status_and_install_tolerate_an_invalid_config`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim` /
+`p14_linux_service_install_status_uninstall_with_systemctl_shim` (invalid-config cases),
+`p1_admin_plugins_refresh` (candidates + slug refresh),
+`p18_admin_plugin_short_refs_and_empty_body_content_type` (refresh short refs),
+`p11_search_tool_boosts_name_tags_and_exact_short_tokens`,
+`store::catalog::tests::search_boosts_name_tags_and_matches_short_tokens_exactly`.
+
+---
+
+## D243 — Verification-gate drift repair, CI coverage job and docs/spec/skills truth pass
+
+*2026-12-25*
+
+**Decision.**
+- Merge drift fixed: `host_api_limits` initializes the D224 `HostState.cpu_remaining`
+  field; `p11_dynamic_catalogs` uses a `tokio::sync::Mutex` for its env lock (no guard
+  held across `.await`); the `host_api_limits` redirect assertions match D228's manual
+  redirect re-check (`redirect target is not in the plugin's allowlist`, `too many
+  redirects` instead of reqwest's `error following redirect`).
+- `.github/workflows/ci.yml` gains a `coverage` job (same excludes and ten wasm builds,
+  `taiki-e/install-action@cargo-llvm-cov`, `scripts/coverage.sh --summary-only`).
+- Docs/spec/skills truth pass for D215–D241: `README.md` (123 lines), `docs/usage.md`,
+  `docs/plugins.md`, `docs/self-hosting.md`, `docs/keys-needed.md`, `SECURITY.md`
+  (0.3.x, hosted-tool cap, error sanitization, scheme-aware hosts, fail-closed admin
+  token, confirmation binding), `llms.txt` (ADR bound D1–D244 + coverage script), the
+  four bundled skills (51,875 B ≤ 64 KiB), `docs/architecture.md` / `docs/vision.md`,
+  and `spec/*` (ADR bound D1–D244, manifest for `p19`–`p21`,
+  `provider-host/tests/host_api_limits.rs`, `translation/tests/decode_goldens.rs`,
+  `conformance/tests/cli.rs`, `ui/vitest.config.ts`, `scripts/coverage.sh`;
+  implementation-plan test list and verification order aligned with AGENTS.md;
+  `spec/security.md` header). `AGENTS.md` and `CONTRIBUTING.md` add `npm run test` and
+  the coverage script.
+
+**Why.** The three merged EGM streams left spec/docs behind D215–D241 and two test
+targets failed under `--all-targets` clippy / the workspace suite.
+
+**Cost.** CI has a second (coverage) job; no runtime change.
+
+**Refs.** `.github/workflows/ci.yml`, `scripts/coverage.sh`, `README.md`, `SECURITY.md`,
+`AGENTS.md`, `CONTRIBUTING.md`, `docs/*.md`, `spec/*.md`, `skills/*/SKILL.md`,
+`crates/provider-host/tests/host_api_limits.rs`,
+`crates/atomic-router/tests/p11_dynamic_catalogs.rs`.
+
+**Tests.** Full host verification sequence green (D244).
+
+---
+
+## D244 — v0.3.0 verification gate
+
+*2026-12-25*
+
+**Decision.** Record the v0.3.0 gate run on this tree (no tag, no push): `cargo fmt
+--check`; host `cargo clippy --workspace <11 excludes> -- -D warnings` and `--all-targets
+-D warnings`; guest-clippy (ten wasm crates, `--all-targets`); `cargo check --workspace
+--all-targets <excludes>`; all ten wasm builds; the eight provider `--lib` suites (240
+tests: aimlapi 46, openrouter 26, fal 28, monid 36, hirebase 29, atomic-mail 25, jev 20,
+jobs 30); the host workspace suite (394 passed, 0 failed, 62 test binaries) and
+`cargo test -p atomic-router-conformance` (10 passed: 5 unit, 3 CLI, 1 test-plugin, 1
+network); `cd ui && npm ci && npm run build && npm run typecheck && npm test` (6 passed);
+`shellcheck install.sh`; `bash -n scripts/coverage.sh`; `cargo run -p atomic-router --
+--help` and `--version` (0.3.0). `target/` is kept for the next verification.
+
+**Why.** Release-gate evidence for v0.3.0; the D241 coverage script is wired into CI and
+syntax-checked locally, its full instrumented run is left to the CI coverage job.
+
+**Cost.** None.
+
+**Refs.** `spec/implementation-plan.md` "Verification commands", D242, D243.

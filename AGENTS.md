@@ -132,8 +132,12 @@ output `ui/dist` is **committed** and embedded into the binary at compile time b
 does not build the UI. After changing `ui/src`, rebuild and commit source + dist together:
 
 ```sh
-cd ui && npm ci && npm run build && npm run typecheck
+cd ui && npm ci && npm run build && npm run typecheck && npm run test
 ```
+
+Host-workspace coverage (needs `cargo-llvm-cov`): `scripts/coverage.sh --summary-only`
+(same eleven guest-crate excludes). CI also runs clippy `--all-targets` on the host
+workspace and the ten guest crates, the eight provider `--lib` suites and `npm run test`.
 
 ## Do not
 

@@ -1,4 +1,4 @@
-# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230)
+# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242)
 
 Local, single-developer machine (D10). Trust boundary: the loopback interface by default;
 a deliberate off-loopback bind is allowed and warned about (D136). Everything below is the

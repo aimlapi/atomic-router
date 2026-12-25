@@ -47,10 +47,35 @@ pub enum ServiceAction {
 /// the unit path, launchd label and managed dir (`run.json`) belong to this install.
 pub fn run(action: ServiceAction, cli_config: Option<PathBuf>) -> anyhow::Result<()> {
     let home = home_dir()?;
-    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
-    let config_path = absolute_path(&resolved.config_path)?;
-    let managed_dir = absolute_path(&resolved.managed_dir)?;
-    platform_run(action, &home, &config_path, &managed_dir)
+    match atomic_router_config::bootstrap::load(cli_config.as_deref(), &home) {
+        Ok(resolved) => {
+            let config_path = absolute_path(&resolved.config_path)?;
+            let managed_dir = absolute_path(&resolved.managed_dir)?;
+            platform_run(action, &home, &config_path, &managed_dir)
+        }
+        Err(error) => {
+            // D242: a syntactically invalid config must not hide service state or block
+            // installing a unit (the router itself then reports the config error in its
+            // log). `status` and `install` proceed best-effort with a warning and the
+            // default `$HOME/.atomic-router` managed dir; other actions still fail.
+            let config_path = atomic_router_config::bootstrap::effective_config_path(
+                cli_config.as_deref(),
+                &home,
+            );
+            let config_path = absolute_path(&config_path)?;
+            let managed_dir = absolute_path(&home.join(".atomic-router"))?;
+            match action {
+                ServiceAction::Status | ServiceAction::Install => {
+                    eprintln!(
+                        "warning: config error: {error:#}; using default managed directory {}",
+                        managed_dir.display()
+                    );
+                    platform_run(action, &home, &config_path, &managed_dir)
+                }
+                _ => Err(error.into()),
+            }
+        }
+    }
 }
 
 /// `~/.atomic-router/logs`: service stdout/stderr logs (D182).

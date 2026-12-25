@@ -72,6 +72,9 @@ leaves config and data in place.
   enable-linger $USER` hint so the service keeps running without an active login session.
   An explicit system-wide `/etc/systemd/system/atomic-router.service` unit (see
   [Running as a systemd service](#running-as-a-systemd-service)) is unaffected.
+- `status` and `install` tolerate a syntactically invalid `config.toml` (D242): they
+  print a `warning: config error: …` and proceed with the default `$HOME/.atomic-router`
+  managed directory instead of exiting 1 (other actions still fail on the config error).
 - `status` reports `installed`/`loaded` from the unit + service manager and `running`
   only from a live `<managed_dir>/run.json` (pid alive + recorded admin `/healthz` 200),
   prints the live bound addresses when running, warns when a loaded launchd job's plist
@@ -278,7 +281,7 @@ require_token = true                                    # every /mcp request (in
 data_tokens = ["<long-random-token>"]   # Bearer or x-api-key required on the data plane and (with require_token) /mcp
 
 [limits]
-rate_limit_rpm = 120                    # per presented token, fixed 60 s window
+rate_limit_rpm = 120                    # per presented token, fixed 60 s window (data plane and /mcp)
 budget_usd = 50.0                       # spend cap in USD per budget_period (0 = unlimited)
 budget_period = "month"                 # "day" | "month" (UTC) | "total" (retained records only)
 # `budget_period = "total"` sums only records still inside [telemetry] retention_days (30 by default).
@@ -290,7 +293,7 @@ merge = "matching"                      # catalog tool merge: "matching" (defaul
 mcp_url = "http://router.lan:8788/mcp"  # on a LAN bind set the URL agents should use; the derived URL maps a wildcard bind to loopback
 
 [cors]
-allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port]; browser clients only
+allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port]; data plane and /mcp (D226)
 ```
 
 - **MCP on the LAN is admin access.** By default `/mcp` accepts any key and exposes all
@@ -304,9 +307,12 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
   bound `[listen].mcp` listener, mapping a wildcard bind (`0.0.0.0`/`::`) to loopback —
   fine for local agents, misleading for LAN clients. Set `mcp_url` to the address agents
   actually use when the router is exposed.
-- **Hosts allowlist.** A plugin's `hosts` entries are exact hostnames or `host:port`; an
-  entry without a port allows any port on that host, and the check applies to both
-  `http-fetch` and `ws-connect`. Plugins can reach any path on an allowed host.
+- **Hosts allowlist.** A plugin's `hosts` entries are bare `host[:port]` (matches any
+  scheme `http`/`https`/`ws`/`wss`, and any port unless one is given) or scheme-qualified
+  `http://`/`https://`/`ws://`/`wss://host[:port]` (requires that scheme, D225); the check
+  applies to both `http-fetch` and `ws-connect` and to redirects, response bodies are
+  capped at 64 MiB while streaming, and `http-fetch`/`ws-connect` share the host caps
+  (D223/D228). Plugins can reach any path on an allowed host.
 
 - A reverse proxy (Caddy/nginx) in front of the loopback listeners terminates TLS.
   Forward the client `Host` header for `/mcp` and list that hostname in `[mcp]
@@ -315,8 +321,9 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
   return only status/aggregate counters (`atomic_router_budget_*` gauges included). Scrape
   `/metrics` on the admin listener; do not publish it on an untrusted network unless the
   aggregate request/cost counts are fine to share. A 429 `budget_exceeded` on the data
-  plane means `[limits] budget_usd` is reached; `GET /api/v1/admin/records` carries the
-  current `budget` object (`spent_usd`, `remaining_usd`).
+  plane (or `code = budget_exceeded` on an MCP catalog `tools/call`, D215) means
+  `[limits] budget_usd` is reached; `GET /api/v1/admin/records` carries the current
+  `budget` object (`spent_usd`, `remaining_usd`).
 - Audit: every admin op logs one INFO `admin op` line (REST and MCP) on stderr (under
   the service in `~/.atomic-router/logs/`); request records stay in SQLite (retention
   `[telemetry] retention_days`).
@@ -332,7 +339,9 @@ Run the command as the service user (or as root: the existing file's owner/group
 preserved on the replacement). The command writes a fresh 32-byte hex token atomically to
 `<managed_dir>/admin.token` (mode 0600). A running router re-reads the file on every request, so the old token is
 rejected with 401 immediately — no restart. A token shorter than 32 ASCII graphic
-characters fails boot; use the command to regenerate.
+characters fails boot; use the command to regenerate. If `admin.token` is missing,
+unreadable, empty or malformed while the router runs, admin auth fails closed (401 with a
+WARN naming the file) until the command writes a valid token (D222).
 
 ## Backup and restore
 

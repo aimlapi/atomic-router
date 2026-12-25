@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D240). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D244). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -242,14 +242,14 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_aimlapi.wasm",
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_openrouter.wasm",
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_fal.wasm",
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_monid.wasm",
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_hirebase.wasm",
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_atomic_mail.wasm",
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jev.wasm",
-  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jobs.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_aimlapi.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_openrouter.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_fal.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_monid.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_jev.wasm",
+  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_jobs.wasm",
 ]
 
 [timeouts]                 # ms unless suffixed _s (D59, D82) — scope table below

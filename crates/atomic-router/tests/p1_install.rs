@@ -1271,10 +1271,20 @@ async fn p1_admin_plugins_refresh() {
     assert_eq!(db.list_models().unwrap().len(), 6);
     assert_eq!(db.list_entries().unwrap().len(), 2);
 
-    // Unknown plugin: 404 not_found.
+    // Unknown plugin: 404 not_found with the accepted short-ref candidates (D242).
     let (status, body) = admin_post(&h, "/plugins/nope/refresh", json!({})).await;
     assert_eq!(status, 404, "{body}");
     assert_eq!(body["error"]["code"], "not_found");
+    assert!(
+        body["error"]["details"]["candidates"].is_array(),
+        "unknown refresh ref lists candidates: {body}"
+    );
+
+    // Short plugin references resolve on refresh too (D242): slug and short name.
+    let slug = refreshed["slug"].as_str().unwrap().to_string();
+    let (status, by_slug) = admin_post(&h, &format!("/plugins/{slug}/refresh"), json!({})).await;
+    assert_eq!(status, 200, "{by_slug}");
+    assert_eq!(by_slug["id"], plugin_id);
 
     // Refresh of an incompatible plugin returns the record unchanged (200, no describe).
     let dir = tempdir().unwrap();

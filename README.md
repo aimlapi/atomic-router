@@ -54,7 +54,8 @@ private: 0700 dirs, 0600 files (database, token, config, plugin modules/data, lo
    `atomic-router-local` sample — and exposes all 20 admin tools).
 4. **Add a provider key** — Admin UI → Plugins → set `api_key` (or MCP
    `admin_settings_set`); the plugin's dynamic catalog syncs in the background right away.
-   Keys needed: [`docs/keys-needed.md`](./docs/keys-needed.md).
+   Keys needed: [`docs/keys-needed.md`](./docs/keys-needed.md). `[limits] budget_usd` caps
+   data-plane spend and MCP catalog tool calls; admin token file errors fail closed.
 
 Media entries are MCP tools too — qualify an ambiguous name with the provider short name,
 e.g. `curl -sS http://127.0.0.1:8787/v1/images/generations -H 'Content-Type:
@@ -81,7 +82,7 @@ Eight ship in this repo:
 - **hirebase** — 16 job-market tools and the `hirebase` skill.
 - **atomic-mail** — the hosted Atomic Mail MCP's 14 `mail_*` tools and the `atomic-mail` skill.
 - **jev** — decision (TypeSafe System One `noul`/`choice`/`score`/`box`), dynamic models.
-- **jobs** — six `jobs_*` application-workflow tools + `jobs` skill (job-text-aware matching and `limit: 0` estimate totals, validated profile, preview-before-send); depends on hirebase, atomic-mail and jev.
+- **jobs** — six `jobs_*` application-workflow tools + `jobs` skill (job-text-aware matching and `limit: 0` estimate totals, validated profile, preview-before-send bound to a `preview_hash`); depends on hirebase, atomic-mail and jev.
 
 Install more (or your own) from a GitHub release asset (`github:org/repo:tag:asset`) or a
 local `.wasm`. Details and caveats: [`docs/plugins.md`](./docs/plugins.md).

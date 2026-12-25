@@ -17,9 +17,10 @@ Outbound HTTP/WS hosts must be listed in the descriptor's `hosts`.
 tools, media, pricing — must be synced from the provider: `sync()` fetches the live list,
 writes a JSON snapshot atomically under `/data`, and `describe()` returns that snapshot
 (static descriptor + snapshot entries). Set `catalog_ttl_s > 0` so the host calls `sync()`
-after install, on `admin_plugins_refresh`, when the operator sets a required setting (the
-background loop wakes immediately, D185) and from the background loop when the TTL
-expires; with a required setting unset the host skips `sync()` (keyless no-op, the plugin
+after install (the install returns due with `synced_at = 0`; the background loop runs the
+sync, D216), on `admin_plugins_refresh` (blocking), when the operator sets a required
+setting (the background loop wakes immediately, D185) and from the background loop when
+the TTL expires; with a required setting unset the host skips `sync()` (keyless no-op, the plugin
 stays due and reports `missing_settings`). Static lists are only for fixed protocol surfaces (e.g. Hirebase's 16 API tools).
 A new model/tool/price on an existing surface needs **no new plugin version**; only a new
 API surface or protocol shape does. Keep the snapshot format versioned and tolerate a
@@ -52,12 +53,16 @@ bundled wasm-component-ld and produces the same component.)
   and `description` frontmatter)
 - `settings`: `name`, `kind` (`string|secret|bool|number|url`), `required`, `default`,
   `description`
-- `hosts`: exact hostnames or `host:port` entries for `http-fetch` / `ws-connect` (both
-  checked; an entry without a port allows any port on that host)
+- `hosts`: `host[:port]` entries for `http-fetch` / `ws-connect` (both checked; no port
+  = any port, bare host = any scheme) or scheme-qualified `http://`/`https://`/`ws://`/
+  `wss://host[:port]` entries that require that scheme (D225)
 
 Limits: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills (≤ 32 files,
 ≤ 128 KiB each), ≤ 16 dependencies, ≤ 16 MiB serialized descriptor (monid's 5,202-entry
-catalog is the measured worst case). Prices are USD: `{"currency":"USD","rules":[{"measure":
+catalog is the measured worst case). Host caps: `http-fetch` response 64 MiB (streamed
+cap), nested `call-plugin` stream 64 MiB, stream pipe channel 64 chunks with backpressure,
+guest `log` 8 KiB, `cpu_budget_ms` cumulative per invocation, 256 MiB linear memory with
+table/instance limits (D223, D224). Prices are USD: `{"currency":"USD","rules":[{"measure":
 "input_tokens","rate":1.0,"per":1000000}]}`, with `per > 0`, `rate >= 0`, ≤ 64 rules.
 An empty `rules: []` is valid and means unknown/unavailable price (cost 0 unless the
 module reports `measures.usd`, sorts last); a free service uses a zero-rate `calls` rule.
@@ -187,7 +192,8 @@ tool:
   reinstalled), keeping settings and operator prices; a failed re-fetch marks `status =
   "error"` with `status_error` (D198).
 - `admin_plugins_refresh` re-describes the plugin and, for a dynamic plugin, calls
-  `sync()` first; `admin_plugins_remove` deletes it (record, catalog rows, module, data
+  `sync()` first (the blocking sync-now path; a dynamic install returns due and syncs in
+  the background, D216); `admin_plugins_remove` deletes it (record, catalog rows, module, data
   directory; 409 with `details.dependents` unless `force=true`);
   `admin_plugins_get` shows the record (`status`, `contract`, `hosts`, `sha256`,
   `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`,

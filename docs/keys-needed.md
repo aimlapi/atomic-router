@@ -66,9 +66,10 @@ account.
 The `jobs` combo plugin sends a resume with `jobs_send_resume` through the Atomic Mail
 dependency (setting `api_key` on the `atomic-mail` plugin). Recipients (`to` and
 `reply_to`) must be `local@domain.tld`; the dry-run preview is a normal (non-error) result
-`{sent:false, needs_confirmation:true, preview, warnings, message}`, warns `no attachment`
-when `preview.attachment` is null, and `confirm: true` is required after the user sees it
-(the duplicate guard needs `resend: true` to repeat). The alternatives below are optional
+`{sent:false, needs_confirmation:true, preview_hash, preview, warnings, message}`, warns
+`no attachment` when `preview.attachment` is null, and `confirm: true` with the returned
+`preview_hash` is required after the user sees it (content-bound, 30-minute TTL; the
+duplicate guard needs `resend: true` to repeat, D229). The alternatives below are optional
 backups:
 
 | Key / capability | Why | Where to get it |

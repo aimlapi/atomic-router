@@ -5,9 +5,9 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; Connect page Freehand commands/MCP warning/required-mode placeholder and admin UI clarity (plugin help map, records entry name, first-run checklist, login token), D209–D210; jobs/atomic-mail/records fixes, D206–D208; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout auth/docs/skills/release prep — `[mcp] require_token` + `admin_connect_info.mcp_requires_token`, docs/spec/skills truth pass with the bundled-skills budget raised to 48 KiB, workspace/UI/`[plugins] default` version v0.2.1, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key guidance/override/sample model, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB bundled-skills cap, docs truth pass, D231–D240; EGM core safety/performance fixes, D215–D230); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; Connect page Freehand commands/MCP warning/required-mode placeholder and admin UI clarity (plugin help map, records entry name, first-run checklist, login token), D209–D210; jobs/atomic-mail/records fixes, D206–D208; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout auth/docs/skills/release prep — `[mcp] require_token` + `admin_connect_info.mcp_requires_token`, docs/spec/skills truth pass with the bundled-skills budget raised to 48 KiB, workspace/UI/`[plugins] default` version v0.2.1, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key guidance/override/sample model, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB bundled-skills cap, docs truth pass, D231–D240; EGM core safety/performance fixes, D215–D230; test-only seams, graceful teardown and `scripts/coverage.sh`, D241; v0.3.0 prep + v0.2.1 acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244); this is
 the boundary the implementation followed and the verification order that runs today.
-**ADR bound: D1–D230.**
+**ADR bound: D1–D244.**
 
 ## Workspace layout
 
@@ -84,6 +84,9 @@ crates/atomic-router/tests/p15_alias_fallback.rs
 crates/atomic-router/tests/p16_connect.rs
 crates/atomic-router/tests/p17_ops.rs
 crates/atomic-router/tests/p18_api_fixes.rs
+crates/atomic-router/tests/p19_admin_rest_errors.rs
+crates/atomic-router/tests/p20_ingress_failures.rs
+crates/atomic-router/tests/p21_mcp_errors.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -110,11 +113,13 @@ crates/translation/src/chat.rs crates/translation/src/decisions.rs
 crates/translation/src/audio.rs crates/translation/src/embedding.rs
 crates/translation/src/tools.rs crates/translation/src/extensions.rs
 crates/translation/src/errors.rs crates/translation/src/prompt.rs
+crates/translation/tests/decode_goldens.rs
 
 crates/provider-host/Cargo.toml crates/provider-host/src/lib.rs
 crates/provider-host/src/engine.rs crates/provider-host/src/bindings.rs
 crates/provider-host/src/pool.rs crates/provider-host/src/invoke.rs
 crates/provider-host/src/realtime.rs crates/provider-host/src/host_api.rs
+crates/provider-host/tests/host_api_limits.rs
 
 crates/ingress/Cargo.toml     crates/ingress/src/lib.rs
 crates/ingress/src/routes.rs  crates/ingress/src/surfaces.rs
@@ -147,6 +152,7 @@ crates/provider-sdk/Cargo.toml  crates/provider-sdk/src/lib.rs
 
 crates/conformance/Cargo.toml crates/conformance/src/lib.rs
 crates/conformance/src/main.rs crates/conformance/src/matrix.rs
+crates/conformance/tests/cli.rs
 crates/conformance/tests/run_test_plugin.rs
 crates/conformance/tests/run_network_plugins.rs
 crates/conformance/fixtures/openai_chat/{request_tool_call,response_tool_call,stream_text_and_tool_delta,stream_error}.json
@@ -181,8 +187,9 @@ skills/atomic-router-plugins/SKILL.md  skills/atomic-router-security/SKILL.md
 install.sh
 
 crates/admin-ui/Cargo.toml  crates/admin-ui/src/lib.rs  crates/admin-ui/build.rs
-ui/package.json  ui/package-lock.json  ui/vite.config.ts  ui/tsconfig.json  ui/index.html
-ui/README.md  ui/public/favicon.svg  ui/src/**  ui/dist/** (committed Vite build, embedded)
+ui/package.json  ui/package-lock.json  ui/vite.config.ts  ui/vitest.config.ts  ui/tsconfig.json  ui/index.html
+ui/README.md  ui/public/favicon.svg  ui/src/** (incl. `ui/src/lib/helpers.test.ts`)  ui/dist/** (committed Vite build, embedded)
+scripts/coverage.sh
 ```
 
 `AGENTS.md` gains the Commands block once P0 lands; `Cargo.lock` is committed;
@@ -659,12 +666,12 @@ cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-r
 cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi -p atomic-router-provider-openrouter -p atomic-router-provider-fal -p atomic-router-provider-monid -p atomic-router-provider-hirebase -p atomic-router-provider-atomic-mail -p atomic-router-provider-jev -p atomic-router-provider-jobs --all-targets -- -D warnings
 cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
-cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
@@ -679,6 +686,13 @@ cargo test -p atomic-router-provider-jobs --lib
 cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo test -p atomic-router-conformance
 ```
+
+Coverage and UI checks (not part of the ordering gate; run when touching coverage or `ui/`):
+`scripts/coverage.sh --summary-only` (`cargo llvm-cov --workspace` with the same eleven
+guest-crate excludes; needs `cargo-llvm-cov`) and `cd ui && npm ci && npm run build && npm
+run typecheck && npm run test`. CI runs clippy with `--all-targets` on the host workspace
+and the ten guest crates, all eight provider `--lib` lines (including aimlapi), the UI
+vitest suite and a coverage job.
 
 `rust-toolchain.toml` pins channel `1.100.1` with `components = ["rustfmt", "clippy"]`.
 The eleven guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
@@ -722,5 +736,25 @@ background sync runs/fails and sets `sync_error`), store/catalog/mcp/control/pro
 unit tests (incremental FTS, keyset-paged `tools/list` over a 5k-entry fixture, entry-meta
 cache invalidation, atomic `module.wasm` writes, wasm-cache invalidation, `github_fetch`
 body cap, error-text sanitization).
+EGM review-6 D241 added `p19_admin_rest_errors` (`p19_admin_method_not_allowed_and_unknown_path`,
+`p19_admin_invalid_json_and_wrong_types_and_missing_args`,
+`p19_admin_query_percent_decoding_valid_and_malformed`,
+`p19_admin_ambiguous_plugin_short_reference_is_409_with_candidates`), `p20_ingress_failures`
+(`p20_realtime_plain_get_without_upgrade_and_slot_release`,
+`p20_realtime_pre_commit_upstream_close_records_error`,
+`p20_realtime_post_commit_peer_close_relays_event_and_sends_1000`,
+`p20_images_invalid_envelope_and_timeout_fail_cleanly`,
+`p20_budget_precheck_realtime_and_stt_multipart`), `p21_mcp_errors`
+(`p21_mcp_unknown_admin_tool_did_you_mean`, `p21_mcp_tool_trap_and_invalid_opaque_envelope`,
+`p21_mcp_blob_resource_content_block`, `p21_mcp_lazy_refresh_timeout_returns_error_result`),
+`provider-host/tests/host_api_limits` (redirect allowlist/cap, 64 MiB response cap, ws
+header/url validation, ws send/recv frames), `translation/tests/decode_goldens`
+(tool_use/tool_result, image and `tool_choice` decode goldens, response replay, envelope
+errors) and `conformance/tests/cli` (kit CLI args, env budgets, usage errors). Provider
+keyed-sync units live in the seven provider `--lib` suites; `scripts/coverage.sh` runs
+`cargo llvm-cov --workspace` with the eleven guest-crate excludes. CI (`.github/workflows/ci.yml`)
+runs clippy with `--all-targets` on the host workspace and the ten guest crates, the
+eight provider `--lib` suites (including aimlapi), `npm run test`, and the coverage job
+(`scripts/coverage.sh --summary-only`).
 The `--help` contract is checked by `cargo run -p atomic-router -- --help` and by
 `p14_help_documents_config_ports_readiness_and_service` (the workspace test runs it).

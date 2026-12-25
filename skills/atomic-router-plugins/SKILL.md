@@ -23,17 +23,20 @@ protocol shape needs one.
   `admin_plugins_install`; optional `settings` map sets values in the same call.
 - Reinstalling the same key with a new tag is the update (data dir, settings, operator
   prices survive); reinstall an old tag to roll back. One installed version per key.
-- `admin_plugins_refresh` ("Sync now") re-describes and, for a dynamic plugin, calls
-  `sync()` first — the explicit force path; a setting change syncs automatically (below).
+- Dynamic install returns after hook/describe with `synced_at = 0` and syncs in the
+  background; `admin_plugins_refresh` ("Sync now") re-describes and, for a dynamic plugin,
+  calls `sync()` first — the blocking force path (D216); a setting change syncs
+  automatically (below).
 - `admin_plugins_remove` deletes record, catalog rows, module and data dir; **409
   `conflict` with `details.dependents`** when another installed plugin depends on it —
   pass `force=true` to remove anyway (dependents then show `missing_dependencies` and
   their calls answer `dependency_unavailable`).
 - Private forks: set `ATOMIC_ROUTER_GITHUB_TOKEN` for the router process (asset fetch and
   latest-tag lookup); a tokenless 404 names the env var. Released tags are the asset
-  source `[plugins] default` names (v0.2.1 here).
-- **Short plugin references** (D203): `admin_plugins_get`, `admin_settings_list?plugin_id=`
-  and `admin_settings_set` accept the plugin key, unique slug, unique short provider name
+  source `[plugins] default` names (v0.3.0 here).
+- **Short plugin references** (D203): `admin_plugins_get`, `admin_plugins_refresh`,
+  `admin_settings_list?plugin_id=` and `admin_settings_set` accept the plugin key, unique
+  slug, unique short provider name
   or asset stem (`fal`, `atomic_router_provider_fal`); ambiguous → 409 `conflict`, unknown
   → 404 `not_found`, both with `details.candidates`.
 - **Backup / self-heal** (D198): the backup set includes `plugins/` (every `module.wasm`
@@ -54,8 +57,9 @@ protocol shape needs one.
   required setting names, `[]` when satisfied), `models_count` and `entries_count`; the
   admin UI shows "Needs api_key — set the key to sync the full catalog" until the key is
   set. A static plugin (`catalog_ttl_s = 0`) stays `synced_at = 0` with the static catalog.
-- **Sync triggers (D184, D185):** after `install()` with the TTL set; on
-  `admin_plugins_refresh` ("Sync now"); **on `admin_settings_set` for a dynamic plugin —
+- **Sync triggers (D184, D185, D216):** after `install()` with the TTL set (install
+  returns due, sync runs in the background); on `admin_plugins_refresh` ("Sync now",
+  blocking); **on `admin_settings_set` for a dynamic plugin —
   the background loop is woken immediately**, no refresh needed; and from the background
   loop every `catalog_check_interval_s` (60 s) when `now - synced_at >= catalog_ttl_s`.
   `catalog_check_interval_s = 0` disables the loop and the wake. A setting change while a
@@ -64,6 +68,8 @@ protocol shape needs one.
   `status = active`; a describe failure keeps the last good catalog and sets
   `status = error` (D99, D109). Removed provider entries disappear on the next ingest;
   operator price edits on surviving rows are kept.
+- Hosts are `host[:port]` (any scheme/port unless given) or scheme-qualified
+  `http://`/`https://`/`ws://`/`wss://host[:port]` (that scheme required, D225).
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
   dependencies, ≤ 16 MiB descriptor. Observed full catalogs (counts drift with upstream):
   fal ~1,500 endpoints, aimlapi ~448 models + ~982 Agent Tools, openrouter ~532 models,
@@ -71,8 +77,9 @@ protocol shape needs one.
   models. Slow syncs (fal ~45 s, monid ~80 s, openrouter ~85 s) are expected.
 - Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 20 admin tools by
   name, catalog entries by `mcp_name`; `GET /mcp` is 405 `Allow: POST`; D204);
-  `search_tool` ORs prefix terms, drops stopwords, ranks known-price entries first then
-  bm25/price/name and adds a `hint` on zero results. Tool names resolve exact registered
+  `search_tool` ORs terms (4+ chars prefix, shorter tokens exact), drops stopwords,
+  ranks known-price entries first then name/tag-weighted bm25/price/name and adds a `hint`
+  on zero results (D242). Tool names resolve exact registered
   `mcp_name`, provider-qualified `<short>:<local_name>` (e.g. `fal:image_generate`,
   `<short>` = asset stem minus `.wasm`/`atomic_router_provider_`), then unique declared
   name; ambiguity lists priced-first candidates + an example (D201). Chat tool merge is
@@ -96,8 +103,9 @@ protocol shape needs one.
   `jobs` and the three come with it. Jobs tools validate the profile (`links` optional,
   14 required fields), parse a text resume locally on a Free plan, refetch text-less
   `jobs_match` objects with `hirebase_get_job` ($0.005), return estimate `limit: 0`
-  totals, and preview `jobs_send_resume` as a normal result with recipient checks and a
-  `no attachment` warning before `confirm: true` (D206–D208).
+  totals, and preview `jobs_send_resume` as a normal result with recipient checks, a
+  `no attachment` warning and a `preview_hash` that `confirm: true` must repeat (≤ 30 min
+  old, D229; D206–D208).
 
 ## Settings
 

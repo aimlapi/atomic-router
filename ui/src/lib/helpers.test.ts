@@ -22,12 +22,12 @@ import type { ConnectInfo, Model, Plugin } from './types';
 
 function plugin(overrides: Partial<Plugin> = {}): Plugin {
   return {
-    id: 'github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_openrouter.wasm',
+    id: 'github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_openrouter.wasm',
     plugin_key: 'github:aimlapi/atomic-router:atomic_router_provider_openrouter.wasm',
     slug: 'provider_openrouter',
     source: 'github',
-    source_ref: 'v0.2.1',
-    version: '0.2.1',
+    source_ref: 'v0.3.0',
+    version: '0.3.0',
     sha256: '',
     status: 'active',
     status_error: null,
@@ -50,7 +50,7 @@ function plugin(overrides: Partial<Plugin> = {}): Plugin {
 
 function model(overrides: Partial<Model> = {}): Model {
   return {
-    plugin_id: 'github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_openrouter.wasm',
+    plugin_id: 'github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_openrouter.wasm',
     plugin_key: 'github:aimlapi/atomic-router:atomic_router_provider_openrouter.wasm',
     surface: 'chat',
     declared_name: 'anthropic/claude-sonnet-4.6',
@@ -67,7 +67,7 @@ function model(overrides: Partial<Model> = {}): Model {
 
 function connectInfo(overrides: Partial<ConnectInfo> = {}): ConnectInfo {
   return {
-    version: '0.2.1',
+    version: '0.3.0',
     data_url: 'http://127.0.0.1:8787',
     mcp_url: 'http://127.0.0.1:8788/mcp',
     admin_url: 'http://127.0.0.1:8789/api/v1/admin',

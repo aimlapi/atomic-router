@@ -1614,7 +1614,8 @@ impl Control {
     )]
     /// Re-describes a plugin and rebuilds its catalog (dynamic plugins sync first).
     async fn plugins_refresh(&self, args: PluginIdArgs) -> Result<Value, RouterError> {
-        self.refresh_plugin(&args.plugin_id).await
+        let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
+        self.refresh_plugin(&plugin.plugin_key).await
     }
 
     /// Re-describes one plugin by `plugins.id` or `plugins.plugin_key`: admin refresh

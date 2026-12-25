@@ -180,7 +180,7 @@ fn write_live_run_json(managed_dir: &Path, admin: &str) {
             "data": "127.0.0.1:1",
             "mcp": "127.0.0.1:2",
             "admin": admin,
-            "version": "0.2.1",
+            "version": "0.3.0",
         })
         .to_string(),
     )
@@ -751,6 +751,32 @@ fn p14_macos_service_install_status_uninstall_with_launchctl_shim() {
     let (stdout, _) = string_output(&status);
     assert!(stdout.contains("installed: no"), "{stdout}");
     assert!(stdout.contains("running: no"), "{stdout}");
+
+    // D242: a syntactically invalid config warns and falls back to the default managed dir
+    // instead of failing status/install.
+    std::fs::write(&config, "[listen]\ndata = \"not-an-address\"\n").expect("write invalid config");
+    let status = run_service(home.path(), &path, &config, &["service", "status"]);
+    let (stdout, stderr) = string_output(&status);
+    assert!(status.status.success(), "status failed: {stderr}\n{stdout}");
+    assert!(stderr.contains("warning: config error"), "{stderr}");
+    assert!(stderr.contains("must be host:port"), "{stderr}");
+    assert!(stderr.contains(&managed.display().to_string()), "{stderr}");
+    assert!(stdout.contains("installed: no"), "{stdout}");
+    assert!(stdout.contains("loaded: no"), "{stdout}");
+    assert!(stdout.contains("running: no"), "{stdout}");
+    let install = run_service(home.path(), &path, &config, &["service", "install"]);
+    let (stdout, stderr) = string_output(&install);
+    assert!(
+        install.status.success(),
+        "install failed: {stderr}\n{stdout}"
+    );
+    assert!(stderr.contains("warning: config error"), "{stderr}");
+    let config_abs = std::fs::canonicalize(&config).expect("canonical config");
+    let plist = home
+        .path()
+        .join("Library/LaunchAgents")
+        .join(format!("{}.plist", service_label(&config_abs)));
+    assert!(plist.is_file(), "plist at {}", plist.display());
 }
 
 #[cfg(target_os = "linux")]
@@ -879,4 +905,30 @@ fn p14_linux_service_install_status_uninstall_with_systemctl_shim() {
     let (stdout, _) = string_output(&status);
     assert!(stdout.contains("installed: no"), "{stdout}");
     assert!(stdout.contains("running: no"), "{stdout}");
+
+    // D242: a syntactically invalid config warns and falls back to the default managed dir
+    // instead of failing status/install.
+    std::fs::write(&config, "[listen]\ndata = \"not-an-address\"\n").expect("write invalid config");
+    let status = run_service(home.path(), &path, &config, &["service", "status"]);
+    let (stdout, stderr) = string_output(&status);
+    assert!(status.status.success(), "status failed: {stderr}\n{stdout}");
+    assert!(stderr.contains("warning: config error"), "{stderr}");
+    assert!(stderr.contains("must be host:port"), "{stderr}");
+    assert!(stderr.contains(&managed.display().to_string()), "{stderr}");
+    assert!(stdout.contains("installed: no"), "{stdout}");
+    assert!(stdout.contains("loaded: no"), "{stdout}");
+    assert!(stdout.contains("running: no"), "{stdout}");
+    let install = run_service(home.path(), &path, &config, &["service", "install"]);
+    let (stdout, stderr) = string_output(&install);
+    assert!(
+        install.status.success(),
+        "install failed: {stderr}\n{stdout}"
+    );
+    assert!(stderr.contains("warning: config error"), "{stderr}");
+    let config_abs = std::fs::canonicalize(&config).expect("canonical config");
+    let unit_path = home
+        .path()
+        .join(".config/systemd/user")
+        .join(systemd_unit_name(&config_abs));
+    assert!(unit_path.is_file(), "unit at {}", unit_path.display());
 }

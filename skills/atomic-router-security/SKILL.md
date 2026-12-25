@@ -15,7 +15,8 @@ description: atomic-router caveats and risks — client key rule (any key unless
   request, `initialize` included (401 `unauthorized` otherwise); a matching token still
   grants all 20 `admin_*` tools and the same token list is the data-plane scope. Only the
   admin REST plane (`:8789/api/v1/admin`) requires the bearer token from
-  `<managed_dir>/admin.token` (0600, rotate live with `atomic-router rotate-admin-token`).
+  `<managed_dir>/admin.token` (0600, rotate live with `atomic-router rotate-admin-token`;
+  re-read per request, missing/unreadable/malformed fails closed with 401 + WARN, D222).
   The Connect page, `atomic-router connect` and `admin_connect_info`
   (`GET /api/v1/admin/connect`) report the mode, `client_key.sample`
   (`atomic-router-local` or the data-plane `<your data_token>` placeholder),
@@ -30,8 +31,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   WARN) or set `[mcp] require_token = true` with `[auth] data_tokens`; also use `[mcp]
   allowed_hosts` and `[system_prompt] mcp_url` (the URL agents use on a wildcard bind; the
   derived URL maps `0.0.0.0`/`::` to loopback). `[limits] rate_limit_rpm` and `[cors]
-  allowed_origins` apply to the **data plane** only — `/mcp` has neither, so front it with
-  a proxy if you need them there (see spec/security.md). **A LAN MCP bind (`0.0.0.0:8788`)
+  allowed_origins` apply to both the data plane and `/mcp` (D226). **A LAN MCP bind (`0.0.0.0:8788`)
   without `require_token` exposes all 20 admin tools to the network.** `connect` and the Connect
   page fall back to configured URLs when the router is down; that is display only.
 - **Private state and backups.** Secrets live in `~/.atomic-router/router.sqlite3` (+
@@ -52,9 +52,12 @@ description: atomic-router caveats and risks — client key rule (any key unless
 - **Plugins are unsigned.** The trust anchor is the GitHub tag you install; sha256 is
   recorded and shown by `admin_plugins_get`. A plugin runs sandboxed: default-deny WASI
   with one preopen `/data` (its own directory), no env/stdio/sockets, outbound HTTP/WS only
-  to the descriptor's `hosts` (exact host or `host:port`; no port = any port on that host;
-  checked for both `http-fetch` and `ws-connect`, any path), CPU budget 5 s and 256 MiB
-  per instance, deadlines on every call. A combo plugin can call only its declared
+  to the descriptor's `hosts` (a bare `host[:port]` matches any scheme and any port unless
+  one is given; `http://`/`https://`/`ws://`/`wss://host[:port]` requires that scheme,
+  D225; redirects re-checked, responses capped at 64 MiB while streaming; any path),
+  cumulative CPU budget 5 s per invocation, 256 MiB linear memory with table/instance
+  limits, 64-chunk stream channels, 64 MiB nested-stream cap, 8 KiB guest log cap,
+  deadlines on every call (D223, D224). A combo plugin can call only its declared
   dependencies through `call-plugin` (host validates the entry/model, dependency's own
   sandbox and settings, depth ≤ 8) and inherits their trust (D148); key-form cross-repo
   dependencies resolve to the repository's latest release via `/releases/latest`.
@@ -68,8 +71,10 @@ description: atomic-router caveats and risks — client key rule (any key unless
     `mcp.atomicmail.ai`. **Sending is an external side effect:** never call `send_email`,
     `reply_to_message` or `send_invite` without showing the user the exact recipient,
     subject, body and attachment and getting explicit confirmation. The `jobs` combo
-    enforces this with `confirm: true` after a non-error preview (exact recipient/subject/
-    body/attachment, `no attachment` warning, 24 h duplicate check, `resend` to repeat).
+    enforces this with `confirm: true` plus the preview's `preview_hash` (content-bound,
+    30-minute TTL; a bare confirm or changed content is `invalid_request`, D229) after a
+    non-error preview (exact recipient/subject/body/attachment, `no attachment` warning,
+    24 h duplicate check, `resend` to repeat).
     Free inbox: 100 messages/day, 100 MB storage.
   - `jev`: `state` (e.g. resume + job text) and optional images to `api.typesafe.ai`;
     $0.042/Mtok input (intro $0.021 through 2026-12-31), output free.
@@ -81,12 +86,15 @@ description: atomic-router caveats and risks — client key rule (any key unless
 - **Costs, budgets and retention.** Every model/tool invocation is recorded (requests +
   request_attempts; nested dependency calls are attempt rows on the same request). Set
   `[limits] budget_usd` + `budget_period` (`day`/`month`/`total`, 0 = unlimited) to cap
-  spend (429 `budget_exceeded` before upstream, after model validation); `admin_records_list`
-  shows spend counts and remaining budget. `budget_period = "total"` sums retained records
+  spend (429 `budget_exceeded` before upstream, after model validation; MCP catalog
+  `tools/call` entries also enforce the cap as a `budget_exceeded` tool error, D215);
+  `admin_records_list` shows spend counts and remaining budget. `budget_period = "total"` sums retained records
   only, so `[telemetry] retention_days` (default 30) bounds the total window. Unknown
   price (`rules: []`) costs 0 unless the plugin reports `measures.usd`. Rate limiting
   returns 429 `rate_limited` with `Retry-After`; an upstream error carries
-  `X-Atomic-Router-Provider: <plugin_id>` and `details.provider` (D203).
+  `X-Atomic-Router-Provider: <plugin_id>` and `details.provider` (D203); stored
+  `error_message` text is sanitized (control characters/newlines → spaces, whitespace
+  collapsed, capped at 200 chars, D227) but may still carry provider-echoed content.
 - **Prompt size.** Dynamic catalogs can hold thousands of entries. `[tools] merge` defaults
   to `matching` (whole request words ≥ 3 chars, stopwords dropped) with `merge_max = 32`;
   `X-Atomic-Router-Merged-Tools` reports the count added; `all` without `merge_max` can

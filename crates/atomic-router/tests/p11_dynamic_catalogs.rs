@@ -559,11 +559,9 @@ async fn p11_github_token_only_to_base_origin_and_errors_hint_env() {
     support::set_github_latest_tag("v9.9.9");
     let base_url = support::base_url();
     // Serialize process-env mutation and keep the window minimal (F10).
-    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static ENV_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let tag = {
-        let _guard = ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = ENV_LOCK.lock().await;
         // SAFETY: the lock serializes the only env mutation in this test binary.
         unsafe {
             std::env::set_var("ATOMIC_ROUTER_GITHUB_BASE_URL", &base_url);
@@ -745,4 +743,67 @@ async fn p11_migration_0004_migrates_a_0003_database() {
     // Fresh databases also land on 4.
     let fresh = atomic_router_store::Db::open(&dir.path().join("fresh.sqlite3")).unwrap();
     assert_eq!(fresh.user_version().unwrap(), 4);
+}
+
+#[tokio::test]
+async fn p11_search_tool_boosts_name_tags_and_exact_short_tokens() {
+    support::set_install_status("dynsearch", 200);
+    let base = support::base("dynsearch");
+    let dir = tempfile::tempdir().unwrap();
+    let source = write_dynamic_wasm(dir.path(), "dynsearch");
+    let h = Harness::start();
+    // `catalog_search`/`category` must not match the short token `cat`; `image_generate`
+    // carries `image` in its name and tags; `image_notes` mentions image in description only.
+    let entries = json!({
+        "schema_version": 1,
+        "entries": [
+            {"name": "catalog_search", "description": "Browse the category catalog", "tags": ["catalog"], "price_calls": 0.0},
+            {"name": "image_notes", "description": "Generate an image from notes", "tags": ["notes"], "price_calls": 0.0},
+            {"name": "image_generate", "description": "Generate an image", "tags": ["image", "media"], "price_calls": 0.0}
+        ]
+    })
+    .to_string();
+    let (status, body) = install(
+        &h,
+        &source,
+        json!({
+            "upstream_url": base,
+            "api_key": "k",
+            "catalog_json": entries,
+        }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    wait_for_tools(&h, |names| names.contains(&"image_generate".to_string())).await;
+
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        "/tools/search?q=generate%20an%20image%20of%20a%20cat&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let items = body["items"].as_array().unwrap();
+    let names: Vec<&str> = items
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names[0], "local_dynsearch__image_generate", "{body}");
+    assert!(names.contains(&"local_dynsearch__image_notes"), "{body}");
+    assert!(
+        !names.iter().any(|name| name.contains("catalog_search")),
+        "short token `cat` must not prefix-match catalog: {body}"
+    );
+
+    // Query `cat` alone matches only entries with the exact token.
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        "/tools/search?q=cat&limit=10",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["items"].as_array().unwrap().len(), 0, "{body}");
 }

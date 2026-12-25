@@ -393,14 +393,17 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
-    /// `search_tool` over `entries_fts` (D104, D204): the query is split into word tokens,
-    /// stopwords/short tokens dropped (falling back to the raw tokens when every token is a
-    /// stopword), and each token becomes an FTS5 prefix phrase ORed together
-    /// (`"imag"* OR "cat"*`) so a natural query matches rather than requiring every word;
-    /// empty query → no results; `limit` clamped to 1..=50. Entries with a known price
-    /// (`sort_price` below the unknown sentinel) rank before unknown-price entries, then
-    /// `bm25` ascending, then `sort_price` ascending, ties `mcp_name` ascending; `name` =
-    /// `mcp_name`.
+    /// `search_tool` over `entries_fts` (D104, D204, D242): the query is split into word
+    /// tokens, stopwords/short tokens dropped (falling back to the raw tokens when every
+    /// token is a stopword), and each token becomes an FTS5 phrase ORed together so a
+    /// natural query matches rather than requiring every word. Tokens of at least 4 chars
+    /// are prefix phrases (`"imag"*`); shorter tokens (`cat`) are exact phrases so they do
+    /// not prefix-match unrelated words (`catalog`, `category`). `bm25` weights `name` and
+    /// `tags` 8× over `description` (and 4× over `mcp_name`, 40× over `schema_text`) so a
+    /// name/tag match outranks a description-only match; empty query → no results; `limit`
+    /// clamped to 1..=50. Entries with a known price (`sort_price` below the unknown
+    /// sentinel) rank before unknown-price entries, then weighted `bm25` ascending, then
+    /// `sort_price` ascending, ties `mcp_name` ascending; `name` = `mcp_name`.
     pub fn search_entries_fts(&self, query: &str, limit: i64) -> Result<Vec<SearchRow>> {
         let raw_tokens: Vec<String> = query
             .split(|c: char| !c.is_alphanumeric() && c != '_')
@@ -419,7 +422,12 @@ impl Db {
         };
         let mut terms: Vec<String> = Vec::new();
         for token in tokens {
-            let term = format!("\"{}\"*", token.replace('"', "\"\""));
+            let escaped = token.replace('"', "\"\"");
+            let term = if token.len() >= 4 {
+                format!("\"{escaped}\"*")
+            } else {
+                format!("\"{escaped}\"")
+            };
             if !terms.contains(&term) {
                 terms.push(term);
             }
@@ -431,12 +439,15 @@ impl Db {
         let limit = limit.clamp(1, 50);
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT entries_fts.mcp_name, e.description, p.id, bm25(entries_fts), e.price, e.sort_price
+            "SELECT entries_fts.mcp_name, e.description, p.id,
+                    bm25(entries_fts, 1.0, 8.0, 1.0, 8.0, 0.2), e.price, e.sort_price
              FROM entries_fts
              JOIN entries e ON e.mcp_name = entries_fts.mcp_name
              JOIN plugins p ON p.plugin_key = e.plugin_key
              WHERE entries_fts MATCH ?1
-             ORDER BY (e.sort_price >= 1e30) ASC, bm25(entries_fts) ASC, e.sort_price ASC, entries_fts.mcp_name ASC
+             ORDER BY (e.sort_price >= 1e30) ASC,
+                      bm25(entries_fts, 1.0, 8.0, 1.0, 8.0, 0.2) ASC,
+                      e.sort_price ASC, entries_fts.mcp_name ASC
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![match_expr, limit], |row| {
@@ -784,6 +795,54 @@ mod tests {
         let hits = db.search_entries_fts("synthetic", 50).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].name, b1[0].mcp_name);
+    }
+
+    #[test]
+    fn search_boosts_name_tags_and_matches_short_tokens_exactly() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:rank")).unwrap();
+        let priced = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let row = |local: &str, description: &str, tags: &[&str]| EntryRow {
+            plugin_key: "local:rank".to_string(),
+            kind: EntryKind::Tool,
+            local_name: local.to_string(),
+            mcp_name: atomic_router_shared::naming::mcp_name("local:rank", local),
+            description: description.to_string(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            tags: tags.iter().map(|tag| tag.to_string()).collect(),
+            plugin_price: priced.clone(),
+            price: priced.clone(),
+            price_source: PriceSource::Plugin,
+            sort_price: 0.01,
+            refreshed_at: 1,
+        };
+        let entries = vec![
+            row(
+                "catalog_search",
+                "Browse the category catalog",
+                &["catalog"],
+            ),
+            row("image_notes", "Generate an image from notes", &["notes"]),
+            row("image_generate", "Generate an image", &["image", "media"]),
+        ];
+        db.replace_entries("local:rank", &entries).unwrap();
+
+        // Name/tag hits outrank a description-only hit; the short token `cat` is exact, so
+        // catalog/category do not match it.
+        let hits = db
+            .search_entries_fts("generate an image of a cat", 10)
+            .unwrap();
+        let names: Vec<&str> = hits.iter().map(|hit| hit.name.as_str()).collect();
+        assert_eq!(names[0], entries[2].mcp_name, "{names:?}");
+        assert!(names.contains(&entries[1].mcp_name.as_str()), "{names:?}");
+        assert!(!names.contains(&entries[0].mcp_name.as_str()), "{names:?}");
+        assert_eq!(db.search_entries_fts("cat", 10).unwrap().len(), 0);
+        // Longer tokens still prefix-match (`generat*` -> Generate).
+        assert_eq!(db.search_entries_fts("generat", 10).unwrap().len(), 2);
     }
 
     #[test]

@@ -601,6 +601,32 @@ async fn p18_admin_plugin_short_refs_and_empty_body_content_type() {
         "{body}"
     );
 
+    // Refresh accepts the short reference too; an unknown ref is 404 with candidates.
+    for reference in ["alpha", "local_alpha"] {
+        let (status, body) = admin_request(
+            &h,
+            reqwest::Method::POST,
+            &format!("/plugins/{reference}/refresh"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{reference}: {body}");
+        assert_eq!(body["id"], plugin.as_str(), "{reference}: {body}");
+    }
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::POST,
+        "/plugins/nope/refresh",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        body["error"]["details"],
+        json!({"resource": "plugin", "id": "nope", "candidates": ["alpha"]}),
+        "{body}"
+    );
+
     // Settings routes accept the short reference; unknown references list candidates.
     let (status, body) = admin_request(
         &h,

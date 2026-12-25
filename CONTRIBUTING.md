@@ -71,7 +71,8 @@ cd .. && git diff --exit-code -- ui/dist
 ```
 
 `ui/dist` is committed and embedded in the binary (`include_dir!`, D131); commit source and
-dist together.
+dist together. Host-workspace coverage: `scripts/coverage.sh --summary-only` (needs
+`cargo-llvm-cov`; same eleven guest-crate excludes; CI has a coverage job).
 
 ## Change flow
 

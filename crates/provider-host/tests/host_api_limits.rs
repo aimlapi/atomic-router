@@ -6,6 +6,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use atomic_router_provider_host::bindings::atomic_router::provider::host_api::{
@@ -53,6 +54,7 @@ fn host_state(hosts: Vec<String>) -> HostState {
         limits: wasmtime::StoreLimitsBuilder::new().build(),
         host,
         call: CallContext::default(),
+        cpu_remaining: Arc::new(AtomicU64::new(2_000_000)),
     }
 }
 
@@ -156,9 +158,13 @@ async fn http_fetch_redirect_allowlist_and_redirect_cap() {
         .http_fetch(request(format!("http://127.0.0.1:{port_a}/to-b")))
         .await
         .expect_err("redirect to a host outside the allowlist");
-    // reqwest wraps the custom policy error as the source of a redirect error; the
-    // fetch fails instead of following the redirect to the non-allowlisted host.
-    assert!(error.contains("error following redirect"), "{error}");
+    // D228: redirects are followed manually and each hop is re-checked against the
+    // allowlist, so the non-allowlisted target fails directly.
+    assert!(
+        error.contains("redirect target is not in the plugin's allowlist"),
+        "{error}"
+    );
+    assert!(error.contains("127.0.0.1"), "{error}");
 
     // Self-referential server: `/loop` always redirects to `/loop`.
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind loop");
@@ -183,7 +189,7 @@ async fn http_fetch_redirect_allowlist_and_redirect_cap() {
         .http_fetch(request(format!("http://127.0.0.1:{loop_port}/loop")))
         .await
         .expect_err("too many redirects");
-    assert!(error.contains("error following redirect"), "{error}");
+    assert!(error.contains("too many redirects"), "{error}");
 
     // A host outside the allowlist is rejected before any connection.
     let error = state

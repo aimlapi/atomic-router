@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-25 to D1–D240. The record is [`architecture.md`](./architecture.md),
+> 2026-12-25 to D1–D244. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q87).
@@ -54,7 +54,7 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   inside the module, D42/D44), decision models (Typesafe Decisions API with `model`, D92),
   audio TTS/STT, embeddings, images (OpenAI Images mapped onto a media entry, D143), and
   `/v1/models` — plus an MCP server (Streamable HTTP, 2026-07-28, D32/D75): opaque tools
-  and media, `search_tool` (with prices, D143), admin tools, skills.
+  and media, `search_tool` (with prices, D143; name/tag-boosted, D242), admin tools, skills.
 - **Opaque where there is no spec (D26, D30, D66).** Media and tools are single request
   in → single response out; the module owns the multi-step exchange; the manifest becomes
   the MCP tool definition under its composite name (D64).
