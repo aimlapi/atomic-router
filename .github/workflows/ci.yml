@@ -59,7 +59,11 @@ jobs:
         run: cargo fmt --check
 
       - name: clippy
-        run: cargo clippy --workspace $EXCLUDES -- -D warnings
+        run: cargo clippy --workspace $EXCLUDES --all-targets -- -D warnings
+
+      - name: clippy guest crates (host target, all targets)
+        run: |
+          cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi -p atomic-router-provider-openrouter -p atomic-router-provider-fal -p atomic-router-provider-monid -p atomic-router-provider-hirebase -p atomic-router-provider-atomic-mail -p atomic-router-provider-jev -p atomic-router-provider-jobs --all-targets -- -D warnings
 
       - name: cargo check
         run: cargo check --workspace --all-targets $EXCLUDES
@@ -79,6 +83,7 @@ jobs:
 
       - name: Provider unit tests (host target)
         run: |
+          cargo test -p atomic-router-provider-aimlapi --lib
           cargo test -p atomic-router-provider-openrouter --lib
           cargo test -p atomic-router-provider-fal --lib
           cargo test -p atomic-router-provider-monid --lib
@@ -98,9 +103,6 @@ jobs:
       - name: Workspace tests
         run: cargo test --workspace $EXCLUDES
 
-      - name: Conformance kit
-        run: cargo test -p atomic-router-conformance
-
       - name: Admin UI — Node setup
         uses: actions/setup-node@v7
         with:
@@ -114,6 +116,7 @@ jobs:
           npm ci
           npm run build
           npm run typecheck
+          npm run test
 
       - name: Admin UI — committed ui/dist is current
         run: |

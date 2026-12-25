@@ -8,6 +8,9 @@
 #   ATOMIC_ROUTER_VERSION       release tag to install (default: latest)
 #   ATOMIC_ROUTER_INSTALL_DIR   install directory (default: $HOME/.local/bin)
 #   ATOMIC_ROUTER_GITHUB_TOKEN  GitHub token for private forks (sent only to github.com)
+#   ATOMIC_ROUTER_START_TIMEOUT seconds to wait for run.json after service install (default: 30)
+#   ATOMIC_ROUTER_NO_SERVICE=1  skip service install
+# HOME must be set: config, run.json and the login service live under $HOME.
 set -eu
 
 REPO="aimlapi/atomic-router"
@@ -124,12 +127,22 @@ else
   base_url="https://github.com/${REPO}/releases/latest/download"
 fi
 
+if [ -z "${HOME:-}" ]; then
+  die "HOME is not set; atomic-router stores config, run.json and the login service under \$HOME (set HOME before running install.sh)"
+fi
 if [ -n "${ATOMIC_ROUTER_INSTALL_DIR:-}" ]; then
   install_dir="$ATOMIC_ROUTER_INSTALL_DIR"
-elif [ -n "${HOME:-}" ]; then
-  install_dir="${HOME}/.local/bin"
 else
-  die "HOME is not set and ATOMIC_ROUTER_INSTALL_DIR is not set"
+  install_dir="${HOME}/.local/bin"
+fi
+start_timeout="${ATOMIC_ROUTER_START_TIMEOUT:-30}"
+case "$start_timeout" in
+  '' | *[!0-9]*)
+    die "ATOMIC_ROUTER_START_TIMEOUT must be a positive integer (seconds), got '${start_timeout}'"
+    ;;
+esac
+if [ "$start_timeout" -le 0 ]; then
+  die "ATOMIC_ROUTER_START_TIMEOUT must be a positive integer (seconds), got '${start_timeout}'"
 fi
 
 tmp_dir=$(mktemp -d "${TMPDIR:-/tmp}/atomic-router-install.XXXXXX") ||
@@ -278,7 +291,7 @@ else
   fi
   if [ "$service_ok" = "1" ]; then
     # Wait briefly for the running service to write run.json (the actual bound addresses).
-    wait_tenths=$(( ${ATOMIC_ROUTER_START_TIMEOUT:-30} * 10 ))
+    wait_tenths=$(( start_timeout * 10 ))
     waited=0
     while [ "$waited" -lt "$wait_tenths" ]; do
       [ -f "$run_json" ] && break
@@ -304,7 +317,7 @@ else
       info "  Client key:   any value, e.g. atomic-router-local — see \`atomic-router connect\`"
     else
       exit_status=1
-      info "Service is installed but the router is not answering yet (no ${run_json} after ${ATOMIC_ROUTER_START_TIMEOUT:-30}s)."
+      info "Service is installed but the router is not answering yet (no ${run_json} after ${start_timeout}s)."
       info "  It may still be starting or crash-looping; check the log:"
       info "  $(display_path "$log_dir")/atomic-router.err.log"
       info "  Live URLs appear in ${run_json} and \`atomic-router connect\` once it answers."
@@ -312,7 +325,6 @@ else
   fi
   info "Service status:"
   "${install_dir}/${BIN_NAME}" service status || true
-  info "  Service logs:      $(display_path "$log_dir")/"
   info "  Uninstall service: ${install_dir}/${BIN_NAME} service uninstall"
 fi
 

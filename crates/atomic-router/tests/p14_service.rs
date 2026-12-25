@@ -9,7 +9,9 @@ use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use atomic_router::service::{launch_agent_plist, service_label, systemd_unit};
+use atomic_router::service::{
+    launch_agent_plist, service_label, systemd_unit, systemd_unit_name, systemd_unit_path,
+};
 use atomic_router_config::schema::DEFAULT_CONFIG;
 
 const BIN: &str = env!("CARGO_BIN_EXE_atomic-router");
@@ -476,6 +478,23 @@ fn p14_systemd_unit_contents() {
         spaced_home.contains("Environment=\"HOME=/home/my user\""),
         "{spaced_home}"
     );
+
+    // D234: the systemd unit name is unique per canonical config path, mirroring the
+    // macOS launchd label.
+    let config = Path::new("/home/u/.atomic-router/config.toml");
+    let name = systemd_unit_name(config);
+    assert!(name.starts_with("atomic-router-"), "{name}");
+    assert!(name.ends_with(".service"), "{name}");
+    assert_eq!(name.len(), "atomic-router-".len() + 8 + ".service".len());
+    assert_ne!(
+        systemd_unit_name(Path::new("/home/u/other/config.toml")),
+        name
+    );
+    assert_eq!(
+        systemd_unit_path(Path::new("/home/u"), config),
+        PathBuf::from("/home/u/.config/systemd/user").join(&name)
+    );
+    assert_ne!(name, "atomic-router.service");
 }
 
 #[test]
@@ -508,6 +527,14 @@ fn p14_help_documents_config_ports_readiness_and_service() {
         "--admin-addr",
         "launchctl",
         "systemctl --user",
+        "CLIENT KEY",
+        "atomic-router-local",
+        "[auth] data_tokens",
+        "[mcp] require_token = true",
+        "admin.token",
+        "per-config systemd user unit",
+        "atomic-router-<8 hex",
+        "atomic-router.service",
     ] {
         assert!(help.contains(needle), "--help missing {needle:?}:\n{help}");
     }
@@ -747,9 +774,12 @@ fn p14_linux_service_install_status_uninstall_with_systemctl_shim() {
     let managed = home.path().join(".atomic-router");
     let admin = health_listener(state.clone());
     write_live_run_json(&managed, &admin);
-    let unit_path = home
+    // A pre-D234 fixed unit to migrate on install.
+    let legacy_unit_path = home
         .path()
         .join(".config/systemd/user/atomic-router.service");
+    std::fs::create_dir_all(legacy_unit_path.parent().unwrap()).unwrap();
+    std::fs::write(&legacy_unit_path, "legacy unit").unwrap();
 
     let out = run_service(home.path(), &path, &config, &["service", "install"]);
     let (stdout, stderr) = string_output(&out);
@@ -760,6 +790,10 @@ fn p14_linux_service_install_status_uninstall_with_systemctl_shim() {
     );
     let exe = std::fs::canonicalize(BIN).expect("canonical exe");
     let config_abs = std::fs::canonicalize(&config).expect("canonical config");
+    let unit_name = systemd_unit_name(&config_abs);
+    let unit_path = home.path().join(".config/systemd/user").join(&unit_name);
+    assert!(!legacy_unit_path.exists(), "legacy unit removed");
+    assert!(stdout.contains("migrated legacy systemd unit"), "{stdout}");
     let contents = std::fs::read_to_string(&unit_path).expect("read unit");
     assert!(
         contents.contains(&format!(
@@ -781,6 +815,10 @@ fn p14_linux_service_install_status_uninstall_with_systemctl_shim() {
     );
     assert!(contents.contains("WantedBy=default.target"), "{contents}");
     assert!(stdout.contains("loginctl enable-linger $USER"), "{stdout}");
+    assert!(
+        stdout.contains(&format!("started: {unit_name}")),
+        "{stdout}"
+    );
     assert_eq!(mode_of(&home.path().join(".atomic-router/logs")), 0o700);
     assert_eq!(
         mode_of(&home.path().join(".atomic-router/logs/atomic-router.log")),
@@ -789,8 +827,12 @@ fn p14_linux_service_install_status_uninstall_with_systemctl_shim() {
     let calls = std::fs::read_to_string(&log).expect("systemctl log");
     assert!(calls.contains("--user daemon-reload"), "{calls}");
     assert!(
-        calls.contains("--user enable --now atomic-router.service"),
+        calls.contains(&format!("--user enable --now {unit_name}")),
         "{calls}"
+    );
+    assert!(
+        calls.contains("--user disable --now atomic-router.service"),
+        "legacy unit stopped: {calls}"
     );
 
     let status = run_service(home.path(), &path, &config, &["service", "status"]);
@@ -813,11 +855,11 @@ fn p14_linux_service_install_status_uninstall_with_systemctl_shim() {
     assert!(restart.status.success());
     let calls = std::fs::read_to_string(&log).expect("systemctl log");
     assert!(
-        calls.contains("--user start atomic-router.service"),
+        calls.contains(&format!("--user start {unit_name}")),
         "{calls}"
     );
     assert!(
-        calls.contains("--user restart atomic-router.service"),
+        calls.contains(&format!("--user restart {unit_name}")),
         "{calls}"
     );
 

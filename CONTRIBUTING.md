@@ -29,13 +29,14 @@ conformance kit read `target/wasm32-wasip2/release/atomic_router_test_plugin.was
 ## Verification commands
 
 Run in this order. CI (`.github/workflows/ci.yml`) runs the Rust sequence below, then the
-UI checks (`npm ci`, `npm run build`, `npm run typecheck` and the committed `ui/dist`
-freshness check), on every pull request and on pushes to `main`; the `verify` check is
+UI checks (`npm ci`, `npm run build`, `npm run typecheck`, `npm run test` and the committed
+`ui/dist` freshness check), on every pull request and on pushes to `main`; the `verify` check is
 required on `main`.
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs -- -D warnings
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs --all-targets -- -D warnings
+cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi -p atomic-router-provider-openrouter -p atomic-router-provider-fal -p atomic-router-provider-monid -p atomic-router-provider-hirebase -p atomic-router-provider-atomic-mail -p atomic-router-provider-jev -p atomic-router-provider-jobs --all-targets -- -D warnings
 cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
@@ -47,6 +48,7 @@ cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
 cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
+cargo test -p atomic-router-provider-aimlapi --lib
 cargo test -p atomic-router-provider-openrouter --lib
 cargo test -p atomic-router-provider-fal --lib
 cargo test -p atomic-router-provider-monid --lib
@@ -64,7 +66,7 @@ bundled `wasm-component-ld` and produces the component (D112).
 If you touched `ui/`, also rebuild and check the committed build output:
 
 ```sh
-cd ui && npm ci && npm run build && npm run typecheck
+cd ui && npm ci && npm run build && npm run typecheck && npm run test
 cd .. && git diff --exit-code -- ui/dist
 ```
 

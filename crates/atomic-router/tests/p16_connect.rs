@@ -79,7 +79,10 @@ async fn mcp_connect(h: &Harness) -> (Value, String) {
 }
 
 /// Asserts every URL and snippet uses the harness's actual bound ports (never port 0).
-fn assert_bound_urls(h: &Harness, info: &Value, sample: &str) {
+/// `data_sample` is the data-plane API key shown in data-plane snippets; `mcp_sample` is the
+/// key the MCP `Authorization` header carries (the same value only when
+/// `[mcp] require_token = true`, else the any-key sample — D231).
+fn assert_bound_urls(h: &Harness, info: &Value, data_sample: &str, mcp_sample: &str) {
     let data = format!("http://{}", h.data_addr);
     let mcp = format!("http://{}/mcp", h.mcp_addr);
     let admin = format!("http://{}/api/v1/admin", h.admin_addr);
@@ -104,7 +107,7 @@ fn assert_bound_urls(h: &Harness, info: &Value, sample: &str) {
     let snippets = &info["snippets"];
     let freehand = &snippets["freehand"];
     assert_eq!(freehand["api_base"], openai_base.as_str(), "{freehand}");
-    assert_eq!(freehand["api_key"], sample, "{freehand}");
+    assert_eq!(freehand["api_key"], data_sample, "{freehand}");
     assert_eq!(freehand["mcp_url"], mcp.as_str(), "{freehand}");
 
     let claude = &snippets["claude_code"];
@@ -113,7 +116,10 @@ fn assert_bound_urls(h: &Harness, info: &Value, sample: &str) {
         data.as_str(),
         "{claude}"
     );
-    assert_eq!(claude["env"]["ANTHROPIC_AUTH_TOKEN"], sample, "{claude}");
+    assert_eq!(
+        claude["env"]["ANTHROPIC_AUTH_TOKEN"], data_sample,
+        "{claude}"
+    );
     assert!(
         claude["shell"]
             .as_str()
@@ -124,12 +130,17 @@ fn assert_bound_urls(h: &Harness, info: &Value, sample: &str) {
 
     let cursor = &snippets["cursor"];
     assert_eq!(cursor["base_url"], openai_base.as_str(), "{cursor}");
-    assert_eq!(cursor["api_key"], sample, "{cursor}");
+    assert_eq!(cursor["api_key"], data_sample, "{cursor}");
     assert_eq!(cursor["mcp"]["url"], mcp.as_str(), "{cursor}");
+    assert_eq!(
+        cursor["mcp"]["headers"]["Authorization"],
+        format!("Bearer {mcp_sample}"),
+        "{cursor}"
+    );
 
     let sdk = &snippets["openai_sdk"];
     assert_eq!(sdk["base_url"], openai_base.as_str(), "{sdk}");
-    assert_eq!(sdk["api_key"], sample, "{sdk}");
+    assert_eq!(sdk["api_key"], data_sample, "{sdk}");
     assert!(
         sdk["python"].as_str().unwrap().contains(&openai_base),
         "{sdk}"
@@ -147,7 +158,7 @@ fn assert_bound_urls(h: &Harness, info: &Value, sample: &str) {
     );
     assert_eq!(
         generic["config"]["mcpServers"]["atomic-router"]["headers"]["Authorization"],
-        format!("Bearer {sample}"),
+        format!("Bearer {mcp_sample}"),
         "{generic}"
     );
     assert!(
@@ -173,7 +184,7 @@ async fn p16_connect_rest_and_mcp_any_key_mode() {
 
     let (status, rest, rest_text) = admin_connect(&h, Some(&h.admin_token)).await;
     assert_eq!(status, 200, "{rest}");
-    assert_bound_urls(&h, &rest, "atomic-router-local");
+    assert_bound_urls(&h, &rest, "atomic-router-local", "atomic-router-local");
     assert_eq!(
         rest["client_key"],
         json!({
@@ -276,25 +287,20 @@ async fn p16_connect_required_data_tokens_mode() {
     let h = Harness::start_with("[auth]\ndata_tokens = [\"secret-token-1\", \"secret-token-2\"]\n");
     let (status, rest, rest_text) = admin_connect(&h, Some(&h.admin_token)).await;
     assert_eq!(status, 200, "{rest}");
-    assert_bound_urls(&h, &rest, "<your data_token>");
+    // `[mcp] require_token` is false here: the data plane needs a data token, the MCP plane
+    // stays any-key, so the MCP snippets carry the any-key sample (D231).
+    assert_eq!(rest["mcp_requires_token"], json!(false), "{rest}");
+    assert_bound_urls(&h, &rest, "<your data_token>", "atomic-router-local");
     assert_eq!(rest["client_key"]["mode"], "required", "{rest}");
     assert_eq!(rest["client_key"]["required_keys_count"], 2, "{rest}");
-    // Required mode: snippets carry a placeholder instead of the any-key sample (D203).
+    // Required mode: data-plane snippets carry a placeholder instead of the any-key sample (D203).
     assert_eq!(rest["client_key"]["sample"], "<your data_token>", "{rest}");
-    assert!(
-        rest["client_key"]["note"]
-            .as_str()
-            .unwrap()
-            .contains("data_tokens"),
-        "{rest}"
-    );
-    assert!(
-        rest["client_key"]["note"]
-            .as_str()
-            .unwrap()
-            .contains("2 configured tokens"),
-        "{rest}"
-    );
+    let note = rest["client_key"]["note"].as_str().unwrap();
+    assert!(note.contains("data_tokens"), "{rest}");
+    assert!(note.contains("2 configured tokens"), "{rest}");
+    assert!(note.contains("data plane requires"), "{rest}");
+    assert!(note.contains("MCP plane stays any-key"), "{rest}");
+    assert!(note.contains("[mcp] require_token = true"), "{rest}");
     assert_eq!(rest["snippets"]["freehand"]["api_key"], "<your data_token>");
     assert_eq!(
         rest["snippets"]["claude_code"]["env"]["ANTHROPIC_AUTH_TOKEN"],
@@ -302,7 +308,7 @@ async fn p16_connect_required_data_tokens_mode() {
     );
     assert_eq!(
         rest["snippets"]["mcp"]["config"]["mcpServers"]["atomic-router"]["headers"]["Authorization"],
-        "Bearer <your data_token>"
+        "Bearer atomic-router-local"
     );
     // Configured data tokens never leak — only their count does.
     for secret in ["secret-token-1", "secret-token-2"] {
@@ -329,6 +335,15 @@ async fn p16_connect_mcp_requires_token_flag() {
     assert_eq!(rest["mcp_requires_token"], json!(true), "{rest}");
     assert_eq!(rest["client_key"]["mode"], "required", "{rest}");
     assert_eq!(rest["client_key"]["required_keys_count"], 1, "{rest}");
+    // require_token = true: both planes require the data token, so the MCP snippets carry
+    // the placeholder too (D231).
+    assert_bound_urls(&h, &rest, "<your data_token>", "<your data_token>");
+    let note = rest["client_key"]["note"].as_str().unwrap();
+    assert!(note.contains("data and MCP planes require"), "{rest}");
+    assert_eq!(
+        rest["snippets"]["mcp"]["config"]["mcpServers"]["atomic-router"]["headers"]["Authorization"],
+        "Bearer <your data_token>"
+    );
 
     // Over MCP with require_token on, the connect op needs the configured data token.
     let response = reqwest::Client::new()
@@ -393,6 +408,19 @@ async fn p16_connect_cli_summary_live_and_fallback() {
     let help_text = String::from_utf8_lossy(&help.stdout);
     assert!(help_text.contains("connect"), "{help_text}");
     assert!(help_text.contains("rotate-admin-token"), "{help_text}");
+    // L11: --help states the client-key rule for both planes and the separate admin token.
+    for needle in [
+        "CLIENT KEY",
+        "atomic-router-local",
+        "[auth] data_tokens",
+        "[mcp] require_token = true",
+        "admin.token",
+    ] {
+        assert!(
+            help_text.contains(needle),
+            "--help missing {needle:?}:\n{help_text}"
+        );
+    }
 
     // Live router: the CLI reads GET /connect and prints real bound URLs + count line.
     let (data_port, mcp_port, admin_port) = free_ports();
@@ -491,7 +519,10 @@ async fn p16_connect_cli_summary_live_and_fallback() {
     );
     assert!(stdout.contains("<your data_token>"), "{stdout}");
     assert!(stdout.contains("1 configured token"), "{stdout}");
-    assert!(!stdout.contains("Bearer atomic-router-local"), "{stdout}");
+    // Data plane required, MCP any-key (require_token is false): the summary says so and
+    // the Generic MCP snippet keeps the any-key sample.
+    assert!(stdout.contains("MCP auth: any key"), "{stdout}");
+    assert!(stdout.contains("Bearer atomic-router-local"), "{stdout}");
     // Accurate fallback note: names run.json, the readiness line and the Connect page; no
     // false "not answering on the configured admin listener" claim.
     assert!(stdout.contains("configured addresses"), "{stdout}");
@@ -503,4 +534,74 @@ async fn p16_connect_cli_summary_live_and_fallback() {
         "{stdout}"
     );
     assert!(!stdout.contains("secret-token-1"), "{stdout}");
+}
+
+/// M1: with no live run.json, `connect --admin-addr <override>` must probe the override
+/// BEFORE the configured [listen].admin listener, so a different router on the configured
+/// port cannot shadow the one the caller asked for.
+#[tokio::test]
+async fn p16_connect_cli_prefers_admin_addr_override_before_configured() {
+    // Router A: answers on the configured admin address, token T.
+    let a = Harness::start();
+    // Router B: shares A's admin token so either configured or override address would
+    // authenticate; only the probe order decides which router's URLs are printed.
+    let token = a.admin_token.clone();
+    let shared_token = token.clone();
+    let b = Harness::start_with_config_text(move |managed_dir, database_path| {
+        std::fs::create_dir_all(managed_dir).unwrap();
+        std::fs::write(managed_dir.join("admin.token"), &shared_token).unwrap();
+        format!(
+            "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n\n[database]\npath = \"{}\"\n\n[paths]\nmanaged_dir = \"{}\"\n\n[plugins]\ndefault = []\n",
+            database_path.display(),
+            managed_dir.display()
+        )
+    });
+    assert_eq!(b.admin_token, token);
+    assert_ne!(a.admin_addr, b.admin_addr);
+
+    // The CLI's config names A's admin address; run.json is absent; override points at B.
+    let home = tempfile::tempdir().unwrap();
+    let managed = home.path().join("managed");
+    std::fs::create_dir_all(&managed).unwrap();
+    std::fs::write(managed.join("admin.token"), &token).unwrap();
+    let data_port = free_port();
+    let mcp_port = free_port();
+    let config_path = home.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[listen]\ndata = \"127.0.0.1:{data_port}\"\nmcp = \"127.0.0.1:{mcp_port}\"\nadmin = \"{}\"\n\n[database]\npath = \"{}/router.sqlite3\"\n\n[paths]\nmanaged_dir = \"{}\"\n\n[plugins]\ndefault = []\n",
+            a.admin_addr,
+            managed.display(),
+            managed.display()
+        ),
+    )
+    .unwrap();
+    let output = Command::new(BIN)
+        .arg("--config")
+        .arg(&config_path)
+        .arg("--admin-addr")
+        .arg(&b.admin_addr)
+        .arg("connect")
+        .env("HOME", home.path())
+        .output()
+        .expect("run connect with override");
+    assert!(
+        output.status.success(),
+        "connect failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains(&format!("http://{}/v1", b.data_addr)),
+        "expected the --admin-addr router (B) URLs, got:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains(&a.data_addr),
+        "configured admin listener (A) shadowed the override:\n{stdout}"
+    );
+    assert!(
+        stdout.contains(&format!("http://{}/api/v1/admin", b.admin_addr)),
+        "{stdout}"
+    );
 }

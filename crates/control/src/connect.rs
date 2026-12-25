@@ -1,4 +1,5 @@
-//! Client connection info admin operation (`admin_connect_info`, `GET /connect`, D190):
+//! Client connection info admin operation (`admin_connect_info`,
+//! `GET /api/v1/admin/connect`, D190):
 //! the bound listener URLs, client key guidance, catalog counts and copy-paste client
 //! snippets, plus the text renderer shared with `atomic-router connect` (D192).
 //!
@@ -71,8 +72,10 @@ pub fn http_base_from_str(listen: &str) -> String {
 }
 
 /// The `client_key` block: `mode = "any"` when `[auth] data_tokens` is empty (D15),
-/// `"required"` when it is non-empty (D136).
-pub fn client_key_info(required_keys_count: usize) -> Value {
+/// `"required"` when it is non-empty (D136). `mode` describes the **data plane**; the MCP
+/// plane stays any-key unless `[mcp] require_token = true` (D211, D231), so the note states
+/// the two planes separately.
+pub fn client_key_info(required_keys_count: usize, mcp_requires_token: bool) -> Value {
     let mode = if required_keys_count == 0 {
         "any"
     } else {
@@ -84,11 +87,18 @@ pub fn client_key_info(required_keys_count: usize) -> Value {
         REQUIRED_KEY_PLACEHOLDER
     };
     let note = if required_keys_count == 0 {
-        "Any API key (or none) is accepted on the data and MCP planes — paste `atomic-router-local` or any other value. To require a key, set `[auth] data_tokens = [\"<long-random-token>\"]` in config.toml."
+        "Any API key (or none) is accepted on the data and MCP planes — paste `atomic-router-local` or any other value. To require a key on the data plane, set `[auth] data_tokens = [\"<long-random-token>\"]` in config.toml; to require one on `/mcp` too, also set `[mcp] require_token = true`."
             .to_string()
-    } else {
+    } else if mcp_requires_token {
         format!(
             "The data and MCP planes require one of the {} configured `[auth] data_tokens` value(s) as the API key: replace `{REQUIRED_KEY_PLACEHOLDER}` in the snippets with one of them ({} configured token{}).",
+            required_keys_count,
+            required_keys_count,
+            if required_keys_count == 1 { "" } else { "s" },
+        )
+    } else {
+        format!(
+            "The data plane requires one of the {} configured `[auth] data_tokens` value(s) as the API key: replace `{REQUIRED_KEY_PLACEHOLDER}` in the data-plane snippets with one of them ({} configured token{}). The MCP plane stays any-key unless `[mcp] require_token = true`.",
             required_keys_count,
             required_keys_count,
             if required_keys_count == 1 { "" } else { "s" },
@@ -103,10 +113,18 @@ pub fn client_key_info(required_keys_count: usize) -> Value {
 }
 
 /// Copy-paste client snippets for the bound URLs (`data_url` without `/v1`, `mcp_url`
-/// ending in `/mcp`, `sample` from [`client_key_info`]).
-pub fn connect_snippets(data_url: &str, mcp_url: &str, sample: &str) -> Value {
+/// ending in `/mcp`). `data_sample` is the data-plane key (`sample` from
+/// [`client_key_info`]) and `mcp_sample` is the key the MCP `Authorization` header should
+/// carry: the same placeholder only when `[mcp] require_token = true`, otherwise the
+/// any-key sample (D231).
+pub fn connect_snippets(
+    data_url: &str,
+    mcp_url: &str,
+    data_sample: &str,
+    mcp_sample: &str,
+) -> Value {
     let openai_base = format!("{data_url}/v1");
-    let auth_header = format!("Bearer {sample}");
+    let auth_header = format!("Bearer {mcp_sample}");
     let mcp_config = json!({
         "mcpServers": {
             "atomic-router": {
@@ -118,9 +136,9 @@ pub fn connect_snippets(data_url: &str, mcp_url: &str, sample: &str) -> Value {
     json!({
         "freehand": {
             "title": "Freehand",
-            "description": "Add an OpenAI chat connection (api_base = data plane /v1, any api_key) and, for catalog tools, an MCP server at the MCP URL.",
+            "description": "Add an OpenAI chat connection (api_base = data plane /v1) and, for catalog tools, an MCP server at the MCP URL.",
             "api_base": openai_base,
-            "api_key": sample,
+            "api_key": data_sample,
             "mcp_url": mcp_url,
         },
         "claude_code": {
@@ -128,15 +146,15 @@ pub fn connect_snippets(data_url: &str, mcp_url: &str, sample: &str) -> Value {
             "description": "Anthropic-compatible environment variables; put them in your shell profile or the client's env settings.",
             "env": {
                 "ANTHROPIC_BASE_URL": data_url,
-                "ANTHROPIC_AUTH_TOKEN": sample,
+                "ANTHROPIC_AUTH_TOKEN": data_sample,
             },
-            "shell": format!("export ANTHROPIC_BASE_URL={data_url}\nexport ANTHROPIC_AUTH_TOKEN={sample}"),
+            "shell": format!("export ANTHROPIC_BASE_URL={data_url}\nexport ANTHROPIC_AUTH_TOKEN={data_sample}"),
         },
         "cursor": {
             "title": "Cursor",
             "description": "Override the OpenAI base URL with the data plane /v1 endpoint (Anthropic Messages is also served at /v1/messages); use the MCP URL for tools.",
             "base_url": openai_base,
-            "api_key": sample,
+            "api_key": data_sample,
             "mcp": {
                 "url": mcp_url,
                 "headers": { "Authorization": auth_header },
@@ -144,15 +162,15 @@ pub fn connect_snippets(data_url: &str, mcp_url: &str, sample: &str) -> Value {
         },
         "openai_sdk": {
             "title": "OpenAI SDK",
-            "description": "Point the OpenAI client at the data plane /v1 endpoint with any API key.",
+            "description": "Point the OpenAI client at the data plane /v1 endpoint with your API key.",
             "base_url": openai_base,
-            "api_key": sample,
-            "python": format!("from openai import OpenAI\n\nclient = OpenAI(base_url=\"{openai_base}\", api_key=\"{sample}\")"),
-            "node": format!("import OpenAI from \"openai\";\n\nconst client = new OpenAI({{ baseURL: \"{openai_base}\", apiKey: \"{sample}\" }});"),
+            "api_key": data_sample,
+            "python": format!("from openai import OpenAI\n\nclient = OpenAI(base_url=\"{openai_base}\", api_key=\"{data_sample}\")"),
+            "node": format!("import OpenAI from \"openai\";\n\nconst client = new OpenAI({{ baseURL: \"{openai_base}\", apiKey: \"{data_sample}\" }});"),
         },
         "mcp": {
             "title": "Generic MCP",
-            "description": "Streamable HTTP MCP server at /mcp. Every POST must send Accept: application/json, text/event-stream and the Authorization header.",
+            "description": "Streamable HTTP MCP server at /mcp. Every POST must send Accept: application/json, text/event-stream; Authorization is checked only when [mcp] require_token = true (the header is harmless otherwise).",
             "config": mcp_config,
             "json": serde_json::to_string_pretty(&mcp_config).unwrap_or_default(),
         }
@@ -182,38 +200,48 @@ fn models_by_surface(control: &Control) -> Result<Value, RouterError> {
     Ok(Value::Object(counts))
 }
 
+/// Parts of the `admin_connect_info` response (shared with the CLI fallback). Passing a
+/// struct keeps the two boolean-adjacent key flags from being miswired (D190, D231).
+pub struct ConnectInfoParts<'a> {
+    pub data_url: &'a str,
+    pub mcp_url: &'a str,
+    pub admin_url: &'a str,
+    pub ui_url: &'a str,
+    pub admin_token_path: &'a str,
+    pub data_tokens_count: usize,
+    pub mcp_requires_token: bool,
+    pub models: Value,
+    pub plugins: usize,
+    pub tools: usize,
+}
+
 /// Builds the `admin_connect_info` response from its parts (shared with the CLI fallback).
-#[allow(clippy::too_many_arguments)]
-pub fn connect_info_json(
-    data_url: &str,
-    mcp_url: &str,
-    admin_url: &str,
-    ui_url: &str,
-    admin_token_path: &str,
-    data_tokens_count: usize,
-    mcp_requires_token: bool,
-    models: Value,
-    plugins: usize,
-    tools: usize,
-) -> Value {
-    let snippet_sample = if data_tokens_count == 0 {
+pub fn connect_info_json(parts: ConnectInfoParts<'_>) -> Value {
+    let data_sample = if parts.data_tokens_count == 0 {
         SAMPLE_CLIENT_KEY
     } else {
         REQUIRED_KEY_PLACEHOLDER
     };
+    // `/mcp` only requires a token when `[mcp] require_token = true`; otherwise the MCP
+    // snippets carry the any-key sample even when the data plane requires a data token.
+    let mcp_sample = if parts.mcp_requires_token {
+        data_sample
+    } else {
+        SAMPLE_CLIENT_KEY
+    };
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "data_url": data_url,
-        "mcp_url": mcp_url,
-        "admin_url": admin_url,
-        "ui_url": ui_url,
-        "admin_token_path": admin_token_path,
-        "client_key": client_key_info(data_tokens_count),
-        "mcp_requires_token": mcp_requires_token,
-        "models": models,
-        "counts": { "plugins": plugins, "tools": tools },
+        "data_url": parts.data_url,
+        "mcp_url": parts.mcp_url,
+        "admin_url": parts.admin_url,
+        "ui_url": parts.ui_url,
+        "admin_token_path": parts.admin_token_path,
+        "client_key": client_key_info(parts.data_tokens_count, parts.mcp_requires_token),
+        "mcp_requires_token": parts.mcp_requires_token,
+        "models": parts.models,
+        "counts": { "plugins": parts.plugins, "tools": parts.tools },
         "skills_uri": SKILLS_URI,
-        "snippets": connect_snippets(data_url, mcp_url, snippet_sample),
+        "snippets": connect_snippets(parts.data_url, parts.mcp_url, data_sample, mcp_sample),
     })
 }
 
@@ -237,6 +265,10 @@ pub fn render_connect_summary(info: &Value) -> String {
     if info["mcp_requires_token"].as_bool() == Some(true) {
         out.push_str(
             "MCP auth: [mcp] require_token = true — every /mcp request (initialize included) needs one of the configured [auth] data_tokens.\n",
+        );
+    } else {
+        out.push_str(
+            "MCP auth: any key — [mcp] require_token is false, so any key (or none) is accepted on /mcp; set [mcp] require_token = true to require a configured [auth] data_tokens value.\n",
         );
     }
     if let Some(models) = info["models"].as_object()
@@ -321,17 +353,18 @@ impl Control {
         let ui_url = format!("{admin_base}/");
         let plugins = self.db.list_plugins().map_err(store_internal)?.len();
         let tools = self.db.list_entries().map_err(store_internal)?.len();
-        Ok(connect_info_json(
-            &data_url,
-            &mcp_url,
-            &admin_url,
-            &ui_url,
-            &self.admin_token_path().display().to_string(),
-            self.data_tokens_count,
-            self.mcp_requires_token,
-            models_by_surface(self)?,
+        let token_path = self.admin_token_path().display().to_string();
+        Ok(connect_info_json(ConnectInfoParts {
+            data_url: &data_url,
+            mcp_url: &mcp_url,
+            admin_url: &admin_url,
+            ui_url: &ui_url,
+            admin_token_path: &token_path,
+            data_tokens_count: self.data_tokens_count,
+            mcp_requires_token: self.mcp_requires_token,
+            models: models_by_surface(self)?,
             plugins,
             tools,
-        ))
+        }))
     }
 }

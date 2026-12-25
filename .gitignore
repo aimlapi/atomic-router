@@ -8,8 +8,16 @@
 # local state / secrets
 .env
 .env.*
-!.env.example
 *.local
+
+# Editors
+.idea/
+.vscode/
+
+# Coverage output
+*.profraw
+lcov.info
+/coverage/
 
 # Node (admin UI)
 /ui/node_modules

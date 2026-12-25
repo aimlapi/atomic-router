@@ -8,9 +8,16 @@ import { Icon } from '../components/ui/Icon';
 import { Spinner } from '../components/ui/Spinner';
 import { ErrorState } from '../components/ui/States';
 import { adminApi } from '../lib/api';
-import type { ConnectInfo, Model } from '../lib/types';
+import {
+  ANY_KEY_SAMPLE,
+  CHAT_MODEL_PLACEHOLDER,
+  DATA_TOKEN_PLACEHOLDER,
+  dataKeyValue,
+  mcpKeyValue,
+  sampleChatModel,
+} from '../lib/connect';
+import type { ConnectInfo, Model, Plugin } from '../lib/types';
 
-const DATA_TOKEN_PLACEHOLDER = '<your data_token>';
 const SECURITY_SKILL_URI = 'skill://router/atomic-router-security/SKILL.md';
 
 function CopyField(props: { label: string; value: string; hint?: string }) {
@@ -47,30 +54,26 @@ function SnippetCard(props: { title: string; description: string; code: string }
   );
 }
 
-/** API key value the snippets show: the sample in any-key mode, a clear placeholder in required mode. */
-function clientKeyValue(info: ConnectInfo): string {
-  return info.client_key.mode === 'required' ? DATA_TOKEN_PLACEHOLDER : info.client_key.sample;
-}
-
-/** Rewrites backend snippets that carry the sample key to the required-mode placeholder. */
+/** Rewrites backend data-plane snippets that carry the data-plane sample to the placeholder. */
 function adaptSnippet(snippet: string, info: ConnectInfo): string {
   if (info.client_key.mode !== 'required') return snippet;
   return snippet.split(info.client_key.sample).join(DATA_TOKEN_PLACEHOLDER);
 }
 
 function freehandCommands(info: ConnectInfo, model: string): string {
-  const key = clientKeyValue(info);
+  const key = dataKeyValue(info);
+  const mcpKey = mcpKeyValue(info);
   return `export ATOMIC_ROUTER_API_KEY=${key}
 
 # One session through the router (OpenAI chat, no config edit):
 freehand --provider openai-chat --api-base ${info.snippets.freehand.api_base} --api-key-env ATOMIC_ROUTER_API_KEY --model ${model} -p "Say hi"
 
 # Add the router's MCP tools to Freehand:
-freehand mcp add atomic-router --url ${info.snippets.freehand.mcp_url} --header "Authorization=Bearer ${key}"`;
+freehand mcp add atomic-router --url ${info.snippets.freehand.mcp_url} --header "Authorization=Bearer ${mcpKey}"`;
 }
 
 function freehandConfig(info: ConnectInfo, model: string): string {
-  const key = clientKeyValue(info);
+  const mcpKey = mcpKeyValue(info);
   return JSON.stringify(
     {
       connections: {
@@ -94,7 +97,7 @@ function freehandConfig(info: ConnectInfo, model: string): string {
       mcp_servers: {
         'atomic-router': {
           url: info.snippets.freehand.mcp_url,
-          headers: { Authorization: `Bearer ${key}` },
+          headers: { Authorization: `Bearer ${mcpKey}` },
         },
       },
     },
@@ -105,17 +108,19 @@ function freehandConfig(info: ConnectInfo, model: string): string {
 
 function cursorSnippet(info: ConnectInfo): string {
   const cursor = info.snippets.cursor;
-  const key = clientKeyValue(info);
+  const key = dataKeyValue(info);
+  const mcpKey = mcpKeyValue(info);
   return `base_url: ${cursor.base_url}
 api_key: ${key}
 mcp_url: ${cursor.mcp.url}
-Authorization: Bearer ${key}`;
+MCP Authorization: Bearer ${mcpKey}`;
 }
 
 function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
   const info = () => props.info;
   const models = () => Object.entries(info().models);
   const requiredMode = () => info().client_key.mode === 'required';
+  const mcpTokenRequired = () => info().mcp_requires_token;
   const keyCount = () => info().client_key.required_keys_count;
   return (
     <div class="flex flex-col gap-6">
@@ -193,23 +198,23 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
             <code class="text-foreground">admin_plugins_remove</code>, change prices and aliases, and read all
             records — without the admin token.{' '}
             <Show
-              when={requiredMode()}
+              when={mcpTokenRequired()}
               fallback={
                 <>
-                  API keys are optional on the MCP plane in this mode, so anyone who can reach the port can call
-                  these tools.
+                  <code class="text-foreground">[mcp] require_token</code> is off, so API keys are optional on the
+                  MCP plane (any key or none is accepted) and anyone who can reach the port can call these tools
+                  {requiredMode()
+                    ? ' — even though the data plane requires one of your data tokens.'
+                    : '.'}
                 </>
               }
             >
-              In <code class="text-foreground">[auth] data_tokens</code> mode the MCP plane requires one of your{' '}
-              {keyCount()} configured data tokens, but that same token then grants all 20 admin tools.
-            </Show>{' '}
-            <Show when={info().mcp_requires_token}>
               <span class="font-medium text-foreground">
-                [mcp] require_token is on: every /mcp request (initialize included) must carry a configured data
-                token, so the MCP admin tools need one too.
-              </span>{' '}
-            </Show>
+                [mcp] require_token is on: every /mcp request (initialize included) must carry one of your{' '}
+                {keyCount()} configured <code class="text-foreground">[auth] data_tokens</code> values, so the MCP
+                admin tools need one too.
+              </span>
+            </Show>{' '}
             Keep the listeners on loopback (the default), or restrict access; read the{' '}
             <code class="text-foreground">atomic-router-security</code> skill ({SECURITY_SKILL_URI}) for the caveats.
           </CardDescription>
@@ -221,9 +226,12 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
           <div class="flex flex-wrap items-center gap-2">
             <CardTitle>Client API key</CardTitle>
             <Badge color={requiredMode() ? 'amber' : 'green'}>
-              {requiredMode()
+              Data plane: {requiredMode()
                 ? `${keyCount()} data token${keyCount() === 1 ? '' : 's'} required`
                 : 'any key accepted'}
+            </Badge>
+            <Badge color={mcpTokenRequired() ? 'amber' : 'green'}>
+              MCP: {mcpTokenRequired() ? 'data token required' : 'any key'}
             </Badge>
           </div>
           <CardDescription>{info().client_key.note}</CardDescription>
@@ -234,12 +242,16 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
             fallback={
               <div class="flex flex-col gap-2">
                 <p class="text-sm text-muted-foreground">
-                  <code class="text-foreground">[auth] data_tokens</code> is configured: the data and MCP
-                  planes require one of your <span class="font-semibold text-foreground">{keyCount()}</span>{' '}
-                  configured token{keyCount() === 1 ? '' : 's'}. Every snippet below shows{' '}
+                  <code class="text-foreground">[auth] data_tokens</code> is configured: the data plane
+                  requires one of your <span class="font-semibold text-foreground">{keyCount()}</span>{' '}
+                  configured token{keyCount() === 1 ? '' : 's'}. Data-plane snippets show{' '}
                   <code class="text-foreground">{DATA_TOKEN_PLACEHOLDER}</code> — replace it with one of those
-                  tokens. The token values stay in <code class="text-foreground">config.toml</code> and are
-                  never shown here.
+                  tokens.{' '}
+                  {mcpTokenRequired()
+                    ? 'MCP snippets show the same placeholder because [mcp] require_token is on.'
+                    : 'The MCP plane stays any-key unless [mcp] require_token = true, so MCP snippets show the any-key sample instead.'}{' '}
+                  The token values stay in <code class="text-foreground">config.toml</code> and are never shown
+                  here.
                 </p>
                 <div class="flex flex-wrap gap-1.5">
                   <For each={Array.from({ length: keyCount() })}>
@@ -256,17 +268,21 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
             <p class="text-sm text-muted-foreground">
               Any value is accepted on the data and MCP planes — paste{' '}
               <code class="text-foreground">atomic-router-local</code> (or anything else) in your client's
-              API key field. To require a key, set{' '}
+              API key field. To require a key on the data plane, set{' '}
               <code class="text-foreground">[auth] data_tokens = ["&lt;long-random-token&gt;"]</code> in{' '}
-              <code class="text-foreground">config.toml</code> and restart the router.
+              <code class="text-foreground">config.toml</code>; to require one on <code class="text-foreground">/mcp</code>{' '}
+              too, also set <code class="text-foreground">[mcp] require_token = true</code>, then restart the
+              router.
             </p>
           </Show>
           <CopyField
-            label={requiredMode() ? 'API key placeholder' : 'Sample API key'}
-            value={clientKeyValue(info())}
+            label={requiredMode() ? 'Data-plane API key placeholder' : 'Sample API key'}
+            value={dataKeyValue(info())}
             hint={
               requiredMode()
-                ? `Replace with one of your ${keyCount()} configured [auth] data_tokens values (kept in config.toml).`
+                ? mcpTokenRequired()
+                  ? `Data plane and MCP: replace with one of your ${keyCount()} configured [auth] data_tokens values (kept in config.toml).`
+                  : `Data plane: replace with one of your ${keyCount()} configured [auth] data_tokens values (kept in config.toml). MCP uses the any-key sample ${ANY_KEY_SAMPLE}.`
                 : 'Non-secret placeholder; data-plane auth is off unless [auth] data_tokens is set.'
             }
           />
@@ -290,6 +306,16 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
               <CopyButton value={freehandCommands(info(), props.chatModel)} label="Copy Freehand commands" />
             </CardHeader>
             <CardContent class="flex flex-col gap-4">
+              <Show when={props.chatModel === CHAT_MODEL_PLACEHOLDER}>
+                <p class="text-xs text-muted-foreground">
+                  No chat model from a plugin with all settings configured yet, so the sample uses{' '}
+                  <code class="text-foreground">{CHAT_MODEL_PLACEHOLDER}</code>. Set a provider key on{' '}
+                  <A href="/settings" class="font-medium text-brand hover:underline">
+                    Settings
+                  </A>{' '}
+                  first, then replace the placeholder with one of the models listed on Models.
+                </p>
+              </Show>
               <pre class="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre">
                 {freehandCommands(info(), props.chatModel)}
               </pre>
@@ -329,7 +355,11 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
           />
           <SnippetCard
             title={info().snippets.mcp.title}
-            description="Streamable HTTP MCP server at /mcp. Every POST must send Accept: application/json, text/event-stream and the Authorization header. Remember: this endpoint exposes all 20 admin_* tools without the admin token."
+            description={`Streamable HTTP MCP server at /mcp. Every POST must send Accept: application/json, text/event-stream. ${
+              mcpTokenRequired()
+                ? '[mcp] require_token is on: Authorization must carry one of your configured [auth] data_tokens.'
+                : '[mcp] require_token is off: any key (or none) is accepted and Authorization is ignored.'
+            } Remember: this endpoint exposes all 20 admin_* tools without the admin token.`}
             code={adaptSnippet(info().snippets.mcp.json, info())}
           />
         </div>
@@ -406,10 +436,14 @@ export function Connect() {
       return [] as Model[];
     }
   });
-  const chatModel = () => {
-    const chat = (models() ?? []).find((model) => model.surface === 'chat');
-    return chat?.name ?? '<chat model>';
-  };
+  const [plugins] = createResource(async () => {
+    try {
+      return (await adminApi.plugins.list()).items;
+    } catch {
+      return [] as Plugin[];
+    }
+  });
+  const chatModel = () => sampleChatModel(models() ?? [], plugins() ?? []);
   return (
     <div>
       <PageHeader

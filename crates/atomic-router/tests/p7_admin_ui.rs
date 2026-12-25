@@ -429,6 +429,12 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "Read the admin token on this machine",
         "No plugins installed yet",
         "No settings yet",
+        // D231/D233: separate plane key badges and the configured-plugin chat model sample.
+        "Data plane:",
+        "MCP:",
+        "MCP plane stays any-key",
+        "<chat-model>",
+        "No chat model from a plugin with all settings configured yet",
     ] {
         assert!(
             js.contains(needle),

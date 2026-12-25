@@ -63,8 +63,9 @@ sequenceDiagram
 - Resource nouns are canonical: **plugins, settings, aliases, models, tools, records**
   (D54). Settings of kind `secret` are masked `"••••"` unless `reveal=true` (REST,
   bearer-gated; over MCP gated by the admin bearer or `[mcp] reveal_secrets`, D135).
-- Admin REST POST/PUT require `Content-Type: application/json` (wrong or missing → 415
-  `unsupported_media_type`) and bodies over `body_limit_bytes` → 413 `payload_too_large` (D115).
+- Admin REST POST/PUT/DELETE require `Content-Type: application/json` when the body is
+  non-empty (wrong or missing → 415 `unsupported_media_type`); an empty body needs no
+  header. Bodies over `body_limit_bytes` → 413 `payload_too_large` (D115, D203).
 - Admin operations are not written to `requests` (D68).
 
 ## Admin UI on the same listener (D131, D132)

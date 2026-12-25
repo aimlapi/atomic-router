@@ -19,15 +19,23 @@ curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.
 - `ATOMIC_ROUTER_INSTALL_DIR` — install directory (default: `$HOME/.local/bin`).
 - `ATOMIC_ROUTER_GITHUB_TOKEN` — GitHub token for private repos/forks; sent only to the
   GitHub base origin (`https://github.com`). A tokenless 404 from `install.sh` suggests it.
+- `ATOMIC_ROUTER_START_TIMEOUT` — seconds to wait for `run.json` after `service install`
+  (default `30`, positive integer).
+- `ATOMIC_ROUTER_NO_SERVICE=1` — skip the service install step.
 
 The router process uses the same token for plugin asset fetches and latest-tag lookups; a
 key-form cross-repo dependency (`github:<org>/<repo>:<asset>`) resolves to that
 repository's latest release via `/releases/latest`.
 
 Like any `curl | sh` installer, pin `ATOMIC_ROUTER_VERSION` or download and read
-`install.sh` first if you want to inspect what runs. The script verifies the downloaded
-binary against the release `SHA256SUMS` and exits nonzero on mismatch or when the service
-fails to start.
+`install.sh` first if you want to inspect what runs. A pipeline hides curl failures: if
+`curl` cannot reach GitHub, `sh` receives an empty script and exits 0. Download first
+(`curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh -o
+/tmp/install.sh && sh /tmp/install.sh`) or run `set -o pipefail` in bash/zsh. `install.sh`
+requires `HOME` (config, `run.json` and the login service live under `$HOME`);
+`ATOMIC_ROUTER_START_TIMEOUT` (seconds, default `30`, a positive integer) bounds the wait
+for the service's `run.json`. The script verifies the downloaded binary against the
+release `SHA256SUMS` and exits nonzero on mismatch or when the service fails to start.
 
 The installer prints step lines (`Downloading`, `Verifying checksum`, `Installing`,
 `Starting service`) and uses `curl --progress-bar` when stderr is a terminal. After
@@ -55,20 +63,29 @@ leaves config and data in place.
   plist and job (a fresh failure removes the plist) and returns nonzero. A pre-D197
   fixed-label job (`com.aimlapi.atomic-router`) is migrated (booted out, plist removed,
   restored on failure); `status` warns while a legacy job is loaded.
-- Linux: systemd **user** unit `~/.config/systemd/user/atomic-router.service`
-  (`Restart=on-failure`, `WantedBy=default.target`, `Environment` HOME/PATH, `UMask=0077`).
-  After `install` the command prints the `loginctl enable-linger $USER` hint so the
-  service keeps running without an active login session.
+- Linux: per-config systemd **user** unit
+  `~/.config/systemd/user/atomic-router-<8 hex of SHA-256(canonical config path)>.service`
+  (`Restart=on-failure`, `WantedBy=default.target`, `Environment` HOME/PATH, `UMask=0077`)
+  so parallel installs/HOMEs coexist, mirroring the macOS label. `install` migrates the
+  pre-D234 fixed `atomic-router.service` (disabled, removed, restored on failure);
+  `uninstall` removes both. After `install` the command prints the `loginctl
+  enable-linger $USER` hint so the service keeps running without an active login session.
+  An explicit system-wide `/etc/systemd/system/atomic-router.service` unit (see
+  [Running as a systemd service](#running-as-a-systemd-service)) is unaffected.
 - `status` reports `installed`/`loaded` from the unit + service manager and `running`
   only from a live `<managed_dir>/run.json` (pid alive + recorded admin `/healthz` 200),
   prints the live bound addresses when running, warns when a loaded launchd job's plist
-  path is not this install's unit, and reports a loaded-but-unanswering (crash-looping)
-  service as `running: no` with a note and the last log lines.
+  path (macOS) or systemd unit's `FragmentPath` (Linux) is not this install's unit, warns
+  while a legacy fixed unit is still installed/loaded, and reports a
+  loaded-but-unanswering (crash-looping) service as `running: no` with a note and the
+  last log lines.
 - Logs: `~/.atomic-router/logs/` on both platforms, directory 0700 and files 0600
   (stdout/stderr of the service; `admin op` audit lines go there, no secret values).
 - Other OSes return a clear error — run `atomic-router` in the foreground instead.
 
-`atomic-router --help` documents every subcommand, flag and default.
+`atomic-router --help` documents every subcommand, flag and default, including the client
+key rule for both planes (`atomic-router-local` by default; `[auth] data_tokens` for the
+data plane; `[mcp] require_token = true` for `/mcp`) and the separate admin token.
 
 ### Ports, fallback and the readiness line
 
@@ -106,16 +123,19 @@ readiness line and the Connect page).
   `GET /api/v1/admin/connect` (MCP `admin_connect_info`) all return the bound URLs, the
   client API key rule and copy-paste snippets for Freehand, Claude Code, Cursor, the
   OpenAI SDK and generic MCP (D190–D192, D209). The CLI reads the live addresses from
-  `run.json` and falls back to the configured ones with a note when no router answers.
+  `run.json`, probes `--admin-addr` first when it is absent/stale (D232), and falls back
+  to the configured ones with a note when no router answers.
 - Client key rule: the data and MCP planes accept **any key or none** (D15) unless
   `[auth] data_tokens` is non-empty, in which case a data-plane request must present one
   of those tokens (`Authorization: Bearer <token>` or `x-api-key: <token>`). When
   `data_tokens` is empty, paste the non-secret sample `atomic-router-local`; in required
-  mode the Connect UI/CLI shows the placeholder `<your data_token>` and the configured
+  mode the data-plane snippets show the placeholder `<your data_token>` and the configured
   token count. The MCP plane stays any-key unless `[mcp] require_token = true` (D211),
   which requires the same `[auth] data_tokens` token on every `/mcp` request (`initialize`
   included; 401 `unauthorized` otherwise). `admin_connect_info.mcp_requires_token`
-  reports the flag and the Connect page shows a one-line note when it is on.
+  reports the flag; the JSON note, the CLI `MCP auth` line and the Connect page state the
+  data-plane and MCP rules separately, and MCP snippets carry the any-key sample unless
+  `require_token` is on (D231).
 - `admin_connect_info` never returns secret values: the admin token appears only as its
   path (plus a `cat <path>` copy command in the UI/CLI), and `[auth] data_tokens` entries
   appear only as a count.

@@ -37,13 +37,15 @@ shipped plugins.
 
 - **Service (D197):** `atomic-router service install|status|start|stop|restart|uninstall`
   (macOS LaunchAgent, Linux systemd user unit; `--config` is respected; `uninstall` stops,
-  removes the unit and keeps config and data). The launchd label is unique per canonical
-  config path (`com.aimlapi.atomic-router.<8 hex sha256>`), the unit carries install-time
-  `HOME`/`PATH` and `Umask 0077`; install is idempotent (bootout/poll/bootstrap/kickstart
-  retries, failure restores the previous unit), migrates a legacy fixed label, and
-  start/stop/restart are idempotent. `status` reports `running` only from a live
-  `run.json` + `/healthz` probe, prints live addresses, warns on a foreign loaded job and
-  reports a crash-looping service as `running: no` with log tail. Logs are
+  removes the unit and keeps config and data). The launchd label
+  (`com.aimlapi.atomic-router.<8 hex sha256>`) and the systemd unit name
+  (`atomic-router-<8 hex sha256>.service`, D234) are unique per canonical config path so
+  parallel installs/HOMEs coexist; the unit carries install-time `HOME`/`PATH` and
+  `Umask 0077`; install is idempotent (bootout/poll/bootstrap/kickstart retries, failure
+  restores the previous unit), migrates a legacy fixed label/unit, and start/stop/restart
+  are idempotent. `status` reports `running` only from a live `run.json` + `/healthz`
+  probe, prints live addresses, warns on a foreign loaded job/unit and reports a
+  crash-looping service as `running: no` with log tail. Logs are
   `~/.atomic-router/logs/` (0700 dir, 0600 files). `atomic-router --help` documents
   config discovery, listeners, flags and the service commands.
 - **Ports and `run.json` (D196):** `[listen]` defaults `127.0.0.1:8787/8788/8789`; port
@@ -60,15 +62,18 @@ shipped plugins.
 ## Connect a client
 
 - Admin UI → **Connect** (`http://127.0.0.1:8789/connect`), the CLI
-  `atomic-router connect` (reads `run.json`; live → fetches `GET /connect` from the bound
-  admin address, else falls back to configured/overridden URLs with a note naming
-  `run.json`, the readiness line and the Connect page) or `GET /api/v1/admin/connect`
+  `atomic-router connect` (reads `run.json`; live → fetches `GET /api/v1/admin/connect` from
+  the bound admin address, else probes `--admin-addr` first (D232), then configured
+  addresses with a note naming `run.json`, the readiness line and the Connect page) or
+  `GET /api/v1/admin/connect`
   (MCP `admin_connect_info`) return the bound URLs, the client key rule
   (`client_key.mode`/`sample`/`required_keys_count`, `mcp_requires_token`), counts and
   copy-paste snippets for Freehand, Claude Code, Cursor, the OpenAI SDK and generic MCP.
   No secret values: the admin token appears as a path + `cat` command, `[auth]
-  data_tokens` as a count only. The CLI prints an `MCP auth` line when `require_token` is
-  on.
+  data_tokens` as a count only. The data plane and MCP plane are stated separately: in
+  required data mode data-plane snippets show `<your data_token>` while MCP snippets keep
+  the `atomic-router-local` sample unless `[mcp] require_token = true` (D231). The CLI
+  always prints an `MCP auth` line (`require_token = true` → data token; else any key).
 - OpenAI-compatible clients: base `http://127.0.0.1:8787/v1`, any key
   (`atomic-router-local` by default). Anthropic / Claude Code:
   `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=atomic-router-local`.
@@ -226,7 +231,8 @@ uploading a resume; read `atomic-router-plugins` before installing/removing plug
 ## Admin, records and costs
 
 Twenty admin operations, available as REST under `/api/v1/admin` (bearer token) and as MCP
-`admin_*` tools (no token) with the same JSON bodies and responses: `admin_plugins_list`,
+`admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then a
+configured data token) with the same JSON bodies and responses: `admin_plugins_list`,
 `admin_plugins_get`, `admin_plugins_install`, `admin_plugins_remove`,
 `admin_plugins_refresh`; `admin_settings_list`, `admin_settings_set`; `admin_aliases_list`,
 `admin_aliases_set`, `admin_aliases_remove`; `admin_models_list`, `admin_models_set_price`,

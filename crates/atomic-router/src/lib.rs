@@ -577,11 +577,12 @@ pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> 
 /// `atomic-router connect`: prints a copy-pasteable connection summary (data/MCP/admin
 /// URLs, client API key guidance, admin token path, a snippet per client and the MCP
 /// skills URI; D192). Reads the running router's `<managed_dir>/run.json` (D196) to report
-/// the ACTUAL bound addresses: when live it reads `GET /connect` from the recorded admin
-/// listener (or, if that fails, uses the recorded addresses); when `run.json` is absent or
-/// stale it tries the configured/overridden admin listener and otherwise falls back to the
-/// configured addresses with a note naming the log/readiness line and the admin UI. Never
-/// prints the false "not answering" note for a live router.
+/// the ACTUAL bound addresses: when live it reads `GET /api/v1/admin/connect` from the
+/// recorded admin listener (or, if that fails, uses the recorded addresses); when `run.json`
+/// is absent or stale it probes the `--admin-addr` override first, then the configured
+/// admin listener and a stale run.json's admin listener (D232), and otherwise falls back to
+/// the configured addresses with a note naming the log/readiness line and the admin UI.
+/// Never prints the false "not answering" note for a live router.
 pub async fn connect(
     cli_config: Option<PathBuf>,
     overrides: ListenOverrides,
@@ -615,7 +616,7 @@ pub async fn connect(
                         &token_path,
                     );
                     let note = format!(
-                        "Note: live bound addresses were read from {}; the admin `/connect` endpoint did not answer (missing admin token or a different token), so catalog counts are omitted.",
+                        "Note: live bound addresses were read from {}; the admin `/api/v1/admin/connect` endpoint did not answer (missing admin token or a different token), so catalog counts are omitted.",
                         resolved.managed_dir.join(runinfo::RUN_FILE_NAME).display()
                     );
                     (info, Some(note))
@@ -632,10 +633,10 @@ pub async fn connect(
                 }
             };
             let listen = &resolved.config.listen;
-            push_candidate(listen.admin.clone());
             if let Some(admin) = &overrides.admin {
                 push_candidate(admin.clone());
             }
+            push_candidate(listen.admin.clone());
             if let runinfo::RunState::Stale {
                 info: Some(stale), ..
             } = &state
@@ -674,17 +675,20 @@ pub async fn connect(
                     let mcp_url = format!("{mcp_base}/mcp");
                     let admin_url = format!("{admin_base}/api/v1/admin");
                     let ui_url = format!("{admin_base}/");
+                    let token_path_display = token_path.display().to_string();
                     let info = atomic_router_control::connect::connect_info_json(
-                        &data_url,
-                        &mcp_url,
-                        &admin_url,
-                        &ui_url,
-                        &token_path.display().to_string(),
-                        resolved.config.auth.data_tokens.len(),
-                        resolved.config.mcp.require_token,
-                        serde_json::json!({}),
-                        0,
-                        0,
+                        atomic_router_control::connect::ConnectInfoParts {
+                            data_url: &data_url,
+                            mcp_url: &mcp_url,
+                            admin_url: &admin_url,
+                            ui_url: &ui_url,
+                            admin_token_path: &token_path_display,
+                            data_tokens_count: resolved.config.auth.data_tokens.len(),
+                            mcp_requires_token: resolved.config.mcp.require_token,
+                            models: serde_json::json!({}),
+                            plugins: 0,
+                            tools: 0,
+                        },
                     );
                     let log_hint = resolved
                         .managed_dir
@@ -721,7 +725,7 @@ pub async fn connect(
 }
 
 /// Builds a `connect_info_json`-shaped value from bound listener addresses (live run.json
-/// fallback when the admin `/connect` endpoint did not answer).
+/// fallback when the admin `/api/v1/admin/connect` endpoint did not answer).
 fn connect_info_from_addrs(
     data: &str,
     mcp: &str,
@@ -737,17 +741,20 @@ fn connect_info_from_addrs(
     let admin_base = atomic_router_control::connect::http_base_from_str(admin);
     let admin_url = format!("{admin_base}/api/v1/admin");
     let ui_url = format!("{admin_base}/");
+    let token_path_display = token_path.display().to_string();
     atomic_router_control::connect::connect_info_json(
-        &data_url,
-        &mcp_url,
-        &admin_url,
-        &ui_url,
-        &token_path.display().to_string(),
-        resolved.config.auth.data_tokens.len(),
-        resolved.config.mcp.require_token,
-        serde_json::json!({}),
-        0,
-        0,
+        atomic_router_control::connect::ConnectInfoParts {
+            data_url: &data_url,
+            mcp_url: &mcp_url,
+            admin_url: &admin_url,
+            ui_url: &ui_url,
+            admin_token_path: &token_path_display,
+            data_tokens_count: resolved.config.auth.data_tokens.len(),
+            mcp_requires_token: resolved.config.mcp.require_token,
+            models: serde_json::json!({}),
+            plugins: 0,
+            tools: 0,
+        },
     )
 }
 

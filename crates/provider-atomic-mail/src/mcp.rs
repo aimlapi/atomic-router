@@ -476,10 +476,13 @@ pub(crate) mod test_support {
 
     use super::*;
 
+    /// One recorded mock request: URL, headers and parsed JSON body.
+    pub(crate) type MockRequest = (String, Vec<(String, String)>, Value);
+
     /// Scripted transport: returns queued responses in order and records each request.
     pub(crate) struct MockTransport {
         responses: VecDeque<Result<Response, ProviderError>>,
-        pub requests: Vec<(String, Vec<(String, String)>, Value)>,
+        pub requests: Vec<MockRequest>,
     }
 
     impl MockTransport {

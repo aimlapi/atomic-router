@@ -21,7 +21,7 @@ sequenceDiagram
         Ctl->>S: read
         S-->>Ctl: data
         Ctl-->>B: 200 {"items":[...]}
-        B->>Ctl: the 20 admin ops (Bearer token, same-origin fetch); Connect page calls GET /connect
+        B->>Ctl: the 20 admin ops (Bearer token, same-origin fetch); Connect page calls GET /api/v1/admin/connect
         Ctl-->>B: JSON, or {"error":{code,message,details?}}
     else missing/wrong token
         Ctl-->>B: 401 {"error":{"code":"unauthorized",...}}
@@ -42,15 +42,19 @@ sequenceDiagram
   `Authorization: Bearer <token>` on every API call; any 401 clears it and returns to
   Login. Same-origin fetch — no CORS.
 - The Connect page (`ui/src/pages/Connect.tsx`, D191, D209) calls `admin_connect_info`
-  (`GET /connect`) and shows the bound data/MCP/admin URLs with copy buttons, the client
-  API key rule (`any` vs `required` from `[auth] data_tokens`), per-client snippets
+  (`GET /api/v1/admin/connect`) and shows the bound data/MCP/admin URLs with copy buttons,
+  the data-plane key rule (`any` vs `required` from `[auth] data_tokens`) separate from the
+  MCP plane (`[mcp] require_token`, D231), per-client snippets
   (Freehand as copy-paste `freehand --provider openai-chat …` and `freehand mcp add …
   commands plus a `~/.freehand/config.json` snippet, Claude Code, Cursor, OpenAI SDK,
   generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 20
   `admin_*` tools without the admin token (linking the `atomic-router-security` skill),
   the admin token path with a `cat` copy command (never the token value) and the bundled
   skill URIs. In `required` mode the snippets and key field render `<your data_token>` and
-  the configured token count instead of the sample key (D209).
+  the data-plane placeholder `<your data_token>` and the configured token count instead of
+  the sample key; MCP snippets keep the any-key sample unless `[mcp] require_token = true`
+  (D209, D231). The Freehand sample uses a chat model from a plugin with all required
+  settings configured, else `<chat-model>` (D233).
 - Plugins and Settings show the shipped plugins' display names, one-line purpose, price /
   free-limit summary, key signup link and data-flow line from the static help map
   (`ui/src/lib/pluginHelp.ts`), with the wasm slug secondary and a “How to set a key”
