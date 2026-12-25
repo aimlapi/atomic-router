@@ -15,6 +15,7 @@ import { EmptyState, ErrorState } from '../components/ui/States';
 import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
 import { adminApi, errorDependents, errorMessage } from '../lib/api';
 import { formatRelative, formatTimestamp, formatTtl, shortHash } from '../lib/format';
+import { pluginLabel, pluginPurpose } from '../lib/pluginHelp';
 import { toast } from '../lib/toast';
 import type { Plugin } from '../lib/types';
 import {
@@ -23,7 +24,6 @@ import {
   catalogState,
   needsSettingsMessage,
   pluginDependents,
-  pluginDisplayName,
   pluginStatusColor,
   refreshTooltip,
 } from '../lib/status';
@@ -211,11 +211,24 @@ export function Plugins() {
                           href={`/plugins/${encodeURIComponent(plugin.id)}`}
                           class="font-medium text-foreground hover:text-brand hover:underline"
                         >
-                          {pluginDisplayName(plugin)}
+                          {pluginLabel(plugin)}
                         </A>
-                        <div class="mt-0.5 max-w-[280px] truncate font-mono text-xs text-muted-foreground">
-                          {plugin.sha256 ? shortHash(plugin.sha256, 16) : '—'}
+                        <Show when={pluginPurpose(plugin)}>
+                          <div class="mt-0.5 max-w-[360px] text-xs text-muted-foreground">
+                            {pluginPurpose(plugin)}
+                          </div>
+                        </Show>
+                        <div
+                          class="mt-0.5 max-w-[320px] truncate font-mono text-xs text-muted-foreground"
+                          title={plugin.slug}
+                        >
+                          {plugin.slug}
                         </div>
+                        <Show when={plugin.sha256}>
+                          <div class="max-w-[280px] truncate font-mono text-[11px] text-muted-foreground">
+                            sha256 {shortHash(plugin.sha256, 16)}
+                          </div>
+                        </Show>
                         <Show when={plugin.dependencies.length > 0}>
                           <DependencyBadges
                             dependencies={plugin.dependencies}

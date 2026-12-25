@@ -1,3 +1,4 @@
+import { A } from '@solidjs/router';
 import { For, Show, createResource, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
 import { SettingEditorDialog } from '../components/SettingEditor';
@@ -11,6 +12,7 @@ import { Switch } from '../components/ui/Switch';
 import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
 import { adminApi } from '../lib/api';
 import { formatRelative } from '../lib/format';
+import { pluginHelp, pluginLabel } from '../lib/pluginHelp';
 import { toast } from '../lib/toast';
 import type { Plugin, Setting } from '../lib/types';
 
@@ -43,6 +45,8 @@ export function Settings() {
   };
 
   const rows = () => settings() ?? [];
+  const pluginFor = (setting: Setting) =>
+    (plugins() ?? []).find((item) => item.id === setting.plugin_id || item.plugin_key === setting.plugin_key);
   const unsetRequired = () => rows().filter((s) => s.required && s.value === null).length;
 
   return (
@@ -77,7 +81,7 @@ export function Settings() {
             wrapperClass="sm:w-72"
           >
             <option value="">All plugins</option>
-            <For each={plugins() ?? []}>{(plugin) => <option value={plugin.id}>{plugin.slug}</option>}</For>
+            <For each={plugins() ?? []}>{(plugin) => <option value={plugin.id}>{pluginLabel(plugin)}</option>}</For>
           </Select>
         </div>
         <div class="flex items-center gap-2 sm:pt-5">
@@ -86,6 +90,29 @@ export function Settings() {
             Reveal secrets <span class="text-xs text-muted-foreground">(?reveal=true)</span>
           </span>
         </div>
+      </div>
+
+      <div class="mb-4 rounded-xl border border-border bg-card p-3 text-sm">
+        <div class="flex items-center gap-2 font-medium">
+          <Icon name="key" class="size-4 text-brand" />
+          How to set a key
+        </div>
+        <ol class="mt-1.5 list-decimal space-y-1 pl-5 text-xs text-muted-foreground">
+          <li>
+            Open the plugin's page under <A href="/plugins" class="font-medium text-brand hover:underline">Plugins</A>{' '}
+            for its purpose, price/free limits and a link to where to get the key (the eight shipped plugins have
+            one).
+          </li>
+          <li>
+            Click <span class="font-medium text-foreground">Edit</span> on the plugin's{' '}
+            <code class="text-foreground">api_key</code> row, paste the key and save. Secrets stay masked as{' '}
+            <code class="text-foreground">••••</code> in the API.
+          </li>
+          <li>
+            Saving a required key on a dynamic plugin starts its catalog sync automatically — Plugins shows
+            “Syncing…” until the models and tools appear.
+          </li>
+        </ol>
       </div>
 
       <Show when={settings.error}>
@@ -103,8 +130,34 @@ export function Settings() {
             fallback={
               <EmptyState
                 icon="sliders"
-                title={pluginFilter() ? 'No settings for this plugin' : 'No settings yet'}
-                description="Install a plugin and its descriptor-declared settings (API keys, base URLs, …) appear here."
+                title={
+                  pluginFilter()
+                    ? 'No settings for this plugin'
+                    : (plugins() ?? []).length === 0
+                      ? 'No plugins installed yet'
+                      : 'No settings yet'
+                }
+                description={
+                  pluginFilter()
+                    ? 'This plugin declares no settings. Clear the filter to see all plugins.'
+                    : (plugins() ?? []).length === 0
+                      ? 'Install a provider plugin first — its API keys and other settings appear here so you can add them.'
+                      : 'The installed plugins declare no settings (nothing to configure).'
+                }
+                action={
+                  pluginFilter() ? (
+                    <Button variant="outline" size="sm" onClick={() => setPluginFilter('')}>
+                      Show all settings
+                    </Button>
+                  ) : (
+                    <A href="/plugins">
+                      <Button size="sm">
+                        <Icon name="plug" />
+                        {(plugins() ?? []).length === 0 ? 'Install a plugin' : 'Open plugins'}
+                      </Button>
+                    </A>
+                  )
+                }
               />
             }
           >
@@ -125,8 +178,32 @@ export function Settings() {
                 <For each={list()}>
                   {(setting) => (
                     <TR>
-                      <TD class="max-w-[180px] truncate text-xs text-muted-foreground" title={setting.plugin_id}>
-                        {setting.plugin_key}
+                      <TD class="max-w-[240px]">
+                        <Show
+                          when={pluginFor(setting)}
+                          fallback={
+                            <span class="text-xs text-muted-foreground" title={setting.plugin_id}>
+                              {setting.plugin_key}
+                            </span>
+                          }
+                        >
+                          {(plugin) => (
+                            <>
+                              <div class="truncate text-sm font-medium">{pluginLabel(plugin())}</div>
+                              <Show when={pluginHelp(plugin())}>
+                                {(help) => (
+                                  <div class="text-xs text-muted-foreground">{help().purpose}</div>
+                                )}
+                              </Show>
+                              <div
+                                class="truncate font-mono text-[11px] text-muted-foreground"
+                                title={setting.plugin_id}
+                              >
+                                {setting.plugin_key}
+                              </div>
+                            </>
+                          )}
+                        </Show>
                       </TD>
                       <TD class="font-mono text-xs">{setting.name}</TD>
                       <TD>
@@ -145,7 +222,30 @@ export function Settings() {
                       <TD class="max-w-[180px] truncate font-mono text-xs text-muted-foreground">
                         {setting.default ?? '—'}
                       </TD>
-                      <TD class="max-w-[280px] text-xs text-muted-foreground">{setting.description ?? '—'}</TD>
+                      <TD class="max-w-[280px] text-xs text-muted-foreground">
+                        {setting.description ?? '—'}
+                        <Show when={pluginFor(setting) && pluginHelp(pluginFor(setting)!)}>
+                          {(help) => (
+                            <div class="mt-1">
+                              <Show
+                                when={help().keyUrl}
+                                fallback={<span>Get the key: {help().keyHelp}</span>}
+                              >
+                                <a
+                                  href={help().keyUrl}
+                                  target="_blank"
+                                  rel="noreferrer noopener"
+                                  class="inline-flex items-center gap-1 font-medium text-brand hover:underline"
+                                >
+                                  Get the key: {help().keyHelp}
+                                  <Icon name="external" class="size-3" />
+                                </a>
+                              </Show>
+                              <div class="mt-0.5">{help().data}</div>
+                            </div>
+                          )}
+                        </Show>
+                      </TD>
                       <TD class="text-right">
                         <Button variant="outline" size="xs" onClick={() => openEditor(setting)}>
                           <Icon name="pencil" />

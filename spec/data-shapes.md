@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D195). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D210). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -782,7 +782,10 @@ Freehand (`api_base: <data_url>/v1`, `api_key`, `mcp_url`), Claude Code
 (`ANTHROPIC_BASE_URL=<data_url>`, `ANTHROPIC_AUTH_TOKEN=<sample>`), Cursor (`base_url:
 <data_url>/v1`, `api_key`, MCP url + `Authorization: Bearer <sample>`), OpenAI SDK
 (`base_url`, `api_key`, Python + Node snippets), generic MCP (`mcpServers` config with
-the MCP URL and `Authorization: Bearer <sample>` header + pretty JSON). No secret values
+the MCP URL and `Authorization: Bearer <sample>` header + pretty JSON). The UI builds
+Freehand's copy-paste `freehand --provider openai-chat …` / `freehand mcp add atomic-router
+…` commands and `~/.freehand/config.json` snippet from the Freehand fields and renders
+`<your data_token>` in `required` mode (D209). No secret values
 appear in the response over REST or MCP: the admin token is returned only as
 `admin_token_path` (the local UI shows the path and a `cat <path>` copy command; the
 value never leaves the file), and `[auth] data_tokens` entries appear only as

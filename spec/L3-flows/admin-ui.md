@@ -41,16 +41,26 @@ sequenceDiagram
 - The SPA keeps the token in `localStorage` (`atomic-router.admin-token`) and sends
   `Authorization: Bearer <token>` on every API call; any 401 clears it and returns to
   Login. Same-origin fetch — no CORS.
-- The Connect page (`ui/src/pages/Connect.tsx`, D191) calls `admin_connect_info`
+- The Connect page (`ui/src/pages/Connect.tsx`, D191, D209) calls `admin_connect_info`
   (`GET /connect`) and shows the bound data/MCP/admin URLs with copy buttons, the client
   API key rule (`any` vs `required` from `[auth] data_tokens`), per-client snippets
-  (Freehand, Claude Code, Cursor, OpenAI SDK, generic MCP), the admin token path with a
-  `cat` copy command (never the token value) and the bundled skill URIs; Overview shows a
-  first-run Get started card linking to Connect, Plugins and Settings.
-- Records (`ui/src/pages/Records.tsx`) filters by kind/status/model/alias/plugin, shows the
-  filter-wide counts and remaining budget from `admin_records_list`, and exports CSV with
-  the same filters (REST `?format=csv`, all matching rows; D141, D142); record detail shows the estimated
-  `prompt_breakdown` (D140).
+  (Freehand as copy-paste `freehand --provider openai-chat …` and `freehand mcp add …
+  commands plus a `~/.freehand/config.json` snippet, Claude Code, Cursor, OpenAI SDK,
+  generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 20
+  `admin_*` tools without the admin token (linking the `atomic-router-security` skill),
+  the admin token path with a `cat` copy command (never the token value) and the bundled
+  skill URIs. In `required` mode the snippets and key field render `<your data_token>` and
+  the configured token count instead of the sample key (D209).
+- Plugins and Settings show the shipped plugins' display names, one-line purpose, price /
+  free-limit summary, key signup link and data-flow line from the static help map
+  (`ui/src/lib/pluginHelp.ts`), with the wasm slug secondary and a “How to set a key”
+  helper (D210). Records (`ui/src/pages/Records.tsx`) filters by kind/status/model/alias/plugin,
+  shows the filter-wide counts and remaining budget from `admin_records_list`, and exports
+  CSV with the same filters (REST `?format=csv`, all matching rows; D141, D142); the list
+  shows `entry ?? model` under “Model / entry” for `mcp_tool` rows, and record detail shows
+  the estimated `prompt_breakdown` (D140). Overview shows a three-step first-run Get
+  started checklist (start/connect, set a provider key, try a tool) and Login puts the
+  `cat <managed_dir>/admin.token` command and `atomic-router connect` up front (D210).
 - The SPA source is `ui/` (SolidJS + Vite + TypeScript + Tailwind v4, tokens/kit ported
   from aimlapi-front); `npm run build` writes the committed `ui/dist`, embedded into the
   binary by `crates/admin-ui` with `include_dir!` (D131).

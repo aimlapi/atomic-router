@@ -7590,3 +7590,73 @@ budget held). Headers carry the latest ADR (`D1–D195` / `D79–D195`).
 
 **Tests.** `grep` for stale `19 admin`, `v0.1.0` default ids and `D1–D178`/`D79–D192`
 headers; full AGENTS.md verification sequence.
+
+---
+
+## D209 — Connect page: copy-pasteable Freehand commands, MCP = admin warning, required-mode placeholder
+
+*2026-12-25*
+
+**Decision.** The Connect page (`ui/src/pages/Connect.tsx`) renders the Freehand
+integration as real commands built from `admin_connect_info`'s `snippets.freehand`
+fields: `export ATOMIC_ROUTER_API_KEY=<key>`,
+`freehand --provider openai-chat --api-base <data>/v1 --api-key-env ATOMIC_ROUTER_API_KEY
+--model <chat model> -p "Say hi"` (the model is the first declared `chat` model from
+`admin_models_list`, else `<chat model>`) and
+`freehand mcp add atomic-router --url <mcp> --header "Authorization=Bearer <key>"`,
+plus a `~/.freehand/config.json` snippet (`connections.atomic-router` with `provider:
+"openai-chat"`, `api_base`, `auth: "api_key"`, `api_key_env`, `model`; top-level
+`active_connection`/`provider`/`api_base`/`api_key_env`/`model`; `mcp_servers.atomic-router`
+with the URL and `Authorization` header) — all flags verified against Freehand's CLI
+(`--provider openai-chat --api-base --api-key-env --model`; `mcp add NAME --url URL
+--header NAME=VALUE`). A prominent warning card states that the MCP endpoint exposes all
+20 `admin_*` tools without the admin token (settings writes, plugin install/remove,
+prices, aliases, records), in both any-key and `data_tokens` modes, linking the
+`atomic-router-security` skill. In `client_key.mode = "required"` the UI renders
+`<your data_token>` and the configured token count everywhere the sample key appeared
+(including rewriting the backend snippet strings that carry
+`client_key.sample = atomic-router-local`), instead of a misleading sample; the backend
+`admin_connect_info` shape is unchanged here (Fix F owns it, the UI already honours new
+`mode`/`sample` values).
+
+**Why.** Tryout evidence (freehand-user 4.1/9, security-skeptic B6/§2.2, job-seeker #2):
+the Freehand snippet was three `key: value` lines no CLI accepts, the MCP=admin blast
+radius was invisible on Connect, and required mode printed a sample key that 401s.
+
+**Refs.** D190–D192; `ui/src/pages/Connect.tsx`; `crates/atomic-router/tests/p7_admin_ui.rs`.
+
+**Tests.** `cargo test -p atomic-router --test p7_admin_ui` (bundle strings);
+`cd ui && npm ci && npm run build && npm run typecheck`; full AGENTS.md sequence.
+
+---
+
+## D210 — Admin UI clarity: plugin help map, records entry name, first-run checklist, login token prominence
+
+*2026-12-25*
+
+**Decision.** The admin UI carries a static help map of the eight shipped plugins
+(`ui/src/lib/pluginHelp.ts`: display name, one-line purpose, price/free limits, where to
+get the key with signup URL where known, what leaves the machine, matched on
+`provider_<token>` in `plugin_key`/`slug`). Plugins and Settings use the display name +
+purpose as the primary label with the wasm slug as secondary; the plugin detail page adds
+a help card (purpose, price/free limits, key source link, data flow, how to set the key);
+Settings adds a “How to set a key” helper, per-row key/signup link and a non-empty empty
+state linking Plugins. The Records list shows `entry ?? model` (and both when present)
+under “Model / entry”, reading the optional `entry` field added to record rows; record
+detail is unchanged. Overview’s Get-started card is a three-step checklist (1 start /
+connect, 2 set a provider key, 3 try a tool/model) with completion ticks and a mention of
+`atomic-router connect`; Login shows the `cat ~/.atomic-router/admin.token` command in a
+prominent callout above the token field and mentions `atomic-router connect` for custom
+managed dirs.
+
+**Why.** Tryout evidence (job-seeker #4/#21/#53–#56, confused-newbie #1/#4/#8, freehand-user
+#24): raw wasm slugs with no purpose/cost/signup, `mcp_tool` record rows all
+`model: null`, a non-technical first-run path missing, and the token path hidden below
+the fold.
+
+**Refs.** D131, D132, D191; `ui/src/lib/pluginHelp.ts`; `ui/src/components/PluginHelpCard.tsx`;
+`ui/src/pages/{Plugins,PluginDetail,Settings,Records,Overview,Login}.tsx`;
+`ui/src/lib/types.ts`; `crates/atomic-router/tests/p7_admin_ui.rs`.
+
+**Tests.** `cargo test -p atomic-router --test p7_admin_ui` (bundle strings);
+`cd ui && npm ci && npm run build && npm run typecheck`; full AGENTS.md sequence.

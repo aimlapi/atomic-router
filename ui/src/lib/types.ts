@@ -135,6 +135,8 @@ export interface RecordRow {
   kind: string;
   wire_format: string;
   model: string | null;
+  /** Tool/entry name for `mcp_tool` records (null for model requests); optional while older rows lack it. */
+  entry?: string | null;
   status: RequestStatus;
   http_status: number | null;
   latency_ms: number;
