@@ -17,7 +17,7 @@ use harness::Harness;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
-const ADMIN_TOOLS: [&str; 19] = [
+const ADMIN_TOOLS: [&str; 20] = [
     "admin_plugins_list",
     "admin_plugins_get",
     "admin_plugins_install",
@@ -37,6 +37,7 @@ const ADMIN_TOOLS: [&str; 19] = [
     "admin_tools_reset_price",
     "admin_records_list",
     "admin_records_get",
+    "admin_connect_info",
 ];
 
 fn pid(id: &str) -> String {
@@ -480,7 +481,7 @@ async fn p4_admin_all_ops_parity() {
     assert!(names.contains(&"search_tool"));
     assert!(names.contains(&naming::mcp_name("local:parity", "echo").as_str()));
     assert!(names.contains(&naming::mcp_name("local:parity", "image").as_str()));
-    assert_eq!(names.len(), 22);
+    assert_eq!(names.len(), 23);
     let mut sorted = names.clone();
     sorted.sort();
     assert_eq!(names, sorted, "tools/list sorted by name");
@@ -669,6 +670,19 @@ async fn p4_admin_all_ops_parity() {
         json!({"plugin_id": plugin_id, "kind": "tool", "local_name": "echo"}),
     )
     .await;
+
+    // 20 — admin_connect_info (REST + MCP return the same URL/key/snippet JSON).
+    let connect = assert_parity(
+        &h,
+        reqwest::Method::GET,
+        "/connect",
+        None,
+        "admin_connect_info",
+        json!({}),
+    )
+    .await;
+    assert_eq!(connect["client_key"]["mode"], "any");
+    assert_eq!(connect["client_key"]["sample"], "atomic-router-local");
 
     // 18 + 19 — records list/get (one inserted record with an attempt).
     let db = Db::open(&h.database_path).unwrap();

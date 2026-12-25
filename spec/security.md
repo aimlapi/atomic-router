@@ -36,7 +36,7 @@ v1 posture, with what is accepted explicitly.
   reaches the cap (D141); optional `[cors] allowed_origins` enables CORS headers and a 204
   `OPTIONS` preflight. Defaults: any key, unlimited, no cap, no CORS headers, `OPTIONS` 405
   (D136, D141).
-- **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 19 admin
+- **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 20 admin
   tools — the admin token protects the REST admin listener only, not the MCP admin tools
   (D79); a local process that can reach the MCP plane can already run tools and spend.
   Anything reaching `/mcp` can call all `admin_*` tools. `admin_settings_list
@@ -79,7 +79,7 @@ v1 posture, with what is accepted explicitly.
   (same-origin XSS, a malicious browser extension) — accepted for a loopback
   single-developer tool whose only origin scripts are the embedded bundle. No cookie is
   used, so there is no CSRF surface; no CSP in v1.
-- The admin UI adds no API surface: it calls the 19 admin ops only.
+- The admin UI adds no API surface: it calls the 20 admin ops only (the Connect page shows only URLs, a non-secret sample key, counts and the admin token path; `admin_connect_info` returns no token values).
 
 ## Audit log (D136)
 

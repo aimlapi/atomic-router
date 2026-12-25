@@ -66,7 +66,7 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 | `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes and matching rule, prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
-| `control` | the 19 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141) | the data path |
+| `control` | the 20 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141) | the data path |
 | `admin_ui` | the embedded admin SPA (`ui/dist` built from `ui/` with SolidJS + Vite + TypeScript + Tailwind v4, committed and `include_dir!`-ed, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with its cache headers (D132) | API logic, data |
 | `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68); asynchronous, never blocks a request | blocking a request |
 | `config` | the boot settings file, read once at start (D33, D45, D71) | owning runtime state |
@@ -107,7 +107,7 @@ Invariants — the boundaries that must not leak:
     only host capabilities are the WIT `host-api` imports and the WASI clocks/random and
     single filesystem preopen (D57, D85).
 11. **The admin listener is API-first**: `/api/v1/admin/*` goes to `control` unchanged
-    (bearer, 19 ops, JSON 404/405 envelopes); all other paths are served from the embedded
+    (bearer, 20 ops, JSON 404/405 envelopes); all other paths are served from the embedded
     `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Unknown `/api/...` paths stay
     JSON 404 and are never swallowed by the SPA fallback; static files need no auth (D131,
     D132).
@@ -265,7 +265,7 @@ and the removed D128 plugin).
   literal on a wildcard bind; logged at boot; others 403, D135). Streamable HTTP requests
   must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
   `Not Acceptable: Client must accept both application/json and text/event-stream`).
-- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 19 admin
+- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 20 admin
   tools (any-key, D79). `tools/list` is sorted by name and paginated (100, opaque cursor).
   Standardized models are not MCP tools in v1 (D74).
 - **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (`bm25` over
@@ -426,7 +426,7 @@ and the removed D128 plugin).
   listener serves the embedded admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
-- **Parity by construction** (D37, D63, D93): the 19 operations are annotated Rust
+- **Parity by construction** (D37, D63, D93): the 20 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
   `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at` and
@@ -435,7 +435,7 @@ and the removed D128 plugin).
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
   committed `ui/dist`) and packed into the binary with `include_dir!` by
-  `crates/admin-ui`. It covers all 19 operations: login, overview, plugins
+  `crates/admin-ui`. It covers all 20 operations: login, overview, connect (URLs, client key rule, client snippets, `admin_connect_info`), plugins
   (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
   (FTS search with prices, prices), aliases, records (alias/plugin/model filters, counts,
   budget, CSV export; detail shows attempts, media output previews/links and the estimated

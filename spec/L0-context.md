@@ -56,7 +56,7 @@ flowchart LR
   installable from GitHub releases or a local file; anyone can publish one and every plugin
   multiplies what an agent can do. The MCP `search_tool` (SQLite FTS5 full-text in v1, D70)
   makes them findable.
-- **The router edits itself over MCP (D27, D37, D63).** 19 MCP admin tools (`admin_*`) control
+- **The router edits itself over MCP (D27, D37, D63).** 20 MCP admin tools (`admin_*`) control
   configuration, fallback chains, prices and everything else, with feature parity with the
   admin HTTP API.
 - **The router is a skill store (D41).** Agent Skills — the router's own two (`atomic-router`,

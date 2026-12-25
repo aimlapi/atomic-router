@@ -20,6 +20,7 @@ atomic-router-translation = { path = "../translation" }
 axum = { workspace = true }
 clap = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
+serde_json = { workspace = true }
 getrandom = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

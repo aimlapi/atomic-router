@@ -3,7 +3,7 @@ import { For, Show, createResource, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
 import { Badge } from '../components/ui/Badge';
 import { Button } from '../components/ui/Button';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
 import { Icon } from '../components/ui/Icon';
 import { Spinner } from '../components/ui/Spinner';
 import { EmptyState, ErrorState } from '../components/ui/States';
@@ -134,10 +134,18 @@ export function Overview() {
         title="Overview"
         description="Router status and quick stats from the live admin API."
         actions={
-          <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
-            <Icon name="refresh" />
-            Refresh
-          </Button>
+          <>
+            <A href="/connect">
+              <Button size="sm">
+                <Icon name="key" />
+                Connect a client
+              </Button>
+            </A>
+            <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
+              <Icon name="refresh" />
+              Refresh
+            </Button>
+          </>
         }
       />
 
@@ -152,8 +160,70 @@ export function Overview() {
       <Show when={data()}>
         {(value) => {
           const s = () => stats()!;
+          const firstRun = () => value().plugins.length === 0 || s().unsavedSettings > 0;
           return (
             <div class="flex flex-col gap-6">
+              <Show when={firstRun()}>
+                <Card class="border-brand/30 bg-brand/5">
+                  <CardHeader>
+                    <CardTitle>Get started</CardTitle>
+                    <CardDescription>
+                      Connect a client, install a plugin and add provider keys to start routing.
+                    </CardDescription>
+                  </CardHeader>
+                  <CardContent>
+                    <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                      <A
+                        href="/connect"
+                        class="flex flex-col gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/50"
+                      >
+                        <div class="flex items-center gap-2 text-sm font-medium">
+                          <span class="flex size-5 items-center justify-center rounded-full bg-brand/15 text-xs font-bold text-brand">
+                            1
+                          </span>
+                          Connect an agent
+                        </div>
+                        <span class="text-xs text-muted-foreground">
+                          Copy the data/MCP URLs, client key rule and a snippet for Freehand, Claude
+                          Code, Cursor, the OpenAI SDK or MCP.
+                        </span>
+                      </A>
+                      <A
+                        href={value().plugins.length === 0 ? '/plugins' : '/settings'}
+                        class="flex flex-col gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/50"
+                      >
+                        <div class="flex items-center gap-2 text-sm font-medium">
+                          <span class="flex size-5 items-center justify-center rounded-full bg-brand/15 text-xs font-bold text-brand">
+                            2
+                          </span>
+                          {value().plugins.length === 0 ? 'Install a plugin' : 'Add plugin keys'}
+                        </div>
+                        <span class="text-xs text-muted-foreground">
+                          {value().plugins.length === 0
+                            ? 'Install a provider module to add chat models, tools and media entries.'
+                            : `${s().unsavedSettings} required setting${s().unsavedSettings === 1 ? '' : 's'} still unset.`}
+                        </span>
+                      </A>
+                      <A
+                        href="/settings"
+                        class="flex flex-col gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/50"
+                      >
+                        <div class="flex items-center gap-2 text-sm font-medium">
+                          <span class="flex size-5 items-center justify-center rounded-full bg-brand/15 text-xs font-bold text-brand">
+                            3
+                          </span>
+                          Add a plugin key
+                        </div>
+                        <span class="text-xs text-muted-foreground">
+                          Set each provider's API key on the Settings or Plugin detail page (secrets are
+                          masked in the API).
+                        </span>
+                      </A>
+                    </div>
+                  </CardContent>
+                </Card>
+              </Show>
+
               <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <StatCard
                   label="Plugins"

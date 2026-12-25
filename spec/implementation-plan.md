@@ -30,7 +30,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-host` | `atomic-router-provider-host` | Wasmtime engine, WIT bindings (`wit/provider.wit`), instance pool, `describe`/`install`/`invoke`, streams, realtime sessions, host imports (settings snapshot via injected `SettingsSource`, `http-fetch` allowlist, WS, log, clock), budgets, deadlines, cancellation | `provider_host` |
 | `crates/ingress` | `atomic-router-ingress` | data-plane axum router (route table D76), wire-format detection, the system-prompt injection (D129) and catalog tool merge into chat `tools` (D88), attempt loop + commit point (D56), tool-resolution loop (D61/D88/D90), SSE/WS encoding, request id, error encoding, realtime WebSocket | `ingress` |
 | `crates/mcp` | `atomic-router-mcp` | `rmcp` 3.x Streamable HTTP server at `/mcp`: tools/list, tools/call, `search_tool`, admin tools (from `control`), skills, `instructions` | `mcp` |
-| `crates/control` | `atomic-router-control` | the 19 admin operations as annotated functions, axum admin router, REST bearer token check | `control` |
+| `crates/control` | `atomic-router-control` | the 20 admin operations as annotated functions, axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
 | `crates/control-macros` | `atomic-router-control-macros` | `#[admin_op]` proc-macro: REST route + MCP tool schema from one function | `control` |
 | `crates/shared` | `atomic-router-shared` | `RouterError` + envelopes, surface/wire-format/kind enums, ids (UUIDv7), `price`/`sort_price`, naming/slug normalization, `validate` (D84 descriptor rules, D97), `settings::SettingsSource` (D102) | cross-cutting |
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
@@ -77,6 +77,7 @@ crates/atomic-router/tests/p7_admin_ui.rs
 crates/atomic-router/tests/p8_security_ops.rs
 crates/atomic-router/tests/p9_cost_prompt.rs
 crates/atomic-router/tests/p10_wire_media.rs
+crates/atomic-router/tests/p16_connect.rs
 crates/atomic-router/tests/workspace_deps.rs
 
 crates/config/Cargo.toml      crates/config/src/lib.rs
@@ -124,6 +125,7 @@ crates/control/src/auth.rs    crates/control/src/router.rs
 crates/control/src/plugins.rs crates/control/src/settings.rs
 crates/control/src/aliases.rs crates/control/src/models.rs
 crates/control/src/tools.rs   crates/control/src/records.rs
+crates/control/src/connect.rs
 
 crates/control-macros/Cargo.toml  crates/control-macros/src/lib.rs
 
@@ -389,7 +391,7 @@ opaque envelope; tool-call events suppressed; `tool_rounds = 1`); `p3_tool_loop_
 fed back); `p3_media_entry_uses_media_ms` (attempt `kind = media`, `surface = media`).
 
 **P4** `p4_admin_rest_auth` (no/wrong token 401, token ok); `p4_admin_all_ops_parity` (all
-19 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
+20 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
 (unit with synthetic entries: sorted by name, page 100, cursor stable); `p4_price_edit`
 (set operator price → survives refresh → reset restores plugin price; `sort_price`
 recomputed); `p4_search_tool_fts` (mapping, phrase quoting, empty query, limit clamp,
@@ -531,6 +533,18 @@ and `force`; boot transitive default install; conformance `dependencies` + `call
 the stub and 404 message; `install.sh` fixture checksum/OS-arch/version/install-dir;
 `--version`; bundled skills 4 + ≤ 40 KiB; `jobs` install pulls its three dependencies and
 its first opaque call passes the conformance kit).
+
+**P16 client connection UX (D190–D192)** `p16_connect_rest_and_mcp_any_key_mode` (REST
+`GET /connect` bearer-gated; MCP `admin_connect_info` parity; URLs from the bound
+listeners incl. port-0 ports in every snippet; `client_key.mode = "any"`, sample
+`atomic-router-local`; counts after installing the test plugin: 1 plugin / 2 tools / six
+models; no admin token in REST or MCP output; wrong method 405);
+`p16_connect_required_data_tokens_mode` (`[auth] data_tokens` of 2 → `mode =
+"required"`, `required_keys_count = 2`, note, no token values in REST or MCP output);
+`p16_connect_cli_summary_live_and_fallback` (`atomic-router --help` lists `connect`;
+`atomic-router connect` against a live router prints bound URLs, count line, admin token
+path, sample key, five client snippets and the skills URI, and never the admin token
+value; with no router running it falls back to config-derived URLs and notes the gap).
 
 ## Verification commands
 
