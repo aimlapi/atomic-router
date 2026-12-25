@@ -57,10 +57,12 @@ flowchart LR
   multiplies what an agent can do. The MCP `search_tool` (SQLite FTS5 full-text in v1, D70)
   makes them findable.
 - **The router edits itself over MCP (D27, D37, D63).** 20 MCP admin tools (`admin_*`) control
-  configuration, fallback chains, prices and everything else, with feature parity with the
-  admin HTTP API.
-- **The router is a skill store (D41).** Agent Skills — the router's own two (`atomic-router`,
-  `add-a-plugin`) and the ones provider plugins bundle — are served over MCP through the
+  configuration, models, prices, aliases and everything else, with feature parity with the
+  admin HTTP API (fallback chains are derived from same-name model rows and `sort_price`,
+  not a separate admin resource).
+- **The router is a skill store (D41).** Agent Skills — the router's own four (`atomic-router`, `atomic-router-plugins`,
+  `atomic-router-security`, `add-a-plugin`; D65, D153) and the ones provider plugins bundle —
+  are served over MCP through the
   standard Skills extension (`io.modelcontextprotocol/skills`, SEP-2640): `skills/list`,
   `skills/get`, `resources/read`. The MCP `instructions` field points agents at them (D47).
 - **Plugin sources (D29, D31, D40).** A GitHub release asset (`github:org/repo:tag:asset`) or

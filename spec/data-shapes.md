@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D213). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D240). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -866,22 +866,24 @@ ConnectOpenAiSdk { title, description, base_url, api_key, python, node }
 ConnectMcp       { title, description, config: { mcpServers: { "atomic-router": { url, headers: { Authorization } } } }, json }
 ```
 
-**`admin_connect_info` (`GET /connect`, D190).** Client connection UX: the URLs are
+**`admin_connect_info` (`GET /api/v1/admin/connect`, D190).** Client connection UX: the URLs are
 derived from the listener addresses actually bound at boot (port 0 resolved, wildcard
 hosts mapped to loopback `127.0.0.1` / `[::1]`): `data_url = http://<data addr>` (no
 `/v1`), `mcp_url = http://<mcp addr>/mcp`, `admin_url = http://<admin addr>/api/v1/admin`,
 `ui_url = http://<admin addr>/`. `client_key.mode` is `"any"` when `[auth] data_tokens` is
 empty (D15) and `"required"` when non-empty (D136); `required_keys_count` is the number of
 configured tokens; `sample` is the non-secret `atomic-router-local` in any-key mode and the
-placeholder `<your data_token>` in required mode (D203); `note` states the rule and, in
-required mode, the configured token count; `mcp_requires_token` is `[mcp] require_token`
-(D211) and the UI shows a one-line note when true. Snippets use `sample` as the API key and
-contain the bound URLs:
+placeholder `<your data_token>` in required mode (D203); `note` states the data-plane and
+MCP rules separately and, in required mode, the configured token count (D231);
+`mcp_requires_token` is `[mcp] require_token` (D211). Data-plane snippet fields use
+`sample` (the placeholder in required mode); MCP `Authorization` headers use `sample` only
+when `mcp_requires_token` is true, otherwise the any-key `atomic-router-local` even when
+the data plane requires a token (D231). Snippets contain the bound URLs:
 Freehand (`api_base: <data_url>/v1`, `api_key`, `mcp_url`), Claude Code
 (`ANTHROPIC_BASE_URL=<data_url>`, `ANTHROPIC_AUTH_TOKEN=<sample>`), Cursor (`base_url:
-<data_url>/v1`, `api_key`, MCP url + `Authorization: Bearer <sample>`), OpenAI SDK
+<data_url>/v1`, `api_key`, MCP url + `Authorization: Bearer <mcp sample>`), OpenAI SDK
 (`base_url`, `api_key`, Python + Node snippets), generic MCP (`mcpServers` config with
-the MCP URL and `Authorization: Bearer <sample>` header + pretty JSON). The UI builds
+the MCP URL and `Authorization: Bearer <mcp sample>` header + pretty JSON). The UI builds
 Freehand's copy-paste `freehand --provider openai-chat …` / `freehand mcp add atomic-router
 …` commands and `~/.freehand/config.json` snippet from the Freehand fields and renders
 `<your data_token>` in `required` mode (D209). No secret values
@@ -1189,7 +1191,7 @@ start; D55, D89, D109).
 | retention | 30 days (`budget_period = "total"` sums retained records only, so retention bounds the total window) | D68, D141 |
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |
-| skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 48 KiB total | D65, D153, D212 |
+| skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 64 KiB total | D65, D153, D212, D238 |
 | admin ops | 20 | D63, D190 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |

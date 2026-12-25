@@ -19,10 +19,10 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 - [docs/usage.md](https://github.com/aimlapi/atomic-router/blob/main/docs/usage.md): user guide — connect/run.json, surfaces, aliases/fallback, MCP, media, admin, records/costs, jobs, caveats.
 - [docs/plugins.md](https://github.com/aimlapi/atomic-router/blob/main/docs/plugins.md): the eight shipped plugins, catalogs, sync, dependencies, writing a plugin.
 - [docs/self-hosting.md](https://github.com/aimlapi/atomic-router/blob/main/docs/self-hosting.md): service mode, ports/fallback/readiness, run.json/connect, LAN sample (`require_token`), Docker, backup/restore, logs, uninstall.
-- [docs/keys-needed.md](https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md): API keys and credentials each workflow needs.
+- [docs/keys-needed.md](https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md): user guide — API keys and signup links each plugin/workflow needs.
 - [docs/architecture.md](https://github.com/aimlapi/atomic-router/blob/main/docs/architecture.md): the consolidated architecture — components, invariants, surfaces, routing, administration.
 - [docs/vision.md](https://github.com/aimlapi/atomic-router/blob/main/docs/vision.md): why atomic-router exists, the problem, the target picture.
-- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D213, append-only.
+- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D240, append-only.
 - [docs/research/README.md](https://github.com/aimlapi/atomic-router/blob/main/docs/research/README.md): dated research notes behind the decisions.
 - [AGENTS.md](https://github.com/aimlapi/atomic-router/blob/main/AGENTS.md): always-on rules for coding agents — non-negotiables, doc map, verification sequence.
 - [CONTRIBUTING.md](https://github.com/aimlapi/atomic-router/blob/main/CONTRIBUTING.md): dev setup, change flow, adding a provider plugin, PRs.

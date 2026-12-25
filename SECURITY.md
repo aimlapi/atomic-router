@@ -28,7 +28,8 @@ atomic-router is a local, single-developer tool. The full threat model is
   call all 20 `admin_*` tools** and change configuration. Options:
   - `[auth] data_tokens = ["<token>", …]` (each ≥ 8 ASCII graphic chars) requires
     `Authorization: Bearer <token>` or `x-api-key: <token>` on the data plane, and
-    switches the Connect UI/CLI to the `<your data_token>` placeholder.
+    switches data-plane Connect snippets to the `<your data_token>` placeholder; MCP
+    snippets keep the any-key sample until `require_token = true`.
   - `[mcp] require_token = true` (requires non-empty `[auth] data_tokens`) requires the
     same token on **every** `/mcp` request, `initialize` included (401 `unauthorized`
     otherwise). `admin_connect_info.mcp_requires_token` reports it.

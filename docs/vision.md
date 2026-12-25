@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-25 to D1–D214. The record is [`architecture.md`](./architecture.md),
+> 2026-12-25 to D1–D240. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q87).
@@ -88,12 +88,12 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   boot settings file (D33, D45) holds only what start needs.
 - **The router edits itself (D27, D37, D63).** Each admin operation is one annotated Rust
   function generating both the REST route (`/api/v1/admin`, bearer token) and the MCP admin
-  tool — parity by construction; 20 operations in v1 (the 20th, `admin_connect_info` / `GET /connect`, prints client connection details, D190). The same binary serves an embedded
+  tool — parity by construction; 20 operations in v1 (the 20th, `admin_connect_info` / `GET /api/v1/admin/connect`, prints client connection details, D190). The same binary serves an embedded
   SolidJS + Tailwind admin UI on the admin listener (D131, D132) — every admin operation
   is a page, and static assets need no token.
 - **Skills and pricing travel with plugins (D41, D47, D53, D62, D65, D153).** Agent Skills
   (`SKILL.md`) over the MCP Skills extension — the router's four user/authoring skills
-  (≤ 48 KiB, bundled and offline; D212) and plugin-bundled workflow skills — with `instructions`
+  (≤ 64 KiB, bundled and offline; D212, D238) and plugin-bundled workflow skills — with `instructions`
   pointing at them; a plugin declares its prices as rate rules over usage measures and the
   router computes cost from them.
 - **Any agent, any supported protocol, any model (D52).** Translation is the point: Claude

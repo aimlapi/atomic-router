@@ -32,15 +32,16 @@ prints the actual addresses); override one run with `--data-addr`, `--mcp-addr`,
 (D15). When `[auth] data_tokens` is non-empty, every data-plane request must carry
 `Authorization: Bearer <token>` or `x-api-key: <token>` matching one configured entry.
 The non-secret sample key is `atomic-router-local` — paste it whenever `[auth]
-data_tokens` is empty; in required mode the Connect UI/CLI shows the placeholder
+data_tokens` is empty; in required mode the data-plane snippets show the placeholder
 `<your data_token>` instead (replace it with one of the configured tokens; only the count
-is shown). On the MCP plane, `[mcp] require_token = true` (it requires non-empty
-`[auth] data_tokens`) additionally requires one of those same tokens on **every** `/mcp`
-request, `initialize` included — missing/wrong is HTTP 401 `unauthorized` in the OpenAI
-envelope; otherwise `/mcp` stays any-key. `admin_connect_info.mcp_requires_token` reports
-the flag.
+is shown). The MCP plane is separate: `[mcp] require_token = true` (it requires non-empty
+`[auth] data_tokens`) requires one of those same tokens on **every** `/mcp` request,
+`initialize` included — missing/wrong is HTTP 401 `unauthorized` in the OpenAI envelope;
+otherwise `/mcp` stays any-key and its snippets keep the `atomic-router-local` sample even
+when the data plane requires a data token. `admin_connect_info.mcp_requires_token`
+reports the flag and `client_key.note` states both planes.
 
-**Admin token rule.** Only the admin REST API (and `GET /connect`) requires
+**Admin token rule.** Only the admin REST API (including `GET /api/v1/admin/connect`) requires
 `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (default
 `~/.atomic-router/admin.token`, mode 0600). The admin UI asks for it at login. The
 `admin_*` MCP tools need no admin token — anything that can reach `/mcp` can call them
@@ -50,17 +51,22 @@ grants all 20 admin tools) is required.
 **Where to get the exact URLs and snippets.**
 
 - Admin UI → **Connect** page (`/connect`): bound data/MCP/admin/UI URLs with copy
-  buttons, the client key card (`any key accepted — paste atomic-router-local`, or the
-  required state with the key count), copyable snippets for Freehand, Claude Code, Cursor,
-  the OpenAI SDK (Python/Node) and generic MCP JSON, the admin token path with a `cat
-  <path>` command, and the bundled skill URIs.
+  buttons, the client key card (separate `Data plane` and `MCP` badges: `any key accepted`
+  or the required token count, and `MCP: data token required` only when `[mcp]
+  require_token = true`), copyable snippets for Freehand, Claude Code, Cursor, the OpenAI
+  SDK (Python/Node) and generic MCP JSON, the admin token path with a `cat <path>`
+  command, and the bundled skill URIs. The Freehand sample picks a chat model from a
+  plugin with all required settings configured and otherwise shows `<chat-model>` (set a
+  provider key first).
 - `atomic-router connect` in a terminal prints the same summary: it reads
-  `<managed_dir>/run.json` and, when the recorded router is live, fetches `GET /connect`
-  from its bound admin address (actual URLs, catalog counts, snippets); when `run.json`
-  is absent or stale it falls back to the configured (or `--*-addr` overridden) addresses
-  with a note naming `run.json`, the readiness line and the Connect page. It prints an
-  `MCP auth` line when `[mcp] require_token = true` and never prints the admin token or
-  data token values.
+  `<managed_dir>/run.json` and, when the recorded router is live, fetches
+  `GET /api/v1/admin/connect` from its bound admin address (actual URLs, catalog counts,
+  snippets); when `run.json` is absent or stale it probes `--admin-addr` first, then the
+  configured admin listener and a stale `run.json`'s admin listener, and otherwise falls
+  back to the configured (or `--*-addr` overridden) addresses with a note naming
+  `run.json`, the readiness line and the Connect page. It always prints an `MCP auth` line
+  (`[mcp] require_token = true` → a data token is required; otherwise any key) and never
+  prints the admin token or data token values.
 - `GET /api/v1/admin/connect` (MCP `admin_connect_info`) returns the same JSON
   (`client_key.mode`/`sample`/`required_keys_count`, `mcp_requires_token`, counts,
   snippets); 20th admin op (D190, D211). No secret values are ever returned.
@@ -330,15 +336,15 @@ previews. Static assets need no token; sign in with the token from
 swallowed by the SPA fallback.
 
 Twenty admin operations, available both as REST under `/api/v1/admin` (bearer token) and
-as MCP `admin_*` tools (no admin token; gated by `[mcp] require_token` when set) with the
-same JSON bodies and responses:
+as MCP `admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then
+a configured data token) with the same JSON bodies and responses:
 `admin_plugins_list`, `admin_plugins_get`, `admin_plugins_install`,
 `admin_plugins_remove`, `admin_plugins_refresh`; `admin_settings_list`,
 `admin_settings_set`; `admin_aliases_list`, `admin_aliases_set`, `admin_aliases_remove`;
 `admin_models_list`, `admin_models_set_price`, `admin_models_reset_price`;
 `admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`,
 `admin_tools_reset_price`; `admin_records_list`, `admin_records_get`;
-`admin_connect_info` (`GET /connect`). Lists are `{"items": [...]}`; `SearchItem` carries
+`admin_connect_info` (`GET /api/v1/admin/connect`). Lists are `{"items": [...]}`; `SearchItem` carries
 `price` and `sort_price`; `Record` carries `media_output` and `entry` (the plugin-local
 tool name for `kind = "mcp_tool"` rows, `null` otherwise, D208); errors are
 `{"error": {"code", "message", "details"?}}`. Admin REST requires

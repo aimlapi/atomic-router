@@ -8298,3 +8298,290 @@ had no cleanup step and forgot it.
 `.agents/skills/change/SKILL.md`, `.claude/skills/housekeeping`.
 
 **Tests.** None (docs/skills-only change); `cargo fmt --check` untouched.
+
+---
+
+## D231 — Connect key guidance separates the data plane from the MCP plane
+
+*2026-12-25*
+
+**Decision.** `admin_connect_info` (`client_key.note`), the `atomic-router connect`
+summary and the admin UI Connect page state the **data-plane** key requirement
+(`[auth] data_tokens`) and the **MCP** key requirement (`[mcp] require_token`, D211)
+separately; `client_key.mode` still describes the data plane. `connect_snippets` takes
+separate data-plane and MCP samples: data-plane fields use the placeholder
+`<your data_token>` in required mode, while MCP `Authorization` headers use the any-key
+sample `atomic-router-local` unless `mcp_requires_token` is true. The CLI always prints an
+`MCP auth` line (required data token or any-key). `connect_info_json` takes a
+`ConnectInfoParts` struct instead of ten positional arguments (drops the
+`too_many_arguments` allow). UIs show two badges (`Data plane: …`, `MCP: …`) and adapt
+Freehand/Cursor MCP headers independently of the data-plane key.
+
+**Why.** The old copy said "the data and MCP planes require one of the configured
+`[auth] data_tokens`" whenever `data_tokens` was set, but `/mcp` stays any-key unless
+`[mcp] require_token = true` (default false) — contradicting README/usage/spec/security
+and the same Connect card.
+
+**Cost.** Snippets in required-data/any-key-MCP mode carry different keys for different
+planes; the Connect JSON shape is unchanged (same fields, corrected contents).
+
+**Refs.** D15, D79, D136, D190, D203, D211; `crates/control/src/connect.rs`,
+`crates/atomic-router/src/lib.rs`, `ui/src/pages/Connect.tsx`, `ui/src/lib/connect.ts`,
+`docs/usage.md`, `docs/self-hosting.md`, `SECURITY.md`, `skills/*`.
+
+**Tests.** `p16_connect_rest_and_mcp_any_key_mode`,
+`p16_connect_required_data_tokens_mode` (data plane placeholder, MCP any-key sample, note
+text), `p16_connect_mcp_requires_token_flag`, `p16_connect_cli_summary_live_and_fallback`;
+`ui/src/lib/helpers.test.ts` (`dataKeyValue`/`mcpKeyValue`).
+
+---
+
+## D232 — `atomic-router connect` probes `--admin-addr` before the configured listener
+
+*2026-12-25*
+
+**Decision.** When `run.json` is absent or stale, `connect` tries the `--admin-addr`
+override first, then the configured `[listen].admin`, then a stale `run.json`'s admin
+listener. `--admin-addr` help and the `connect` doc say that a live router recorded in
+`run.json` is read first and the override is otherwise probed before the configured
+listener.
+
+**Why.** The code pushed the configured listener first, so with another router answering
+on the configured port the override was ignored and the other router's URLs were printed.
+
+**Cost.** None; a stale/foreign configured listener can no longer shadow an explicit
+override.
+
+**Refs.** D192, D196, D231; `crates/atomic-router/src/lib.rs`,
+`crates/atomic-router/src/main.rs`.
+
+**Tests.** `p16_connect_cli_prefers_admin_addr_override_before_configured`.
+
+---
+
+## D233 — Connect's Freehand sample uses a configured plugin's chat model or `<chat-model>`
+
+*2026-12-25*
+
+**Decision.** `ui/src/lib/connect.ts::sampleChatModel` picks the first chat model whose
+plugin is `active` and has no `missing_settings`; otherwise the sample uses the
+`<chat-model>` placeholder and the card tells the user to set a provider key first. The
+Connect resource loads plugins alongside models.
+
+**Why.** On a fresh keyless install the alphabetically first chat model belonged to a
+plugin whose `api_key` was unset, so the copy-paste Freehand command failed with
+`missing required setting api_key`.
+
+**Cost.** One extra `admin_plugins_list` call on the Connect page; unconfigured installs
+show a placeholder until a key is set.
+
+**Refs.** D184, D186, D190, D209; `ui/src/lib/connect.ts`, `ui/src/pages/Connect.tsx`,
+`spec/L3-flows/admin-ui.md`, `docs/usage.md`.
+
+**Tests.** `ui/src/lib/helpers.test.ts` (`sampleChatModel`), `p7_admin_ui` bundle needles
+(`<chat-model>`, `Data plane:`, `MCP:`).
+
+---
+
+## D234 — Linux systemd user unit is unique per canonical config path
+
+*2026-12-25*
+
+**Decision.** Mirror the macOS per-config launchd label: the systemd user unit is
+`~/.config/systemd/user/atomic-router-<8 hex of SHA-256(canonical config path)>.service`
+(shared hash helper with `service_label`). `service install` migrates the pre-D234 fixed
+`atomic-router.service` (disable `--now`, remove, restore on failure); `uninstall` removes
+the per-config unit and any legacy unit; `status` warns when the loaded unit's
+`FragmentPath` is not this install's unit and when a legacy unit is present/active.
+`--help` and `docs/self-hosting.md` describe the per-config unit and migration.
+
+**Why.** A single fixed unit shared by every `--config`/`HOME` let a second install
+overwrite and control the first; `status` could not warn on a mismatch because it did not
+receive the config.
+
+**Cost.** A different unit name on Linux (the system-wide `/etc/systemd/system` example in
+self-hosting is unaffected); migration runs once on upgrade.
+
+**Refs.** D182, D197; `crates/atomic-router/src/service.rs`,
+`crates/atomic-router/tests/p14_service.rs`, `docs/self-hosting.md`,
+`skills/atomic-router/SKILL.md`, `spec/implementation-plan.md`.
+
+**Tests.** `p14_systemd_unit_contents` (unit name/value path uniqueness),
+`p14_linux_service_install_status_uninstall_with_systemctl_shim` (legacy migration,
+per-config unit file, systemctl calls).
+
+---
+
+## D235 — CI and release hardening: aimlapi tests, all-targets clippy, release gate
+
+*2026-12-25*
+
+**Decision.** The verification sequence (AGENTS.md, CONTRIBUTING.md,
+`spec/implementation-plan.md`, `.github/workflows/ci.yml`) adds
+`cargo test -p atomic-router-provider-aimlapi --lib`; clippy runs with `--all-targets` and
+a second step lints the ten wasm guest crates on the host target
+(`cargo clippy -p … --all-targets -- -D warnings`). The duplicate conformance step in CI
+is removed (the crate is a workspace member). The release workflow gains a `version` job
+(tag = `v[workspace.package] version` = `ui/package.json` version = `[plugins] default`
+tag), `timeout-minutes` on every job, top-level `contents: read` with `contents: write`
+only on the `release` job, and release jobs `needs: version`. A weekly `advisories.yml`
+runs `cargo audit` and `npm audit --omit=dev`. `p13_release_version_consistency` tests the
+version/tag agreement in-tree. Fixed the three existing clippy lints
+(`telemetry/src/writer.rs`, `provider-atomic-mail/src/mcp.rs`, `test-plugin/src/lib.rs`).
+
+**Why.** `provider-aimlapi`'s unit tests never ran in CI; `--all-targets` and guest crates
+escaped clippy; a tag could ship a binary whose version and default plugin ids disagreed;
+the workflow token was write-wide with no timeouts; no advisory scan existed.
+
+**Cost.** CI runs ~46 more provider tests and clippy on ten more targets; the tag check
+fails a release whose versions diverge.
+
+**Refs.** D75, D106, D152, D153, D194, D212, D213; `.github/workflows/{ci,release,advisories}.yml`,
+`AGENTS.md`, `CONTRIBUTING.md`, `spec/implementation-plan.md`,
+`crates/atomic-router/tests/p13_distribution.rs`, `crates/telemetry/src/writer.rs`,
+`crates/provider-atomic-mail/src/mcp.rs`, `crates/test-plugin/src/lib.rs`.
+
+**Tests.** `cargo test -p atomic-router-provider-aimlapi --lib` (46 tests),
+`p13_release_version_consistency`, `cargo clippy --all-targets` on the workspace and guest
+crates.
+
+---
+
+## D236 — Unused deps removed; workspace metadata and thin-LTO release profile
+
+*2026-12-25*
+
+**Decision.** Drop `serde` and `switchyard-protocol` from `atomic-router-translation` and
+`tracing` from `atomic-router-ingress`; drop the now-unused `switchyard-protocol` entry
+from `[workspace.dependencies]`; set `unused_workspace_dependencies = "warn"`. Add
+`description`, `repository`, `homepage`, `rust-version = "1.100"` to `[workspace.package]`
+(inherited by the `atomic-router` binary) and `[profile.release] lto = "thin"`. `.gitignore`
+drops the dead `!.env.example` negation and ignores `.idea/`, `.vscode/`, `*.profraw`,
+`lcov.info` and `/coverage/`.
+
+**Why.** The three per-crate deps were unreferenced; `cargo metadata` saw blank package
+metadata; the default release profile left size on the table; housekeeping needed
+coverage/editor ignores.
+
+**Cost.** Slightly longer release builds (thin LTO); `Cargo.lock` refreshed.
+
+**Refs.** D75, D106; `Cargo.toml`, `crates/atomic-router/Cargo.toml`,
+`crates/{translation,ingress}/Cargo.toml`, `.gitignore`; the unused `proc-macro2` workspace
+entry is removed too.
+
+**Tests.** `cargo check --workspace --all-targets`, `cargo test --workspace` (dep tree
+unchanged).
+
+---
+
+## D237 — Admin UI: friendly Overview labels, accessibility cluster, THead class merge, helper tests
+
+*2026-12-25*
+
+**Decision.** Overview uses `pluginLabel` (shared `pluginHelp.ts` map) instead of the
+stale `pluginDisplayName` (removed). Accessibility: `Dialog` gets `aria-labelledby`/
+`aria-describedby` ids, initial focus, Tab trap and focus restore; `Tabs` get
+`tablist`/`tab` roles, `aria-selected`, roving tabindex and arrow/Home/End keys;
+`DropdownMenu` exposes `aria-haspopup`/`aria-expanded` on its trigger and arrow-key item
+navigation; `TH` defaults `scope="col"`; a shared `focusRing` class is applied to
+`CopyButton`, the password/secret reveal buttons, sidebar links/theme/sign-out/menu
+buttons. `THead` merges `class` via `splitProps`+`cn` (N4). Add Vitest (`npm run test`,
+node environment) with pure-helper tests for `connect.ts`, `format.ts`, `status.ts` and
+`pluginHelp.ts`, wired into CI and the UI docs; `ui/dist` rebuilt.
+
+**Why.** Overview showed raw GitHub plugin ids while every other page showed friendly
+names; dialog/tabs/menu/table/focus styling gaps made keyboard and screen-reader use
+weak; the UI had no unit tests.
+
+**Cost.** One dev dependency (`vitest` 4.1.12) and a ~150 ms test run in CI; bundle size
+essentially unchanged.
+
+**Refs.** D131, D132, D144, D210; `ui/src/**`, `ui/package.json`, `ui/vitest.config.ts`,
+`ui/dist`, `.github/workflows/ci.yml`, `ui/README.md`, `spec/L4-tech.md`.
+
+**Tests.** `cd ui && npm run typecheck && npm run test && npm run build` (6 helper tests);
+`p7_admin_ui` bundle needles (updated for D231/D233).
+
+---
+
+## D238 — Bundled-skills budget raised to 64 KiB with a headroom assertion
+
+*2026-12-25*
+
+**Decision.** The bundled-skills byte budget in `crates/mcp/src/skills.rs` (D153, D212) is
+raised from 48 KiB to **64 KiB** (65,536 bytes); the assertion reports per-skill sizes and
+requires at least 1 KiB of headroom. The four bundled skills total 49,367 bytes after the
+D231/D239 doc updates (16,169 bytes headroom). Spec/docs mentions updated (data-shapes §9,
+architecture, vision, implementation-plan, mcp-skills flow, open-questions Q68/Q87).
+
+**Why.** 48 KiB left 551 bytes of headroom, so any one-sentence truth fix tripped the
+test; the EGM review asked for headroom or a breakdown.
+
+**Cost.** At most 16 KiB more bundled prompt/list bytes; the assertion keeps a drift
+margin.
+
+**Refs.** D153, D212; `crates/mcp/src/skills.rs`, `skills/*/SKILL.md`, `spec/*.md`,
+`docs/{architecture,vision}.md`.
+
+**Tests.** `mcp::skills::tests::bundled_skills_are_embedded_under_router` (≤ 64 KiB,
+≥ 1 KiB headroom, per-file breakdown in the failure message).
+
+---
+
+## D239 — EGM review 6 docs truth pass (F1–F11; ADR bounds D1–D240; D163–D164 numbering note)
+
+*2026-12-25*
+
+**Decision.** Fix the docs/spec findings: every API reference to the connect op is
+`GET /api/v1/admin/connect` (the `/connect` UI route stays `/connect`); the admin UI stack
+row says Vite 8.4.4 / TypeScript 7.1.2 (+ Vitest 4.1.12); L0 names the four bundled skills
+and describes fallback chains as derived (not an admin resource); `spec/L3-flows/mcp-admin.md`
+matches the body-present-only `Content-Type` rule; L4 says the default system prompt names
+the four bundled skills; the "Shapes (index)" citations include later decisions; ADR bound
+headers, `llms.txt`, architecture/data-shapes/implementation-plan rows read **D1–D240**
+(D231–D240 appended by this stream); `docs/keys-needed.md` is written in user voice with
+signup links; `skills/atomic-router` no longer says MCP admin tools need "no token" and
+`skills/atomic-router-security` scopes `rate_limit_rpm`/`allowed_origins` to the data
+plane. Note on numbering: **D163 and D164 are unused** (the ADR log has holes there; no
+entries are renumbered — ranges covering them remain valid).
+
+**Why.** The connect path `/connect` on the admin listener returns the SPA `index.html`
+(200 HTML), silently misleading anyone curling it; the remaining findings were stale
+versions, stale counts/citations and internal-voice text in the public key guide.
+
+**Cost.** None beyond keeping the docs in sync.
+
+**Refs.** EGM review 6 docs findings F1–F11; `docs/{usage,architecture,vision,keys-needed}.md`,
+`llms.txt`, `SECURITY.md`, `spec/{L0-context,L2-components,L4-tech,data-shapes,security,implementation-plan,open-questions}.md`,
+`spec/L3-flows/{admin-ui,mcp-admin,mcp-skills}.md`, `skills/*/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router --test {p7_admin_ui,p13_distribution,p16_connect}`
+(docs-bearing needles), link/citation grep sweep.
+
+---
+
+## D240 — Installer edge cases, `--help` client-key rule, flag/help wording
+
+*2026-12-25*
+
+**Decision.** `install.sh` requires `HOME` with a clear error, validates
+`ATOMIC_ROUTER_START_TIMEOUT` as a positive integer (default 30), documents the
+`curl | sh` failure caveat in its header/README/self-hosting, and stops printing the
+duplicate `Service logs:` line. `atomic-router --help` gains a `CLIENT KEY` section
+(any key e.g. `atomic-router-local` by default; `[auth] data_tokens` for the data plane;
+`[mcp] require_token = true` for `/mcp`; separate admin token at
+`<managed_dir>/admin.token`), the `connect` subcommand doc states the same rule, and the
+`--admin-addr` flag explains its `connect` probe order (D232).
+
+**Why.** A failed `curl` in a pipeline exits 0; a non-numeric timeout aborted with a shell
+arith error; `HOME` unset failed with an unbound-variable message; `--help` never stated
+the client-key rule.
+
+**Cost.** None.
+
+**Refs.** D152, D180, D192, D232; `install.sh`, `crates/atomic-router/src/main.rs`,
+`README.md`, `docs/self-hosting.md`, `spec/implementation-plan.md`.
+
+**Tests.** `p14_help_documents_config_ports_readiness_and_service`,
+`p16_connect_cli_summary_live_and_fallback` (`--help` needles), `shellcheck install.sh`,
+`p13_distribution` installer tests.
