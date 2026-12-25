@@ -1205,6 +1205,19 @@ async fn p4_records_filters() {
         vec!["req-c", "req-b", "req-a", "req-e", "req-d"],
         "started_at DESC, id DESC"
     );
+    // mcp_tool rows carry the first attempt entry name; other kinds are null.
+    let entry_for = |id: &str| {
+        body["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["id"] == id)
+            .map(|item| item["entry"].clone())
+            .expect("record")
+    };
+    assert_eq!(entry_for("req-b"), json!("echo"));
+    assert!(entry_for("req-a").is_null());
+    assert!(entry_for("req-c").is_null());
 
     // limit and exclusive before cursor (including equal-started_at ties).
     let (_, body) = admin_get(&h, "/records?limit=2").await;
@@ -1257,6 +1270,7 @@ async fn p4_records_filters() {
     assert_eq!(request["kind"], "chat");
     assert_eq!(request["wire_format"], "openai_chat");
     assert_eq!(request["model"], "m1");
+    assert!(request["entry"].is_null());
     assert_eq!(request["status"], "ok");
     assert_eq!(request["http_status"], 200);
     assert_eq!(request["attempts"], 2);
@@ -1739,6 +1753,19 @@ async fn p4_mcp_tool_call() {
     assert_eq!(request["kind"], "mcp_tool");
     assert_eq!(request["wire_format"], "mcp");
     assert!(request["model"].is_null());
+    // Record list/get expose the tool entry name for mcp_tool rows (D208).
+    let (status, detail) = admin_get(&h, &format!("/records/{request_id}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["request"]["entry"], "echo");
+    let (status, listed) = admin_get(&h, "/records?kind=mcp_tool&limit=10").await;
+    assert_eq!(status, 200, "{listed}");
+    let listed_item = listed["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == request_id.as_str())
+        .expect("listed mcp_tool record");
+    assert_eq!(listed_item["entry"], "echo");
     assert_eq!(request["status"], "ok");
     assert!(request["http_status"].is_null());
     assert_eq!(request["attempts"], 1);

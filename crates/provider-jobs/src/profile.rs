@@ -33,7 +33,7 @@ pub(crate) const PREFERENCE_FIELDS: [&str; 6] = [
 ];
 
 /// The fixed missing-field order and the templated interview question for each (D151).
-const QUESTIONS: [(&str, &str); 15] = [
+const QUESTIONS: [(&str, &str); 14] = [
     ("full_name", "What is your full name?"),
     (
         "email",
@@ -46,10 +46,6 @@ const QUESTIONS: [(&str, &str); 15] = [
     (
         "location",
         "Where are you based (city, region, country) and what is your work authorization?",
-    ),
-    (
-        "links",
-        "Which LinkedIn, portfolio or GitHub links should the resume include?",
     ),
     (
         "summary",
@@ -155,23 +151,9 @@ pub(crate) fn load_profile(dir: &Path) -> Value {
 }
 
 fn write_json_atomic(dir: &Path, file: &str, value: &Value) -> Result<(), ProviderError> {
-    std::fs::create_dir_all(dir).map_err(|error| {
-        provider_error(500, "internal", format!("create data directory: {error}"))
-    })?;
     let bytes = serde_json::to_vec(value)
         .map_err(|error| provider_error(500, "internal", format!("serialize {file}: {error}")))?;
-    let tmp = dir.join(format!("{file}.tmp"));
-    std::fs::write(&tmp, &bytes)
-        .map_err(|error| provider_error(500, "internal", format!("write {file}: {error}")))?;
-    if let Err(error) = std::fs::rename(&tmp, dir.join(file)) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(provider_error(
-            500,
-            "internal",
-            format!("replace {file}: {error}"),
-        ));
-    }
-    Ok(())
+    crate::fsutil::write_bytes_atomic(dir, file, &bytes)
 }
 
 pub(crate) fn save_profile(dir: &Path, profile: &Value) -> Result<(), ProviderError> {
@@ -298,6 +280,55 @@ fn object_array_or_null(value: &Value, field: &str) -> Result<(), ProviderError>
     Ok(())
 }
 
+fn canonical_seniority(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "entry" => Some("Entry"),
+        "junior" => Some("Junior"),
+        "mid" => Some("Mid"),
+        "senior" => Some("Senior"),
+        "executive" => Some("Executive"),
+        _ => None,
+    }
+}
+
+fn canonical_work_arrangement(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "remote" => Some("Remote"),
+        "hybrid" => Some("Hybrid"),
+        "in-person" => Some("In-Person"),
+        _ => None,
+    }
+}
+
+fn is_none_token(text: &str) -> bool {
+    let trimmed = text.trim().to_ascii_lowercase();
+    trimmed.is_empty() || trimmed == "none" || trimmed == "n/a"
+}
+
+/// Links are optional: `[]`, `null`, `""` or `"none"` all mean "no links" (D207).
+fn validate_links(value: &Value, field: &str) -> Result<(), ProviderError> {
+    if value.is_null() {
+        return Ok(());
+    }
+    if let Some(text) = value.as_str() {
+        if is_none_token(text) {
+            return Ok(());
+        }
+        return Err(invalid(format!(
+            "`{field}` must be an array of strings, \"none\" or null"
+        )));
+    }
+    string_array_or_null(value, field)
+}
+
+fn normalize_links(value: &Value) -> Value {
+    match value {
+        Value::String(text) if is_none_token(text) => json!([]),
+        Value::Null => json!([]),
+        other => other.clone(),
+    }
+}
+
 fn validate_preferences(value: &Value) -> Result<(), ProviderError> {
     if value.is_null() {
         return Ok(());
@@ -313,23 +344,56 @@ fn validate_preferences(value: &Value) -> Result<(), ProviderError> {
             "target_titles" | "locations" => {
                 string_array_or_null(found, &format!("preferences.{key}"))?
             }
-            "work_arrangement" | "seniority" => {
-                string_or_null(found, &format!("preferences.{key}"))?
-            }
-            "salary_floor" => {
-                if !(found.is_null() || found.is_string() || found.is_number()) {
-                    return Err(invalid(
-                        "`preferences.salary_floor` must be a string, number or null",
-                    ));
+            "work_arrangement" => {
+                if !found.is_null() {
+                    let Some(text) = found.as_str() else {
+                        return Err(invalid(
+                            "`preferences.work_arrangement` must be Remote, Hybrid or In-Person",
+                        ));
+                    };
+                    if canonical_work_arrangement(text).is_none() {
+                        return Err(invalid(
+                            "`preferences.work_arrangement` must be Remote, Hybrid or In-Person",
+                        ));
+                    }
                 }
             }
-            "visa" => {
-                if !(found.is_null() || found.is_string() || found.is_boolean()) {
+            "seniority" => {
+                if !found.is_null() {
+                    let Some(text) = found.as_str() else {
+                        return Err(invalid(
+                            "`preferences.seniority` must be Entry, Junior, Mid, Senior or Executive",
+                        ));
+                    };
+                    if canonical_seniority(text).is_none() {
+                        return Err(invalid(
+                            "`preferences.seniority` must be Entry, Junior, Mid, Senior or Executive",
+                        ));
+                    }
+                }
+            }
+            "salary_floor" => {
+                if !found.is_null() {
+                    let Some(number) = found.as_f64() else {
+                        return Err(invalid(
+                            "`preferences.salary_floor` must be a number >= 0 or null",
+                        ));
+                    };
+                    if !number.is_finite() || number < 0.0 {
+                        return Err(invalid(
+                            "`preferences.salary_floor` must be a number >= 0 or null",
+                        ));
+                    }
+                }
+            }
+            "visa" => match found {
+                Value::Null | Value::String(_) | Value::Bool(_) => {}
+                _ => {
                     return Err(invalid(
                         "`preferences.visa` must be a string, boolean or null",
                     ));
                 }
-            }
+            },
             _ => {}
         }
     }
@@ -341,7 +405,8 @@ pub(crate) fn validate_patch(patch: &Map<String, Value>) -> Result<(), ProviderE
     for (key, value) in patch {
         match key.as_str() {
             "full_name" | "email" | "phone" | "location" | "summary" => string_or_null(value, key)?,
-            "links" | "skills" => string_array_or_null(value, key)?,
+            "links" => validate_links(value, key)?,
+            "skills" => string_array_or_null(value, key)?,
             "experience" | "education" => object_array_or_null(value, key)?,
             "preferences" => validate_preferences(value)?,
             other => return Err(invalid(format!("unknown profile field `{other}`"))),
@@ -354,12 +419,27 @@ pub(crate) fn validate_patch(patch: &Map<String, Value>) -> Result<(), ProviderE
 pub(crate) fn merge_profile(profile: &mut Value, patch: &Map<String, Value>) {
     let target = object_mut(profile);
     for (key, value) in patch {
+        if key == "links" {
+            target.insert(key.clone(), normalize_links(value));
+            continue;
+        }
         if key == "preferences"
             && let Some(patch_prefs) = value.as_object()
             && let Some(current) = target.get_mut("preferences").and_then(Value::as_object_mut)
         {
             for (pref_key, pref_value) in patch_prefs {
-                current.insert(pref_key.clone(), pref_value.clone());
+                let value = match pref_key.as_str() {
+                    "seniority" => canonical_seniority(pref_value.as_str().unwrap_or_default())
+                        .map(|text| json!(text))
+                        .unwrap_or_else(|| pref_value.clone()),
+                    "work_arrangement" => {
+                        canonical_work_arrangement(pref_value.as_str().unwrap_or_default())
+                            .map(|text| json!(text))
+                            .unwrap_or_else(|| pref_value.clone())
+                    }
+                    _ => pref_value.clone(),
+                };
+                current.insert(pref_key.clone(), value);
             }
             continue;
         }
@@ -404,15 +484,15 @@ pub(crate) fn suggestions_from_embed(response: &Value) -> Value {
     let personal = resume.get("personal_information");
     let pick = |keys: &[&str]| -> Option<String> {
         for key in keys {
-            if let Some(found) = personal.and_then(|personal| personal.get(key)) {
-                if let Some(text) = first_string(found) {
-                    return Some(text);
-                }
+            if let Some(found) = personal.and_then(|personal| personal.get(key))
+                && let Some(text) = first_string(found)
+            {
+                return Some(text);
             }
-            if let Some(found) = resume.get(*key) {
-                if let Some(text) = first_string(found) {
-                    return Some(text);
-                }
+            if let Some(found) = resume.get(*key)
+                && let Some(text) = first_string(found)
+            {
+                return Some(text);
             }
         }
         None
@@ -487,6 +567,232 @@ pub(crate) fn suggestions_from_embed(response: &Value) -> Value {
     Value::Object(out)
 }
 
+fn email_token(token: &str) -> Option<String> {
+    let token = token
+        .trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '<' | '>' | '"' | '\'' | '|'));
+    let (local, domain) = token.split_once('@')?;
+    if local.is_empty()
+        || domain.is_empty()
+        || !domain.contains('.')
+        || domain.contains('@')
+        || domain.starts_with('.')
+        || domain.ends_with('.')
+        || token.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(token.to_string())
+}
+
+fn link_token(token: &str) -> Option<String> {
+    let token = token
+        .trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '<' | '>' | '"' | '\'' | '|'));
+    let lower = token.to_ascii_lowercase();
+    if token.contains("://")
+        || lower.starts_with("www.")
+        || lower.contains("linkedin.com/")
+        || lower.contains("github.com/")
+    {
+        Some(token.to_string())
+    } else {
+        None
+    }
+}
+
+fn phone_from_line(line: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for token in line.split(|c: char| c.is_whitespace() || c == '|') {
+        let token = token.trim_matches(|c: char| matches!(c, ',' | ';' | '(' | ')' | '|'));
+        if token.is_empty()
+            || token.contains('@')
+            || token.contains("://")
+            || token.to_ascii_lowercase().starts_with("www.")
+        {
+            continue;
+        }
+        parts.push(token);
+    }
+    let joined = parts.join(" ");
+    let trimmed = joined
+        .trim()
+        .trim_matches(|c: char| matches!(c, '|' | ',' | ';' | '-'));
+    let digits = trimmed.chars().filter(char::is_ascii_digit).count();
+    if digits < 7 {
+        return None;
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, '+' | '-' | '(' | ')' | '.' | ' '))
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn section_heading(line: &str) -> Option<&'static str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let is_markdown = trimmed.starts_with('#');
+    let name = trimmed
+        .trim_start_matches('#')
+        .trim()
+        .trim_end_matches(':')
+        .trim()
+        .to_ascii_lowercase();
+    if name.is_empty() || (!is_markdown && name.split_whitespace().count() > 4) {
+        return None;
+    }
+    if !is_markdown && name.ends_with('.') {
+        return None;
+    }
+    if name.contains("summary") || name.contains("objective") || name == "profile" {
+        Some("summary")
+    } else if name.contains("skill") {
+        Some("skills")
+    } else if is_markdown
+        || matches!(
+            name.as_str(),
+            "experience"
+                | "work experience"
+                | "professional experience"
+                | "employment"
+                | "education"
+                | "projects"
+                | "certifications"
+                | "contact"
+                | "awards"
+                | "languages"
+        )
+    {
+        Some("other")
+    } else {
+        None
+    }
+}
+
+fn name_like(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > 60 {
+        return false;
+    }
+    if trimmed.contains('@')
+        || trimmed.contains("://")
+        || trimmed.chars().any(|c| c.is_ascii_digit())
+        || trimmed.ends_with('.')
+        || trimmed.contains(':')
+        || trimmed.contains('|')
+    {
+        return false;
+    }
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    if words.is_empty() || words.len() > 5 {
+        return false;
+    }
+    if !words.iter().all(|word| {
+        word.chars()
+            .all(|c| c.is_alphabetic() || matches!(c, '.' | '-' | '\'' | '’'))
+    }) {
+        return false;
+    }
+    !matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "resume"
+            | "cv"
+            | "curriculum vitae"
+            | "summary"
+            | "experience"
+            | "skills"
+            | "education"
+            | "profile"
+    )
+}
+
+/// Deterministic local fallback parser for plain-text resumes (D207): used when
+/// `hirebase_embed_resume` is unavailable (for example the Free plan includes 0 resume
+/// embeds). Extracts the contact fields plus the summary and skills sections only —
+/// experience/education structure still needs `hirebase_embed_resume` or a manual `set`.
+pub(crate) fn suggestions_from_text(text: &str) -> Value {
+    let mut out = Map::new();
+    let mut email: Option<String> = None;
+    let mut phone: Option<String> = None;
+    let mut links: Vec<String> = Vec::new();
+    let mut full_name: Option<String> = None;
+    let mut summary_lines: Vec<String> = Vec::new();
+    let mut skills: Vec<String> = Vec::new();
+    let mut section: Option<&str> = None;
+    for line in text.lines() {
+        if let Some(next) = section_heading(line) {
+            section = Some(next);
+            continue;
+        }
+        let trimmed = line.trim();
+        for token in trimmed.split_whitespace() {
+            if email.is_none()
+                && let Some(found) = email_token(token)
+            {
+                email = Some(found);
+                continue;
+            }
+            if let Some(found) = link_token(token)
+                && !links.contains(&found)
+            {
+                links.push(found);
+            }
+        }
+        if phone.is_none()
+            && let Some(found) = phone_from_line(trimmed)
+        {
+            phone = Some(found);
+        }
+        if full_name.is_none() && name_like(trimmed) {
+            full_name = Some(trimmed.to_string());
+        }
+        if trimmed.is_empty() {
+            continue;
+        }
+        match section {
+            Some("summary") => summary_lines.push(trimmed.to_string()),
+            Some("skills") => {
+                for item in trimmed
+                    .trim_start_matches(['-', '*', '•', ' '])
+                    .split([',', ';', '|'])
+                {
+                    let item = item.trim();
+                    if !item.is_empty()
+                        && item.chars().count() <= 60
+                        && !skills.iter().any(|existing| existing == item)
+                    {
+                        skills.push(item.to_string());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(name) = full_name {
+        out.insert("full_name".to_string(), json!(name));
+    }
+    if let Some(email) = email {
+        out.insert("email".to_string(), json!(email));
+    }
+    if let Some(phone) = phone {
+        out.insert("phone".to_string(), json!(phone));
+    }
+    if !links.is_empty() {
+        out.insert("links".to_string(), json!(links));
+    }
+    let summary = summary_lines.join(" ");
+    if !summary.is_empty() {
+        out.insert("summary".to_string(), json!(summary));
+    }
+    if !skills.is_empty() {
+        out.insert("skills".to_string(), json!(skills));
+    }
+    Value::Object(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -508,11 +814,20 @@ mod tests {
     fn empty_profile_is_missing_every_field_with_templated_first_question() {
         let view = profile_view(&empty_profile());
         assert_eq!(view["complete"], false);
-        assert_eq!(view["missing"].as_array().expect("missing").len(), 15);
+        // links is optional and never appears in the missing list (D207).
+        assert_eq!(view["missing"].as_array().expect("missing").len(), 14);
         assert_eq!(view["missing"][0]["field"], "full_name");
         assert_eq!(view["next_question"], "What is your full name?");
         assert_eq!(view["missing"][1]["field"], "email");
-        assert_eq!(view["missing"][9]["field"], "preferences.target_titles");
+        assert_eq!(view["missing"][8]["field"], "preferences.target_titles");
+        assert!(
+            view["missing"]
+                .as_array()
+                .expect("missing")
+                .iter()
+                .all(|item| item["field"] != "links")
+        );
+        assert_eq!(view["complete"], false);
     }
 
     #[test]
@@ -540,11 +855,16 @@ mod tests {
     fn validate_patch_rejects_unknown_fields_and_bad_types() {
         assert!(
             validate_patch(
-                json!({"full_name": "Ada", "skills": ["Rust"], "experience": [{"title": "x"}], "preferences": {"visa": false}})
+                json!({"full_name": "Ada", "links": [], "skills": ["Rust"], "experience": [{"title": "x"}], "preferences": {"visa": false, "seniority": "Senior", "work_arrangement": "Remote", "salary_floor": 65000}})
                     .as_object()
                     .expect("object")
             )
             .is_ok()
+        );
+        assert!(validate_patch(json!({"links": "none"}).as_object().expect("object")).is_ok());
+        assert!(
+            validate_patch(json!({"preferences": {"seniority": "mid", "work_arrangement": "remote", "salary_floor": 0}}).as_object().expect("object"))
+                .is_ok()
         );
         for (patch, needle) in [
             (json!({"nickname": "Ada"}), "unknown profile field"),
@@ -565,6 +885,24 @@ mod tests {
                 json!({"preferences": {"salary_floor": true}}),
                 "salary_floor",
             ),
+            (
+                json!({"preferences": {"salary_floor": "sixty five thousand"}}),
+                "salary_floor",
+            ),
+            (json!({"preferences": {"salary_floor": -1}}), "salary_floor"),
+            (
+                json!({"preferences": {"seniority": "Entry-level"}}),
+                "seniority",
+            ),
+            (
+                json!({"preferences": {"seniority": "Principal"}}),
+                "seniority",
+            ),
+            (
+                json!({"preferences": {"work_arrangement": "Anywhere"}}),
+                "work_arrangement",
+            ),
+            (json!({"links": "not-a-list"}), "links"),
             (json!({"preferences": {"visa": 3}}), "visa"),
         ] {
             let error = validate_patch(patch.as_object().expect("object")).expect_err("invalid");
@@ -644,5 +982,65 @@ mod tests {
         assert!(suggestions.get("preferences").is_none());
         assert!(suggestions.get("phone").is_none());
         validate_patch(suggestions.as_object().expect("object")).expect("valid patch");
+    }
+
+    #[test]
+    fn links_empty_or_none_completes_profile_and_enums_canonicalize() {
+        let mut profile = empty_profile();
+        for (field, value) in [
+            ("full_name", json!("Ada Lovelace")),
+            ("email", json!("ada@example.com")),
+            ("phone", json!("+44 20 7946 0958")),
+            ("location", json!("London, UK")),
+            ("summary", json!("Mathematician.")),
+            ("experience", json!([{"title": "Analyst"}])),
+            ("education", json!([{"degree": "BA"}])),
+            ("skills", json!(["Rust"])),
+        ] {
+            profile[field] = value;
+        }
+        profile["preferences"] = json!({
+            "target_titles": ["Engineer"],
+            "locations": ["Remote"],
+            "work_arrangement": "Remote",
+            "seniority": "Junior",
+            "salary_floor": 65000,
+            "visa": false
+        });
+        // links: [] is not missing and the profile is complete.
+        assert!(missing_fields(&profile).is_empty());
+        assert_eq!(profile_view(&profile)["complete"], true);
+        let mut patch = profile.clone();
+        patch["links"] = json!("none");
+        let map = json!({"links": "none", "preferences": {"seniority": "mid", "work_arrangement": "remote", "salary_floor": 0}});
+        validate_patch(map.as_object().expect("object")).expect("valid");
+        merge_profile(&mut profile, map.as_object().expect("object"));
+        assert_eq!(profile["links"], json!([]));
+        assert_eq!(profile["preferences"]["seniority"], "Mid");
+        assert_eq!(profile["preferences"]["work_arrangement"], "Remote");
+        assert_eq!(profile["preferences"]["salary_floor"], 0);
+    }
+
+    #[test]
+    fn local_text_parser_extracts_contact_summary_and_skills() {
+        let text = "Ada Lovelace\nada@example.com | +44 20 7946 0958\nhttps://linkedin.com/in/ada\n\n## Summary\nMathematician building analytical engines.\n\n## Experience\n- Built a calculation pipeline.\n\n## Skills\nRust, Python, Algorithms\n\n## Education\nBA Mathematics, University of London\n";
+        let suggestions = suggestions_from_text(text);
+        assert_eq!(suggestions["full_name"], "Ada Lovelace");
+        assert_eq!(suggestions["email"], "ada@example.com");
+        assert_eq!(suggestions["phone"], "+44 20 7946 0958");
+        assert_eq!(suggestions["links"], json!(["https://linkedin.com/in/ada"]));
+        assert_eq!(
+            suggestions["summary"],
+            "Mathematician building analytical engines."
+        );
+        assert_eq!(
+            suggestions["skills"],
+            json!(["Rust", "Python", "Algorithms"])
+        );
+        assert!(suggestions.get("experience").is_none());
+        validate_patch(suggestions.as_object().expect("object")).expect("valid patch");
+        let empty = suggestions_from_text("1234");
+        assert_eq!(empty, json!({}));
+        validate_patch(empty.as_object().expect("object")).expect("valid empty patch");
     }
 }
