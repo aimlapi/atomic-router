@@ -18,5 +18,9 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 uuid = { workspace = true }
 
+[dev-dependencies]
+atomic-router-store = { path = "../store" }
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

@@ -8585,3 +8585,375 @@ the client-key rule.
 **Tests.** `p14_help_documents_config_ports_readiness_and_service`,
 `p16_connect_cli_summary_live_and_fallback` (`--help` needles), `shellcheck install.sh`,
 `p13_distribution` installer tests.
+
+---
+
+## D215 — MCP catalog `tools/call` enforces the `[limits] budget_usd` spend cap
+
+*2026-12-25*
+
+**Decision.** `McpServer::call_tool` checks `spent_since(period window) + telemetry.pending_cost_usd()`
+against `[limits] budget_usd` after resolving a catalog entry and before `invoke_entry`.
+When over budget it returns a tool error `{code:"budget_exceeded", details:{limit, budget_usd,
+spent_usd, remaining_usd, period}}` and writes a 0-attempt `McpTool` error record; admin
+ops and `search_tool` stay free. Priced entries count by their recorded cost; an entry with
+no matching price rule costs 0. S-01 (High).
+
+**Why.** The cap was data-plane only, so priced fal/monid/aimlapi catalogue tools called
+over `/mcp` bypassed it. Parity with D141.
+
+**Cost.** One extra `spent_since` query per catalog `tools/call` when a cap is set.
+
+**Refs.** `crates/mcp/src/server.rs`, `crates/mcp/src/lib.rs` (`McpConfig.budget_*`),
+`crates/atomic-router/src/lib.rs`; `spec/data-shapes.md` §2/§4; `spec/security.md`.
+
+**Tests.** `p8_mcp_tools_call_enforces_spend_budget`.
+
+## D216 — Boot/install latency: parallel default fetch; install no longer blocks on `sync()`
+
+*2026-12-25*
+
+**Decision.** `boot_default_plugins` fetches missing `[plugins] default` assets in parallel
+with at most 4 worker threads, then installs them in order. A successful install of a
+dynamic plugin (`catalog_ttl_s > 0`) returns after hook/describe with `synced_at = 0` and
+wakes the background `catalog_sync_loop` instead of calling `sync_and_ingest` inline;
+`admin_plugins_refresh` remains the explicit blocking sync-now path. `fetch_default_asset`
+runs its async fetch on a private runtime when called from a plain boot worker thread.
+M-5.
+
+**Why.** First boot could stall 8 × fetch + 6 × `sync_ms` (≈20 min) before the readiness
+line; dynamic catalog sync does not need to gate readiness.
+
+**Cost.** A freshly installed dynamic plugin has its static catalog until the background
+loop's sync completes (typically immediately after the wake); with `catalog_check_interval_s
+= 0` only `admin_plugins_refresh` syncs. p11 install-time assertions updated to wait for
+the background sync.
+
+**Refs.** `crates/atomic-router/src/lib.rs` (`boot_default_plugins`, `fetch_default_asset`),
+`crates/control/src/lib.rs` (`install_bytes`), `crates/control/src/plugins.rs`
+(`install_source_locked`, `install_pending_locked`); `spec/data-shapes.md` §2,
+`spec/provider-contract.md`.
+
+**Tests.** `p6_lifecycle` (parallel-fetch barrier), `p11_dynamic_catalogs` (install marks
+due; background sync + failure sets `sync_error`).
+
+## D217 — Nested `call-plugin` shares the outer pool permit; deadline-aware nesting
+
+*2026-12-25*
+
+**Decision.** `ProviderHost::invoke` acquires a pool permit only when
+`invocation.context.depth == 0`, waiting with `timeout_at(outer_deadline)` when the
+context carries one (queue wait stays bounded by `total_ms`); a nested `call-plugin`
+invocation (depth > 0) runs under the caller's permit. Nested deadlines stay
+`min(dependency surface deadline, remaining outer deadline)`. H-1.
+
+**Why.** Nested calls double-held the global semaphore; with `max_instances` small,
+callers waited for a second permit while holding the first and all failed at the attempt
+deadline (30–60 s). One permit per request tree removes the cycle.
+
+**Cost.** Concurrent wasm instances can exceed `max_instances` by the nested trees
+(depth ≤ 8); guest CPU/memory limits still apply per store.
+
+**Refs.** `crates/provider-host/src/invoke.rs` (`invoke`, `InvokeStream._permit`),
+`spec/data-shapes.md` §2, `spec/provider-contract.md`.
+
+**Tests.** `p12_nested_calls_do_not_starve_a_small_pool` (32 concurrent depth-2 calls,
+`max_instances = 4`).
+
+## D218 — Catalog hot path: entry-metadata cache, keyset-paged `tools/list`, single-row `get_tool`
+
+*2026-12-25*
+
+**Decision.** `Db` carries a catalog write generation (bumped after every catalog
+mutation); `Catalog::entry_meta()` caches `(mcp_name, local_name, description, tags)` per
+generation in memory. Chat `[tools] merge` selects from that metadata and loads
+`input_schema` only for the selected entries (`select_catalog_tools_for_merge` /
+`apply_catalog_tools`). MCP `tools/list` page 1+ uses `list_entries_page_after` (SQL keyset
+`mcp_name > cursor ORDER BY mcp_name LIMIT page+1`), and `get_tool` resolves
+`search_tool`/admin in memory or reads one `entries` row by `mcp_name`. H-2.
+
+**Why.** Every chat request, every `tools/list` page and rmcp's per-`tools/call`
+`get_tool` parsed ~7.7k full `input_schema` rows behind the single SQLite mutex.
+
+**Cost.** A small metadata cache invalidated on catalog writes; one look-ahead row per
+`tools/list` page.
+
+**Refs.** `crates/store/src/catalog.rs` (`EntryMeta`, `list_entry_meta`,
+`list_entries_page_after`), `crates/store/src/db.rs` (generation, row-read counter),
+`crates/catalog/src/lib.rs`, `crates/translation/src/tools.rs`,
+`crates/ingress/src/tool_loop.rs`, `crates/mcp/src/tools.rs`, `crates/mcp/src/server.rs`;
+`spec/data-shapes.md` §7.
+
+**Tests.** `mcp::tools::large_catalog_tests` (5k entries: paging covers every entry once,
+page 2 loads 101 rows, `get_tool` loads 1), `catalog` meta-cache invalidation test,
+`store` page-load test.
+
+## D219 — Incremental per-plugin FTS5 maintenance
+
+*2026-12-25*
+
+**Decision.** Entry writes update `entries_fts` only for the affected plugin: capture the
+plugin's previous `mcp_name` set, delete those FTS rows, re-insert the plugin's current
+entries in the same transaction (`refresh_plugin_fts_tx`). Plugin delete/incompatible
+removes only its old FTS rows. The boot full rebuild (`rebuild_entries_fts`) stays. M-1.
+
+**Why.** Every catalog write rebuilt the whole ~7.7k-entry FTS index behind the single
+connection mutex.
+
+**Cost.** Same search results (verified); FTS rows remain consistent because every
+catalog write path calls the incremental helper in its transaction.
+
+**Refs.** `crates/store/src/catalog.rs`, `crates/store/src/plugins.rs`;
+`spec/data-shapes.md` §1.
+
+**Tests.** `store::catalog::tests::fts_incremental_replace_and_delete_keep_other_plugins`.
+
+## D220 — Atomic `module.wasm` replacement and per-plugin lifecycle lock
+
+*2026-12-25*
+
+**Decision.** `write_private_file` writes a unique same-directory temp file (0600),
+`sync_all`s and renames over the target (rollbacks use the same helper).
+`catalog::refresh::lock_plugin` is shared by lazy refresh, background sync and control's
+install/update/remove/refresh paths (acquired after the lifecycle lock where both are
+held; dropped before the blocking refresh sync so the re-entrant `sync_and_ingest` lock
+does not deadlock). M-2.
+
+**Why.** Truncate-in-place replacements caused torn reads (`chain_exhausted` 502), and
+lazy refresh (plugin lock only) raced install/remove (lifecycle only), letting a stale
+describe flip a fresh install to `status = error`.
+
+**Cost.** One `fsync` per module write; a coherent `lifecycle → plugin` lock order.
+
+**Refs.** `crates/control/src/lib.rs`, `crates/control/src/plugins.rs`,
+`crates/catalog/src/refresh.rs`; `spec/data-shapes.md` §2.
+
+**Tests.** `control::tests::write_private_file_is_atomic_for_concurrent_readers`;
+existing lifecycle/incompatible-update tests.
+
+## D221 — In-memory wasm module cache; blocking file reads off tokio workers
+
+*2026-12-25*
+
+**Decision.** `ProviderHost` caches each plugin's module bytes + sha256 (`WasmCache`),
+invalidated by `ProviderHost::unload` on install/update/remove. Call sites load via
+`load_module_async` (`spawn_blocking` on a miss); `compile` reuses the cached sha when the
+slice is the cached module's own bytes. The dependency provider shares the cache. M-3.
+
+**Why.** Every attempt and nested call read + sha256-hashed ~0.4–1.0 MB from disk on a
+tokio worker.
+
+**Cost.** One resident copy of each installed wasm module (≈ a few MB); invalidation is
+required on every module replacement (`unload` is called in all install/remove/rollback
+paths).
+
+**Refs.** `crates/provider-host/src/pool.rs` (`WasmCache`), `crates/provider-host/src/lib.rs`,
+`crates/provider-host/src/invoke.rs`, `crates/ingress/src/*.rs`, `crates/mcp/src/server.rs`,
+`crates/catalog/src/refresh.rs`, `crates/control/src/plugins.rs`.
+
+**Tests.** `provider-host::pool::tests::wasm_cache_returns_cached_sha_for_its_own_bytes_and_invalidates`.
+
+## D222 — Admin token re-read fails closed
+
+*2026-12-25*
+
+**Decision.** `Control::current_admin_token()` returns `Option<String>`; a missing,
+unreadable, empty or malformed `<managed_dir>/admin.token` yields `None`, logs a WARN
+naming the file and `atomic-router rotate-admin-token`, and `admin_token_matches` returns
+false (REST admin and the MCP reveal shortcut are 401). S-03.
+
+**Why.** Deleting/truncating the token file left the stale boot token valid until restart.
+
+**Cost.** If the token file is temporarily unreadable admin requests fail until the file
+is valid again; no stale-token fallback.
+
+**Refs.** `crates/control/src/lib.rs`; `spec/security.md`.
+
+**Tests.** `p8_admin_token_file_fails_closed`.
+
+## D223 — Host-side memory bounds: table limits, stream caps, bounded channels
+
+*2026-12-25*
+
+**Decision.** Store limits pair `memory_size` with `table_elements = memory_mib × 1024`,
+instances 16, tables 16, memories 8 and `trap_on_grow_failure(true)`. Stream pipes use a
+bounded 64-chunk channel with backpressure (`ChannelConsumer` returns `Pending` when
+full); a nested `call-plugin` stream is collected up to 64 MiB and then fails
+`provider_error {502, stream_overflow}`; `http-fetch` keeps its 64 MiB response cap while
+reading chunk-by-chunk; guest `log` messages are capped at 8 KiB with control characters
+replaced. Specs now state these exact caps instead of an absolute 256 MiB claim. S-04/M-6.
+
+**Why.** `StoreLimits` covered linear memory only; host buffers were unbounded and the
+docs overstated the memory bound.
+
+**Cost.** A slow stream consumer applies backpressure to the guest; nested streaming
+dependencies beyond 64 MiB fail.
+
+**Refs.** `crates/provider-host/src/invoke.rs`, `crates/provider-host/src/realtime.rs`,
+`crates/provider-host/src/host_api.rs`; `spec/security.md`, `spec/data-shapes.md` §2.
+
+**Tests.** `provider-host::host_api::tests::log_messages_are_bounded_and_single_line`;
+existing stream/realtime suites.
+
+## D224 — Cumulative `cpu_budget_ms` per invocation
+
+*2026-12-25*
+
+**Decision.** A store's CPU epoch callback decrements one shared remaining-tick counter
+created at store creation; `InvokeStream::next_item` only re-bases the epoch deadline
+(idle wall time does not consume CPU budget) and never refills the remaining ticks.
+Realtime sessions likewise no longer refill per event. M-7.
+
+**Why.** Re-arming per streamed item / realtime event meant a plugin could burn
+`cpu_budget_ms` per event (total guest CPU effectively unbounded up to `total_ms`).
+
+**Cost.** Long streaming/realtime invocations are bounded by one `cpu_budget_ms` total;
+a healthy long stream that used to exceed 5 s total CPU without trapping now traps.
+
+**Refs.** `crates/provider-host/src/invoke.rs` (`HostState.cpu_remaining`,
+`arm_cpu_budget`), `crates/provider-host/src/realtime.rs`; `spec/security.md`,
+`spec/data-shapes.md` §2.
+
+**Tests.** Architecture/unit coverage via existing timeout/conformance CPU tests (a hot
+stream fixture would require changing `crates/test-plugin/src/lib.rs`).
+
+## D225 — Scheme-aware descriptor `hosts` allowlist
+
+*2026-12-25*
+
+**Decision.** Descriptor `hosts` entries accept an optional `http://`/`https://`/`ws://`/
+`wss://` scheme before `hostname[:port]` (validated in `shared::validate`). A
+scheme-qualified entry matches only that request scheme; a bare entry keeps the existing
+any-scheme/any-port (or exact-port) behaviour. `url_allowed` applies the same rule to
+initial requests, redirects and `ws-connect`. S-05.
+
+**Why.** A host intended for HTTPS could be used with `http://`/`ws://`, downgrading
+bearer keys/plaintext traffic.
+
+**Cost.** Additive; existing bare-host descriptors behave as before.
+
+**Refs.** `crates/shared/src/validate.rs`, `crates/provider-host/src/host_api.rs`;
+`spec/provider-contract.md` host grammar, `spec/security.md`, `spec/data-shapes.md` §9.
+
+**Tests.** `host_api::tests::allowlist_matching` (scheme matrix), `shared::validate`
+`host_rules` (scheme-qualified accepted, bad schemes rejected).
+
+## D226 — `[limits] rate_limit_rpm` and `[cors] allowed_origins` on `/mcp`
+
+*2026-12-25*
+
+**Decision.** The `/mcp` middleware applies the same fixed-window `rate_limit_rpm` limit
+keyed by the presented `Authorization: Bearer`/`x-api-key` token (`"anonymous"` when
+absent; 429 OpenAI envelope + `Retry-After`), handles `OPTIONS` preflight before auth when
+`allowed_origins` is non-empty, and adds CORS headers to `/mcp` responses/errors. S-06.
+
+**Why.** LAN `require_token` deployments had no throttling of token attempts and browser
+MCP clients failed CORS preflight; the docs implied both applied to exposed routers.
+
+**Cost.** One in-memory fixed-window counter on the MCP state.
+
+**Refs.** `crates/mcp/src/lib.rs` (`McpConfig`, `McpRateLimiter`, middleware),
+`crates/atomic-router/src/lib.rs`; `spec/data-shapes.md` §2/§7, `spec/security.md`.
+
+**Tests.** `p8_mcp_rate_limit_and_cors`.
+
+## D227 — Sanitize upstream error text before it becomes `error_message`
+
+*2026-12-25*
+
+**Decision.** `RouterError::provider_error` sanitizes the provider message through
+`shared::text::sanitize_error_text`: control characters/newlines become spaces, whitespace
+collapses, and the result is capped at 200 chars (`…` when truncated). Records/CSV keep
+that bounded upstream error text; the docs state it may contain provider-echoed content.
+S-07 (record storage itself — `telemetry/src/writer.rs` — is owned by K-ux; sanitization
+happens where provider errors are constructed).
+
+**Why.** Raw upstream bodies (500 chars, newlines/control chars, echoed prompt text) were
+persisted verbatim while docs promised "never content or secrets".
+
+**Cost.** Provider error messages longer than 200 chars are truncated; message wording
+shown to clients is sanitized.
+
+**Refs.** `crates/shared/src/text.rs`, `crates/shared/src/error.rs`;
+`spec/security.md`, `spec/data-shapes.md` §1/§8.
+
+**Tests.** `shared::error::tests::provider_error_sanitizes_message_and_caps_length`,
+`shared::text::sanitize_tests::sanitize_error_text_strips_controls_and_caps`.
+
+## D228 — Bounded streaming GitHub fetch and shared HTTP client
+
+*2026-12-25*
+
+**Decision.** `github_fetch(url, budget, max_bytes)` reads the response with `chunk()`,
+fails early when `Content-Length` exceeds the cap or while streaming past it, and uses a
+process-wide `reqwest::Client` (redirects still manual, token still base-origin only).
+`fetch_plugin`/`fetch_default_asset` pass `max_plugin_bytes`; `github_latest_tag` uses an
+8 MiB metadata cap. The `http_fetch` host call also reuses a shared client and follows
+redirects manually, re-checking the host allowlist per hop; `ws-connect`/`ws-handle.send`
+carry 30 s host timeouts. S-09/M-4/L-8.
+
+**Why.** `Response::bytes()` buffered an unbounded body before the size check; a new
+client per fetch/host call lost connection reuse; WS calls had no own timeout.
+
+**Cost.** Redirect handling is manual in both paths (same semantics: ≤10 hops, method
+downgrade on 301/302/303).
+
+**Refs.** `crates/control/src/plugins.rs`, `crates/atomic-router/src/lib.rs`,
+`crates/provider-host/src/host_api.rs`.
+
+**Tests.** `control::tests::github_fetch_caps_the_body_early` (Content-Length and
+streaming caps).
+
+## D229 — `jobs_send_resume` confirmation is bound to its preview hash
+
+*2026-12-25*
+
+**Decision.** The preview call computes `preview_hash = sha256(canonical{to, subject,
+body, resume_hash, attachment{filename,bytes}, job_id, company})`, returns it, and stores
+it with `created_at` in `/data/.pending-send.json` (0600). `confirm:true` requires a
+`preview_hash` argument equal to the hash of the current arguments and to the stored
+preview; it must be ≤ 30 minutes old. A bare `confirm:true`, changed content or a stale
+preview is `invalid_request` with a clear message. The `jobs` skill documents the
+`preview_hash` requirement. S-02.
+
+**Why.** `confirm:true` alone sent without any preview and could confirm content different
+from what the user saw.
+
+**Cost.** One extra argument on confirm and a small `/data` file; callers must pass the
+returned `preview_hash`. The direct `atomic-mail` catalog tools remain skill-advisory.
+
+**Refs.** `crates/provider-jobs/src/tools.rs`; `skills/jobs/SKILL.md` (one-line note);
+`spec/security.md`.
+
+**Tests.** `provider-jobs` unit tests: preview→confirm flow, bare confirm, content
+mismatch, stale (>30 min), duplicate/resend, permissions.
+
+## D230 — Cheap Low findings: engine ticker, install rollback parity, records N+1, alias race; deferred items
+
+*2026-12-25*
+
+**Decision.** (L-1) `engine::build_engine` returns one process-wide `OnceLock<Engine>` and
+starts one epoch ticker thread. (L-6) `install_bytes` snapshots the previous
+record/catalog/module and restores it on a hook failure, matching
+`install_source_locked`. (L-4) `records_list` fetches first attempt entries for all
+MCP-tool records in one `first_attempt_entries` query instead of one `list_attempts` per
+row. (L-5) `models.name` is recomputed from aliases inside the plugin install/refresh and
+model-replace transactions. (L-7) the realtime pre-upgrade lazy refresh is wrapped in a
+`first_event_ms` deadline. **Deferred:** L-2 (Switchyard encode errors are still swallowed
+in `translation/src/chat.rs`; emitting an error frame changes stream-error semantics and
+deserves its own change), L-3 (descriptor size still measured by one serialization pass;
+no extra allocation reduction without changing the validate API), M-8 (guest helper
+deduplication / `provider-jobs` split — large refactor, K-ux/next change), and the Nits
+(tighten depth cap 4, telemetry writer redaction — K-ux owns `telemetry/src/writer.rs`).
+
+**Why.** Safe, localized fixes with clear wins; deferred items are risky or owned
+elsewhere.
+
+**Cost.** Minimal.
+
+**Refs.** `crates/provider-host/src/engine.rs`, `crates/control/src/lib.rs`,
+`crates/control/src/records.rs`, `crates/store/src/{catalog,plugins,records,aliases}.rs`,
+`crates/ingress/src/realtime.rs`.
+
+**Tests.** `store::catalog::tests::replace_models_recomputes_aliases_in_the_same_transaction`,
+existing engine/host and records suites.

@@ -351,16 +351,24 @@ impl Control {
     async fn records_list(&self, args: RecordsListArgs) -> Result<Value, RouterError> {
         let filter = filter_from_args(&args)?;
         let rows = self.db.list_records(&filter).map_err(store_internal)?;
+        // L-4: one query for the first non-null attempt entry per MCP-tool record (was
+        // one `list_attempts` per row).
+        let mcp_ids: Vec<String> = rows
+            .iter()
+            .filter(|row| matches!(row.kind, RequestKind::McpTool))
+            .map(|row| row.id.clone())
+            .collect();
+        let first_entries = self
+            .db
+            .first_attempt_entries(&mcp_ids)
+            .map_err(store_internal)?;
         let entries: Vec<Option<String>> = rows
             .iter()
             .map(|row| {
                 if !matches!(row.kind, RequestKind::McpTool) {
                     return None;
                 }
-                self.db
-                    .list_attempts(&row.id)
-                    .ok()
-                    .and_then(|attempts| attempts.into_iter().find_map(|attempt| attempt.entry))
+                first_entries.get(&row.id).cloned()
             })
             .collect();
         let counts = self.db.record_counts(&filter).map_err(store_internal)?;

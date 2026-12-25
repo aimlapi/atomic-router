@@ -4,7 +4,8 @@ use atomic_router_shared::price::Price;
 use rusqlite::OptionalExtension;
 use rusqlite::params;
 
-use crate::catalog::rebuild_fts_tx;
+use crate::aliases::recompute_model_names_conn;
+use crate::catalog::{plugin_fts_names, refresh_plugin_fts_tx, remove_plugin_fts_tx};
 use crate::rows::{EntryRow, ModelRow, PluginRow, SettingDesc, SkillRow};
 use crate::{Db, Result};
 
@@ -79,14 +80,18 @@ impl Db {
     pub fn delete_plugin(&self, plugin_key: &str) -> Result<bool> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
+        let old_names = plugin_fts_names(&tx, plugin_key)?;
         let removed = tx.execute(
             "DELETE FROM plugins WHERE plugin_key = ?1",
             params![plugin_key],
         )? > 0;
         if removed {
-            rebuild_fts_tx(&tx)?;
+            remove_plugin_fts_tx(&tx, &old_names)?;
         }
         tx.commit()?;
+        if removed {
+            self.bump_catalog_generation();
+        }
         Ok(removed)
     }
 }
@@ -230,6 +235,7 @@ impl Db {
         let tx = conn.transaction()?;
         upsert_plugin_conn(&tx, &state.plugin)?;
         let key = &state.plugin.plugin_key;
+        let old_names = plugin_fts_names(&tx, key)?;
         tx.execute("DELETE FROM models WHERE plugin_key = ?1", params![key])?;
         tx.execute("DELETE FROM entries WHERE plugin_key = ?1", params![key])?;
         tx.execute("DELETE FROM skills WHERE plugin_key = ?1", params![key])?;
@@ -259,8 +265,10 @@ impl Db {
                 ],
             )?;
         }
-        rebuild_fts_tx(&tx)?;
+        refresh_plugin_fts_tx(&tx, key, &old_names)?;
+        recompute_model_names_conn(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -298,8 +306,9 @@ impl Db {
         for skill in skills {
             insert_skill(&tx, skill)?;
         }
-        rebuild_fts_tx(&tx)?;
+        recompute_model_names_conn(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -327,8 +336,9 @@ impl Db {
         for skill in skills {
             insert_skill(&tx, skill)?;
         }
-        rebuild_fts_tx(&tx)?;
+        recompute_model_names_conn(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -339,12 +349,14 @@ impl Db {
         let tx = conn.transaction()?;
         upsert_plugin_conn(&tx, plugin)?;
         let key = &plugin.plugin_key;
+        let old_names = plugin_fts_names(&tx, key)?;
         tx.execute("DELETE FROM settings WHERE plugin_key = ?1", params![key])?;
         tx.execute("DELETE FROM models WHERE plugin_key = ?1", params![key])?;
         tx.execute("DELETE FROM entries WHERE plugin_key = ?1", params![key])?;
         tx.execute("DELETE FROM skills WHERE plugin_key = ?1", params![key])?;
-        rebuild_fts_tx(&tx)?;
+        remove_plugin_fts_tx(&tx, &old_names)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 }
@@ -585,6 +597,7 @@ fn replace_entries_preserving_operator(
             );
         }
     }
+    let old_names = plugin_fts_names(conn, plugin_key)?;
     conn.execute(
         "DELETE FROM entries WHERE plugin_key = ?1",
         params![plugin_key],
@@ -609,6 +622,7 @@ fn replace_entries_preserving_operator(
         row.sort_price = sort_price;
         insert_entry_exact(conn, &row)?;
     }
+    refresh_plugin_fts_tx(conn, plugin_key, &old_names)?;
     Ok(())
 }
 

@@ -2,6 +2,7 @@
 //! `PRAGMA user_version` (D55).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -26,6 +27,10 @@ pub const STATE_FILE_MODE: u32 = 0o600;
 pub struct Db {
     conn: Mutex<Connection>,
     path: PathBuf,
+    /// Bumped on every catalog write; keys the in-memory entry-metadata cache (H-2).
+    catalog_generation: AtomicU64,
+    /// Diagnostic count of `entries` rows loaded by catalog reads (H-2 tests).
+    entry_rows_read: AtomicU64,
 }
 
 impl Db {
@@ -52,6 +57,8 @@ impl Db {
         let db = Self {
             conn: Mutex::new(conn),
             path,
+            catalog_generation: AtomicU64::new(0),
+            entry_rows_read: AtomicU64::new(0),
         };
         db.migrate()?;
         Ok(db)
@@ -91,6 +98,31 @@ impl Db {
         self.conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Monotonic counter bumped after every catalog write (entries/models/skills/plugin
+    /// rows); in-memory catalog caches key on it (H-2).
+    pub fn catalog_generation(&self) -> u64 {
+        self.catalog_generation.load(Ordering::Acquire)
+    }
+
+    /// Must be called after a catalog-changing transaction commits.
+    pub(crate) fn bump_catalog_generation(&self) {
+        self.catalog_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Number of `entries` rows loaded by catalog reads since the last reset (H-2 tests).
+    pub fn entry_rows_read(&self) -> u64 {
+        self.entry_rows_read.load(Ordering::Relaxed)
+    }
+
+    pub fn reset_entry_rows_read(&self) {
+        self.entry_rows_read.store(0, Ordering::Relaxed);
+    }
+
+    pub(crate) fn count_entry_rows_read(&self, count: usize) {
+        self.entry_rows_read
+            .fetch_add(count as u64, Ordering::Relaxed);
     }
 }
 

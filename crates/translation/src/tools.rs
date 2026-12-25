@@ -102,6 +102,67 @@ pub fn tool_matches_request(tool: &CatalogTool, request_text: &str) -> bool {
     })
 }
 
+/// The catalog entries [`merge_catalog_tools_with_mode`] would add, in `mcp_name`
+/// ascending order, skipping client-declared tools and capped at `merge_max` (`0` =
+/// uncapped). Returned without touching the request so callers can fetch the selected
+/// entries' `input_schema` only (H-2).
+pub fn select_catalog_tools_for_merge(
+    request: &Value,
+    catalog: &[CatalogTool],
+    mode: CatalogToolMode,
+    request_text: &str,
+    merge_max: usize,
+) -> Vec<CatalogTool> {
+    if mode == CatalogToolMode::Off {
+        return Vec::new();
+    }
+    let mut sorted: Vec<&CatalogTool> = catalog
+        .iter()
+        .filter(|tool| mode == CatalogToolMode::All || tool_matches_request(tool, request_text))
+        .collect();
+    sorted.sort_by(|a, b| a.mcp_name.cmp(&b.mcp_name));
+    let existing: HashSet<String> = request
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    let mut selected = Vec::new();
+    for entry in sorted {
+        if merge_max > 0 && selected.len() >= merge_max {
+            break;
+        }
+        if existing.contains(&entry.mcp_name) {
+            continue;
+        }
+        selected.push(entry.clone());
+    }
+    selected
+}
+
+/// Appends already-selected catalog tools to `request["tools"]`; returns the count added.
+pub fn apply_catalog_tools(request: &mut Value, selected: &[CatalogTool]) -> usize {
+    if selected.is_empty() {
+        return 0;
+    }
+    let mut tools: Vec<Value> = request
+        .get("tools")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for entry in selected {
+        tools.push(json!({
+            "name": entry.mcp_name,
+            "description": entry.description,
+            "parameters": entry.input_schema,
+        }));
+    }
+    request["tools"] = Value::Array(tools);
+    selected.len()
+}
+
 /// Merges catalog entries into a normalized chat request's `tools` under `mode` (D88,
 /// D140, D147): every selected entry whose `mcp_name` is not already among the
 /// client-declared tools, in `mcp_name` ascending order, capped at `merge_max` merged
@@ -114,43 +175,8 @@ pub fn merge_catalog_tools_with_mode(
     request_text: &str,
     merge_max: usize,
 ) -> usize {
-    if mode == CatalogToolMode::Off {
-        return 0;
-    }
-    let mut sorted: Vec<&CatalogTool> = catalog
-        .iter()
-        .filter(|tool| mode == CatalogToolMode::All || tool_matches_request(tool, request_text))
-        .collect();
-    sorted.sort_by(|a, b| a.mcp_name.cmp(&b.mcp_name));
-    let mut tools: Vec<Value> = request
-        .get("tools")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let existing: HashSet<String> = tools
-        .iter()
-        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
-        .map(str::to_string)
-        .collect();
-    let mut added = 0;
-    for entry in sorted {
-        if merge_max > 0 && added >= merge_max {
-            break;
-        }
-        if existing.contains(&entry.mcp_name) {
-            continue;
-        }
-        tools.push(json!({
-            "name": entry.mcp_name,
-            "description": entry.description,
-            "parameters": entry.input_schema,
-        }));
-        added += 1;
-    }
-    if !tools.is_empty() {
-        request["tools"] = Value::Array(tools);
-    }
-    added
+    let selected = select_catalog_tools_for_merge(request, catalog, mode, request_text, merge_max);
+    apply_catalog_tools(request, &selected)
 }
 
 /// Merges every catalog entry into a normalized chat request's `tools` (D88; mode `all`).

@@ -544,11 +544,14 @@ async fn invoke_surface(
         .join("plugins")
         .join(&slug)
         .join("module.wasm");
-    let wasm = match std::fs::read(&module_path) {
+    let wasm = match state
+        .host
+        .load_module_async(&target.plugin_key, &module_path)
+        .await
+    {
         Ok(wasm) => wasm,
         Err(error) => {
-            let failure =
-                AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
+            let failure = AttemptFailure::Protocol(error);
             let draft = failure_draft(meta, &failure, None);
             return Ok(SurfaceInvoke::Failed { failure, draft });
         }
@@ -569,7 +572,7 @@ async fn invoke_surface(
         total_deadline,
         state.host.invoke(
             &target.plugin_key,
-            &wasm,
+            &wasm.bytes,
             &data_dir,
             &hosts,
             &invocation,

@@ -60,7 +60,7 @@ impl Db {
     }
 }
 
-fn recompute_model_names_conn(conn: &rusqlite::Connection) -> Result<()> {
+pub(crate) fn recompute_model_names_conn(conn: &rusqlite::Connection) -> Result<()> {
     conn.execute(
         "UPDATE models SET name = COALESCE((SELECT target FROM aliases WHERE aliases.alias = models.declared_name), declared_name)",
         [],

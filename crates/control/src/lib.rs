@@ -52,27 +52,44 @@ pub(crate) fn create_private_dir(path: &std::path::Path) -> std::io::Result<()> 
     }
 }
 
-/// D199: writes a file with mode `0600` (Unix; `fs::write` elsewhere) and tightens an
-/// existing file's mode.
+/// D199/M-2: writes a file with mode `0600` atomically: a unique temp file in the same
+/// directory is written, chmodded and renamed over `path` (no torn reads of `module.wasm`).
 pub(crate) fn write_private_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(path)?;
-        file.write_all(bytes)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-        Ok(())
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let tmp = path.with_file_name(format!(
+        ".{file_name}.tmp-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let result = (|| -> std::io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&tmp)?;
+            file.write_all(bytes)?;
+            file.sync_all()?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&tmp, bytes)?;
+        }
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::write(path, bytes)
-    }
+    result
 }
 
 /// D199: tightens a directory tree (`0700` dirs, `0600` files), skipping symlinks.
@@ -289,6 +306,14 @@ impl Control {
         {
             return Err(RouterError::conflict_slug(other.slug.clone()));
         }
+        // L-6: mirror `install_source_locked`'s snapshot so an update through this path
+        // rolls back to the previous record/catalog/module on a hook failure.
+        let previous = all.iter().find(|plugin| plugin.plugin_key == key).cloned();
+        let previous_state = if previous.is_some() {
+            self.db.snapshot_plugin(&key).map_err(store_internal)?
+        } else {
+            None
+        };
         if bytes.len() as u64 > self.max_plugin_bytes {
             return Err(RouterError::install_failed(
                 "fetch",
@@ -374,6 +399,7 @@ impl Control {
                 self.db
                     .apply_plugin_incompatible(&plugin)
                     .map_err(store_internal)?;
+                self.host.unload(&key);
                 Ok(plugins::plugin_json_single(
                     &self.db,
                     &self.managed_dir,
@@ -421,13 +447,21 @@ impl Control {
                     status_error: None,
                     contract,
                     hosts: hosts.clone(),
-                    installed_at: now,
+                    installed_at: previous
+                        .as_ref()
+                        .map(|plugin| plugin.installed_at)
+                        .unwrap_or(now),
                     updated_at: now,
                     described_at: now,
                     dependencies: atomic_router_catalog::dependencies_from(&descriptor_json),
                     catalog_ttl_s: atomic_router_catalog::catalog_ttl_s_from(&descriptor_json),
                     synced_at: 0,
                     sync_error: None,
+                };
+                let previous_module = if previous.is_some() {
+                    std::fs::read(&module_path).ok()
+                } else {
+                    None
                 };
                 if let Some(parent) = module_path.parent()
                     && let Err(error) = create_private_dir(parent)
@@ -455,10 +489,24 @@ impl Control {
                     &prepared.skills,
                     now,
                 ) {
-                    cleanup_new_data();
-                    let _ = std::fs::remove_file(&module_path);
+                    match &previous_module {
+                        Some(bytes) => {
+                            let _ = write_private_file(&module_path, bytes);
+                        }
+                        None => {
+                            let _ = std::fs::remove_file(&module_path);
+                        }
+                    }
+                    if let Some(state) = &previous_state {
+                        let _ = self.db.restore_plugin(state);
+                    } else {
+                        let _ = self.db.delete_plugin(&key);
+                        cleanup_new_data();
+                    }
+                    self.host.unload(&key);
                     return Err(store_internal(error));
                 }
+                self.host.unload(&key);
                 let remaining = deadline.saturating_duration_since(std::time::Instant::now());
                 match self
                     .host
@@ -467,44 +515,35 @@ impl Control {
                 {
                     Ok(()) => {
                         tighten_dir_tree(&data_dir);
+                        // M-5: a dynamic plugin no longer blocks install on `sync()`; it is
+                        // marked due (`synced_at = 0`) and the background sync loop is woken.
                         if plugin.catalog_ttl_s > 0 {
-                            if let Err(error) = atomic_router_catalog::refresh::sync_and_ingest(
-                                &self.db,
-                                &self.host,
-                                &self.managed_dir,
-                                &plugin,
-                                now,
-                            )
-                            .await
-                            {
-                                tracing::warn!(
-                                    plugin = %plugin.id,
-                                    error = %error,
-                                    "install sync failed; keeping the pre-sync catalog"
-                                );
-                            }
-                            let current = self
-                                .db
-                                .get_plugin(&key)
-                                .map_err(store_internal)?
-                                .unwrap_or(plugin);
-                            Ok(plugins::plugin_json_single(
-                                &self.db,
-                                &self.managed_dir,
-                                &current,
-                            ))
-                        } else {
-                            Ok(plugins::plugin_json_single(
-                                &self.db,
-                                &self.managed_dir,
-                                &plugin,
-                            ))
+                            self.db.set_plugin_synced(&key, 0).map_err(store_internal)?;
+                            self.wake_catalog_sync();
                         }
+                        Ok(plugins::plugin_json_single(
+                            &self.db,
+                            &self.managed_dir,
+                            &plugin,
+                        ))
                     }
                     Err(error) => {
-                        let _ = self.db.delete_plugin(&key);
-                        let _ = std::fs::remove_file(&module_path);
-                        cleanup_new_data();
+                        if let Some(state) = &previous_state {
+                            let _ = self.db.restore_plugin(state);
+                            match &previous_module {
+                                Some(bytes) => {
+                                    let _ = write_private_file(&module_path, bytes);
+                                }
+                                None => {
+                                    let _ = std::fs::remove_file(&module_path);
+                                }
+                            }
+                        } else {
+                            let _ = self.db.delete_plugin(&key);
+                            let _ = std::fs::remove_file(&module_path);
+                            cleanup_new_data();
+                        }
+                        self.host.unload(&key);
                         Err(RouterError::install_failed("install", error.to_string()))
                     }
                 }
@@ -517,37 +556,43 @@ impl Control {
         self.managed_dir.join("admin.token")
     }
 
-    /// The current admin token: re-read from `<managed_dir>/admin.token` when the file
-    /// exists and holds a valid token, else the boot token (rotation is live, D136).
-    pub fn current_admin_token(&self) -> String {
+    /// The current admin token: re-read from `<managed_dir>/admin.token` on every call
+    /// (rotation is live, D136). Fails closed (S-03): a missing, unreadable or invalid
+    /// file yields `None`, so admin requests are 401 until `atomic-router
+    /// rotate-admin-token` writes a valid token — never the stale boot token.
+    pub fn current_admin_token(&self) -> Option<String> {
         let path = self.admin_token_path();
         match std::fs::read_to_string(&path) {
             Ok(text) => {
                 let token = text.trim();
                 if crate::auth::valid_token(token) {
-                    token.to_string()
+                    Some(token.to_string())
                 } else {
                     tracing::warn!(
                         path = %path.display(),
-                        "admin token file is invalid; keeping the boot token"
+                        "admin token file is invalid; admin auth fails closed until `atomic-router rotate-admin-token` writes a valid token"
                     );
-                    self.admin_token.clone()
+                    None
                 }
             }
             Err(error) => {
                 tracing::warn!(
                     path = %path.display(),
                     error = %error,
-                    "cannot read admin token file; keeping the boot token"
+                    "cannot read admin token file; admin auth fails closed until `atomic-router rotate-admin-token` writes a valid token"
                 );
-                self.admin_token.clone()
+                None
             }
         }
     }
 
-    /// Constant-time match of a presented admin token against [`Self::current_admin_token`].
+    /// Constant-time match of a presented admin token against [`Self::current_admin_token`];
+    /// `false` when the token file is missing/unreadable/invalid (S-03).
     pub fn admin_token_matches(&self, presented: &str) -> bool {
-        crate::auth::tokens_equal(&self.current_admin_token(), presented)
+        match self.current_admin_token() {
+            Some(token) => crate::auth::tokens_equal(&token, presented),
+            None => false,
+        }
     }
 
     /// Registers every admin op route on `router` (state `Arc<Control>`).
@@ -643,5 +688,94 @@ impl Control {
             "admin_connect_info" => Some(Self::__admin_op_connect_info_call(self, args).await),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_private_file_is_atomic_for_concurrent_readers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("module.wasm");
+        let a = vec![b'a'; 64 * 1024];
+        let b = vec![b'b'; 64 * 1024];
+        write_private_file(&path, &a).expect("initial write");
+        let reader_path = path.clone();
+        let a_reader = a.clone();
+        let b_reader = b.clone();
+        let reader = std::thread::spawn(move || {
+            for _ in 0..2000 {
+                let bytes = std::fs::read(&reader_path).expect("read");
+                assert!(
+                    bytes == a_reader || bytes == b_reader,
+                    "torn read of {} bytes",
+                    bytes.len()
+                );
+            }
+        });
+        for i in 0..300 {
+            let bytes = if i % 2 == 0 { &b } else { &a };
+            write_private_file(&path, bytes).expect("atomic write");
+        }
+        reader.join().expect("reader");
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[tokio::test]
+    async fn github_fetch_caps_the_body_early() {
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let body = vec![b'x'; 1000];
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = socket.write_all(head.as_bytes()).await;
+            let _ = socket.write_all(&body).await;
+            let _ = socket.shutdown().await;
+        });
+        let url = format!("http://{addr}/asset.wasm");
+        let error = crate::plugins::github_fetch(&url, Duration::from_secs(5), 16)
+            .await
+            .expect_err("over cap");
+        assert!(error.contains("16 byte cap"), "{error}");
+        let _ = server.await;
+
+        // A body without Content-Length is cut off while streaming.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n")
+                .await;
+            for _ in 0..100 {
+                if socket.write_all(&[b'y'; 64]).await.is_err() {
+                    break;
+                }
+            }
+            let _ = socket.shutdown().await;
+        });
+        let url = format!("http://{addr}/asset.wasm");
+        let error = crate::plugins::github_fetch(&url, Duration::from_secs(5), 16)
+            .await
+            .expect_err("over cap");
+        assert!(error.contains("exceeds 16 bytes"), "{error}");
+        let _ = server.await;
     }
 }

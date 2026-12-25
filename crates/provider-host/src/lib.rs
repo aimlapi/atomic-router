@@ -6,6 +6,8 @@ pub mod engine;
 pub mod host_api;
 pub mod invoke;
 pub mod pool;
+
+pub use pool::WasmModule;
 pub mod realtime;
 
 use std::path::Path;
@@ -18,6 +20,7 @@ pub use invoke::{
     AttemptSink, CallContext, CallOutcome, DependencyProvider, HostInvocation, InstalledDependency,
     InvokeSession, InvokeStream, NestedAttempt, NoDependencies,
 };
+pub use pool::WasmModule as LoadedWasmModule;
 pub use realtime::{RealtimePoll, RealtimeSession};
 
 use atomic_router_shared::settings::SettingsSource;
@@ -107,6 +110,7 @@ pub struct ProviderHost {
     pub(crate) settings: Arc<dyn SettingsSource>,
     pub(crate) pool: Arc<pool::Pool>,
     pub(crate) components: Arc<pool::ComponentCache>,
+    pub(crate) wasm: Arc<pool::WasmCache>,
     pub(crate) dependencies: Arc<dyn DependencyProvider>,
 }
 
@@ -120,6 +124,7 @@ impl ProviderHost {
             settings,
             pool,
             components: Arc::new(pool::ComponentCache::new()),
+            wasm: Arc::new(pool::WasmCache::new()),
             dependencies: Arc::new(NoDependencies),
         })
     }
@@ -143,9 +148,46 @@ impl ProviderHost {
         }
     }
 
-    /// Drops the compiled component cached for `plugin_key` (remove / update).
+    /// Drops the compiled component and the cached wasm module bytes for `plugin_key`
+    /// (remove / update). Call after replacing `module.wasm`.
     pub fn unload(&self, plugin_key: &str) {
         self.components.remove(plugin_key);
+        self.wasm.remove(plugin_key);
+    }
+
+    /// Returns the plugin's wasm module bytes and sha256 from the in-memory cache, reading
+    /// and hashing `module_path` only on a miss. Invalidated by [`Self::unload`].
+    pub fn load_module(
+        &self,
+        plugin_key: &str,
+        module_path: &Path,
+    ) -> Result<Arc<WasmModule>, String> {
+        if let Some(module) = self.wasm.get(plugin_key) {
+            return Ok(module);
+        }
+        let bytes = std::fs::read(module_path)
+            .map_err(|error| format!("read {}: {error}", module_path.display()))?;
+        let sha256 = atomic_router_shared::naming::sha256_hex(&bytes);
+        let module = Arc::new(WasmModule { bytes, sha256 });
+        self.wasm.insert(plugin_key.to_string(), module.clone());
+        Ok(module)
+    }
+
+    /// [`Self::load_module`] off the tokio worker threads (`spawn_blocking`) (M-3).
+    pub async fn load_module_async(
+        &self,
+        plugin_key: &str,
+        module_path: &Path,
+    ) -> Result<Arc<WasmModule>, String> {
+        if let Some(module) = self.wasm.get(plugin_key) {
+            return Ok(module);
+        }
+        let host = self.clone();
+        let plugin_key = plugin_key.to_string();
+        let module_path = module_path.to_path_buf();
+        tokio::task::spawn_blocking(move || host.load_module(&plugin_key, &module_path))
+            .await
+            .map_err(|error| format!("wasm load task: {error}"))?
     }
 
     pub fn config(&self) -> &HostConfig {

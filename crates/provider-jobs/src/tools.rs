@@ -355,7 +355,8 @@ fn jobs_send_resume_input() -> Value {
                     }
                 ]
             },
-            "confirm": {"type": "boolean", "description": "false/omitted returns the exact preview; true sends."},
+            "confirm": {"type": "boolean", "description": "false/omitted returns the exact preview and its preview_hash; true sends only with the matching preview_hash from that preview."},
+            "preview_hash": {"type": "string", "description": "The preview_hash returned by the non-confirm preview call; required when confirm is true and must match the exact to/subject/body/attachment/job_id/company."},
             "job_id": {"type": "string"},
             "company": {"type": "string"},
             "resend": {"type": "boolean", "description": "Allow a duplicate send within 24 hours."},
@@ -372,6 +373,7 @@ fn jobs_send_resume_output() -> Value {
         "properties": {
             "sent": {"type": "boolean"},
             "needs_confirmation": {"type": "boolean"},
+            "preview_hash": {"type": ["string", "null"]},
             "warnings": {"type": "array", "items": {"type": "string"}},
             "to": {"oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
             "subject": {"type": "string"},
@@ -2887,6 +2889,52 @@ fn same_recipients(previous: &Value, recipients: &[String]) -> bool {
     a == b
 }
 
+const PENDING_SEND_FILE: &str = ".pending-send.json";
+/// A preview_hash is bound to the previewed content for 30 minutes (S-02).
+const PREVIEW_TTL_MS: u64 = 30 * 60 * 1000;
+
+fn canonical_recipients(to_value: &Value) -> Value {
+    match to_value {
+        Value::String(text) => json!([text.to_ascii_lowercase()]),
+        Value::Array(items) => {
+            let mut list: Vec<String> = items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_ascii_lowercase)
+                .collect();
+            list.sort();
+            json!(list)
+        }
+        other => other.clone(),
+    }
+}
+
+/// Digest binding a `jobs_send_resume` confirmation to its preview (S-02) over `to`,
+/// `subject`, `body`, attachment/resume hash, `job_id` and `company`.
+fn send_resume_preview_hash(
+    to_value: &Value,
+    subject: &str,
+    body: &str,
+    attachment: Option<&Attachment>,
+    resume_hash: &str,
+    job_id: Option<&str>,
+    company: Option<&str>,
+) -> String {
+    let canonical = json!({
+        "to": canonical_recipients(to_value),
+        "subject": subject,
+        "body": body,
+        "resume_hash": resume_hash,
+        "attachment": attachment.map(|attachment| json!({
+            "filename": attachment.filename,
+            "bytes": attachment.bytes,
+        })),
+        "job_id": job_id,
+        "company": company,
+    });
+    sha256_hex(canonical.to_string().as_bytes())
+}
+
 async fn jobs_send_resume<D: Deps>(
     deps: &D,
     dir: &Path,
@@ -2921,7 +2969,24 @@ async fn jobs_send_resume<D: Deps>(
         },
     };
 
+    let preview_hash = send_resume_preview_hash(
+        &to_value,
+        &subject,
+        &body,
+        attachment.as_ref(),
+        &resume_hash,
+        job_id.as_deref(),
+        company.as_deref(),
+    );
+    let now = deps.now_ms();
     if !confirm {
+        write_bytes_atomic(
+            dir,
+            PENDING_SEND_FILE,
+            json!({"preview_hash": preview_hash, "created_at": now})
+                .to_string()
+                .as_bytes(),
+        )?;
         let mut preview = Map::new();
         preview.insert("to".to_string(), to_value.clone());
         preview.insert("subject".to_string(), Value::String(subject));
@@ -2955,13 +3020,48 @@ async fn jobs_send_resume<D: Deps>(
         return Ok(ToolOutcome::ok(json!({
             "sent": false,
             "needs_confirmation": true,
+            "preview_hash": preview_hash,
             "preview": preview,
             "warnings": warnings,
-            "message": "show this to the user and call again with confirm:true",
+            "message": "show this to the user and call again with confirm:true and the returned preview_hash",
         })));
     }
 
-    let now = deps.now_ms();
+    // S-02: `confirm:true` must carry the `preview_hash` of a fresh preview of the exact
+    // same content; a bare `confirm:true` or a content mismatch is rejected.
+    let Some(provided_hash) = nonempty_string_arg(args, "preview_hash")? else {
+        return Err(invalid(
+            "confirm:true requires `preview_hash` from the preview call; call again without confirm to get a fresh preview and its preview_hash",
+        ));
+    };
+    if provided_hash != preview_hash {
+        return Err(invalid(
+            "preview_hash does not match the current to/subject/body/attachment/job_id/company; call again without confirm to get a fresh preview and its preview_hash",
+        ));
+    }
+    let stored = read_data_file(dir, PENDING_SEND_FILE)
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+    match stored {
+        Some(stored)
+            if stored.get("preview_hash").and_then(Value::as_str)
+                == Some(preview_hash.as_str()) =>
+        {
+            let created_at = stored
+                .get("created_at")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if now.saturating_sub(created_at) > PREVIEW_TTL_MS {
+                return Err(invalid(
+                    "preview_hash is stale (the preview is older than 30 minutes); call again without confirm for a fresh preview",
+                ));
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "confirm:true requires a preview first: no matching pending preview was found; call again without confirm to get a fresh preview and its preview_hash",
+            ));
+        }
+    }
     let applications = load_applications(dir);
     if let Some(previous) = applications.iter().rev().find(|previous| {
         same_target(previous, job_id.as_deref(), company.as_deref())
@@ -4211,8 +4311,13 @@ mod tests {
         assert_eq!(preview["warnings"], json!([]));
         assert_eq!(
             preview["message"],
-            "show this to the user and call again with confirm:true"
+            "show this to the user and call again with confirm:true and the returned preview_hash"
         );
+        let preview_hash = preview["preview_hash"]
+            .as_str()
+            .expect("preview_hash")
+            .to_string();
+        assert_eq!(preview_hash.len(), 64);
         assert_eq!(preview["preview"]["to"], "jobs@example.com");
         assert_eq!(
             preview["preview"]["subject"],
@@ -4241,6 +4346,7 @@ mod tests {
         ));
         let mut confirm_args = object(send_args.clone());
         confirm_args.insert("confirm".to_string(), json!(true));
+        confirm_args.insert("preview_hash".to_string(), json!(preview_hash));
         let sent = parse_outcome(
             &block_on(dispatch(
                 &stub,
@@ -4313,8 +4419,19 @@ mod tests {
             2
         );
 
-        // After 24 h the same send is allowed without resend.
+        // After 24 h the same send is allowed without resend (with a fresh preview,
+        // because the earlier preview is older than the 30-minute TTL).
         stub.clock.set(24 * 60 * 60 * 1000 + 1);
+        let fresh = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(send_args.clone()),
+            ))
+            .expect("fresh preview"),
+        );
+        confirm_args.insert("preview_hash".to_string(), fresh["preview_hash"].clone());
         stub.tool(ok_response(
             json!({"status": "sent", "message_id": "m3", "to": ["jobs@example.com"]}),
             0.0,
@@ -4337,6 +4454,26 @@ mod tests {
         ));
         let mut other = confirm_args.clone();
         other.insert("to".to_string(), json!(["other@example.com"]));
+        let other_preview = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(json!({
+                    "to": ["other@example.com"],
+                    "subject": "Application: Backend Engineer",
+                    "body": "Hi, attached is my resume.",
+                    "attachment": {"resume": true},
+                    "job_id": "j1",
+                    "company": "Acme"
+                })),
+            ))
+            .expect("other preview"),
+        );
+        other.insert(
+            "preview_hash".to_string(),
+            other_preview["preview_hash"].clone(),
+        );
         let sent = parse_outcome(
             &block_on(dispatch(&stub, &dir, "jobs_send_resume", other)).expect("other recipient"),
         );
@@ -4348,6 +4485,26 @@ mod tests {
         ));
         let mut failing = confirm_args.clone();
         failing.insert("job_id".to_string(), json!("j2"));
+        let failing_preview = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(json!({
+                    "to": "jobs@example.com",
+                    "subject": "Application: Backend Engineer",
+                    "body": "Hi, attached is my resume.",
+                    "attachment": {"resume": true},
+                    "job_id": "j2",
+                    "company": "Acme"
+                })),
+            ))
+            .expect("failing preview"),
+        );
+        failing.insert(
+            "preview_hash".to_string(),
+            failing_preview["preview_hash"].clone(),
+        );
         let failed =
             block_on(dispatch(&stub, &dir, "jobs_send_resume", failing)).expect("failed mail");
         assert!(failed.is_error);
@@ -4359,6 +4516,61 @@ mod tests {
                 .count(),
             4
         );
+
+        // S-02: a bare confirm:true without preview_hash is rejected before sending.
+        let mut bare_confirm = object(send_args.clone());
+        bare_confirm.insert("confirm".to_string(), json!(true));
+        let error = block_on(dispatch(&stub, &dir, "jobs_send_resume", bare_confirm))
+            .expect_err("bare confirm");
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("preview_hash"), "{}", error.message);
+
+        // S-02: a preview_hash for content A cannot confirm content B.
+        let preview_a = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(json!({"to": "mismatch@example.com", "subject": "Hi", "body": "v1"})),
+            ))
+            .expect("preview A"),
+        );
+        let mut mismatch = object(json!({
+            "to": "mismatch@example.com",
+            "subject": "Hi",
+            "body": "v2",
+            "confirm": true,
+            "preview_hash": preview_a["preview_hash"].clone(),
+        }));
+        mismatch.insert("confirm".to_string(), json!(true));
+        let error =
+            block_on(dispatch(&stub, &dir, "jobs_send_resume", mismatch)).expect_err("mismatch");
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("preview_hash"), "{}", error.message);
+
+        // S-02: a preview older than 30 minutes is stale.
+        stub.clock.set(stub.clock.get() + 31 * 60 * 1000);
+        let stale_preview = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(json!({"to": "stale@example.com", "subject": "Hi", "body": "B"})),
+            ))
+            .expect("stale preview"),
+        );
+        stub.clock.set(stub.clock.get() + 31 * 60 * 1000);
+        let mut stale = object(json!({
+            "to": "stale@example.com",
+            "subject": "Hi",
+            "body": "B",
+            "confirm": true,
+            "preview_hash": stale_preview["preview_hash"].clone(),
+        }));
+        stale.insert("confirm".to_string(), json!(true));
+        let error = block_on(dispatch(&stub, &dir, "jobs_send_resume", stale)).expect_err("stale");
+        assert_eq!(error.code, "invalid_request");
+        assert!(error.message.contains("stale"), "{}", error.message);
 
         // Attachment validation: explicit base64 and 1 MB limit; recipient validation.
         let explicit = json!({
@@ -4787,6 +4999,19 @@ mod tests {
         ))
         .expect("ingest");
         assert_eq!(mode(&dir.join("profile_suggestions.json")), 0o600);
+        let preview = parse_outcome(
+            &block_on(dispatch(
+                &stub,
+                &dir,
+                "jobs_send_resume",
+                object(json!({
+                    "to": "a@example.com", "subject": "Hi", "body": "B",
+                    "attachment": {"resume": true}
+                })),
+            ))
+            .expect("preview"),
+        );
+        assert_eq!(mode(&dir.join(PENDING_SEND_FILE)), 0o600);
         stub.tool(ok_response(
             json!({"status": "sent", "message_id": "m1"}),
             0.0,
@@ -4797,7 +5022,8 @@ mod tests {
             "jobs_send_resume",
             object(json!({
                 "to": "a@example.com", "subject": "Hi", "body": "B",
-                "attachment": {"resume": true}, "confirm": true
+                "attachment": {"resume": true}, "confirm": true,
+                "preview_hash": preview["preview_hash"].clone()
             })),
         ))
         .expect("send");

@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use atomic_router_catalog::refresh::lazy_refresh;
 use atomic_router_catalog::{ToolEntry, ToolResolution};
 use atomic_router_provider_host::{CallOutcome, HostInvocation};
-use atomic_router_shared::error::RouterError;
+use atomic_router_shared::budget::{BudgetPeriod, window_start_ms};
+use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
 use atomic_router_shared::surface::{
     AttemptKind, AttemptStatus, EntryKind, RequestKind, RequestStatus, Surface, WireFormat,
@@ -27,8 +28,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::tools::{
-    all_tools, call_tracker, content_blocks, host_error, opaque_request, paginate_tools,
-    protocol_failure, search_results_json, search_tool_args, total_timeout,
+    ToolsPageError, call_tracker, content_blocks, host_error, list_tools_page, opaque_request,
+    protocol_failure, search_results_json, search_tool_args, tool_by_name, total_timeout,
 };
 use crate::{McpRequestId, McpState, skills};
 
@@ -248,11 +249,15 @@ impl McpServer {
             .join("plugins")
             .join(&slug)
             .join("module.wasm");
-        let wasm = match std::fs::read(&module_path) {
+        let wasm = match self
+            .state
+            .host
+            .load_module_async(&entry.plugin_key, &module_path)
+            .await
+        {
             Ok(wasm) => wasm,
             Err(error) => {
-                let (error, status, http_status) =
-                    protocol_failure(format!("read {}: {error}", module_path.display()));
+                let (error, status, http_status) = protocol_failure(error);
                 return EntryOutcome::Failed {
                     error,
                     status,
@@ -298,7 +303,7 @@ impl McpServer {
             total_deadline,
             self.state.host.invoke(
                 &entry.plugin_key,
-                &wasm,
+                &wasm.bytes,
                 &data_dir,
                 &hosts,
                 &invocation,
@@ -501,19 +506,19 @@ impl ServerHandler for McpServer {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, McpError> {
         let cursor = request.and_then(|request| request.cursor);
-        let tools = all_tools(&self.state.catalog).map_err(internal)?;
-        let (page, next) = paginate_tools(tools, cursor.as_deref())
-            .map_err(|_| McpError::invalid_params("invalid cursor", None))?;
+        let (page, next) = list_tools_page(&self.state.catalog, cursor.as_deref()).map_err(
+            |error| match error {
+                ToolsPageError::InvalidCursor => McpError::invalid_params("invalid cursor", None),
+                ToolsPageError::Store(error) => internal(error),
+            },
+        )?;
         let mut result = ListToolsResult::with_all_items(page);
         result.next_cursor = next;
         Ok(result)
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        all_tools(&self.state.catalog)
-            .ok()?
-            .into_iter()
-            .find(|tool| tool.name.as_ref() == name)
+        tool_by_name(&self.state.catalog, name)
     }
 
     async fn call_tool(
@@ -611,6 +616,65 @@ impl ServerHandler for McpServer {
                 }
             }
         };
+        // S-01: `[limits] budget_usd` / `budget_period` applies to catalog `tools/call`
+        // entries too (parity with the data-plane cap, D141): reject before invoking when
+        // period spend (persisted + pending telemetry) has reached the cap.
+        if self.state.config.budget_usd > 0.0 {
+            let period = self
+                .state
+                .config
+                .budget_period
+                .parse::<BudgetPeriod>()
+                .unwrap_or(BudgetPeriod::Month);
+            let since = window_start_ms(period, now_ms());
+            let persisted = self
+                .state
+                .catalog
+                .db()
+                .spent_since(since)
+                .map_err(internal)?;
+            let spent = persisted + self.state.telemetry.pending_cost_usd();
+            if spent >= self.state.config.budget_usd {
+                let remaining = (self.state.config.budget_usd - spent).max(0.0);
+                let error = RouterError::new(
+                    ErrorKind::BudgetExceeded,
+                    format!(
+                        "spend budget exceeded: ${spent:.6} spent of ${:.6} for period {} (remaining ${remaining:.6})",
+                        self.state.config.budget_usd,
+                        period.as_str()
+                    ),
+                )
+                .with_details(json!({
+                    "limit": "budget_usd",
+                    "budget_usd": self.state.config.budget_usd,
+                    "spent_usd": spent,
+                    "remaining_usd": remaining,
+                    "period": period.as_str(),
+                }));
+                let now = now_ms();
+                let draft = RequestDraft {
+                    id: request_id,
+                    started_at: now,
+                    finished_at: now,
+                    kind: RequestKind::McpTool,
+                    wire_format: WireFormat::Mcp,
+                    model: None,
+                    status: RequestStatus::Error,
+                    http_status: None,
+                    error_code: Some(error.code.clone()),
+                    error_message: Some(error.message.clone()),
+                    tool_rounds: 0,
+                    prompt_breakdown: None,
+                    media_output: None,
+                    attempts: Vec::new(),
+                };
+                self.state.telemetry.record(&draft);
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    error.mcp_tool_error_text(),
+                )])
+                .into());
+            }
+        }
         Ok(self
             .call_entry(entry, args, request_id, total_deadline)
             .await?

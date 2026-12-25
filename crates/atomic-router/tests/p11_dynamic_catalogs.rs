@@ -207,16 +207,29 @@ async fn p11_dynamic_install_sync_refresh_and_removed_entries() {
     assert_eq!(body["contract"], CONTRACT);
     assert_eq!(body["catalog_ttl_s"], 3600);
     assert_eq!(body["sync_error"], Value::Null);
-    assert!(body["synced_at"].as_i64().unwrap() > 0);
+    // M-5 (D216): install returns after describe+hook and marks the dynamic plugin due
+    // (`synced_at = 0`); the background catalog loop syncs and ingests the snapshot.
+    assert_eq!(body["synced_at"], 0, "{body}");
     let plugin_id = body["id"].as_str().unwrap().to_string();
     assert_eq!(plugin_id, "local:dynplug");
-    // Install-time sync ran and ingested the snapshot entries next to the static ones.
-    let tools = tool_local_names(&h).await;
+    let tools = wait_for_tools(&h, |names| {
+        names == ["dyn_alpha", "dyn_beta", "echo", "image"]
+    })
+    .await;
     assert_eq!(
         tools,
         vec!["dyn_alpha", "dyn_beta", "echo", "image"],
         "{tools:?}"
     );
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        &format!("/plugins/{}", pid(&plugin_id)),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body["plugin"]["synced_at"].as_i64().unwrap() > 0, "{body}");
 
     // A snapshot change removes entries no longer in the descriptor (replacement semantics).
     let second = snapshot(&[("dyn_gamma", "Gamma")]);
@@ -401,14 +414,30 @@ async fn p11_dynamic_sync_failure_keeps_snapshot_and_sets_sync_error() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "active");
-    assert!(
-        body["sync_error"]
+    let plugin_id = body["id"].as_str().unwrap().to_string();
+    // M-5: install returns before `sync()`; the background loop runs it, fails and sets
+    // `sync_error` while keeping the static pre-sync catalog.
+    let deadline = Instant::now() + harness::ready_timeout();
+    loop {
+        let (status, detail) = admin_request(
+            &h,
+            reqwest::Method::GET,
+            &format!("/plugins/{}", pid(&plugin_id)),
+            None,
+        )
+        .await;
+        assert_eq!(status, 200, "{detail}");
+        if detail["plugin"]["sync_error"]
             .as_str()
             .unwrap_or_default()
-            .contains("sync failed"),
-        "{body}"
-    );
-    let plugin_id = body["id"].as_str().unwrap().to_string();
+            .contains("sync failed")
+        {
+            assert_eq!(detail["plugin"]["status"], "active", "{detail}");
+            break;
+        }
+        assert!(Instant::now() < deadline, "sync_error never set: {detail}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     assert_eq!(tool_local_names(&h).await, vec!["echo", "image"]);
 
     // A successful refresh syncs, ingests the snapshot and clears sync_error.
