@@ -1113,3 +1113,164 @@ async fn p8_incompatible_update_keeps_existing_data_dir() {
         "an update to an incompatible module keeps the plugin's data dir"
     );
 }
+
+#[tokio::test]
+async fn p8_admin_token_file_fails_closed() {
+    let h = Harness::start();
+    let old = h.admin_token.clone();
+    let token_path = h.managed_dir.join("admin.token");
+    let (status, _, _) =
+        admin_request(&h, reqwest::Method::GET, "/plugins", None, Some(&old)).await;
+    assert_eq!(status, 200);
+
+    // S-03: deleting, truncating or corrupting the token file revokes the boot token.
+    std::fs::remove_file(&token_path).unwrap();
+    let (status, _, _) =
+        admin_request(&h, reqwest::Method::GET, "/plugins", None, Some(&old)).await;
+    assert_eq!(status, 401, "missing admin.token must fail closed");
+    std::fs::write(&token_path, "").unwrap();
+    let (status, _, _) =
+        admin_request(&h, reqwest::Method::GET, "/plugins", None, Some(&old)).await;
+    assert_eq!(status, 401, "empty admin.token must fail closed");
+    std::fs::write(&token_path, "short-token\n").unwrap();
+    let (status, _, _) =
+        admin_request(&h, reqwest::Method::GET, "/plugins", None, Some(&old)).await;
+    assert_eq!(status, 401, "malformed admin.token must fail closed");
+
+    // A valid rotated token file authenticates again.
+    let new_token = "b".repeat(64);
+    std::fs::write(&token_path, format!("{new_token}\n")).unwrap();
+    let (status, _, _) =
+        admin_request(&h, reqwest::Method::GET, "/plugins", None, Some(&old)).await;
+    assert_eq!(status, 401);
+    let (status, _, _) =
+        admin_request(&h, reqwest::Method::GET, "/plugins", None, Some(&new_token)).await;
+    assert_eq!(status, 200);
+
+    // The WARN names the file and the rotate command.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let lines = h.stderr_lines().join("\n");
+        if lines.contains("admin token file is invalid")
+            && lines.contains("rotate-admin-token")
+            && lines.contains("admin.token")
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "missing warning: {lines}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn p8_mcp_rate_limit_and_cors() {
+    let h = Harness::start_with(
+        "[limits]\nrate_limit_rpm = 2\n\n[cors]\nallowed_origins = [\"https://app.example\"]\n",
+    );
+    let client = reqwest::Client::new();
+    // S-06: preflight OPTIONS is answered before auth/token checks with CORS headers.
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, h.mcp_url("/mcp"))
+        .header("Origin", "https://app.example")
+        .header("Access-Control-Request-Method", "POST")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), 204);
+    assert_eq!(
+        preflight
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://app.example")
+    );
+
+    let initialize = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1.0"},
+        },
+    });
+    for attempt in 0..2 {
+        let response = client
+            .post(h.mcp_url("/mcp"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("Origin", "https://app.example")
+            .json(&initialize)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200, "attempt {attempt}");
+        assert_eq!(
+            response
+                .headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("https://app.example")
+        );
+    }
+    let limited = client
+        .post(h.mcp_url("/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("Origin", "https://app.example")
+        .json(&initialize)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(limited.status(), 429);
+    assert!(limited.headers().contains_key("retry-after"));
+    assert_eq!(
+        limited
+            .headers()
+            .get("access-control-allow-origin")
+            .and_then(|v| v.to_str().ok()),
+        Some("https://app.example")
+    );
+    let body: Value = limited.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "rate_limited");
+}
+
+#[tokio::test]
+async fn p8_mcp_tools_call_enforces_spend_budget() {
+    let h = Harness::start_with("[limits]\nbudget_usd = 0.005\nbudget_period = \"total\"\n");
+    let plugin_id = install_plugin(&h, "mcpprice", "price1").await;
+    set_setting(&h, &plugin_id, "api_key", json!("k")).await;
+    let opaque = json!({
+        "schema": "atomic-router.opaque.response/v1",
+        "content": [{"type": "text", "text": "ok"}],
+        "is_error": false,
+        "usage": {"measures": {"calls": 1}},
+    })
+    .to_string();
+    support::script_surface("price1", "tool", opaque.clone());
+    support::script_surface("price1", "tool", opaque);
+    let name = atomic_router_shared::naming::mcp_name("local:mcpprice", "echo");
+    let (status, _, text) = mcp_call_raw(&h, &name, json!({}), None, None).await;
+    assert_eq!(status, 200, "{text}");
+    let first = parse_jsonrpc(&text);
+    assert_eq!(first["result"]["isError"], json!(false), "{first}");
+    assert_eq!(support::recorded_payloads("price1", "tool").len(), 1);
+
+    // S-01: the priced echo cost 0.01 >= budget 0.005, so the next catalog tool call is
+    // rejected before the plugin/upstream is invoked.
+    let (status, _, text) = mcp_call_raw(&h, &name, json!({}), None, None).await;
+    assert_eq!(status, 200, "{text}");
+    let second = parse_jsonrpc(&text);
+    assert_eq!(second["result"]["isError"], json!(true), "{second}");
+    let message = second["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("budget_exceeded"), "{message}");
+    assert!(message.contains("budget_usd"), "{message}");
+    assert_eq!(
+        support::recorded_payloads("price1", "tool").len(),
+        1,
+        "second call must not reach the plugin"
+    );
+}

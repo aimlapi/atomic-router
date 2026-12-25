@@ -160,14 +160,31 @@ async fn plan_realtime(state: &Arc<IngressState>, model: &str) -> Result<Plan, R
     match atomic_router_routing::plan(state.catalog.as_ref(), Surface::Realtime, model) {
         Ok(plan) => Ok(plan),
         Err(error) if error.kind == ErrorKind::UnknownModel => {
-            lazy_refresh(
-                state.catalog.db(),
-                &state.host,
-                &state.managed_dir,
-                state.config.refresh_min_interval_ms,
-                now_ms(),
+            // L-7: bound the lazy refresh on the pre-upgrade realtime path.
+            let deadline_ms = state.config.first_event_ms.max(1);
+            match tokio::time::timeout(
+                Duration::from_millis(deadline_ms),
+                lazy_refresh(
+                    state.catalog.db(),
+                    &state.host,
+                    &state.managed_dir,
+                    state.config.refresh_min_interval_ms,
+                    now_ms(),
+                ),
             )
-            .await?;
+            .await
+            {
+                Ok(result) => {
+                    result?;
+                }
+                Err(_) => {
+                    return Err(RouterError::new(
+                        ErrorKind::Timeout,
+                        "timed out (deadline: first_event_ms)",
+                    )
+                    .with_details(json!({ "deadline": "first_event_ms" })));
+                }
+            }
             atomic_router_routing::plan(state.catalog.as_ref(), Surface::Realtime, model)
         }
         Err(error) => Err(error),
@@ -463,11 +480,14 @@ async fn run_session(
             .join("plugins")
             .join(&slug)
             .join("module.wasm");
-        let wasm = match std::fs::read(&module_path) {
+        let wasm = match state
+            .host
+            .load_module_async(&target.plugin_key, &module_path)
+            .await
+        {
             Ok(wasm) => wasm,
             Err(error) => {
-                let failure =
-                    AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
+                let failure = AttemptFailure::Protocol(error);
                 attempts.push(failure_draft(&meta, &failure));
                 last_failure = Some(failure);
                 target_index += 1;
@@ -496,7 +516,7 @@ async fn run_session(
             .host
             .open_realtime(
                 &target.plugin_key,
-                &wasm,
+                &wasm.bytes,
                 &data_dir,
                 &hosts,
                 &invocation,

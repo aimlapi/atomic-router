@@ -2,7 +2,8 @@
 //! (provider-contract.md, D69, D102, D105).
 
 use std::future::Future;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, OnceLock, atomic::AtomicU64};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atomic_router_shared::settings::SettingsSnapshot;
 use wasmtime::component::{Accessor, HasSelf, Resource, ResourceTable};
@@ -29,6 +30,8 @@ pub struct HostState {
     pub limits: wasmtime::StoreLimits,
     pub host: ProviderHost,
     pub call: CallContext,
+    /// Cumulative remaining CPU epoch ticks for this invocation (M-7).
+    pub cpu_remaining: Arc<AtomicU64>,
 }
 
 impl WasiView for HostState {
@@ -84,10 +87,12 @@ fn sanitize_ws_error_body(body: &[u8]) -> String {
     out
 }
 
-/// Checks `url` against the descriptor's `hosts` allowlist (provider-contract.md):
-/// schemes `http`/`https`/`ws`/`wss`; a bare host entry matches any port, a `host:port`
-/// entry matches only that port. Parsed with the same URL parser reqwest uses so no
-/// alternative authority spelling can bypass the allowlist.
+/// Checks `url` against the descriptor's `hosts` allowlist (provider-contract.md, S-05):
+/// schemes `http`/`https`/`ws`/`wss`. An entry may carry an optional scheme
+/// (`https://example.com`, `wss://host:443`): the request must use that scheme. A bare
+/// entry matches any of the four schemes. A bare/no-port entry matches any port; a
+/// `host:port` entry matches only that port. Parsed with the same URL parser reqwest uses
+/// so no alternative authority spelling can bypass the allowlist.
 pub fn url_allowed(url: &str, hosts: &[String]) -> Result<(), String> {
     let parsed =
         reqwest::Url::parse(url).map_err(|error| format!("invalid url {url:?}: {error}"))?;
@@ -102,20 +107,70 @@ pub fn url_allowed(url: &str, hosts: &[String]) -> Result<(), String> {
     let port = parsed.port_or_known_default();
     for entry in hosts {
         let entry = entry.to_ascii_lowercase();
-        match entry.rsplit_once(':') {
+        let rest = match entry.split_once("://") {
+            Some((entry_scheme, rest)) => {
+                if entry_scheme != scheme {
+                    continue;
+                }
+                rest
+            }
+            None => entry.as_str(),
+        };
+        match rest.rsplit_once(':') {
             Some((entry_host, entry_port)) => {
                 if entry_host == host && entry_port.parse::<u16>().ok() == port {
                     return Ok(());
                 }
             }
             None => {
-                if entry == host {
+                if rest == host {
                     return Ok(());
                 }
             }
         }
     }
     Err(format!("host {host:?} is not in the plugin's allowlist"))
+}
+
+/// Shared reqwest client for `http-fetch` (L-8): connection pooling across host calls;
+/// redirects are followed manually so every hop is re-checked against the plugin's own
+/// allowlist (the allowlist is per-host-state, not per-client).
+fn shared_http_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+/// Timeout around one `ws-connect` upgrade and one `ws-handle.send` call (L-8).
+const WS_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Maximum bytes of a guest `log` message forwarded to tracing (S-11): longer messages are
+/// truncated and control characters become spaces so a plugin cannot forge multi-line
+/// log records.
+const MAX_LOG_MESSAGE_BYTES: usize = 8192;
+
+fn sanitize_log_message(message: &str) -> String {
+    let truncated = message.len() > MAX_LOG_MESSAGE_BYTES;
+    let end = message
+        .char_indices()
+        .map(|(i, c)| (i + c.len_utf8(), c))
+        .take_while(|(i, _)| *i <= MAX_LOG_MESSAGE_BYTES)
+        .map(|(i, _)| i)
+        .last()
+        .unwrap_or(0);
+    let mut out: String = message[..end]
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    if truncated {
+        out.push('…');
+    }
+    out
 }
 
 fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
@@ -143,46 +198,61 @@ impl Host for HostState {
         let hosts = self.hosts.clone();
         async move {
             url_allowed(&request.url, &hosts)?;
-            let policy_hosts = hosts.clone();
-            let client = reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                    if attempt.previous().len() >= 10 {
-                        return attempt.error("too many redirects".to_string());
-                    }
-                    if url_allowed(attempt.url().as_str(), &policy_hosts).is_err() {
-                        return attempt
-                            .error("redirect target is not in the plugin's allowlist".to_string());
-                    }
-                    attempt.follow()
-                }))
-                .build()
-                .map_err(|error| error.to_string())?;
-            let method = reqwest::Method::from_bytes(request.method.as_bytes())
+            let client = shared_http_client();
+            let mut method = reqwest::Method::from_bytes(request.method.as_bytes())
                 .map_err(|error| format!("invalid method: {error}"))?;
-            let mut builder = client.request(method, &request.url);
-            for (name, value) in &request.headers {
-                builder = builder.header(name.as_str(), value.as_str());
-            }
-            if let Some(body) = request.body {
-                builder = builder.body(body);
-            }
-            let mut response = builder.send().await.map_err(|error| error.to_string())?;
-            let status = response.status().as_u16();
-            let headers = header_pairs(response.headers());
-            let mut body = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-                if body.len() + chunk.len() > MAX_HTTP_RESPONSE_BYTES {
-                    return Err(format!(
-                        "response body exceeds {MAX_HTTP_RESPONSE_BYTES} bytes"
-                    ));
+            let mut body = request.body;
+            let mut current = request.url;
+            let mut redirects = 0usize;
+            loop {
+                let mut builder = client.request(method.clone(), &current);
+                for (name, value) in &request.headers {
+                    builder = builder.header(name.as_str(), value.as_str());
                 }
-                body.extend_from_slice(&chunk);
+                if let Some(body) = &body {
+                    builder = builder.body(body.clone());
+                }
+                let mut response = builder.send().await.map_err(|error| error.to_string())?;
+                let status = response.status();
+                if status.is_redirection() && status.as_u16() != 304 {
+                    if redirects >= 10 {
+                        return Err("too many redirects".to_string());
+                    }
+                    let Some(location) = response.headers().get(reqwest::header::LOCATION) else {
+                        return Err(format!("redirect {} without Location", status.as_u16()));
+                    };
+                    let location = location.to_str().map_err(|error| error.to_string())?;
+                    let next = reqwest::Url::parse(&current)
+                        .and_then(|base| base.join(location))
+                        .map_err(|error| format!("invalid redirect from {current}: {error}"))?;
+                    url_allowed(next.as_str(), &hosts).map_err(|error| {
+                        format!("redirect target is not in the plugin's allowlist: {error}")
+                    })?;
+                    if matches!(status.as_u16(), 301..=303) && method != reqwest::Method::HEAD {
+                        method = reqwest::Method::GET;
+                        body = None;
+                    }
+                    current = next.to_string();
+                    redirects += 1;
+                    continue;
+                }
+                let status = status.as_u16();
+                let headers = header_pairs(response.headers());
+                let mut body = Vec::new();
+                while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+                    if body.len() + chunk.len() > MAX_HTTP_RESPONSE_BYTES {
+                        return Err(format!(
+                            "response body exceeds {MAX_HTTP_RESPONSE_BYTES} bytes"
+                        ));
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                return Ok(HttpResponse {
+                    status,
+                    headers,
+                    body,
+                });
             }
-            Ok(HttpResponse {
-                status,
-                headers,
-                body,
-            })
         }
     }
 
@@ -208,9 +278,13 @@ impl Host for HostState {
                     .map_err(|error| error.to_string())?;
                 request.headers_mut().append(name, value);
             }
-            let (stream, _) = tokio_tungstenite::connect_async(request)
-                .await
-                .map_err(ws_connect_error)?;
+            let (stream, _) = tokio::time::timeout(
+                WS_OPERATION_TIMEOUT,
+                tokio_tungstenite::connect_async(request),
+            )
+            .await
+            .map_err(|_| "ws connect timed out".to_string())?
+            .map_err(ws_connect_error)?;
             table
                 .push(WsHandle {
                     stream: Some(stream),
@@ -221,6 +295,7 @@ impl Host for HostState {
 
     fn log(&mut self, level: LogLevel, message: String) -> impl Future<Output = ()> + Send {
         let plugin_key = self.plugin_key.clone();
+        let message = sanitize_log_message(&message);
         async move {
             match level {
                 LogLevel::Trace => tracing::trace!(plugin = %plugin_key, "{message}"),
@@ -263,9 +338,9 @@ impl HostWsHandle for HostState {
                 (None, Some(binary)) => tokio_tungstenite::tungstenite::Message::binary(binary),
                 (None, None) => return Ok(()),
             };
-            stream
-                .send(outgoing)
+            tokio::time::timeout(WS_OPERATION_TIMEOUT, stream.send(outgoing))
                 .await
+                .map_err(|_| "ws send timed out".to_string())?
                 .map_err(|error| error.to_string())
         }
     }
@@ -276,7 +351,7 @@ impl HostWsHandle for HostState {
             if let Ok(ws) = state.table.get_mut(&handle)
                 && let Some(mut stream) = ws.stream.take()
             {
-                let _ = stream.close(None).await;
+                let _ = tokio::time::timeout(WS_OPERATION_TIMEOUT, stream.close(None)).await;
             }
         }
     }
@@ -491,5 +566,30 @@ mod tests {
         ];
         assert!(url_allowed("https://example.com:8443/x", &multi).is_ok());
         assert!(url_allowed("https://example.com:444/x", &multi).is_err());
+
+        // S-05: scheme-qualified entries require that scheme; bare entries keep any
+        // scheme/any port.
+        let schemed = vec!["https://api.example.com".to_string()];
+        assert!(url_allowed("https://api.example.com/v1", &schemed).is_ok());
+        assert!(url_allowed("https://api.example.com:8443/v1", &schemed).is_ok());
+        assert!(url_allowed("http://api.example.com/v1", &schemed).is_err());
+        assert!(url_allowed("wss://api.example.com/v1", &schemed).is_err());
+        let wss = vec!["wss://ws.example.com:443".to_string()];
+        assert!(url_allowed("wss://ws.example.com/realtime", &wss).is_ok());
+        assert!(url_allowed("ws://ws.example.com/realtime", &wss).is_err());
+        assert!(url_allowed("wss://ws.example.com:444/realtime", &wss).is_err());
+        let bare = vec!["api.example.com".to_string()];
+        assert!(url_allowed("http://api.example.com/v1", &bare).is_ok());
+        assert!(url_allowed("https://api.example.com/v1", &bare).is_ok());
+        assert!(url_allowed("ws://api.example.com/v1", &bare).is_ok());
+    }
+
+    #[test]
+    fn log_messages_are_bounded_and_single_line() {
+        let long = format!("a\nb{}", "x".repeat(20_000));
+        let sanitized = super::sanitize_log_message(&long);
+        assert!(!sanitized.contains('\n'));
+        assert!(sanitized.len() <= super::MAX_LOG_MESSAGE_BYTES + 4);
+        assert!(sanitized.ends_with('…'));
     }
 }

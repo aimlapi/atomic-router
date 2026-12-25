@@ -739,11 +739,13 @@ async fn p5_realtime_upgrade_refusal_body_surfaces() {
     assert_eq!(event["error"]["code"], "upstream_error");
     let message = event["error"]["message"].as_str().expect("message");
     assert!(message.contains("403 Forbidden"), "{message}");
-    assert!(message.contains("realtime_not_eligible"), "{message}");
+    // D227: provider error text is sanitized and capped at 200 chars, so only the leading
+    // part of the upstream refusal body survives.
     assert!(
         message.contains("at least $10 of completed payments"),
         "{message}"
     );
+    assert!(message.chars().count() <= 200, "{message}");
     let (code, _) = close_code(next_ws(&mut ws).await);
     assert_eq!(code, 1011);
 
@@ -752,7 +754,11 @@ async fn p5_realtime_upgrade_refusal_body_surfaces() {
     assert_eq!(attempts.len(), 1);
     let recorded = attempts[0]["error_message"].as_str().expect("message");
     assert!(recorded.contains("403 Forbidden"), "{recorded}");
-    assert!(recorded.contains("realtime_not_eligible"), "{recorded}");
+    assert!(
+        recorded.contains("at least $10 of completed payments"),
+        "{recorded}"
+    );
+    assert!(recorded.chars().count() <= 200, "{recorded}");
     assert!(
         recorded.contains("at least $10 of completed payments"),
         "{recorded}"

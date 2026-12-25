@@ -141,8 +141,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let host = Arc::new(
         ProviderHost::new(host_config, settings_source)
             .map_err(|error| anyhow::anyhow!(error))?
-            .with_dependencies(dependencies),
+            .with_dependencies(dependencies.clone()),
     );
+    dependencies.set_host(Arc::downgrade(&host));
     let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
         db.clone(),
         limits.telemetry_queue.max(1) as usize,
@@ -291,8 +292,13 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             require_token: resolved.config.mcp.require_token,
             data_tokens: resolved.config.auth.data_tokens.clone(),
             host_allowlist: mcp_allowlist,
+            budget_usd: limits.budget_usd.max(0.0),
+            budget_period: limits.budget_period.clone(),
+            rate_limit_rpm: limits.rate_limit_rpm.max(0) as u64,
+            allowed_origins: resolved.config.cors.allowed_origins.clone(),
         },
         managed_dir: resolved.managed_dir.clone(),
+        rate_limiter: std::sync::Mutex::new(atomic_router_mcp::McpRateLimiter::new()),
     });
     let mcp_router = atomic_router_mcp::router(mcp_state);
     let admin_router = atomic_router_admin_ui::admin_listener(control.clone(), started);
@@ -370,11 +376,26 @@ async fn shutdown_signal() {
 /// returns the asset bytes for an id; an unrecognized id, a failed fetch or a failed
 /// install logs a warning and boot continues (retried next boot or by
 /// `admin_plugins_install`). An installed version is never changed by boot.
+///
+/// M-5: missing default assets are fetched in parallel (bounded to 4 concurrent fetches)
+/// before installing; a dynamic plugin's `sync()` is left to the background catalog loop
+/// (the install marks it due), so boot no longer waits 6 × `sync_ms` behind the fetch.
 pub async fn boot_default_plugins(
     ids: &[String],
-    fetch: &dyn Fn(&str) -> Result<Vec<u8>, String>,
+    fetch: &(dyn Fn(&str) -> Result<Vec<u8>, String> + Sync),
     control: &atomic_router_control::Control,
 ) {
+    let installed_keys: std::collections::HashSet<String> = control
+        .db
+        .list_plugins()
+        .map(|plugins| {
+            plugins
+                .into_iter()
+                .map(|plugin| plugin.plugin_key)
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut missing: Vec<(String, String)> = Vec::new();
     for id in ids {
         let key = if id.starts_with("github:") {
             atomic_router_shared::naming::github_plugin_key(id)
@@ -385,26 +406,56 @@ pub async fn boot_default_plugins(
             tracing::warn!(plugin = %id, "boot default plugin id is not recognized");
             continue;
         };
-        let installed = control
-            .db
-            .list_plugins()
-            .map(|plugins| plugins.iter().any(|plugin| plugin.plugin_key == key))
-            .unwrap_or(false);
-        if installed {
+        if installed_keys.contains(&key) {
             continue;
         }
+        missing.push((id.clone(), key));
+    }
+    if missing.is_empty() {
+        return;
+    }
+    // Bounded-parallel fetch: up to 4 worker threads pull from the shared queue.
+    let fetched: std::sync::Mutex<std::collections::HashMap<String, Result<Vec<u8>, String>>> =
+        std::sync::Mutex::new(std::collections::HashMap::new());
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let workers = missing.len().min(4);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let index = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some((id, _)) = missing.get(index) else {
+                        break;
+                    };
+                    let result = fetch(id);
+                    fetched
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .insert(id.clone(), result);
+                }
+            });
+        }
+    });
+    let fetched = fetched
+        .into_inner()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for (id, key) in missing {
         let started = Instant::now();
-        let bytes = match fetch(id) {
-            Ok(bytes) => bytes,
-            Err(error) => {
+        let bytes = match fetched.get(&id) {
+            Some(Ok(bytes)) => bytes.clone(),
+            Some(Err(error)) => {
                 tracing::warn!(plugin = %id, error = %error, "boot default plugin fetch failed");
+                continue;
+            }
+            None => {
+                tracing::warn!(plugin = %id, "boot default plugin fetch produced no result");
                 continue;
             }
         };
         let install_ms = control.host.config().install_ms;
         let budget = Duration::from_millis(install_ms).saturating_sub(started.elapsed());
-        if let Err(error) = control.install_bytes(id, bytes, budget).await {
-            tracing::warn!(plugin = %id, error = %error, "boot default plugin install failed");
+        if let Err(error) = control.install_bytes(&id, bytes, budget).await {
+            tracing::warn!(plugin = %id, plugin_key = %key, error = %error, "boot default plugin install failed");
         }
     }
 }
@@ -426,19 +477,50 @@ fn fetch_default_asset(
             atomic_router_control::plugins::github_base_url()
         );
         let deadline = Duration::from_millis(install_ms.max(1));
-        // `serve` runs on the multi-thread runtime (`#[tokio::main]`).
-        tokio::task::block_in_place(|| {
-            tokio::runtime::Handle::current().block_on(async {
-                let response = atomic_router_control::plugins::github_fetch(&url, deadline).await?;
-                if !(200..300).contains(&response.status) {
-                    return Err(atomic_router_control::plugins::github_status_message(
-                        &url,
-                        response.status,
-                    ));
-                }
-                Ok::<Vec<u8>, String>(response.body)
-            })
-        })?
+        let fetch = async {
+            let response = atomic_router_control::plugins::github_fetch(
+                &url,
+                deadline,
+                max_plugin_bytes as usize,
+            )
+            .await?;
+            if !(200..300).contains(&response.status) {
+                return Err(atomic_router_control::plugins::github_status_message(
+                    &url,
+                    response.status,
+                ));
+            }
+            Ok::<Vec<u8>, String>(response.body)
+        };
+        // `serve` runs on the multi-thread runtime (`#[tokio::main]`); boot's parallel
+        // fetch workers call this from plain OS threads.
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle)
+                if matches!(
+                    handle.runtime_flavor(),
+                    tokio::runtime::RuntimeFlavor::MultiThread
+                ) =>
+            {
+                tokio::task::block_in_place(|| handle.block_on(fetch))?
+            }
+            Ok(_handle) => std::thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|error| error.to_string())?
+                            .block_on(fetch)
+                    })
+                    .join()
+                    .map_err(|_| "plugin fetch thread panicked".to_string())?
+            })?,
+            Err(_) => tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?
+                .block_on(fetch)?,
+        }
     } else {
         std::fs::read(id).map_err(|error| format!("read {id}: {error}"))?
     };

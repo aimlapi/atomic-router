@@ -19,10 +19,10 @@ use atomic_router_shared::surface::{
 use atomic_router_telemetry::{AttemptDraft, PromptBreakdown, RequestDraft, Usage};
 use atomic_router_translation::{
     CatalogTool, ChatStreamEncoder, DecodedChat, Extensions, ToolCall, ToolCallCollector,
-    assistant_message, assistant_message_from_content, complete_tool_calls, decode_chat_request,
-    decode_chat_response, encode_chat_response, estimate_prompt_tokens, inject_system_prompt,
-    merge_catalog_tools_with_mode, opaque_error_text, opaque_request, parse_chat_event,
-    request_text, tool_result_content, tool_result_message, usage_json,
+    apply_catalog_tools, assistant_message, assistant_message_from_content, complete_tool_calls,
+    decode_chat_request, decode_chat_response, encode_chat_response, estimate_prompt_tokens,
+    inject_system_prompt, opaque_error_text, opaque_request, parse_chat_event, request_text,
+    select_catalog_tools_for_merge, tool_result_content, tool_result_message, usage_json,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -176,25 +176,42 @@ async fn prepare(
                 .collect()
         })
         .unwrap_or_default();
-    let catalog_tools: Vec<CatalogTool> = state
-        .catalog
-        .tools_for_merge()?
-        .into_iter()
-        .map(|tool| CatalogTool {
-            mcp_name: tool.mcp_name,
-            local_name: tool.local_name,
-            description: tool.description,
-            input_schema: tool.input_schema,
-            tags: tool.tags,
+    // H-2: select matching entries from the cached entry metadata (no schema JSON parsed),
+    // then load `input_schema` only for the selected entries (<= merge_max).
+    let meta = state.catalog.entry_meta()?;
+    let catalog_tools: Vec<CatalogTool> = meta
+        .iter()
+        .map(|entry| CatalogTool {
+            mcp_name: entry.mcp_name.clone(),
+            local_name: entry.local_name.clone(),
+            description: entry.description.clone(),
+            input_schema: Value::Null,
+            tags: entry.tags.clone(),
         })
         .collect();
-    let merged_tools_count = merge_catalog_tools_with_mode(
-        &mut normalized,
+    let mut selected = select_catalog_tools_for_merge(
+        &normalized,
         &catalog_tools,
         state.config.tools_merge,
         &matching_text,
         state.config.tools_merge_max,
     );
+    for tool in &mut selected {
+        match state
+            .catalog
+            .db()
+            .get_entry_by_mcp_name(&tool.mcp_name)
+            .map_err(|error| {
+                atomic_router_shared::error::RouterError::new(
+                    atomic_router_shared::error::ErrorKind::Internal,
+                    format!("store: {error}"),
+                )
+            })? {
+            Some(row) => tool.input_schema = row.input_schema,
+            None => tool.input_schema = serde_json::json!({"type": "object"}),
+        }
+    }
+    let merged_tools_count = apply_catalog_tools(&mut normalized, &selected);
     // Prompt breakdown (D140): estimated tokens over the serialized JSON of each part;
     // not upstream tokenizer counts.
     let router_prompt = if injected {
@@ -611,11 +628,14 @@ async fn invoke_model(
         .join("plugins")
         .join(&slug)
         .join("module.wasm");
-    let wasm = match std::fs::read(&module_path) {
+    let wasm = match state
+        .host
+        .load_module_async(&target.plugin_key, &module_path)
+        .await
+    {
         Ok(wasm) => wasm,
         Err(error) => {
-            let failure =
-                AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
+            let failure = AttemptFailure::Protocol(error);
             let draft = model_failure_draft(meta, &failure, None);
             return Ok(ModelInvoke::Failed { failure, draft });
         }
@@ -636,7 +656,7 @@ async fn invoke_model(
         total_deadline,
         state.host.invoke(
             &target.plugin_key,
-            &wasm,
+            &wasm.bytes,
             &data_dir,
             &hosts,
             &invocation,
@@ -792,11 +812,14 @@ async fn run_tool(
         .join("plugins")
         .join(&slug)
         .join("module.wasm");
-    let wasm = match std::fs::read(&module_path) {
+    let wasm = match state
+        .host
+        .load_module_async(&entry.plugin_key, &module_path)
+        .await
+    {
         Ok(wasm) => wasm,
         Err(error) => {
-            let failure =
-                AttemptFailure::Protocol(format!("read {}: {error}", module_path.display()));
+            let failure = AttemptFailure::Protocol(error);
             return Ok(ToolInvoke::Done(tool_error_run(
                 entry,
                 attempt_index,
@@ -824,7 +847,7 @@ async fn run_tool(
         total_deadline,
         state.host.invoke(
             &entry.plugin_key,
-            &wasm,
+            &wasm.bytes,
             &data_dir,
             &hosts,
             &invocation,

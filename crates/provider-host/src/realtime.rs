@@ -11,16 +11,14 @@
 
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use wasmtime::StoreContextMut;
 use wasmtime::component::{Destination, StreamProducer, StreamReader, StreamResult, VecBuffer};
-use wasmtime::{Store, StoreContextMut, UpdateDeadline};
 
 use crate::bindings::atomic_router::provider::types as wit;
-use crate::host_api::HostState;
 use crate::invoke::{ChannelConsumer, provider_error, surface_to_wit};
 use crate::{HostError, HostInvocation, ProviderHost};
 
@@ -72,14 +70,12 @@ pub enum RealtimePoll {
 /// event channel (host → module), the driver task's shutdown handle and the
 /// committed-session clock (D83, D100).
 pub struct RealtimeSession {
-    outbound: tokio::sync::mpsc::UnboundedReceiver<Option<Vec<u8>>>,
+    outbound: tokio::sync::mpsc::Receiver<Vec<u8>>,
     inbound: tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
     poke: tokio::sync::mpsc::UnboundedSender<()>,
     /// Dropping the sender stops the driver task (and releases the store + pool slot).
     _shutdown: tokio::sync::oneshot::Sender<()>,
     error: Arc<Mutex<Option<String>>>,
-    cpu_budget_ms: u64,
-    cpu_remaining: Arc<AtomicU64>,
     open_deadline: tokio::time::Instant,
     committed_at: Option<tokio::time::Instant>,
     eof: bool,
@@ -96,7 +92,6 @@ impl RealtimeSession {
     /// stream. A closed session drops the event.
     pub fn send_event(&self, bytes: Vec<u8>) {
         if self.inbound.send(bytes).is_ok() {
-            self.refill_cpu_budget();
             let _ = self.poke.send(());
         }
     }
@@ -111,13 +106,8 @@ impl RealtimeSession {
         }
         match tokio::time::timeout(wait, self.outbound.recv()).await {
             Err(_elapsed) => Ok(RealtimePoll::Pending),
-            Ok(Some(Some(item))) => {
-                // A dispatch completed: start the next one with a fresh CPU budget (D59, D82).
-                self.refill_cpu_budget();
-                Ok(RealtimePoll::Event(item))
-            }
-            Ok(Some(None)) | Ok(None) => {
-                self.refill_cpu_budget();
+            Ok(Some(item)) => Ok(RealtimePoll::Event(item)),
+            Ok(None) => {
                 self.eof = true;
                 if let Some(error) = self.error.lock().ok().and_then(|slot| slot.clone()) {
                     return Err(HostError::Trap(error));
@@ -125,13 +115,6 @@ impl RealtimeSession {
                 Ok(RealtimePoll::Closed)
             }
         }
-    }
-
-    fn refill_cpu_budget(&self) {
-        self.cpu_remaining.store(
-            crate::engine::cpu_ticks(self.cpu_budget_ms),
-            Ordering::Relaxed,
-        );
     }
 
     /// Marks the commit point (the first server event sent to the client); committed
@@ -149,25 +132,6 @@ impl RealtimeSession {
             .map(|at| at.elapsed().as_secs())
             .unwrap_or(0)
     }
-}
-
-/// Arms the per-dispatch CPU budget on `store`: each epoch tick yields to the async
-/// executor and counts against `cpu_budget_ms`; the last one traps (D59, D82). The
-/// counter is shared with the session so a completed dispatch replenishes it.
-fn arm_realtime_cpu_budget(store: &mut Store<HostState>, cpu_budget_ms: u64) -> Arc<AtomicU64> {
-    let remaining = Arc::new(AtomicU64::new(crate::engine::cpu_ticks(cpu_budget_ms)));
-    let shared = Arc::clone(&remaining);
-    store.epoch_deadline_callback(move |_| {
-        let left = shared.load(Ordering::Relaxed);
-        if left <= 1 {
-            Ok(UpdateDeadline::Interrupt)
-        } else {
-            shared.store(left - 1, Ordering::Relaxed);
-            Ok(UpdateDeadline::Yield(1))
-        }
-    });
-    store.set_epoch_deadline(1);
-    remaining
 }
 
 impl ProviderHost {
@@ -254,11 +218,14 @@ impl ProviderHost {
             Ok(Err(error)) => return Err(error),
             Err(_) => return Err(HostError::Timeout),
         };
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Option<Vec<u8>>>();
+        // S-04/M-6: bounded outbound channel with backpressure; M-7: the store's CPU
+        // budget from `make_store` is cumulative across the whole session (never refilled
+        // per event).
+        let (consumer, rx, waker) = ChannelConsumer::channel();
         outbound
-            .pipe(&mut store, ChannelConsumer { tx: Some(tx) })
+            .pipe(&mut store, consumer)
             .map_err(|error| HostError::Protocol(error.to_string()))?;
-        let cpu_remaining = arm_realtime_cpu_budget(&mut store, self.config.cpu_budget_ms);
+        let _ = waker;
         let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
         let (poke_tx, mut poke_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
         let error = Arc::new(Mutex::new(None));
@@ -289,8 +256,6 @@ impl ProviderHost {
             poke: poke_tx,
             _shutdown: shutdown_tx,
             error,
-            cpu_budget_ms: self.config.cpu_budget_ms,
-            cpu_remaining,
             open_deadline,
             committed_at: None,
             eof: false,

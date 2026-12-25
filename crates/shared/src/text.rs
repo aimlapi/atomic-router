@@ -165,3 +165,67 @@ mod tests {
         }
     }
 }
+
+/// Upper bound on an upstream/provider error message kept in a router error and in
+/// `requests.error_message` / `request_attempts.error_message`.
+pub const MAX_ERROR_MESSAGE_CHARS: usize = 200;
+
+/// Sanitizes an upstream/provider error text before it becomes a router error message
+/// (S-07): control characters (newlines, tabs, NULs) become single spaces, runs of
+/// whitespace collapse to one space, and the result is capped at
+/// [`MAX_ERROR_MESSAGE_CHARS`] characters (with a trailing `…` when truncated). Never
+/// truncates inside a UTF-8 scalar.
+pub fn sanitize_error_text(message: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut last_space = false;
+    let mut count = 0usize;
+    let mut truncated = false;
+    for ch in message.chars() {
+        let ch = if ch.is_control() || ch == '\n' || ch == '\r' || ch == '\t' {
+            ' '
+        } else {
+            ch
+        };
+        if ch == ' ' {
+            if out.is_empty() || last_space {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        if count >= max_chars {
+            truncated = true;
+            break;
+        }
+        out.push(ch);
+        count += 1;
+    }
+    let trimmed = out.trim_end().to_string();
+    if truncated {
+        let mut capped: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+        capped.push('…');
+        capped
+    } else {
+        trimmed
+    }
+}
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::sanitize_error_text;
+
+    #[test]
+    fn sanitize_error_text_strips_controls_and_caps() {
+        assert_eq!(
+            sanitize_error_text("bad  request\nerror\t", 200),
+            "bad request error"
+        );
+        assert_eq!(sanitize_error_text("  \r\n ", 200), "");
+        let long = "x".repeat(500);
+        let out = sanitize_error_text(&long, 200);
+        assert_eq!(out.chars().count(), 200);
+        assert!(out.ends_with('…'));
+        assert_eq!(sanitize_error_text("slow down", 200), "slow down");
+    }
+}

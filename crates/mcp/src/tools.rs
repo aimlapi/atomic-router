@@ -136,6 +136,92 @@ pub fn paginate_tools(
     Ok((page, next))
 }
 
+/// Error from [`list_tools_page`]: an invalid cursor (`-32602`) or a store failure.
+#[derive(Debug)]
+pub enum ToolsPageError {
+    InvalidCursor,
+    Store(RouterError),
+}
+
+/// One page of `tools/list` (H-2): `search_tool`, the sorted admin tools, then a SQL
+/// keyset page of catalog entries ordered by `mcp_name` (`list_entries_page_after`).
+/// Only the page's entry rows are loaded (schema JSON parsed for <= `PAGE_SIZE` entries).
+pub fn list_tools_page(
+    catalog: &Catalog,
+    cursor: Option<&str>,
+) -> Result<(Vec<Tool>, Option<String>), ToolsPageError> {
+    let mut prefix: Vec<Tool> = vec![search_tool_definition()];
+    let mut admin = admin_tool_definitions();
+    admin.sort_by(|a, b| a.name.cmp(&b.name));
+    prefix.extend(admin);
+    let (start_in_prefix, catalog_after) = match cursor {
+        None => (0, None),
+        Some(cursor) => {
+            let after = decode_cursor(cursor).ok_or(ToolsPageError::InvalidCursor)?;
+            match prefix.iter().position(|tool| tool.name.as_ref() == after) {
+                Some(position) => (position + 1, None),
+                None => {
+                    let exists = catalog
+                        .db()
+                        .entry_mcp_name_exists(&after)
+                        .map_err(|error| {
+                            ToolsPageError::Store(RouterError::new(
+                                ErrorKind::Internal,
+                                format!("catalog: {error}"),
+                            ))
+                        })?;
+                    if exists {
+                        (prefix.len(), Some(after))
+                    } else {
+                        return Ok((Vec::new(), None));
+                    }
+                }
+            }
+        }
+    };
+    let mut tools: Vec<Tool> = prefix.into_iter().skip(start_in_prefix).collect();
+    let remaining = PAGE_SIZE.saturating_sub(tools.len()) + 1;
+    let rows = catalog
+        .db()
+        .list_entries_page_after(catalog_after.as_deref(), remaining)
+        .map_err(|error| {
+            ToolsPageError::Store(RouterError::new(
+                ErrorKind::Internal,
+                format!("catalog: {error}"),
+            ))
+        })?;
+    tools.extend(rows.iter().map(|entry| {
+        catalog_tool_definition(&entry.mcp_name, &entry.description, &entry.input_schema)
+    }));
+    let has_more = tools.len() > PAGE_SIZE;
+    tools.truncate(PAGE_SIZE);
+    let next = if has_more {
+        tools.last().map(|tool| encode_cursor(tool.name.as_ref()))
+    } else {
+        None
+    };
+    Ok((tools, next))
+}
+
+/// Looks up one MCP tool definition by name without materializing the whole catalog
+/// (H-2): `search_tool`, admin tools, else a single `entries` row by `mcp_name`.
+pub fn tool_by_name(catalog: &Catalog, name: &str) -> Option<Tool> {
+    if name == SEARCH_TOOL_NAME {
+        return Some(search_tool_definition());
+    }
+    if name.starts_with("admin_") {
+        return admin_tool_definitions()
+            .into_iter()
+            .find(|tool| tool.name.as_ref() == name);
+    }
+    let entry = catalog.db().get_entry_by_mcp_name(name).ok().flatten()?;
+    Some(catalog_tool_definition(
+        &entry.mcp_name,
+        &entry.description,
+        &entry.input_schema,
+    ))
+}
+
 /// The full `atomic-router.opaque.request/v1` envelope (D90).
 pub fn opaque_request(arguments: Value) -> Value {
     json!({
@@ -422,5 +508,117 @@ mod tests {
         assert_eq!(status2, AttemptStatus::Timeout);
         assert_eq!(http2, None);
         assert_eq!(status, AttemptStatus::Error);
+    }
+}
+
+#[cfg(test)]
+mod large_catalog_tests {
+    use super::*;
+    use atomic_router_shared::price::Price;
+    use atomic_router_shared::surface::{EntryKind, PluginSource, PluginStatus, PriceSource};
+    use atomic_router_store::Db;
+    use atomic_router_store::rows::{EntryRow, PluginRow};
+
+    fn plugin(key: &str) -> PluginRow {
+        PluginRow {
+            id: key.to_string(),
+            plugin_key: key.to_string(),
+            slug: "local_big".to_string(),
+            source: PluginSource::Local,
+            source_ref: "/tmp/x.wasm".to_string(),
+            version: None,
+            sha256: "00".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.2.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+        }
+    }
+
+    fn synthetic_entry(plugin_key: &str, index: usize) -> EntryRow {
+        let price = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        EntryRow {
+            plugin_key: plugin_key.to_string(),
+            kind: EntryKind::Tool,
+            local_name: format!("tool{index:05}"),
+            mcp_name: format!("local_big_tool{index:05}"),
+            description: format!("synthetic {index}"),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            tags: vec![],
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            sort_price: atomic_router_shared::price::SORT_PRICE_NONE,
+            refreshed_at: 1,
+        }
+    }
+
+    #[test]
+    fn tools_list_pages_load_only_the_page_and_cover_the_catalog_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = std::sync::Arc::new(Db::open(&dir.path().join("router.sqlite3")).expect("open"));
+        db.insert_plugin(&plugin("local:big")).unwrap();
+        let entries: Vec<EntryRow> = (0..5000).map(|i| synthetic_entry("local:big", i)).collect();
+        db.replace_entries("local:big", &entries).unwrap();
+        let catalog = Catalog::new(db.clone());
+
+        let (first, cursor) = list_tools_page(&catalog, None).unwrap();
+        assert_eq!(first.len(), PAGE_SIZE);
+        assert_eq!(first[0].name, "search_tool");
+        assert_eq!(first[1].name, "admin_aliases_list");
+        let mut cursor = cursor.expect("next cursor");
+
+        // Page 2 loads only its own 100 catalog rows (H-2).
+        db.reset_entry_rows_read();
+        let (second, next) = list_tools_page(&catalog, Some(&cursor)).unwrap();
+        assert_eq!(second.len(), PAGE_SIZE);
+        // Exactly the page plus one look-ahead row to compute `next_cursor`.
+        assert_eq!(db.entry_rows_read(), PAGE_SIZE as u64 + 1);
+        assert!(
+            second
+                .iter()
+                .all(|tool| tool.name.starts_with("local_big_"))
+        );
+        cursor = next.expect("next cursor");
+
+        let mut seen: std::collections::HashSet<String> =
+            first.iter().map(|t| t.name.to_string()).collect();
+        seen.extend(second.iter().map(|t| t.name.to_string()));
+        while let Some(current) = Some(cursor.clone()) {
+            let (page, next) = list_tools_page(&catalog, Some(&current)).unwrap();
+            for tool in &page {
+                assert!(
+                    seen.insert(tool.name.to_string()),
+                    "duplicate {}",
+                    tool.name
+                );
+            }
+            match next {
+                Some(next) => cursor = next,
+                None => break,
+            }
+        }
+        assert_eq!(seen.len(), 21 + 5000);
+        assert!(seen.contains(&entries[0].mcp_name));
+        assert!(seen.contains(&entries[4999].mcp_name));
+
+        // get_tool resolves one entry by name with a single row read.
+        db.reset_entry_rows_read();
+        let tool = tool_by_name(&catalog, &entries[2500].mcp_name).expect("tool");
+        assert_eq!(tool.name, entries[2500].mcp_name);
+        assert_eq!(db.entry_rows_read(), 1);
+        assert!(tool_by_name(&catalog, "search_tool").is_some());
+        assert!(tool_by_name(&catalog, "nope").is_none());
     }
 }

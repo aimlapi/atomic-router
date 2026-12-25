@@ -985,7 +985,7 @@ fn p1_descriptor_validation() {
 
     // Host rules.
     for bad in [
-        json!(["https://example.com"]),
+        json!(["ftp://example.com"]),
         json!(["EXAMPLE.com"]),
         json!(["example.com/path"]),
         json!(["*.example.com"]),
@@ -1000,6 +1000,9 @@ fn p1_descriptor_validation() {
     }
     let mut d = valid_descriptor();
     d["hosts"] = json!(["example.com:443", "example.com:8443"]);
+    assert_eq!(validate("local:demo", &d), Ok(()));
+    // D225: optional schemes (http/https/ws/wss) are accepted.
+    d["hosts"] = json!(["https://example.com", "wss://ws.example.com:443"]);
     assert_eq!(validate("local:demo", &d), Ok(()));
 
     // Reserved router names: mcp_name or normalized tool name.

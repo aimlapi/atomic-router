@@ -8,7 +8,7 @@ pub mod refresh;
 pub mod search;
 pub mod snapshot;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
@@ -139,15 +139,48 @@ fn suggest_tool_names(query: &str, entries: &[atomic_router_store::rows::EntryRo
         .collect()
 }
 
+type EntryMetaCache = Arc<Mutex<Option<(u64, Arc<Vec<atomic_router_store::EntryMeta>>)>>>;
+
 /// Catalog-shaped reads over the store for the data plane.
 #[derive(Clone)]
 pub struct Catalog {
     db: Arc<Db>,
+    /// In-memory entry-metadata cache keyed by `Db::catalog_generation` (H-2); invalidated
+    /// on every catalog write.
+    meta_cache: EntryMetaCache,
 }
 
 impl Catalog {
     pub fn new(db: Arc<Db>) -> Self {
-        Self { db }
+        Self {
+            db,
+            meta_cache: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Entry metadata (`mcp_name`, `local_name`, `description`, `tags`) for every catalog
+    /// entry, cached in memory per catalog generation (H-2): repeated chat requests do not
+    /// re-read or re-parse all entry rows when the catalog has not changed.
+    pub fn entry_meta(&self) -> Result<Arc<Vec<atomic_router_store::EntryMeta>>, RouterError> {
+        let generation = self.db.catalog_generation();
+        {
+            let cache = self
+                .meta_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_generation, entries)) = cache.as_ref()
+                && *cached_generation == generation
+            {
+                return Ok(entries.clone());
+            }
+        }
+        let entries = Arc::new(self.db.list_entry_meta().map_err(internal)?);
+        let mut cache = self
+            .meta_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some((generation, entries.clone()));
+        Ok(entries)
     }
 
     pub fn db(&self) -> &Arc<Db> {
@@ -419,5 +452,76 @@ impl Catalog {
             .get_plugin(plugin_key)
             .map_err(internal)?
             .map(|plugin| plugin.hosts))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use atomic_router_shared::price::Price;
+    use atomic_router_shared::surface::{PluginSource, PluginStatus, PriceSource};
+    use atomic_router_store::rows::{EntryRow, PluginRow};
+
+    fn entry(index: usize) -> EntryRow {
+        let price = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        EntryRow {
+            plugin_key: "local:cache".to_string(),
+            kind: EntryKind::Tool,
+            local_name: format!("tool{index}"),
+            mcp_name: format!("local_cache_tool{index}"),
+            description: format!("tool {index}"),
+            input_schema: serde_json::json!({"type": "object"}),
+            output_schema: None,
+            tags: vec![],
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            sort_price: atomic_router_shared::price::SORT_PRICE_NONE,
+            refreshed_at: 1,
+        }
+    }
+
+    #[test]
+    fn entry_meta_cache_is_invalidated_by_catalog_writes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(Db::open(&dir.path().join("router.sqlite3")).expect("open"));
+        db.insert_plugin(&PluginRow {
+            id: "local:cache".to_string(),
+            plugin_key: "local:cache".to_string(),
+            slug: "local_cache".to_string(),
+            source: PluginSource::Local,
+            source_ref: "/tmp/x.wasm".to_string(),
+            version: None,
+            sha256: "00".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.2.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+        })
+        .unwrap();
+        db.replace_entries("local:cache", &[entry(1), entry(2)])
+            .unwrap();
+        let catalog = Catalog::new(db.clone());
+        let first = catalog.entry_meta().unwrap();
+        assert_eq!(first.len(), 2);
+        let cached = catalog.entry_meta().unwrap();
+        assert!(
+            Arc::ptr_eq(&first, &cached),
+            "cache hit returns the same Arc"
+        );
+        db.replace_entries("local:cache", &[entry(3)]).unwrap();
+        let updated = catalog.entry_meta().unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].mcp_name, "local_cache_tool3");
     }
 }

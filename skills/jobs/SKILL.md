@@ -157,14 +157,16 @@ plugin:** you conduct the interview, write the prose, and decide what to call.
    **never sends without `confirm:true`:**
    - First call without `confirm` (or `confirm:false`): nothing is sent; the response is
      a **normal result (`is_error:false`)**: `{sent:false, needs_confirmation:true,
-     preview:{to, subject, body, attachment{filename, bytes}|null, resume_hash,
-     job_id?}, warnings:[...], message:"show this to the user and call again with
-     confirm:true"}`. A preview without an attachment has `attachment:null` and a
+     preview_hash, preview:{to, subject, body, attachment{filename, bytes}|null,
+     resume_hash, job_id?}, warnings:[...], message:"show this to the user and call
+     again with confirm:true and the returned preview_hash"}`. A preview without an attachment has `attachment:null` and a
      `warnings` entry (`no attachment: ...`) — pass `attachment:{"resume":true}` to
      attach the saved resume. **Show the whole preview to the user and get explicit
      confirmation** — recipients, subject, body, attachment. Fix anything they want and
      call again.
-   - Then call again with `confirm:true`. The tool checks `/data/applications.jsonl` for
+   - Then call again with `confirm:true` **and the `preview_hash` returned by the preview**
+     (required: a bare `confirm:true`, changed content or a preview older than 30 minutes
+     is rejected with `invalid_request`). The tool checks `/data/applications.jsonl` for
      the same `(job_id|company, to, resume_hash)` sent within 24 hours; a duplicate
      returns `is_error:true` with the previous send unless you pass `resend:true`.
      Otherwise it sends through **Atomic Mail** (the email content and attachment leave

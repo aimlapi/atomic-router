@@ -244,7 +244,11 @@ world provider-world {
   model against the dependency's catalog (`404 unknown_entry` / `unknown_model`), enforces
   a recursion depth limit of 8 (`502 dependency_depth`), and runs the nested `invoke` in
   the dependency's own sandbox (its settings, hosts, `/data`, CPU/memory budget and
-  surface deadline, capped by the remaining outer deadline). The dependency's
+  surface deadline, capped by the remaining outer deadline). The nested invocation runs
+  under the outer invocation's single pool permit (no second permit is acquired), so a
+  depth-2 request holds one permit and nested calls cannot starve the pool (D217). A
+  nested stream is collected in host memory up to 64 MiB and then fails
+  `provider_error {502, "stream_overflow"}` (D223). The dependency's
   `provider-error` propagates verbatim; host timeouts map to `{504, "timeout"}`.
   Undeclared dependencies → `400 dependency_not_declared`.
 - **Settings and attribution.** A dependency keeps its own settings; the caller cannot read
@@ -522,12 +526,14 @@ returns `install_failed`. Reinstalling runs `install` again; the existing
 the previous catalog rows; child rows, setting values, data dir and operator prices stay;
 the operation returns `install_failed` (stage `install`) (D99).
 
-After a successful `install()` hook, a plugin with `catalog_ttl_s > 0` gets `sync()` called
-(budget `sync_ms`) and, if it returns ok, `describe()` again with the catalog re-ingested
-(`synced_at = now`, `sync_error = null`); with required settings unset `sync()` is a no-op.
-A sync failure or timeout keeps the pre-sync catalog, sets `sync_error`, and leaves the
-plugin `active` (install still succeeds). `admin_plugins_refresh` mirrors this (describe →
-sync → describe) and the background `catalog_sync_loop` does it when the TTL expires
+After a successful `install()` hook, a plugin with `catalog_ttl_s > 0` is marked due
+(`synced_at = 0`) and the background catalog loop is woken: the install returns after the
+hook/describe without blocking on `sync()` (D216); the loop runs `sync()` (budget
+`sync_ms`) then `describe()` again with the catalog re-ingested (`synced_at = now`,
+`sync_error = null`); with required settings unset `sync()` is a no-op. A sync failure or
+timeout keeps the pre-sync catalog, sets `sync_error`, and leaves the plugin `active`.
+`admin_plugins_refresh` is the explicit blocking sync-now path (describe → sync →
+describe), and the background `catalog_sync_loop` does it when the TTL expires
 (`data-shapes.md` §2). Dependencies (D148) are resolved before the pre-hook catalog write;
 a dependency failure rolls the dependent back with `install_failed` (`stage =
 "dependency"`).
@@ -585,5 +591,5 @@ describe trap/timeout → `install_failed` (stage `describe`) for a GitHub sourc
 | price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0`; empty `rules: []` is valid and means unknown/unavailable price (D147) |
 | setting | name non-empty and unique; kind in the closed set; `default`, if present, validates as its kind |
 | skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter; ≤ 16 skills per descriptor; ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |
-| host | `hostname[:port]`; ASCII `[a-z0-9.-]` hostname, no scheme, path or wildcard; port 1–65535; unique; a bare host and a `host:port` entry for the same hostname may not both appear (a bare host matches every port); two distinct `host:port` entries for one hostname are allowed |
+| host | `[scheme://]hostname[:port]` where scheme is optional `http`/`https`/`ws`/`wss` (D225); ASCII `[a-z0-9.-]` hostname, no path or wildcard; port 1–65535; unique; a bare host and a `host:port` entry for the same hostname may not both appear (a bare host matches every port); two distinct `host:port` entries for one hostname are allowed; a scheme-qualified entry requires that request scheme, a bare entry matches any of the four (and any port unless one is given) |
 | reserved names | a registered `mcp_name` normalizing to `search_tool` or an `admin_*` name fails install or refresh with `conflict` 409 (D86); so does a same-descriptor `mcp_name` collision (D105) |

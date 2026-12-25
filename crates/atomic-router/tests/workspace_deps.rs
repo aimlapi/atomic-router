@@ -63,6 +63,8 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "atomic-router-provider-host",
             "atomic-router-control",
             "atomic-router-telemetry",
+            // dev-dependency for the large-catalog tools/list page test (D218)
+            "atomic-router-store",
         ],
     ),
     ("atomic-router-provider-sdk", &[]),

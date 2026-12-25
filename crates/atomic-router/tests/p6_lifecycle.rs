@@ -629,6 +629,34 @@ async fn p6_boot_default_plugin() {
             "missing key is retried next boot"
         );
     }
+
+    // M-5: missing default plugins are fetched concurrently (bounded workers). A barrier
+    // of 2 only releases if two fetches overlap.
+    let barrier = std::sync::Barrier::new(2);
+    let par_fetch = |id: &str| -> Result<Vec<u8>, String> {
+        if id.contains("par1") || id.contains("par2") {
+            barrier.wait();
+            Ok(wasm.clone())
+        } else {
+            Err(format!("unexpected id {id}"))
+        }
+    };
+    let par_ids = vec![
+        "github:org/par1:v1:test-plugin.wasm".to_string(),
+        "github:org/par2:v1:test-plugin.wasm".to_string(),
+    ];
+    atomic_router::boot_default_plugins(&par_ids, &par_fetch, &control).await;
+    let plugins = db.list_plugins().expect("list plugins");
+    assert!(
+        plugins
+            .iter()
+            .any(|plugin| plugin.plugin_key == "github:org/par1:test-plugin.wasm")
+    );
+    assert!(
+        plugins
+            .iter()
+            .any(|plugin| plugin.plugin_key == "github:org/par2:test-plugin.wasm")
+    );
 }
 
 // --- p6_retention_prune ----------------------------------------------------------------

@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D213). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D213, D215–D230). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -27,7 +27,7 @@ CREATE TABLE plugins (
   status       TEXT NOT NULL,      -- 'active' | 'error' | 'incompatible'
   status_error TEXT,
   contract     TEXT NOT NULL,      -- descriptor.contract; '' when the type check failed (D84)
-  hosts        TEXT NOT NULL,      -- JSON array of allowlisted hosts ('[]' for an incompatible row, D105)
+  hosts        TEXT NOT NULL,      -- JSON array of allowlisted hosts: host[:port] or scheme://host[:port] (D225); '[]' for an incompatible row, D105
   installed_at INTEGER NOT NULL,   -- unix ms
   updated_at   INTEGER NOT NULL,
   described_at INTEGER NOT NULL,   -- unix ms of the last successful describe written to the catalog (D86); 0 for an incompatible row (D105)
@@ -88,8 +88,10 @@ CREATE VIRTUAL TABLE entries_fts USING fts5(
 );
 -- mapping: mcp_name = entries.mcp_name, name = entries.local_name,
 -- description = entries.description, tags = entries.tags joined with spaces,
--- schema_text = entries.input_schema text. Synced in the same transaction as entries;
--- rebuilt unconditionally at boot (DELETE + repopulate from entries, one transaction) (D104).
+-- schema_text = entries.input_schema text. Maintained incrementally in the same transaction
+-- as entries: a plugin replace/install/refresh/remove deletes only that plugin's previous
+-- mcp_name set and re-inserts its current rows (D219); rebuilt in full at boot (DELETE +
+-- repopulate, one transaction) (D104).
 
 -- plugin skills only; bundled router skills are embedded in the binary, not rows (D65, D104)
 CREATE TABLE skills (
@@ -132,7 +134,7 @@ CREATE TABLE requests (
   cached_tokens_in  INTEGER NOT NULL DEFAULT 0,  -- cached input tokens (separate from tokens_in)
   cost_usd          REAL NOT NULL DEFAULT 0,
   error_code        TEXT,
-  error_message     TEXT,               -- <= 512 chars, never content or secrets
+  error_message     TEXT,               -- <= 200 chars, sanitized upstream/provider error text (D227); no request content unless the upstream echoes it
   attempts          INTEGER NOT NULL DEFAULT 0,
   tool_rounds       INTEGER NOT NULL DEFAULT 0,
   -- 0002_prompt_breakdown.sql (D140): estimated prompt tokens, NULL for non-chat rows
@@ -171,7 +173,7 @@ CREATE INDEX request_attempts_request ON request_attempts(request_id);
 Request-level columns aggregate the attempt rows: `requests.tokens_in`, `tokens_out`,
 `cached_tokens_in` and `cost_usd` are the sums over its `request_attempts` rows;
 `attempts` is the number of attempt rows; `status`, `http_status`, `error_code` and
-`error_message` are the terminal outcome (D105). Column semantics (D109):
+`error_message` are the terminal outcome (D105). Upstream/provider `error_message` values are sanitized before being stored: control characters/newlines become spaces, whitespace collapses and the text is capped at 200 characters (D227); they may still carry provider-supplied error text (see `spec/security.md`). Column semantics (D109):
 `request_attempts.http_status` is the `status` of a returned `provider-error` and NULL
 otherwise (success, timeout, trap, protocol failure, cancel); `requests.http_status` is
 the HTTP status returned to the client (101 for an upgraded realtime session; NULL for
@@ -329,7 +331,10 @@ with `details.limit = "rate_limit_rpm"`, `code`/`type = "rate_limited"` and a `R
 header in whole seconds until the next window (D203). `[cors] allowed_origins` non-empty adds
 `Access-Control-Allow-Origin` (`*` or the matching origin) and `Vary: Origin` on responses
 and answers `OPTIONS` with 204 and allow-methods/headers before auth; default empty means
-no CORS headers and `OPTIONS` 405 on a known path.
+no CORS headers and `OPTIONS` 405 on a known path. The same `[limits] rate_limit_rpm`
+fixed-window limit (per presented bearer/x-api-key token, `"anonymous"` when absent; 429
+JSON-RPC envelope + `Retry-After`) and `[cors] allowed_origins` handling (preflight
+`OPTIONS` answered before auth, CORS headers on `/mcp` responses) apply to `/mcp` (D226).
 
 **System-prompt injection (D129).** With `[system_prompt] enabled = true` (the default),
 `ingress` prepends a short instruction as the first `role: system` message of every
@@ -370,9 +375,10 @@ not called (it would be a no-op), `synced_at` is left unchanged (still due, 0 af
 install), `sync_error` is cleared, and `Plugin.missing_settings` lists those settings. The
 install path therefore keeps keyless default installs fast and offline and leaves the
 plugin due. Host triggers: (1) after a successful `install()` hook when `catalog_ttl_s > 0`
-— for a syncable plugin `sync()` under `sync_ms`, then `describe()` and re-ingest; a sync
-failure or timeout keeps the pre-sync catalog, sets `plugins.sync_error`, and leaves the
-plugin `active` (install still succeeds); (2) `admin_plugins_refresh` — describe, then for
+— the install returns after the hook/describe (D216): it writes `synced_at = 0` and wakes
+the background loop, which runs `sync()` → `describe()` → re-ingest; a sync failure or
+timeout keeps the pre-sync catalog, sets `plugins.sync_error`, and leaves the plugin
+`active`; (2) `admin_plugins_refresh` — the explicit blocking sync-now path: describe, then for
 `catalog_ttl_s > 0` and a syncable plugin sync + describe + re-ingest; a missing required
 setting returns 200 `Plugin` with `synced_at` unchanged and no `sync_error`; sync failure
 keeps the catalog, sets `sync_error`, returns 200 `Plugin` (`status = active`); (3) the
@@ -389,9 +395,10 @@ sync applies its descriptor with `synced_at = 0` so the next pass re-syncs the n
 configuration (D185). Boot describe and lazy lookup-miss refresh read the snapshot only
 (no sync).
 
-**Spend budget (D141).** With `[limits] budget_usd > 0`, every billable data-plane request
-(chat, embeddings, audio, decisions, images, realtime; not `/v1/models`, `/healthz`,
-`/readyz`)
+**Spend budget (D141, D215).** With `[limits] budget_usd > 0`, every billable data-plane
+request (chat, embeddings, audio, decisions, images, realtime; not `/v1/models`,
+`/healthz`, `/readyz`) **and catalog `tools/call` over MCP** (tool/media entries; admin
+ops and `search_tool` are free)
 first checks the sum of `requests.cost_usd` with `started_at >=` the start of the current
 `budget_period` window (`day`/`month`: UTC calendar boundary; `total`: since epoch). When
 `spent >= budget_usd`, `ingress` returns 429 `budget_exceeded` before any upstream call and
@@ -403,7 +410,12 @@ The spend sum adds telemetry-queued cost not yet persisted (`Telemetry::pending_
 D142) to the SQLite sum so sequential requests cannot race the async writer; concurrent
 in-flight requests are not reserved, so spend may overshoot by at most their cost. The admin records list response carries `budget` and `/metrics` exposes
 `atomic_router_budget_usd`, `atomic_router_budget_spent_usd` and (when a cap is set)
-`atomic_router_budget_remaining_usd`, all labelled `budget_period`.
+`atomic_router_budget_remaining_usd`, all labelled `budget_period`. Over MCP, a rejected
+catalog `tools/call` returns a tool error with `code = budget_exceeded` and the same
+details (`limit`, `budget_usd`, `spent_usd`, `remaining_usd`, `period`) before the plugin is
+invoked, and records an `McpTool` error row with zero attempts (D215). Priced entries are
+accounted by their recorded cost (`price`/`sort_price`); an entry with no matching price
+rule costs 0.
 
 **Timeout scope** (D82):
 
@@ -419,13 +431,25 @@ in-flight requests are not reserved, so spend may overshoot by at most their cos
 
 Queue wait counts only against `total_ms`, never against an attempt deadline; an attempt
 deadline starts when the invocation acquires an instance — except a realtime open, whose
-`first_event_ms` starts at the invoke call and includes pool-queue wait (D100). Realtime
+`first_event_ms` starts at the invoke call and includes pool-queue wait (D100). A nested
+`call-plugin` invocation (depth > 0) runs under the outer invocation's pool permit and does
+not acquire a second permit (D217), so a depth-2 request holds one permit and nested calls
+cannot starve the pool; pool acquisition is deadline-aware (a top-level invoke waiting
+for a permit stops at its outer `total_ms` deadline with `timeout`); nested invocations
+still use the dependency's own surface deadline capped by the remaining outer deadline. Realtime
 sessions are bounded by `realtime_max_s` / `realtime_idle_s` only (`first_event_ms` bounds
 the open); `total_ms` and `idle_ms` do not apply. Pool: `max_instances` is a global cap on concurrently executing
 wasm instances across all plugins; extra invocations wait in one global FIFO queue;
 realtime sessions pin one instance and are capped at `max_realtime_sessions` (a 17th is 503
 `overloaded` before upgrade); boot requires `max_realtime_sessions <= max_instances` (D101).
-Aggregate memory ceiling: 64 × 256 MiB = 16 GiB.
+Bounded by 64 × 256 MiB of guest linear memory (= 16 GiB arithmetic; not a separate
+enforced cap). Host-side limits (D223): guest `table_elements = memory_mib × 1024`
+(instances 16, tables 16, memories 8, trap on grow failure); stream pipe channels hold 64
+chunks with backpressure; a nested `call-plugin` stream is collected up to 64 MiB
+(`provider_error {502, stream_overflow}` beyond); `http-fetch` response bodies are capped
+at 64 MiB while reading; guest `log` messages are capped at 8 KiB. `cpu_budget_ms` is
+cumulative per invocation (one absolute epoch count per store, not re-armed per streamed
+item or realtime event; D224).
 
 There is no `[embeddings]` section in v1 (semantic search deferred, D70).
 
@@ -453,7 +477,8 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   listener, configured address, bound address and error, and bind the same host on an
   OS-assigned port `:0`, D180) → log INFO the MCP Host allowlist and WARN for every
   non-loopback listener → install
-  `[plugins] default` (dependencies resolved transitively, D148) → boot module self-heal:
+  `[plugins] default` (dependencies resolved transitively, D148; missing assets are fetched
+  in parallel, bounded to 4 concurrent fetches; D216) → boot module self-heal:
   for every active plugin whose `plugins/<slug>/module.wasm` is missing (e.g. a database
   restored without `plugins/`) re-fetch the wasm from its recorded source id
   (`plugins.source_ref`/`id`; GitHub token and `ATOMIC_ROUTER_GITHUB_BASE_URL` rules as
@@ -623,8 +648,8 @@ message names the deadline, setting or limit where relevant), and the request re
 | `invalid_skill` | 400 | install/refresh skill validation failed (D84, D99) |
 | `install_failed` | 502 | install-time fetch, describe or install-hook failure (admin op only; `details.stage`); a bad local `/abs/file.wasm` source is 400 `invalid_request` (`details.field = "source"`), not 502 (D136) |
 | `overloaded` | 503 | `max_realtime_sessions` reached (`details.limit` = `"max_realtime_sessions"`, D105) |
-| `rate_limited` | 429 | `[limits] rate_limit_rpm` exceeded on the data plane (`details.limit` = `"rate_limit_rpm"`, `Retry-After` header = seconds until the next fixed window, D203) |
-| `budget_exceeded` | 429 | `[limits] budget_usd` spend cap reached for the current `budget_period` on a billable data-plane route (D141); the model is validated first (D203) |
+| `rate_limited` | 429 | `[limits] rate_limit_rpm` exceeded on the data plane or `/mcp` (`details.limit` = `"rate_limit_rpm"`, `Retry-After` header = seconds until the next fixed window, D203, D226) |
+| `budget_exceeded` | 429 | `[limits] budget_usd` spend cap reached for the current `budget_period` on a billable data-plane route (D141; the model is validated first, D203) or on an MCP catalog `tools/call` entry (tool error `code = budget_exceeded`, D215) |
 | `chain_exhausted` | 502 | every target failed before commit and the last failure was a module protocol failure (no more specific kind) |
 | `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: an attempt deadline, see details, D105) |
 | `wasm_trap` | 502 | module trapped, exceeded `cpu_budget_ms`, or ran out of memory |
@@ -1093,7 +1118,13 @@ name when no other installed entry has it (D137, D201).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is the last tool name of the
   page; order is preserved across pages, D204) and lists `search_tool` first, then the 20
   `admin_*` tools sorted by name, then every catalog entry sorted by `mcp_name` with its
-  manifest's `description` and `inputSchema` (object, parsed from the stored JSON text). With dynamic catalogs (D147)
+  manifest's `description` and `inputSchema` (object, parsed from the stored JSON text).
+  Only the requested page's entry rows are loaded (SQL keyset page `mcp_name > cursor
+  LIMIT page+1`, D218); `get_tool(name)` resolves `search_tool`/admin tools in memory and
+  otherwise reads one `entries` row by `mcp_name`. Chat `[tools] merge` selects from the
+  cached entry metadata (`mcp_name`, `local_name`, `description`, `tags`, keyed by the
+  catalog write generation) and parses `input_schema` only for the selected entries
+  (≤ `merge_max`, D218). With dynamic catalogs (D147)
   the list can be thousands of entries (monid 5,202 → 53 pages); clients that need one
   tool use `search_tool` rather than walking every page. `tools/call` resolves an entry
   by registered `mcp_name`, else a normalized registered name, else a provider-qualified
@@ -1193,9 +1224,11 @@ start; D55, D89, D109).
 | admin ops | 20 | D63, D190 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
+| MCP spend budget | `[limits] budget_usd`/`budget_period` applies to catalog `tools/call` entries too | D215 |
 | MCP token auth | `[mcp] require_token = false` (any-key); `true` requires `[auth] data_tokens` non-empty and a matching Bearer/x-api-key token on every `/mcp` request | D211 |
-| data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers) | D136 |
-| admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation | D69, D136 |
+| data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers); rate limit and CORS also apply to `/mcp` | D136, D226 |
+| admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation; re-read fails closed on missing/empty/invalid file (401 + WARN) | D69, D136, D222 |
+| descriptor `hosts` | `host[:port]` (any scheme) or `http://`/`https://`/`ws://`/`wss://` + `host[:port]` (that scheme required) | D225 |
 | state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `module.wasm` + `/data` files + logs mode 0600; state/plugin/data/log directories mode 0700; process `umask(0o077)` | D135, D199 |
 | runtime address file | `<managed_dir>/run.json` `{pid, started_at, data, mcp, admin, version}` (actual bound addresses), removed on clean shutdown | D196 |
 | service unit | launchd label `com.aimlapi.atomic-router.<8 hex of canonical config path>`; `EnvironmentVariables` HOME/PATH; `Umask 0077`; status from `run.json` + `/healthz` | D182, D197 |

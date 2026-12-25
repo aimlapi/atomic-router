@@ -1085,3 +1085,42 @@ async fn p12_boot_transitive_default_and_repair() {
         h3.stderr_lines()
     );
 }
+
+#[tokio::test]
+async fn p12_nested_calls_do_not_starve_a_small_pool() {
+    let stub = Stub::new();
+    // A tiny pool (4) with 32 concurrent depth-2 calls: before H-1 every caller held one
+    // permit while queuing for a nested one and all timed out at the attempt deadline.
+    let h = Harness::start_with_env(
+        "[limits]\nmax_instances = 4\nmax_realtime_sessions = 4\n\n[timeouts]\ntool_run_ms = 8000\n",
+        &[("ATOMIC_ROUTER_GITHUB_BASE_URL", &stub.base)],
+    );
+    install_dep(&h).await;
+    let (status, body) = install_local(
+        &h,
+        &dep_caller_wasm(),
+        "caller_pool",
+        caller_settings(&stub),
+    )
+    .await;
+    assert_eq!(status, 200, "install caller: {body}");
+    let name = naming::mcp_name("local:caller_pool", "call_dep");
+    let started = std::time::Instant::now();
+    let futures: Vec<_> = (0..32)
+        .map(|index| {
+            let name = name.clone();
+            let h = &h;
+            async move { mcp_tools_call(h, &name, json!({"message": format!("m{index}")})).await }
+        })
+        .collect();
+    let results = futures_util::future::join_all(futures).await;
+    for (index, (is_error, text, _)) in results.into_iter().enumerate() {
+        assert!(!is_error, "call {index} failed: {text}");
+        assert!(text.contains("dep_echo: m"), "call {index}: {text}");
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(7),
+        "nested calls took {:?}",
+        started.elapsed()
+    );
+}

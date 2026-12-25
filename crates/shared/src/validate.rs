@@ -437,22 +437,25 @@ fn validate_hosts(value: Option<&Value>, errors: &mut ValidationErrors) {
             errors.descriptor.push(format!("{path}: must be a string"));
             continue;
         };
-        if let Err(reason) = parse_host(text) {
-            errors.descriptor.push(format!("{path}: {reason}"));
-            continue;
-        }
+        let parsed = match parse_host_entry(text) {
+            Ok(parsed) => parsed,
+            Err(reason) => {
+                errors.descriptor.push(format!("{path}: {reason}"));
+                continue;
+            }
+        };
         if !seen.insert(text.to_string()) {
             errors
                 .descriptor
                 .push(format!("{path}: duplicate host {text:?}"));
             continue;
         }
-        match text.split_once(':') {
-            Some((hostname, _)) => {
-                ported.insert(hostname.to_string());
+        match parsed.port {
+            Some(_) => {
+                ported.insert(parsed.hostname.to_string());
             }
             None => {
-                bare.insert(text.to_string());
+                bare.insert(parsed.hostname.to_string());
             }
         }
     }
@@ -461,6 +464,35 @@ fn validate_hosts(value: Option<&Value>, errors: &mut ValidationErrors) {
             "hosts: {hostname:?} appears both bare and with a port"
         ));
     }
+}
+
+/// One parsed `hosts` entry: optional scheme (`http`/`https`/`ws`/`wss`), hostname and
+/// optional port (S-05).
+struct HostEntry<'a> {
+    hostname: &'a str,
+    port: Option<u16>,
+}
+
+/// Parses `[scheme://]hostname[:port]` (S-05): an optional `http://`, `https://`,
+/// `ws://` or `wss://` scheme, then an ASCII `[a-z0-9.-]` hostname and optional port
+/// 1..=65535. A bare entry keeps the any-scheme/any-port behaviour; a scheme-qualified
+/// entry requires that scheme (and the given port when present).
+fn parse_host_entry(text: &str) -> Result<HostEntry<'_>, String> {
+    if text.is_empty() {
+        return Err("must not be empty".to_string());
+    }
+    let (scheme, rest) = match text.split_once("://") {
+        Some((scheme, rest)) => {
+            if !matches!(scheme, "http" | "https" | "ws" | "wss") {
+                return Err(format!("{text:?}: scheme must be http, https, ws or wss"));
+            }
+            (Some(scheme), rest)
+        }
+        None => (None, text),
+    };
+    let (hostname, port) = parse_host(rest)?;
+    let _ = scheme;
+    Ok(HostEntry { hostname, port })
 }
 
 /// Parses `hostname[:port]`: ASCII `[a-z0-9.-]` hostname, port 1..=65535.
@@ -480,7 +512,7 @@ fn parse_host(text: &str) -> Result<(&str, Option<u16>), String> {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-')
     {
         return Err(format!(
-            "{text:?}: hostname must be ASCII [a-z0-9.-] without scheme or path"
+            "{text:?}: hostname must be ASCII [a-z0-9.-] without path"
         ));
     }
     let port = match port {
@@ -928,13 +960,15 @@ mod tests {
     #[test]
     fn host_rules() {
         for bad in [
-            json!(["https://example.com"]),
-            json!(["EXAMPLE.com"]),
+            json!(["ftp://example.com"]),
+            json!(["https://EXAMPLE.com"]),
             json!(["example.com/path"]),
+            json!(["https://example.com/path"]),
             json!(["example.com:0"]),
             json!(["example.com:70000"]),
             json!(["example.com", "example.com:443"]),
             json!(["example.com", "example.com"]),
+            json!(["https://example.com", "https://example.com"]),
         ] {
             let mut d = valid_descriptor();
             d["hosts"] = bad;
@@ -945,6 +979,14 @@ mod tests {
         }
         let mut d = valid_descriptor();
         d["hosts"] = json!(["example.com:443", "example.com:8443"]);
+        assert_eq!(validate("local:demo", &d), Ok(()));
+        // S-05: scheme-qualified entries are accepted; the scheme must match the host.
+        let mut d = valid_descriptor();
+        d["hosts"] = json!([
+            "https://example.com",
+            "wss://ws.example.com:443",
+            "http://localhost:8080"
+        ]);
         assert_eq!(validate("local:demo", &d), Ok(()));
     }
 
