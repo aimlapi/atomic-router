@@ -7043,3 +7043,130 @@ The `v0.1.0` tag is re-pointed at this fix before any release is published.
 
 **Tests.** Local cross-build + `file` + `tar -tzf`; YAML parse of
 `.github/workflows/release.yml`; `cargo fmt --check`.
+
+## D180 — Busy listener port falls back to an OS-assigned port on the same host; CLI listener overrides
+
+*2026-12-25*
+
+**Context.** A real user reported that `atomic-router` fails at boot with `bind data listener
+127.0.0.1:8787: Address already in use` when another process holds one of the `[listen]`
+ports. Port `0` already worked (`[listen]` validation accepts it and the readiness line
+prints the bound addresses), but a non-zero busy port aborted startup.
+
+**Decision.** The composition root binds each listener through `bind_listener(name,
+configured)` (`crates/atomic-router/src/lib.rs`): it tries the configured `host:port`; on any
+bind failure (busy port, privileged port, unresolvable host) it logs a WARN naming the
+listener, the configured address, the bound address and the OS error, then binds the same
+host on port `0` (OS-assigned). If the fallback bind also fails, boot fails with both
+addresses named. Every self-reference uses the actual bound addresses, which are unchanged
+in the readiness line (`listening data=<addr> mcp=<addr> admin=<addr>` on stderr): the
+default system-prompt MCP URL is derived from the bound MCP listener, the MCP Host allowlist
+from the bound MCP IP, the non-loopback WARNs from the bound addresses, and the admin UI
+uses relative URLs only. New global CLI flags `--data-addr`, `--mcp-addr`, `--admin-addr`
+(`host:port`) override `[listen]` for one run; `Config::apply_listen_overrides`
+(`crates/config/src/schema.rs`) applies them in memory and re-validates with the same rules
+as `[listen]` (non-empty host, port `0..=65535`, no duplicate non-zero address), naming the
+CLI flag in errors. Overrides are not written back to `config.toml` and are not stored in
+the service unit.
+
+**Refs.** D82, D105, D129, D135, D136; `crates/atomic-router/src/{main.rs,lib.rs}`,
+`crates/config/src/schema.rs`, `spec/data-shapes.md` §2.
+
+**Tests.** `p14_boot_busy_port_falls_back_and_admin_is_reachable` (occupied data port →
+another port on 127.0.0.1, fallback WARN, admin `/healthz` 200 on the actual address),
+`p14_data_addr_override_zero_works_and_avoids_fallback`,
+`p14_cli_addr_overrides_are_validated_like_config`; config unit tests
+`listen_overrides_apply_and_validate_like_config`.
+
+## D181 — `--help` documents config discovery, listeners, readiness line, flags and the service subcommands
+
+*2026-12-25*
+
+**Context.** `--help` only listed `--config`, `--version` and `rotate-admin-token`. Users
+could not discover where the config lives, what the default ports are, that port `0` or a
+busy port yields the actual addresses in the readiness line, or how the service commands
+work.
+
+**Decision.** `crates/atomic-router/src/main.rs` carries a long help (`long_about` +
+`after_help`/`after_long_help`): config discovery (`--config`, default
+`~/.atomic-router/config.toml`, first-run default config written, key errors fail boot),
+`[listen]` ports with defaults (`127.0.0.1:8787/8788/8789`), port `0` = OS-assigned, busy
+port → WARN + OS-assigned fallback and the actual addresses in the readiness line, the
+readiness line on stderr (`listening data=<addr> mcp=<addr> admin=<addr>`), `--version`,
+`rotate-admin-token`, the `--data-addr`/`--mcp-addr`/`--admin-addr` overrides, and the
+`service install|uninstall|status|start|stop|restart` subcommands with the macOS/Linux
+mechanisms and log paths. (`connect` is added by its own branch and is not present on this
+branch; its help doc lands with it.) Examples end the help. Each
+subcommand and flag has a user-facing doc comment.
+
+**Refs.** D180, D182; `crates/atomic-router/src/main.rs`.
+
+**Tests.** `help_documents_config_ports_readiness_and_service` (unit) and
+`p14_help_documents_config_ports_readiness_and_service` (binary `--help` output);
+`cargo run -- --help` inspected.
+
+## D182 — `atomic-router service install|uninstall|status|start|stop|restart` (launchd / systemd user unit)
+
+*2026-12-25*
+
+**Context.** `install.sh` left the binary installed but not running; users had to start the
+router by hand and re-start it after every login. `docs/self-hosting.md` only described a
+hand-written system unit.
+
+**Decision.** New `crates/atomic-router/src/service.rs` adds the `service` subcommand.
+`--config` is resolved like the router (default `~/.atomic-router/config.toml`); `install`
+first loads the config through the existing bootstrap, writing the embedded default config
+when missing and creating the managed dirs, and stores the canonical absolute config path
+plus the canonical `current_exe` path in the unit. macOS: LaunchAgent
+`~/Library/LaunchAgents/com.aimlapi.atomic-router.plist` (Label `com.aimlapi.atomic-router`,
+`ProgramArguments = [exe, --config, abs_config]`, `RunAtLoad`, `KeepAlive`,
+`StandardOutPath`/`StandardErrorPath` under `~/.atomic-router/logs/`), installed with
+`launchctl bootout` (idempotent, ignored) → `launchctl bootstrap gui/<uid> <plist>`
+(fallback `launchctl load -w` when bootstrap fails) → `enable gui/<uid>/<label>` →
+`kickstart -k gui/<uid>/<label>`. Linux: systemd **user** unit
+`~/.config/systemd/user/atomic-router.service` (`ExecStart=<exe> --config <abs_config>`,
+`Restart=on-failure`, `WantedBy=default.target`, output appended under
+`~/.atomic-router/logs/`), installed with `systemctl --user daemon-reload` and
+`systemctl --user enable --now atomic-router.service`, then prints the
+`loginctl enable-linger $USER` hint. Other OSes fail with a clear message. `status` reports
+installed/not from the unit file and running/not via `launchctl print gui/<uid>/<label>` /
+`systemctl --user is-active --quiet atomic-router.service`, plus the unit path and log dir.
+`start`/`stop`/`restart` require the unit; stop boots the job out (macOS) or stops the unit
+(Linux) and keeps it installed; `uninstall` boots out, removes the unit file and leaves
+config and data. Unit generation is pure and unit-tested (`launch_agent_plist`,
+`systemd_unit`).
+
+**Refs.** D45, D71, D152, D180; `crates/atomic-router/src/service.rs`,
+`crates/atomic-router/src/main.rs`.
+
+**Tests.** `p14_launch_agent_plist_contents`, `p14_systemd_unit_contents`,
+`p14_macos_service_install_status_uninstall_with_launchctl_shim` (temp HOME + fake
+`launchctl` on PATH), `p14_linux_service_install_status_uninstall_with_systemctl_shim`
+(temp HOME + fake `systemctl` on PATH).
+
+## D183 — `install.sh`: step progress + download progress bar, service auto-install (`ATOMIC_ROUTER_NO_SERVICE=1` opts out)
+
+*2026-12-25*
+
+**Context.** A real user reported `install.sh` gives no progress feedback while
+downloading/verifying/installing, and after installation the router was neither running nor
+started at login.
+
+**Decision.** `install.sh` prints clear step lines on stdout (`Downloading <asset> ...`,
+`Downloading SHA256SUMS ...`, `Verifying checksum ...`, `Installing atomic-router to
+<path> ...`, `Starting service ...`) and uses `curl --progress-bar` when stderr is a
+terminal (`[ -t 2 ]`), falling back to the plain lines when piped (pipe-safe for `curl |
+sh`); checksum verification stays fail-closed and the install stays atomic and idempotent.
+After installing the binary it runs `"$bin" service install` by default (starts now and on
+every login, using the default config path; D182), prints `service status`, the log
+directory `~/.atomic-router/logs/` and the `atomic-router service uninstall` command. If
+service install fails (e.g. a container without launchd/systemd) it prints the manual
+start and `service install` commands and continues with exit 0.
+`ATOMIC_ROUTER_NO_SERVICE=1` skips the service step entirely and prints how to start or
+install the service later.
+
+**Refs.** D152, D182; `install.sh`.
+
+**Tests.** `p13_install_reports_progress_steps_and_installs_service`,
+`p13_install_no_service_env_skips_service_install`,
+`p13_install_service_failure_prints_manual_command_and_continues`; `shellcheck install.sh`.

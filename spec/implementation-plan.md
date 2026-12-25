@@ -5,7 +5,9 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179;
+installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service
+mode, D180–D183); this is
 the boundary the implementation followed and the verification order that runs today.
 
 ## Workspace layout
@@ -20,7 +22,7 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 
 | crate dir | package | owns | component |
 | --- | --- | --- | --- |
-| `crates/atomic-router` | `atomic-router` | binary `atomic-router`; bootstrap: parse `--config`, load config, open store, build components, bind three listeners, boot default plugins, run | composition root |
+| `crates/atomic-router` | `atomic-router` | binary `atomic-router`; bootstrap: parse `--config` and listener overrides, load config, open store, build components, bind three listeners (busy port → OS-assigned fallback, D180), boot default plugins, run; `service` login-service management (D182) | composition root |
 | `crates/config` | `atomic-router-config` | boot config schema (`config/default.toml` embedded), first-boot write, path resolution, validation, bootstrap order | `config` |
 | `crates/store` | `atomic-router-store` | SQLite connection, migrations (`migrations/0001_init.sql`), typed queries, all writes, the `SettingsSource` implementation (D102) | `store` |
 | `crates/telemetry` | `atomic-router-telemetry` | request/attempt records, bounded channel + writer task, drop counter, cost computation (D62), retention prune | `telemetry` |
@@ -63,6 +65,7 @@ skills/add-a-plugin/SKILL.md
 crates/atomic-router/Cargo.toml
 crates/atomic-router/src/main.rs
 crates/atomic-router/src/lib.rs
+crates/atomic-router/src/service.rs
 crates/atomic-router/tests/harness.rs
 crates/atomic-router/tests/support/mod.rs
 crates/atomic-router/tests/p0_boot.rs
@@ -163,6 +166,7 @@ crates/test-dep-plugin/Cargo.toml  crates/test-dep-plugin/src/lib.rs
 crates/store/migrations/0004_dynamic_catalogs_dependencies.sql
 crates/atomic-router/tests/p11_dynamic_catalogs.rs  crates/atomic-router/tests/p12_dependencies.rs
 crates/atomic-router/tests/p13_distribution.rs
+crates/atomic-router/tests/p14_service.rs
 skills/atomic-router-plugins/SKILL.md  skills/atomic-router-security/SKILL.md
 install.sh
 
@@ -251,6 +255,14 @@ consistent):
   `crates/atomic-router/tests/p4_mcp_admin.rs` updated the skills counts 1→3;
   `crates/atomic-router/Cargo.toml` moved `reqwest` to dependencies; `telemetry` gained a
   `tempfile` dev-dependency.
+- **fix-sA (D180–D183)**: `crates/atomic-router/src/lib.rs` (busy-port fallback,
+  `ListenOverrides`, `bind_listener`), `crates/config/src/schema.rs`
+  (`apply_listen_overrides`, listener validation helper), `crates/atomic-router/src/main.rs`
+  (listener flags, `--help` docs, `service` subcommand), new
+  `crates/atomic-router/src/service.rs`, `install.sh` (step lines, `--progress-bar` on a
+  tty, `service install` by default, `ATOMIC_ROUTER_NO_SERVICE=1`), tests `p13_distribution`
+  (progress/service cases) and new `p14_service`; no new dependencies, workflow unchanged
+  (shellcheck already runs `install.sh`; the workspace test runs the new tests).
 
 ## Test doubles and harness
 
@@ -530,7 +542,25 @@ and `force`; boot transitive default install; conformance `dependencies` + `call
 `p13_distribution` (default config = 8 GitHub ids; `ATOMIC_ROUTER_GITHUB_TOKEN` sent to
 the stub and 404 message; `install.sh` fixture checksum/OS-arch/version/install-dir;
 `--version`; bundled skills 4 + ≤ 40 KiB; `jobs` install pulls its three dependencies and
-its first opaque call passes the conformance kit).
+its first opaque call passes the conformance kit; D183: install step lines
+Downloading/Verifying checksum/Installing/Starting service, service install by default,
+`ATOMIC_ROUTER_NO_SERVICE=1` skips it, a failed service install prints the manual command
+and still exits 0).
+
+**D180–D183** `p14_service`: `p14_boot_busy_port_falls_back_and_admin_is_reachable`
+(occupied data port → same host on another OS-assigned port, fallback WARN, admin
+`/healthz` 200 on the actual address); `p14_data_addr_override_zero_works_and_avoids_fallback`
+(`--data-addr 127.0.0.1:0` replaces a busy configured port, no fallback WARN);
+`p14_cli_addr_overrides_are_validated_like_config` (bad override / duplicate names the
+flag); `p14_launch_agent_plist_contents` and `p14_systemd_unit_contents` (pure unit
+generation, XML/systemd escaping); `p14_help_documents_config_ports_readiness_and_service`
+(binary `--help` names config discovery, `[listen]` ports/port 0/busy fallback, the
+readiness line on stderr, `--version`, `rotate-admin-token`, `service` subcommands and the
+listener flags); `p14_macos_service_install_status_uninstall_with_launchctl_shim` and
+`p14_linux_service_install_status_uninstall_with_systemctl_shim` (temp HOME + fake
+`launchctl`/`systemctl` on PATH: install writes the default config and unit, install is
+idempotent, status installed/running, stop/start/restart, uninstall removes the unit and
+keeps config/data).
 
 ## Verification commands
 
@@ -594,3 +624,5 @@ rebuild the SPA only when `ui/src` changes with `cd ui && npm ci && npm run buil
 and commits `crates/conformance/fixtures/wasm/incompatible.wasm` with the `incompatible`
 recipe above (rebuilt for contract 0.2.0 in D147).
 `ATOMIC_ROUTER_TEST_PLUGIN` overrides the wasm path for the integration tests.
+The `--help` contract is checked by `cargo run -p atomic-router -- --help` and by
+`p14_help_documents_config_ports_readiness_and_service` (the workspace test runs it).

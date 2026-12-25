@@ -1,5 +1,7 @@
 //! The composition root: boot order, the three listeners and the readiness line
-//! (data-shapes §2, D71, D82, D105).
+//! (data-shapes §2, D71, D82, D105, D180).
+
+pub mod service;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -13,12 +15,28 @@ use atomic_router_shared::settings::SettingsSource;
 use atomic_router_shared::surface::PluginStatus;
 use tokio::net::TcpListener;
 
-/// Runs the router: resolves the boot config, boots, and serves until killed.
-pub async fn run(cli_config: Option<PathBuf>) -> anyhow::Result<()> {
+/// CLI listener overrides (`--data-addr`, `--mcp-addr`, `--admin-addr`), applied over the
+/// boot config and validated like `[listen]` (D180).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ListenOverrides {
+    pub data: Option<String>,
+    pub mcp: Option<String>,
+    pub admin: Option<String>,
+}
+
+/// Runs the router: resolves the boot config, applies CLI listener overrides, boots, and
+/// serves until killed.
+pub async fn run(cli_config: Option<PathBuf>, overrides: ListenOverrides) -> anyhow::Result<()> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let mut resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    atomic_router_config::schema::apply_listen_overrides(
+        &mut resolved.config,
+        overrides.data.as_deref(),
+        overrides.mcp.as_deref(),
+        overrides.admin.as_deref(),
+    )?;
     init_tracing();
     serve(resolved).await
 }
@@ -38,15 +56,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         load_or_create_admin_token(&resolved.managed_dir).context("load admin.token")?;
 
     let listen = &resolved.config.listen;
-    let data_listener = TcpListener::bind(&listen.data)
-        .await
-        .with_context(|| format!("bind data listener {}", listen.data))?;
-    let mcp_listener = TcpListener::bind(&listen.mcp)
-        .await
-        .with_context(|| format!("bind mcp listener {}", listen.mcp))?;
-    let admin_listener = TcpListener::bind(&listen.admin)
-        .await
-        .with_context(|| format!("bind admin listener {}", listen.admin))?;
+    let data_listener = bind_listener("data", &listen.data).await?;
+    let mcp_listener = bind_listener("mcp", &listen.mcp).await?;
+    let admin_listener = bind_listener("admin", &listen.admin).await?;
 
     let data_addr = data_listener.local_addr().context("data local_addr")?;
     let mcp_addr = mcp_listener.local_addr().context("mcp local_addr")?;
@@ -356,6 +368,41 @@ fn fetch_default_asset(
         ));
     }
     Ok(bytes)
+}
+
+/// Binds one listener on its configured `host:port`. When the configured address cannot be
+/// bound (e.g. another process holds the port), logs a WARN and binds the same host on an
+/// OS-assigned port (`:0`) instead (D180); the actual bound address is what the readiness
+/// line, the system-prompt MCP URL and the MCP Host allowlist use.
+async fn bind_listener(name: &str, configured: &str) -> anyhow::Result<TcpListener> {
+    match TcpListener::bind(configured).await {
+        Ok(listener) => Ok(listener),
+        Err(error) => {
+            let fallback = fallback_addr(configured)?;
+            let listener = TcpListener::bind(&fallback).await.with_context(|| {
+                format!("bind {name} listener {configured} (and fallback {fallback}): {error}")
+            })?;
+            let bound = listener
+                .local_addr()
+                .with_context(|| format!("{name} local_addr"))?;
+            tracing::warn!(
+                listener = name,
+                configured = %configured,
+                bound = %bound,
+                error = %error,
+                "configured listener address unavailable; fell back to an OS-assigned port on the same host"
+            );
+            Ok(listener)
+        }
+    }
+}
+
+/// The same host as `configured` (`host:port`) on port 0 (OS-assigned).
+fn fallback_addr(configured: &str) -> anyhow::Result<String> {
+    let Some((host, _port)) = configured.rsplit_once(':') else {
+        anyhow::bail!("listen address {configured:?} must be host:port");
+    };
+    Ok(format!("{host}:0"))
 }
 
 /// Logs a WARN line when a listener bound a non-loopback address (D136).
