@@ -441,21 +441,16 @@ fn realtime(
     let inbound_handle = handle.clone();
     // Upstream -> host: relay WebSocket messages into the returned outbound stream.
     atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
-        loop {
-            match handle.recv().await {
-                Ok(Some(message)) => {
-                    let bytes = match (message.text, message.binary) {
-                        (Some(text), _) => text.into_bytes(),
-                        (None, Some(binary)) => binary,
-                        (None, None) => continue,
-                    };
-                    // `write_all` returns the values that were not written; a non-empty
-                    // remainder means the host reader hung up (Dropped).
-                    if !outbound_writer.write_all(vec![bytes]).await.is_empty() {
-                        break;
-                    }
-                }
-                _ => break,
+        while let Ok(Some(message)) = handle.recv().await {
+            let bytes = match (message.text, message.binary) {
+                (Some(text), _) => text.into_bytes(),
+                (None, Some(binary)) => binary,
+                (None, None) => continue,
+            };
+            // `write_all` returns the values that were not written; a non-empty
+            // remainder means the host reader hung up (Dropped).
+            if !outbound_writer.write_all(vec![bytes]).await.is_empty() {
+                break;
             }
         }
         handle.close();

@@ -2,9 +2,10 @@
 //! Linux systemd user unit (D182, D197). The unit runs `atomic-router --config <abs config
 //! path>` with the install-time `HOME` and a minimal `PATH` in its environment (so `~` paths
 //! resolve to the real config/data), `Umask 0077` and private logs under
-//! `~/.atomic-router/logs/`. The macOS launchd label is unique per canonical config path
-//! (`com.aimlapi.atomic-router.<8 hex>`) so parallel/temp-HOME installs coexist; status is
-//! verified through `<managed_dir>/run.json` + `/healthz` (D196), not label presence.
+//! `~/.atomic-router/logs/`. The macOS launchd label (`com.aimlapi.atomic-router.<8 hex>`)
+//! and the Linux systemd user unit name (`atomic-router-<8 hex>.service`) are unique per
+//! canonical config path (D197, D234) so parallel/temp-HOME installs coexist; status is
+//! verified through `<managed_dir>/run.json` + `/healthz` (D196), not unit presence.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -21,8 +22,12 @@ pub const SERVICE_LABEL_PREFIX: &str = "com.aimlapi.atomic-router";
 /// The pre-D197 fixed launchd label (one per user); `service install` migrates it to the
 /// per-config label and `service uninstall` removes it.
 pub const LEGACY_SERVICE_LABEL: &str = "com.aimlapi.atomic-router";
-/// The systemd user unit name.
-pub const SYSTEMD_UNIT_NAME: &str = "atomic-router.service";
+/// Prefix of the per-config systemd user unit name; the name appends
+/// `-<8 hex chars of the canonical config path>.service` (D234).
+pub const SYSTEMD_UNIT_PREFIX: &str = "atomic-router";
+/// The pre-D234 fixed systemd user unit (one per user); `service install` migrates it to
+/// the per-config unit and `service uninstall` removes it.
+pub const LEGACY_SYSTEMD_UNIT_NAME: &str = "atomic-router.service";
 /// Fixed `PATH` for the service environment (launchd/systemd do not inherit the shell's).
 pub const SERVICE_PATH: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -53,17 +58,32 @@ pub fn log_dir(home: &Path) -> PathBuf {
     home.join(".atomic-router").join("logs")
 }
 
-/// The launchd label for an install: `com.aimlapi.atomic-router.<8hex>` where the hash is
-/// the first 8 hex chars of SHA-256 over the canonical config path (D197). Two installs with
-/// different config paths/HOMEs get different labels and plists and never collide.
-pub fn service_label(config: &Path) -> String {
+/// First 8 hex chars of SHA-256 over the canonical config path (D197, D234): the shared
+/// suffix of the launchd label and the systemd unit name.
+fn config_hash(config: &Path) -> String {
     let canonical = std::fs::canonicalize(config).unwrap_or_else(|_| absolute_path_lossy(config));
     let digest = Sha256::digest(canonical.to_string_lossy().as_bytes());
     let mut hex = String::with_capacity(64);
     for byte in digest {
         hex.push_str(&format!("{byte:02x}"));
     }
-    format!("{SERVICE_LABEL_PREFIX}.{}", &hex[..8])
+    hex
+}
+
+/// The launchd label for an install: `com.aimlapi.atomic-router.<8hex>` where the hash is
+/// the first 8 hex chars of SHA-256 over the canonical config path (D197). Two installs with
+/// different config paths/HOMEs get different labels and plists and never collide.
+pub fn service_label(config: &Path) -> String {
+    format!("{SERVICE_LABEL_PREFIX}.{}", &config_hash(config)[..8])
+}
+
+/// The per-config systemd user unit name: `atomic-router-<8 hex>.service`, the Linux
+/// counterpart of the launchd label (D234).
+pub fn systemd_unit_name(config: &Path) -> String {
+    format!(
+        "{SYSTEMD_UNIT_PREFIX}-{}.service",
+        &config_hash(config)[..8]
+    )
 }
 
 /// `~/Library/LaunchAgents/<label>.plist` (macOS).
@@ -73,12 +93,20 @@ pub fn launch_agent_path(home: &Path, config: &Path) -> PathBuf {
         .join(format!("{}.plist", service_label(config)))
 }
 
-/// `~/.config/systemd/user/atomic-router.service` (Linux).
-pub fn systemd_unit_path(home: &Path) -> PathBuf {
+/// `~/.config/systemd/user/<per-config unit name>` (Linux, D234).
+pub fn systemd_unit_path(home: &Path, config: &Path) -> PathBuf {
     home.join(".config")
         .join("systemd")
         .join("user")
-        .join(SYSTEMD_UNIT_NAME)
+        .join(systemd_unit_name(config))
+}
+
+/// `~/.config/systemd/user/atomic-router.service`: the pre-D234 fixed unit path.
+pub fn legacy_systemd_unit_path(home: &Path) -> PathBuf {
+    home.join(".config")
+        .join("systemd")
+        .join("user")
+        .join(LEGACY_SYSTEMD_UNIT_NAME)
 }
 
 /// The macOS LaunchAgent plist: Label, `ProgramArguments = [exe, --config, config]`,
@@ -350,7 +378,7 @@ fn tail_lines(path: &Path, count: usize) -> Option<Vec<String>> {
     if lines.is_empty() { None } else { Some(lines) }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn same_path(left: &Path, right: &Path) -> bool {
     match (std::fs::canonicalize(left), std::fs::canonicalize(right)) {
         (Ok(left), Ok(right)) => left == right,
@@ -894,11 +922,11 @@ mod linux {
     ) -> anyhow::Result<()> {
         match action {
             ServiceAction::Install => install(home, config),
-            ServiceAction::Uninstall => uninstall(home),
-            ServiceAction::Status => status(home, managed_dir),
-            ServiceAction::Start => start(home),
-            ServiceAction::Stop => stop(home),
-            ServiceAction::Restart => restart(home),
+            ServiceAction::Uninstall => uninstall(home, config),
+            ServiceAction::Status => status(home, config, managed_dir),
+            ServiceAction::Start => start(home, config),
+            ServiceAction::Stop => stop(home, config),
+            ServiceAction::Restart => restart(home, config),
         }
     }
 
@@ -908,11 +936,23 @@ mod linux {
         run_ok("systemctl", &full)
     }
 
-    fn is_active() -> bool {
-        run_status(
+    fn is_active(unit_name: &str) -> bool {
+        run_status("systemctl", &["--user", "is-active", "--quiet", unit_name])
+    }
+
+    /// `FragmentPath` of a loaded unit (`systemctl --user show -p FragmentPath <unit>`);
+    /// None when the unit is not loaded or the query fails.
+    fn loaded_fragment_path(unit_name: &str) -> Option<String> {
+        let output = run_ok(
             "systemctl",
-            &["--user", "is-active", "--quiet", SYSTEMD_UNIT_NAME],
+            &["--user", "show", "-p", "FragmentPath", unit_name],
         )
+        .ok()?;
+        output
+            .lines()
+            .find_map(|line| line.strip_prefix("FragmentPath="))
+            .map(str::to_string)
+            .filter(|path| !path.is_empty())
     }
 
     fn install(home: &Path, config: &Path) -> anyhow::Result<()> {
@@ -920,26 +960,43 @@ mod linux {
         let logs = log_dir(home);
         let log = logs.join("atomic-router.log");
         ensure_private_logs(&logs, &[&log])?;
-        let unit = systemd_unit_path(home);
+        let unit_name = systemd_unit_name(config);
+        let unit = systemd_unit_path(home, config);
+        let legacy = legacy_systemd_unit_path(home);
         let old_unit = std::fs::read_to_string(&unit).ok();
-        let was_active = is_active();
+        let legacy_existed = legacy.is_file();
+        let old_legacy = std::fs::read_to_string(&legacy).ok();
+        let was_active = is_active(&unit_name);
+        let legacy_was_active = legacy_existed && is_active(LEGACY_SYSTEMD_UNIT_NAME);
         write_unit(&unit, &systemd_unit(&exe, config, home, &log))?;
         systemctl(&["daemon-reload"]).context("systemctl --user daemon-reload")?;
-        if let Err(error) = systemctl(&["enable", "--now", SYSTEMD_UNIT_NAME]) {
+        // Migrate the pre-D234 fixed unit so it cannot keep the ports or the database.
+        if legacy_existed {
+            let _ = systemctl(&["disable", "--now", LEGACY_SYSTEMD_UNIT_NAME]);
+            if let Err(error) = std::fs::remove_file(&legacy) {
+                return Err(error).with_context(|| format!("remove {}", legacy.display()));
+            }
+        }
+        if let Err(error) = systemctl(&["enable", "--now", &unit_name]) {
             let restored = (|| -> anyhow::Result<()> {
                 match &old_unit {
                     Some(contents) => {
                         write_unit(&unit, contents)?;
-                        let _ = systemctl(&["daemon-reload"]);
                         if was_active {
-                            let _ = systemctl(&["start", SYSTEMD_UNIT_NAME]);
+                            let _ = systemctl(&["start", &unit_name]);
                         }
                     }
                     None => {
                         let _ = std::fs::remove_file(&unit);
-                        let _ = systemctl(&["daemon-reload"]);
                     }
                 }
+                if let Some(contents) = &old_legacy {
+                    write_unit(&legacy, contents)?;
+                    if legacy_was_active {
+                        let _ = systemctl(&["start", LEGACY_SYSTEMD_UNIT_NAME]);
+                    }
+                }
+                let _ = systemctl(&["daemon-reload"]);
                 Ok(())
             })();
             return match restored {
@@ -951,8 +1008,11 @@ mod linux {
                 )),
             };
         }
+        if legacy_existed {
+            println!("migrated legacy systemd unit: {}", legacy.display());
+        }
         println!("installed: {}", unit.display());
-        println!("started: {SYSTEMD_UNIT_NAME}");
+        println!("started: {unit_name}");
         println!("config: {}", config.display());
         println!("logs: {}", logs.display());
         println!(
@@ -962,14 +1022,31 @@ mod linux {
         Ok(())
     }
 
-    fn uninstall(home: &Path) -> anyhow::Result<()> {
-        let unit = systemd_unit_path(home);
-        if !unit.is_file() {
+    fn uninstall(home: &Path, config: &Path) -> anyhow::Result<()> {
+        let unit_name = systemd_unit_name(config);
+        let unit = systemd_unit_path(home, config);
+        let legacy = legacy_systemd_unit_path(home);
+        let installed = unit.is_file();
+        let legacy_existed = legacy.is_file();
+        let legacy_active = legacy_existed && is_active(LEGACY_SYSTEMD_UNIT_NAME);
+        if !installed && !legacy_existed && !legacy_active {
             println!("installed: no ({})", unit.display());
             return Ok(());
         }
-        let _ = systemctl(&["disable", "--now", SYSTEMD_UNIT_NAME]);
-        std::fs::remove_file(&unit).with_context(|| format!("remove {}", unit.display()))?;
+        if installed || is_active(&unit_name) {
+            let _ = systemctl(&["disable", "--now", &unit_name]);
+        }
+        if unit.is_file() {
+            std::fs::remove_file(&unit).with_context(|| format!("remove {}", unit.display()))?;
+        }
+        if legacy_existed || legacy_active {
+            let _ = systemctl(&["disable", "--now", LEGACY_SYSTEMD_UNIT_NAME]);
+        }
+        if legacy_existed {
+            std::fs::remove_file(&legacy)
+                .with_context(|| format!("remove {}", legacy.display()))?;
+            println!("uninstalled (legacy): {}", legacy.display());
+        }
         let _ = systemctl(&["daemon-reload"]);
         println!("uninstalled: {}", unit.display());
         println!(
@@ -979,13 +1056,14 @@ mod linux {
         Ok(())
     }
 
-    fn status(home: &Path, managed_dir: &Path) -> anyhow::Result<()> {
-        let unit = systemd_unit_path(home);
+    fn status(home: &Path, config: &Path, managed_dir: &Path) -> anyhow::Result<()> {
+        let unit_name = systemd_unit_name(config);
+        let unit = systemd_unit_path(home, config);
         let installed = unit.is_file();
-        let loaded = is_active();
+        let loaded = is_active(&unit_name);
         let state = runinfo::inspect(managed_dir);
         let live = matches!(state, RunState::Live(_));
-        println!("service: {SYSTEMD_UNIT_NAME} (systemd user unit)");
+        println!("service: {unit_name} (systemd user unit)");
         println!("unit: {}", unit.display());
         println!("installed: {}", yesno(installed));
         println!("loaded: {}", yesno(loaded));
@@ -1001,6 +1079,23 @@ mod linux {
             );
         }
         println!("logs: {}", log_dir(home).display());
+        if loaded
+            && let Some(loaded_path) = loaded_fragment_path(&unit_name)
+            && !same_path(Path::new(&loaded_path), &unit)
+        {
+            println!(
+                "warning: loaded systemd unit {unit_name} uses {loaded_path}, not this install's unit {}",
+                unit.display()
+            );
+        }
+        let legacy = legacy_systemd_unit_path(home);
+        let legacy_loaded = is_active(LEGACY_SYSTEMD_UNIT_NAME);
+        if legacy.is_file() || legacy_loaded {
+            println!(
+                "warning: legacy systemd unit {LEGACY_SYSTEMD_UNIT_NAME} is present at {}; run `atomic-router service install` to migrate it to the per-config unit",
+                legacy.display()
+            );
+        }
         print_run_notes(
             loaded,
             "service",
@@ -1011,27 +1106,30 @@ mod linux {
         Ok(())
     }
 
-    fn start(home: &Path) -> anyhow::Result<()> {
-        let unit = systemd_unit_path(home);
+    fn start(home: &Path, config: &Path) -> anyhow::Result<()> {
+        let unit_name = systemd_unit_name(config);
+        let unit = systemd_unit_path(home, config);
         ensure_installed(&unit)?;
-        systemctl(&["start", SYSTEMD_UNIT_NAME]).context("systemctl --user start")?;
-        println!("started: {SYSTEMD_UNIT_NAME}");
+        systemctl(&["start", &unit_name]).context("systemctl --user start")?;
+        println!("started: {unit_name}");
         Ok(())
     }
 
-    fn stop(home: &Path) -> anyhow::Result<()> {
-        let unit = systemd_unit_path(home);
+    fn stop(home: &Path, config: &Path) -> anyhow::Result<()> {
+        let unit_name = systemd_unit_name(config);
+        let unit = systemd_unit_path(home, config);
         ensure_installed(&unit)?;
-        systemctl(&["stop", SYSTEMD_UNIT_NAME]).context("systemctl --user stop")?;
-        println!("stopped: {SYSTEMD_UNIT_NAME}");
+        systemctl(&["stop", &unit_name]).context("systemctl --user stop")?;
+        println!("stopped: {unit_name}");
         Ok(())
     }
 
-    fn restart(home: &Path) -> anyhow::Result<()> {
-        let unit = systemd_unit_path(home);
+    fn restart(home: &Path, config: &Path) -> anyhow::Result<()> {
+        let unit_name = systemd_unit_name(config);
+        let unit = systemd_unit_path(home, config);
         ensure_installed(&unit)?;
-        systemctl(&["restart", SYSTEMD_UNIT_NAME]).context("systemctl --user restart")?;
-        println!("restarted: {SYSTEMD_UNIT_NAME}");
+        systemctl(&["restart", &unit_name]).context("systemctl --user restart")?;
+        println!("restarted: {unit_name}");
         Ok(())
     }
 

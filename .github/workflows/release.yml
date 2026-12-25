@@ -6,12 +6,46 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  version:
+    name: version check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Tag matches Cargo.toml, ui/package.json and [plugins] default ids
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE:-}" != "tag" ]; then
+            echo "not a tag push (${GITHUB_REF:-}); skipping version check"
+            exit 0
+          fi
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          tag="${GITHUB_REF_NAME}"
+          if [ "$tag" != "v$version" ]; then
+            echo "::error::tag $tag != v$version ([workspace.package] version in Cargo.toml)"
+            exit 1
+          fi
+          ui_version=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' ui/package.json | head -n 1)
+          if [ "$ui_version" != "$version" ]; then
+            echo "::error::ui/package.json version $ui_version != $version"
+            exit 1
+          fi
+          bad=$(grep -o 'github:aimlapi/atomic-router:[^"]*' config/default.toml | grep -v ":v$version:" || true)
+          if [ -n "$bad" ]; then
+            echo "::error::[plugins] default ids must use tag v$version: $bad"
+            exit 1
+          fi
+          echo "tag $tag matches Cargo.toml, ui/package.json and [plugins] default ids"
+
   wasm:
     name: wasm plugins
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs: version
     steps:
       - uses: actions/checkout@v7
 
@@ -52,6 +86,8 @@ jobs:
   binary:
     name: binary (${{ matrix.asset }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    needs: version
     strategy:
       fail-fast: false
       matrix:
@@ -93,8 +129,11 @@ jobs:
 
   release:
     name: GitHub release
-    needs: [wasm, binary]
+    needs: [version, wasm, binary]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v7
 

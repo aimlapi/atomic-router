@@ -335,9 +335,11 @@ mod tests {
 
     #[test]
     fn build_record_aggregates_attempts() {
-        let mut usage = Usage::default();
-        usage.input_tokens = 10;
-        usage.output_tokens = 5;
+        let usage = Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            ..Usage::default()
+        };
         let draft = RequestDraft {
             id: "req-1".to_string(),
             started_at: 1000,
