@@ -25,7 +25,7 @@ fn dynamic_wasm_bytes() -> Vec<u8> {
             }
             let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
-            let status = Command::new(cargo)
+            let output = Command::new(cargo)
                 .current_dir(&root)
                 .args([
                     "build",
@@ -39,9 +39,21 @@ fn dynamic_wasm_bytes() -> Vec<u8> {
                     "--target-dir",
                     "target/dynamic",
                 ])
-                .status()
+                .env_remove("RUSTC_WRAPPER")
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_LLVM_COV")
+                .env_remove("CARGO_LLVM_COV_TARGET_DIR")
+                .env_remove("CARGO_LLVM_COV_BUILD_DIR")
+                .env_remove("LLVM_PROFILE_FILE")
+                .output()
                 .expect("build dynamic test-plugin");
-            assert!(status.success(), "dynamic test-plugin build failed");
+            assert!(
+                output.status.success(),
+                "dynamic test-plugin build failed ({})\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             std::fs::read(
                 root.join("target/dynamic/wasm32-wasip2/release/atomic_router_test_plugin.wasm"),
             )
@@ -87,28 +99,7 @@ fn pid(id: &str) -> String {
 fn ensure_install_stub() {
     static STUB: OnceLock<()> = OnceLock::new();
     STUB.get_or_init(|| {
-        let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:18080") else {
-            return;
-        };
-        listener.set_nonblocking(true).expect("nonblocking stub");
-        std::thread::Builder::new()
-            .name("p11-install-stub".to_string())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("stub runtime");
-                runtime.block_on(async move {
-                    let listener =
-                        tokio::net::TcpListener::from_std(listener).expect("tokio stub listener");
-                    let app = axum::Router::new().route(
-                        "/install",
-                        axum::routing::get(|| async { axum::Json(json!({})) }),
-                    );
-                    let _ = axum::serve(listener, app).await;
-                });
-            })
-            .expect("spawn install stub thread");
+        support::spawn_install_stub("p11");
     });
 }
 
@@ -538,24 +529,35 @@ async fn p11_github_token_only_to_base_origin_and_errors_hint_env() {
     support::clear_github_requests();
     support::set_github_latest_tag("v9.9.9");
     let base_url = support::base_url();
-    // SAFETY: only this test mutates these process env vars in this test binary.
-    unsafe {
-        std::env::set_var("ATOMIC_ROUTER_GITHUB_BASE_URL", &base_url);
-        std::env::set_var("ATOMIC_ROUTER_GITHUB_TOKEN", "sekret-token");
-    }
-    let tag =
-        atomic_router_control::plugins::github_latest_tag("org", "repo", Duration::from_secs(5))
-            .await
-            .expect("latest tag");
+    // Serialize process-env mutation and keep the window minimal (F10).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let tag = {
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // SAFETY: the lock serializes the only env mutation in this test binary.
+        unsafe {
+            std::env::set_var("ATOMIC_ROUTER_GITHUB_BASE_URL", &base_url);
+            std::env::set_var("ATOMIC_ROUTER_GITHUB_TOKEN", "sekret-token");
+        }
+        let tag = atomic_router_control::plugins::github_latest_tag(
+            "org",
+            "repo",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("latest tag");
+        unsafe {
+            std::env::remove_var("ATOMIC_ROUTER_GITHUB_BASE_URL");
+            std::env::remove_var("ATOMIC_ROUTER_GITHUB_TOKEN");
+        }
+        tag
+    };
     assert_eq!(tag, "v9.9.9");
     assert_eq!(
         support::github_auth_headers(),
         vec![Some("Bearer sekret-token".to_string())]
     );
-    unsafe {
-        std::env::remove_var("ATOMIC_ROUTER_GITHUB_BASE_URL");
-        std::env::remove_var("ATOMIC_ROUTER_GITHUB_TOKEN");
-    }
     support::set_github_latest_tag("v1");
 }
 

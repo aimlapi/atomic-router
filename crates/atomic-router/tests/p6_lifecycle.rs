@@ -211,27 +211,7 @@ fn attempt_row(request_id: &str, started_at: i64) -> AttemptRow {
 fn install_stub() {
     static STUB: OnceLock<()> = OnceLock::new();
     STUB.get_or_init(|| {
-        let listener = std::net::TcpListener::bind("127.0.0.1:18080")
-            .expect("bind 127.0.0.1:18080 install stub");
-        listener.set_nonblocking(true).expect("nonblocking stub");
-        std::thread::Builder::new()
-            .name("p6-install-stub".to_string())
-            .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("stub runtime");
-                runtime.block_on(async move {
-                    let listener =
-                        tokio::net::TcpListener::from_std(listener).expect("tokio stub listener");
-                    let app = axum::Router::new().route(
-                        "/install",
-                        axum::routing::get(|| async { axum::Json(json!({})) }),
-                    );
-                    let _ = axum::serve(listener, app).await;
-                });
-            })
-            .expect("spawn install stub thread");
+        support::spawn_install_stub("p6");
     });
 }
 

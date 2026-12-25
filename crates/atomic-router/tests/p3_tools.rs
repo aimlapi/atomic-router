@@ -967,8 +967,13 @@ async fn p3_extra_formats_routes() {
     assert_eq!(deltas, "hello");
     assert!(text.contains("event: response.completed\n"));
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    let _ = request_count(&h);
+    // The four successful requests wrote four records; the 400 wrote none.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while request_count(&h) < 4 {
+        assert!(Instant::now() < deadline, "valid requests wrote no records");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(request_count(&h), 4);
 }
 
 #[tokio::test]

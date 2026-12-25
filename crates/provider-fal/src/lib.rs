@@ -35,7 +35,7 @@ const MAX_PRICING_PAGES: usize = 200;
 const MAX_DESCRIPTION_CHARS: usize = 2400;
 const MAX_DYNAMIC_TAGS: usize = 16;
 const GENERIC_MEDIA_INPUT_SCHEMA: &str = r###"{"type":"object","properties":{},"additionalProperties":true,"description":"Generic fal media endpoint input; call fal_schema with endpoint_id to read the endpoint JSON Schema."}"###;
-const FAL_SCHEMA_INPUT_SCHEMA: &str = r###"{"type":"object","properties":{"endpoint_id":{"type":"string","description":"fal endpoint id, e.g. fal-ai/flux/schnell"}},"required":["endpoint_id"],"additionalProperties":true}"###;
+const FAL_SCHEMA_INPUT_SCHEMA: &str = r###"{"type":"object","properties":{"endpoint_id":{"type":"string","description":"fal endpoint id, e.g. testorg/model-one"}},"required":["endpoint_id"],"additionalProperties":true}"###;
 const OPAQUE_REQUEST_SCHEMA: &str = "atomic-router.opaque.request/v1";
 const OPAQUE_RESPONSE_SCHEMA: &str = "atomic-router.opaque.response/v1";
 const DEFAULT_START_TIMEOUT_S: f64 = 30.0;
@@ -172,7 +172,7 @@ fn fal_schema_entry() -> Entry {
         kind: EntryKind::Tool,
         manifest: Manifest {
             name: "fal_schema".to_string(),
-            description: "Fetch the fal Queue OpenAPI schema (JSON Schema for an endpoint's input and output) for a fal endpoint id such as fal-ai/flux/schnell; call before invoking a dynamic fal_* media entry.".to_string(),
+            description: "Fetch the fal Queue OpenAPI schema (JSON Schema for an endpoint's input and output) for a fal endpoint id such as testorg/model-one; call before invoking a dynamic fal_* media entry.".to_string(),
             input_schema: FAL_SCHEMA_INPUT_SCHEMA.to_string(),
             output_schema: None,
             tags: vec!["fal".to_string(), "schema".to_string(), "openapi".to_string()],
@@ -396,7 +396,19 @@ fn should_sync_with(api_key: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
-fn fetch_models_page(
+/// The injectable host HTTP seam used by the sync path (production: `host_api::http_fetch`;
+/// unit tests: canned responses).
+type HostFetch<'a> = &'a dyn Fn(&host_api::HttpRequest) -> Result<host_api::HttpResponse, String>;
+
+fn fetch_via(
+    fetch: HostFetch<'_>,
+    request: host_api::HttpRequest,
+) -> Result<host_api::HttpResponse, ProviderError> {
+    fetch(&request).map_err(|error| provider_error(502, "upstream_error", error))
+}
+
+fn fetch_models_page_with(
+    fetch: HostFetch<'_>,
     cursor: Option<&str>,
     api_key: &str,
     api_base: &str,
@@ -415,19 +427,23 @@ fn fetch_models_page(
         ],
         body: None,
     };
-    let response = fetch(request)?;
+    let response = fetch_via(fetch, request)?;
     if !(200..300).contains(&response.status) {
         return Err(upstream_http_error(response.status, &response.body));
     }
     parse_json_body(&response.body)
 }
 
-fn fetch_all_endpoints(api_key: &str, api_base: &str) -> Result<Vec<Value>, ProviderError> {
+fn fetch_all_endpoints_with(
+    fetch: HostFetch<'_>,
+    api_key: &str,
+    api_base: &str,
+) -> Result<Vec<Value>, ProviderError> {
     let mut endpoints = Vec::new();
     let mut cursor: Option<String> = None;
     let mut seen_cursors = BTreeSet::new();
     for _ in 0..MAX_SYNC_PAGES {
-        let value = fetch_models_page(cursor.as_deref(), api_key, api_base)?;
+        let value = fetch_models_page_with(fetch, cursor.as_deref(), api_key, api_base)?;
         let Some(models) = value.get("models").and_then(Value::as_array) else {
             return Err(provider_error(
                 502,
@@ -476,7 +492,11 @@ fn fetch_all_endpoints(api_key: &str, api_base: &str) -> Result<Vec<Value>, Prov
 
 /// Best-effort fetch of `fal.ai/api/models` pricing prose (37 pages of 40) keyed by
 /// endpoint id; failures are logged and leave the affected entries without prose.
-fn fetch_pricing_prose(needed: &BTreeSet<String>, fal_base: &str) -> BTreeMap<String, String> {
+fn fetch_pricing_prose_with(
+    fetch: HostFetch<'_>,
+    needed: &BTreeSet<String>,
+    fal_base: &str,
+) -> BTreeMap<String, String> {
     let mut pricing = BTreeMap::new();
     let mut page = 1u64;
     while page <= MAX_PRICING_PAGES as u64 {
@@ -487,7 +507,7 @@ fn fetch_pricing_prose(needed: &BTreeSet<String>, fal_base: &str) -> BTreeMap<St
             headers: vec![("accept".to_string(), "application/json".to_string())],
             body: None,
         };
-        let response = match fetch(request) {
+        let response = match fetch_via(fetch, request) {
             Ok(response) => response,
             Err(error) => {
                 host_api::log(
@@ -578,13 +598,15 @@ fn select_dynamic_endpoints(endpoints: &[Value], max_dynamic: usize) -> Vec<&Val
 /// pricing prose when available, skip the curated endpoint ids, and write the snapshot
 /// atomically. A missing required `api_key` is a no-op (D147); authenticated listing
 /// avoids the provider's unauthenticated rate limit.
-fn sync_catalog() -> Result<SyncReport, ProviderError> {
-    let Some(api_key) = should_sync_with(setting_nonempty("api_key").as_deref()) else {
-        return Ok(SyncReport { message: None });
-    };
-    let api_base = setting_base_url("api_base_url", DEFAULT_API_BASE_URL);
-    let fal_base = setting_base_url("fal_base_url", DEFAULT_FAL_BASE_URL);
-    let endpoints = fetch_all_endpoints(&api_key, &api_base)?;
+/// Fetches and maps every dynamic endpoint (cursor pages, pricing-prose merge, curated
+/// skip, `MAX_ENTRIES` cap); returns the entries plus the count with pricing prose.
+fn catalog_entries_with(
+    fetch: HostFetch<'_>,
+    api_key: &str,
+    api_base: &str,
+    fal_base: &str,
+) -> Result<(Vec<DynamicEntry>, usize), ProviderError> {
+    let endpoints = fetch_all_endpoints_with(fetch, api_key, api_base)?;
     let static_entries = opaque::entries().len() + 1;
     let max_dynamic = MAX_ENTRIES.saturating_sub(static_entries);
     let selected = select_dynamic_endpoints(&endpoints, max_dynamic);
@@ -606,7 +628,7 @@ fn sync_catalog() -> Result<SyncReport, ProviderError> {
             "fal returned no endpoints",
         ));
     }
-    let pricing = fetch_pricing_prose(&needed, &fal_base);
+    let pricing = fetch_pricing_prose_with(fetch, &needed, fal_base);
     let mut seen_names = BTreeSet::new();
     let mut entries = Vec::with_capacity(selected.len());
     for endpoint in &selected {
@@ -626,12 +648,23 @@ fn sync_catalog() -> Result<SyncReport, ProviderError> {
             "fal returned no valid endpoints",
         ));
     }
+    Ok((entries, pricing.len()))
+}
+
+fn sync_catalog() -> Result<SyncReport, ProviderError> {
+    let Some(api_key) = should_sync_with(setting_nonempty("api_key").as_deref()) else {
+        return Ok(SyncReport { message: None });
+    };
+    let api_base = setting_base_url("api_base_url", DEFAULT_API_BASE_URL);
+    let fal_base = setting_base_url("fal_base_url", DEFAULT_FAL_BASE_URL);
+    let fetch = |request: &host_api::HttpRequest| host_api::http_fetch(request);
+    let (entries, pricing) = catalog_entries_with(&fetch, &api_key, &api_base, &fal_base)?;
     save_snapshot(Path::new(SNAPSHOT_PATH), &entries)?;
     Ok(SyncReport {
         message: Some(format!(
             "synced {} endpoints ({} with pricing prose)",
             entries.len(),
-            pricing.len()
+            pricing
         )),
     })
 }
@@ -1622,5 +1655,274 @@ mod tests {
         assert_eq!(should_sync_with(None), None);
         assert_eq!(should_sync_with(Some("  ")), None);
         assert_eq!(should_sync_with(Some(" key ")), Some("key".to_string()));
+    }
+}
+
+#[cfg(test)]
+mod catalog_sync_tests {
+    use super::*;
+
+    /// Installs the native `host-api.log` import stub (the host import has no backend on
+    /// the host target; the sync failure branches log a warning).
+    fn install_log_stub() {
+        use std::ptr::NonNull;
+        use std::sync::Once;
+        static INIT: Once = Once::new();
+        unsafe extern "C" fn log(_level: i32, _ptr: *mut u8, _len: usize) {}
+        INIT.call_once(|| unsafe {
+            atomic_router_provider_sdk::wit_bindgen::rt::register_import_resolver(
+                |module, name| {
+                    if module == "atomic-router:provider/host-api@0.2.0" && name == "log" {
+                        NonNull::new(log as *mut ())
+                    } else {
+                        None
+                    }
+                },
+            );
+        });
+    }
+
+    fn response(status: u16, body: Value) -> Result<host_api::HttpResponse, String> {
+        Ok(host_api::HttpResponse {
+            status,
+            headers: vec![("content-type".to_string(), "application/json".to_string())],
+            body: serde_json::to_vec(&body).expect("json"),
+        })
+    }
+
+    fn endpoint(id: &str, display_name: &str) -> Value {
+        json!({
+            "endpoint_id": id,
+            "metadata": {"display_name": display_name, "description": "desc", "category": "image"}
+        })
+    }
+
+    #[test]
+    fn sync_follows_cursor_pages_merges_pricing_and_writes_snapshot() {
+        install_log_stub();
+        let pages = std::cell::RefCell::new(vec![
+            response(
+                200,
+                json!({
+                    "models": [endpoint("testorg/model-one", "Flux Schnell")],
+                    "has_more": true,
+                    "next_cursor": "page 2"
+                }),
+            ),
+            response(
+                200,
+                json!({
+                    "models": [
+                        endpoint("testorg/model-one", "Flux Schnell duplicate"),
+                        endpoint("testorg/model-two", "Kling")
+                    ],
+                    "has_more": false
+                }),
+            ),
+            // Pricing prose page 1 (only the needed ids are kept).
+            response(
+                200,
+                json!({
+                    "items": [
+                        {"id": "testorg/model-one", "pricingInfoOverride": " $0.003 / image "},
+                        {"id": "testorg/model-two", "billingMessage": "per second"},
+                        {"id": "unrelated/endpoint", "pricingInfoOverride": "ignored"}
+                    ],
+                    "pages": 2
+                }),
+            ),
+            response(
+                200,
+                json!({"items": [{"id": "testorg/model-two", "pricingInfoOverride": "override wins"}], "pages": 2}),
+            ),
+        ]);
+        let requests = std::cell::RefCell::new(Vec::new());
+        let fetch = |request: &host_api::HttpRequest| {
+            requests.borrow_mut().push(request.url.clone());
+            pages.borrow_mut().remove(0)
+        };
+        let (entries, pricing) =
+            catalog_entries_with(&fetch, "key-123", "https://api.fal.ai", "https://fal.ai")
+                .expect("sync catalogs");
+        // "testorg/model-one" and "testorg/model-two" map to distinct names; the
+        // curated ids (none match) are kept; duplicates keep the first.
+        let ids: Vec<&str> = entries
+            .iter()
+            .map(|entry| entry.endpoint_id.as_str())
+            .collect();
+        assert_eq!(ids, vec!["testorg/model-one", "testorg/model-two"]);
+        assert_eq!(entries[0].name, "fal_testorg_model-one");
+        assert_eq!(pricing, 2);
+        assert!(
+            entries
+                .iter()
+                .find(|entry| entry.endpoint_id == "testorg/model-one")
+                .unwrap()
+                .description
+                .contains("Pricing: $0.003 / image")
+        );
+        // Cursor encoded in the second models request and authorization header sent.
+        let urls = requests.borrow();
+        assert_eq!(urls.len(), 4, "{urls:?}");
+        assert!(urls[0].starts_with("https://api.fal.ai/v1/models?limit=100"));
+        assert_eq!(
+            urls[1],
+            "https://api.fal.ai/v1/models?limit=100&cursor=page%202"
+        );
+        assert_eq!(urls[2], "https://fal.ai/api/models?page=1");
+        assert_eq!(urls[3], "https://fal.ai/api/models?page=2");
+
+        // Snapshot round-trip through a temp file.
+        let dir = std::env::temp_dir().join(format!("fal-sync-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("catalog.json");
+        save_snapshot(&path, &entries).expect("save snapshot");
+        let loaded = load_snapshot(&path).expect("load snapshot");
+        assert_eq!(loaded.len(), entries.len());
+        assert_eq!(loaded[0].endpoint_id, entries[0].endpoint_id);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_rejects_repeated_cursor_and_missing_cursor_and_bad_pages() {
+        // Repeated cursor → error.
+        let pages = std::cell::RefCell::new(vec![
+            response(
+                200,
+                json!({"models": [], "has_more": true, "next_cursor": "loop"}),
+            ),
+            response(
+                200,
+                json!({"models": [], "has_more": true, "next_cursor": "loop"}),
+            ),
+        ]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = fetch_all_endpoints_with(&fetch, "key", "https://api.fal.ai").unwrap_err();
+        assert_eq!(error.status, 502);
+        assert!(
+            error.message.contains("cursor repeated"),
+            "{}",
+            error.message
+        );
+
+        // has_more without next_cursor → error.
+        let pages =
+            std::cell::RefCell::new(vec![response(200, json!({"models": [], "has_more": true}))]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = fetch_all_endpoints_with(&fetch, "key", "https://api.fal.ai").unwrap_err();
+        assert!(
+            error.message.contains("no next_cursor"),
+            "{}",
+            error.message
+        );
+
+        // Missing models array → error.
+        let pages = std::cell::RefCell::new(vec![response(200, json!({"data": []}))]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = fetch_all_endpoints_with(&fetch, "key", "https://api.fal.ai").unwrap_err();
+        assert!(
+            error.message.contains("no models array"),
+            "{}",
+            error.message
+        );
+
+        // Non-2xx status → upstream error with status.
+        let pages = std::cell::RefCell::new(vec![response(429, json!({"error": "slow down"}))]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = fetch_all_endpoints_with(&fetch, "key", "https://api.fal.ai").unwrap_err();
+        assert_eq!(error.status, 429);
+
+        // Transport error → 502 upstream_error.
+        let fetch = |_: &host_api::HttpRequest| Err("network down".to_string());
+        let error = fetch_all_endpoints_with(&fetch, "key", "https://api.fal.ai").unwrap_err();
+        assert_eq!(error.status, 502);
+        assert!(error.message.contains("network down"), "{}", error.message);
+    }
+
+    #[test]
+    fn sync_page_limit_and_empty_listing_and_pricing_failures() {
+        install_log_stub();
+        // Cursor never repeats but keeps chaining: hits MAX_SYNC_PAGES.
+        let counter = std::cell::Cell::new(0u64);
+        let fetch = |_: &host_api::HttpRequest| {
+            let next = counter.get() + 1;
+            counter.set(next);
+            response(
+                200,
+                json!({"models": [], "has_more": true, "next_cursor": format!("c{next}")}),
+            )
+        };
+        let error = fetch_all_endpoints_with(&fetch, "key", "https://api.fal.ai").unwrap_err();
+        assert!(error.message.contains("page limit"), "{}", error.message);
+
+        // Empty listing → sync error.
+        let pages = std::cell::RefCell::new(vec![response(200, json!({"models": []}))]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = catalog_entries_with(&fetch, "key", "https://api.fal.ai", "https://fal.ai")
+            .unwrap_err();
+        assert!(error.message.contains("no endpoints"), "{}", error.message);
+
+        // Endpoints that all fail to map → "no valid endpoints".
+        let pages = std::cell::RefCell::new(vec![
+            response(200, json!({"models": [{"endpoint_id": "!!!"}]})),
+            response(200, json!({"items": []})),
+        ]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let error = catalog_entries_with(&fetch, "key", "https://api.fal.ai", "https://fal.ai")
+            .unwrap_err();
+        assert!(
+            error.message.contains("no valid endpoints"),
+            "{}",
+            error.message
+        );
+
+        // Pricing failures are logged and leave entries without prose.
+        let needed: BTreeSet<String> = ["fal-ai/x"].into_iter().map(str::to_string).collect();
+        for bad in [
+            Err("pricing down".to_string()),
+            response(503, json!({})),
+            Ok(host_api::HttpResponse {
+                status: 200,
+                headers: vec![],
+                body: b"not json".to_vec(),
+            }),
+            response(200, json!({"items": [{"id": "fal-ai/x"}], "pages": 1})),
+        ] {
+            let fetch = |_: &host_api::HttpRequest| bad.clone();
+            let pricing = fetch_pricing_prose_with(&fetch, &needed, "https://fal.ai");
+            assert!(pricing.is_empty(), "{pricing:?}");
+        }
+
+        // Pricing stops after the page count advertised by upstream.
+        let pages = std::cell::RefCell::new(vec![
+            response(
+                200,
+                json!({"items": [{"id": "fal-ai/x", "pricingInfoOverride": "p1"}], "pages": 2}),
+            ),
+            response(
+                200,
+                json!({"items": [{"id": "fal-ai/x", "pricingInfoOverride": "p2"}], "pages": 2}),
+            ),
+        ]);
+        let fetch = |_: &host_api::HttpRequest| pages.borrow_mut().remove(0);
+        let pricing = fetch_pricing_prose_with(&fetch, &needed, "https://fal.ai");
+        assert_eq!(pricing.get("fal-ai/x").map(String::as_str), Some("p2"));
+    }
+
+    #[test]
+    fn select_dynamic_endpoints_skips_curated_and_dedups_and_caps() {
+        let endpoints = vec![
+            json!({"endpoint_id": ""}),
+            json!({"endpoint_id": "fal-ai/a"}),
+            json!({"endpoint_id": "fal-ai/a"}),
+            json!({"endpoint_id": "fal-ai/b"}),
+        ];
+        let selected = select_dynamic_endpoints(&endpoints, 2);
+        let ids: Vec<&str> = selected
+            .iter()
+            .filter_map(|endpoint| endpoint["endpoint_id"].as_str())
+            .collect();
+        assert_eq!(ids, vec!["fal-ai/a", "fal-ai/b"]);
+        assert_eq!(select_dynamic_endpoints(&endpoints, 1).len(), 1);
     }
 }

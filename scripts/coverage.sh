@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Measure coverage for the host workspace.
+#
+# The integration tests spawn the real `atomic-router` binary and stop it with SIGTERM
+# (graceful exit flushes the LLVM profile); the eleven guest crates ship wasm32-wasip2
+# components and are excluded from the host workspace run, matching the AGENTS.md
+# verification command. Provider unit tests run separately (see the AGENTS.md sequence);
+# pass extra flags after `--` or as arguments, e.g.:
+#
+#   scripts/coverage.sh --summary-only
+#   scripts/coverage.sh --branch          # needs RUSTC_BOOTSTRAP=1
+#   scripts/coverage.sh --json --output-path target/coverage/workspace.json
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+EXCLUDES=(
+  --exclude atomic-router-provider-sdk
+  --exclude atomic-router-test-plugin
+  --exclude atomic-router-test-dep-plugin
+  --exclude atomic-router-provider-aimlapi
+  --exclude atomic-router-provider-openrouter
+  --exclude atomic-router-provider-fal
+  --exclude atomic-router-provider-monid
+  --exclude atomic-router-provider-hirebase
+  --exclude atomic-router-provider-atomic-mail
+  --exclude atomic-router-provider-jev
+  --exclude atomic-router-provider-jobs
+)
+
+exec cargo llvm-cov --workspace "${EXCLUDES[@]}" "$@"

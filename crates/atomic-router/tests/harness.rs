@@ -280,8 +280,7 @@ impl Harness {
     }
 
     pub fn kill(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        terminate_child(&mut self.child, Duration::from_secs(3));
     }
 }
 
@@ -296,4 +295,34 @@ fn self_lines(lines: &Arc<Mutex<Vec<String>>>) -> String {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .join("\n")
+}
+
+/// Gracefully stops a spawned router child: `SIGTERM`, wait up to `grace` for a clean
+/// exit, then `SIGKILL`. A clean exit runs the LLVM profile runtime's `atexit` flush, so
+/// the router process's coverage is recorded under `cargo llvm-cov` (F1).
+pub fn terminate_child(child: &mut Child, grace: Duration) -> std::process::ExitStatus {
+    if let Ok(Some(status)) = child.try_wait() {
+        return status;
+    }
+    #[cfg(unix)]
+    {
+        let pid = child.id();
+        let _ = Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .status();
+        let deadline = Instant::now() + grace;
+        loop {
+            if let Ok(Some(status)) = child.try_wait() {
+                return status;
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = grace;
+    let _ = child.kill();
+    child.wait().expect("wait for router child")
 }
