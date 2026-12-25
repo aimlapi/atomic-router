@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D210). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D213). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -222,7 +222,8 @@ absolute nor `~`-rooted; `[plugins] default` is not an array of plugin-id string
 (D147); `[tools] merge` outside `"all"`/`"matching"`/`"off"` (D140) or `[tools] merge_max`
 outside `0..=1024` (D147); an `[mcp] allowed_hosts` entry is not `host`/`host:port`
 (IPv6 bracketed, no scheme/path); an `[auth] data_tokens` entry is shorter than 8 ASCII
-graphic characters or contains whitespace; or a `[cors] allowed_origins` entry is neither
+graphic characters or contains whitespace; `[mcp] require_token = true` with an empty
+`[auth] data_tokens` (D211); or a `[cors] allowed_origins` entry is neither
 `"*"` nor an `http://`/`https://` origin without a path (D135, D136).
 
 ```toml
@@ -239,14 +240,14 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_aimlapi.wasm",
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_openrouter.wasm",
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_fal.wasm",
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_monid.wasm",
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_hirebase.wasm",
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_atomic_mail.wasm",
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jev.wasm",
-  "github:aimlapi/atomic-router:v0.2.0:atomic_router_provider_jobs.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_aimlapi.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_openrouter.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_fal.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_monid.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jev.wasm",
+  "github:aimlapi/atomic-router:v0.2.1:atomic_router_provider_jobs.wasm",
 ]
 
 [timeouts]                 # ms unless suffixed _s (D59, D82) — scope table below
@@ -291,9 +292,10 @@ enabled = true             # false = inject nothing
 text    = ""               # "" = built-in default mentioning mcp_url
 mcp_url = ""               # "" = derived from the bound [listen].mcp listener
 
-[mcp]                      # MCP plane hardening (D135, D136)
+[mcp]                      # MCP plane hardening (D135, D136, D211)
 reveal_secrets = false     # false = admin_settings_list reveal=true over MCP stays masked unless the request carries the admin bearer token
 allowed_hosts  = []        # extra Host authorities accepted by /mcp (host or host:port); loopback, the bound host and (wildcard binds) any IP literal are always allowed
+require_token  = false     # true = every /mcp request (initialize included) needs Authorization: Bearer <token> or x-api-key: <token> matching one of [auth] data_tokens; requires non-empty data_tokens
 
 [auth]                     # opt-in data-plane auth (D136)
 data_tokens = []           # [] = any key or none (D15); non-empty = Authorization: Bearer <token> or x-api-key: <token> must match one entry (>= 8 ASCII graphic chars)
@@ -309,6 +311,14 @@ hostname is allowed; a wildcard bind (`0.0.0.0` / `::`) additionally accepts any
 `Host`; `[mcp] allowed_hosts` entries (`host` or `host:port`) are allowed. Anything else
 is `403 Forbidden: Host header is not allowed` (missing `Host` 400). The effective allowlist
 is logged at boot (`mcp Host allowlist`; wildcard shown as `<any-ip-literal>`).
+
+**MCP token auth (D211).** With `[mcp] require_token = true` (`[auth] data_tokens` must be
+non-empty), every `/mcp` request — `initialize` included, POST and GET, `/mcp/` treated
+the same — must carry `Authorization: Bearer <token>` or `x-api-key: <token>` matching one
+of `[auth] data_tokens` (constant-time), else 401 `unauthorized` in the OpenAI data-plane
+envelope. Middleware order is Host allowlist (403) → token (401) → method (`GET` 405) →
+body; `GET /healthz` and `GET /readyz` on the MCP listener stay unauthenticated. With
+`require_token = false` the MCP plane stays any-key (D15, D79).
 
 **Opt-in data-plane hardening (D136).** `[auth] data_tokens` non-empty requires
 `Authorization: Bearer <token>` or `x-api-key: <token>` matching an entry (constant-time)
@@ -603,7 +613,7 @@ message names the deadline, setting or limit where relevant), and the request re
 | `invalid_request` | 400 | body is not JSON / no `model` / undecodable body / bad admin arguments / bad alias target / bad setting value / bad query parameter |
 | `payload_too_large` | 413 | body > `body_limit_bytes` |
 | `unsupported_media_type` | 415 | wrong content type |
-| `unauthorized` | 401 | missing/wrong admin bearer token (REST admin, D79) or missing/wrong `[auth] data_tokens` token on the data plane (D136) |
+| `unauthorized` | 401 | missing/wrong admin bearer token (REST admin, D79), missing/wrong `[auth] data_tokens` token on the data plane (D136), or missing/wrong data token on `/mcp` when `[mcp] require_token = true` (D211) |
 | `unknown_model` | 404 | no canonical model or alias by that name for the requested surface (after lazy refresh); the message points at `/v1/models` or `search_tool` (D200) |
 | `not_found` | 404 | unknown route, record, plugin, alias, model row, tool row (admin price ops) or undeclared setting |
 | `method_not_allowed` | 405 | wrong method on a known route |
@@ -780,8 +790,9 @@ Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; eve
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79) — compared in constant time against the file re-read on each request, so
 `atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 20
-`admin_*` MCP tools ride the any-key MCP plane (D79): anything reaching `/mcp` can call
-all of them. Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
+`admin_*` MCP tools ride the MCP plane (D79): anything reaching `/mcp` can call all of
+them — any-key by default, or gated by `[mcp] require_token = true` + a configured
+`[auth] data_tokens` token (D211). Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
 only when the MCP request carries `Authorization: Bearer <admin token>` or `[mcp]
 reveal_secrets = true`; otherwise reveal is masked exactly like `reveal=false` (D135).
 The admin listener also serves unauthenticated `GET /healthz`, `GET /readyz` and
@@ -843,6 +854,7 @@ ConnectInfo { version, data_url, mcp_url, admin_url, ui_url, admin_token_path,
               client_key: { mode: "any"|"required",
                             sample: "atomic-router-local" | "<your data_token>",
                             note, required_keys_count },
+              mcp_requires_token: bool,   // [mcp] require_token (D211)
               models: { chat, realtime, decision, audio_tts, audio_stt, embedding }, // counts, 0 when none
               counts: { plugins, tools },   // installed plugin rows; catalog tool+media entries
               skills_uri: "skill://router/atomic-router/SKILL.md",
@@ -862,7 +874,8 @@ hosts mapped to loopback `127.0.0.1` / `[::1]`): `data_url = http://<data addr>`
 empty (D15) and `"required"` when non-empty (D136); `required_keys_count` is the number of
 configured tokens; `sample` is the non-secret `atomic-router-local` in any-key mode and the
 placeholder `<your data_token>` in required mode (D203); `note` states the rule and, in
-required mode, the configured token count. Snippets use `sample` as the API key and
+required mode, the configured token count; `mcp_requires_token` is `[mcp] require_token`
+(D211) and the UI shows a one-line note when true. Snippets use `sample` as the API key and
 contain the bound URLs:
 Freehand (`api_base: <data_url>/v1`, `api_key`, `mcp_url`), Claude Code
 (`ANTHROPIC_BASE_URL=<data_url>`, `ANTHROPIC_AUTH_TOKEN=<sample>`), Cursor (`base_url:
@@ -1029,7 +1042,9 @@ name when no other installed entry has it (D137, D201).
 
 - **Revision** 2026-07-28 (stateless; protocol version and client capabilities travel per
   request), implemented with `rmcp` 3.17.0, **Streamable HTTP** at
-  `http://127.0.0.1:8788/mcp` (`/mcp/` is the same endpoint, D204); any key or none (D15).
+  `http://127.0.0.1:8788/mcp` (`/mcp/` is the same endpoint, D204); any key or none (D15)
+  unless `[mcp] require_token = true`, when every `/mcp` request must carry one of
+  `[auth] data_tokens` (401 `unauthorized`, D211).
   Server name `atomic-router`, server version = binary version. `initialize` speaks the
   legacy handshake: it echoes `2025-11-25` when offered, and answers `2025-11-25` when a
   client offers `2026-07-28` (that revision has no `initialize`; its `MCP-Protocol-Version:
@@ -1041,8 +1056,9 @@ name when no other installed entry has it (D137, D201).
   `[mcp] allowed_hosts`; other Hosts → 403 `Forbidden: Host header is not allowed`. The
   allowlist is logged at boot. `GET /healthz` and `GET /readyz` on the MCP listener return
   the same status JSON as the other planes, no auth (D136). Anything reaching `/mcp` can
-  call all `admin_*` tools; `admin_settings_list reveal=true` returns plaintext secrets
-  only with the admin bearer on the request or `[mcp] reveal_secrets = true` (D135).
+  call all `admin_*` tools unless `[mcp] require_token = true` (D211);
+  `admin_settings_list reveal=true` returns plaintext secrets only with the admin bearer
+  on the request or `[mcp] reveal_secrets = true` (D135).
 - **Capabilities**: `tools` (`listChanged: false` — no change notifications in v1; clients
   re-list after install/remove), `resources` (skills), extension
   `io.modelcontextprotocol/skills`.
@@ -1170,13 +1186,14 @@ start; D55, D89, D109).
 | catalog tool merge | `[tools] merge = "matching"`, `merge_max = 32` (`all` / `matching` / `off`; at most `merge_max` entries after filtering, 0 = uncapped; `X-Atomic-Router-Merged-Tools` header) | D88, D140, D147, D205 |
 | descriptor caps | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 16 MiB descriptor JSON | D84, D147, D148 |
 | dynamic catalog | `catalog_ttl_s = 0` (static; plugins that sync set 86400), background check every 60 s, `sync_ms` 180000 | D147 |
-| retention | 30 days | D68 |
+| retention | 30 days (`budget_period = "total"` sums retained records only, so retention bounds the total window) | D68, D141 |
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |
-| skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 40 KiB total | D65, D153 |
+| skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 48 KiB total | D65, D153, D212 |
 | admin ops | 20 | D63, D190 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
+| MCP token auth | `[mcp] require_token = false` (any-key); `true` requires `[auth] data_tokens` non-empty and a matching Bearer/x-api-key token on every `/mcp` request | D211 |
 | data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers) | D136 |
 | admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation | D69, D136 |
 | state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `module.wasm` + `/data` files + logs mode 0600; state/plugin/data/log directories mode 0700; process `umask(0o077)` | D135, D199 |

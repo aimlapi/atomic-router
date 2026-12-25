@@ -10,8 +10,11 @@ Streamable HTTP `:8788/mcp`, admin REST `:8789/api/v1/admin` + admin UI `:8789/`
 data and MCP planes accept any client key or none unless `[auth] data_tokens` is set
 (then a data-plane request must send `Authorization: Bearer <token>` or
 `x-api-key: <token>` matching one configured token; paste `atomic-router-local`
-otherwise). The admin REST plane needs `Authorization: Bearer <token>` from
-`<managed_dir>/admin.token` (default `~/.atomic-router/admin.token`).
+otherwise; required mode shows the placeholder `<your data_token>`). `[mcp]
+require_token = true` (needs non-empty `[auth] data_tokens`) also requires one of those
+tokens on every `/mcp` request, `initialize` included (401 `unauthorized` otherwise). The
+admin REST plane needs `Authorization: Bearer <token>` from `<managed_dir>/admin.token`
+(default `~/.atomic-router/admin.token`).
 
 ## Install, service, ports
 
@@ -20,38 +23,52 @@ curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.
 ```
 
 The same script is a release asset at
-`https://github.com/aimlapi/atomic-router/releases/latest/download/install.sh`. It detects
-Linux x86_64 or macOS (x86_64/arm64), downloads the binary and `SHA256SUMS`, verifies the
-checksum, installs to `$HOME/.local/bin` (step lines, download progress bar on a
-terminal), then runs `atomic-router service install` by default so the router starts now
-and on every login (`ATOMIC_ROUTER_NO_SERVICE=1` skips that step). Env vars:
-`ATOMIC_ROUTER_VERSION` (release tag; default latest), `ATOMIC_ROUTER_INSTALL_DIR`
-(default `$HOME/.local/bin`), `ATOMIC_ROUTER_GITHUB_TOKEN` (private forks; sent only to
-the GitHub base origin). First boot writes `~/.atomic-router/{config.toml,admin.token,router.sqlite3}`
-and installs the eight shipped plugins.
+`https://github.com/aimlapi/atomic-router/releases/latest/download/install.sh` — like
+any `curl | sh`, pin `ATOMIC_ROUTER_VERSION` or read it first. It detects Linux x86_64 or
+macOS (x86_64/arm64), downloads the binary and `SHA256SUMS`, verifies the checksum,
+installs to `$HOME/.local/bin` (step lines, download progress bar on a terminal), then
+runs `atomic-router service install` by default so the router starts now and on every
+login (`ATOMIC_ROUTER_NO_SERVICE=1` skips that step; a failed service install or a
+service that never answers exits 1). Env vars: `ATOMIC_ROUTER_VERSION`,
+`ATOMIC_ROUTER_INSTALL_DIR`, `ATOMIC_ROUTER_GITHUB_TOKEN` (private forks; sent only to
+the GitHub base origin). First boot writes
+`~/.atomic-router/{config.toml,admin.token,router.sqlite3}` and installs the eight
+shipped plugins.
 
-- **Service:** `atomic-router service install|status|start|stop|restart|uninstall`
-  (macOS LaunchAgent, Linux systemd user unit; `--config` is respected; `uninstall`
-  stops, removes the unit and keeps config and data). Service logs live in
-  `~/.atomic-router/logs/`. `atomic-router --help` documents config discovery, listeners,
-  flags and the service commands.
-- **Ports:** `[listen]` defaults `127.0.0.1:8787/8788/8789`; port `0` is OS-assigned. If a
-  configured address cannot be bound (busy port, privileged port, bad host) the router
-  logs a WARN and binds the same host on an OS-assigned port instead; boot fails only if
-  that also fails. The readiness line on stderr is
-  `listening data=<addr> mcp=<addr> admin=<addr>` and every self-reference (prompt MCP
-  URL, MCP Host allowlist, connect) uses those actual bound addresses. Per-run overrides:
-  `--data-addr host:port`, `--mcp-addr`, `--admin-addr` (validated like `[listen]`, not
-  written to config or the service unit).
+- **Service (D197):** `atomic-router service install|status|start|stop|restart|uninstall`
+  (macOS LaunchAgent, Linux systemd user unit; `--config` is respected; `uninstall` stops,
+  removes the unit and keeps config and data). The launchd label is unique per canonical
+  config path (`com.aimlapi.atomic-router.<8 hex sha256>`), the unit carries install-time
+  `HOME`/`PATH` and `Umask 0077`; install is idempotent (bootout/poll/bootstrap/kickstart
+  retries, failure restores the previous unit), migrates a legacy fixed label, and
+  start/stop/restart are idempotent. `status` reports `running` only from a live
+  `run.json` + `/healthz` probe, prints live addresses, warns on a foreign loaded job and
+  reports a crash-looping service as `running: no` with log tail. Logs are
+  `~/.atomic-router/logs/` (0700 dir, 0600 files). `atomic-router --help` documents
+  config discovery, listeners, flags and the service commands.
+- **Ports and `run.json` (D196):** `[listen]` defaults `127.0.0.1:8787/8788/8789`; port
+  `0` is OS-assigned. If a configured address cannot be bound the router logs a WARN and
+  binds the same host on an OS-assigned port instead; boot fails only if that also fails.
+  Boot writes the actual bound addresses to `<managed_dir>/run.json` (0600, removed on
+  clean shutdown); the readiness line on stderr is
+  `listening data=<addr> mcp=<addr> admin=<addr>`. `connect`, `service status` and every
+  self-reference (prompt MCP URL, MCP Host allowlist) follow the bound addresses; on a
+  wildcard LAN bind set `[system_prompt] mcp_url` to the URL agents use. Per-run
+  overrides: `--data-addr host:port`, `--mcp-addr`, `--admin-addr` (validated like
+  `[listen]`, not written to config or the service unit).
 
 ## Connect a client
 
 - Admin UI → **Connect** (`http://127.0.0.1:8789/connect`), the CLI
-  `atomic-router connect` (prints live values from the running router, or configured URLs
-  and a start hint when unreachable), or `GET /api/v1/admin/connect` (MCP
-  `admin_connect_info`) return the bound URLs, the client key rule and copy-paste snippets
-  for Freehand, Claude Code, Cursor, the OpenAI SDK and generic MCP. No secret values:
-  the admin token appears as a path + `cat` command, `[auth] data_tokens` as a count only.
+  `atomic-router connect` (reads `run.json`; live → fetches `GET /connect` from the bound
+  admin address, else falls back to configured/overridden URLs with a note naming
+  `run.json`, the readiness line and the Connect page) or `GET /api/v1/admin/connect`
+  (MCP `admin_connect_info`) return the bound URLs, the client key rule
+  (`client_key.mode`/`sample`/`required_keys_count`, `mcp_requires_token`), counts and
+  copy-paste snippets for Freehand, Claude Code, Cursor, the OpenAI SDK and generic MCP.
+  No secret values: the admin token appears as a path + `cat` command, `[auth]
+  data_tokens` as a count only. The CLI prints an `MCP auth` line when `require_token` is
+  on.
 - OpenAI-compatible clients: base `http://127.0.0.1:8787/v1`, any key
   (`atomic-router-local` by default). Anthropic / Claude Code:
   `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=atomic-router-local`.
@@ -79,7 +96,8 @@ Records carry `missing_settings`, `models_count`, `entries_count`, `synced_at`,
    realtime, decision, audio, embedding) — OpenAI shape, or Anthropic shape when
    `anthropic-version` or `x-api-key` is present. `?include=pricing,aliases` adds each
    model's effective input/output price per million tokens (cheapest target) and alias
-   names; aliases are otherwise invisible.
+   names; `?surface=chat|realtime|decision|audio_tts|audio_stt|embedding` (repeatable or
+   comma-separated) filters to those surfaces (unknown → 400 `invalid_request`, D202).
 2. Pick a model name and call its surface:
    - chat: `POST /v1/chat/completions` (OpenAI Chat), `POST /v1/responses` (OpenAI
      Responses), `POST /v1/messages` (Anthropic Messages)
@@ -99,54 +117,62 @@ body sent to `/v1/responses` names `input` and suggests `/v1/chat/completions`, 
 `/v1/messages` needs `max_tokens`).
 
 ```sh
-curl -sS http://127.0.0.1:8787/v1/chat/completions \
-  -H 'Content-Type: application/json' \
+curl -sS http://127.0.0.1:8787/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model":"<model>","messages":[{"role":"user","content":"Say hi"}],"max_tokens":16}'
-
-curl -sS http://127.0.0.1:8787/v1/responses \
-  -H 'Content-Type: application/json' \
-  -d '{"model":"<model>","input":"Say hi","max_output_tokens":16}'
-
-curl -sS http://127.0.0.1:8787/v1/messages \
-  -H 'Content-Type: application/json' \
-  -H 'anthropic-version: 2023-06-01' \
-  -d '{"model":"<model>","max_tokens":16,"messages":[{"role":"user","content":"Say hi"}]}'
+# /v1/responses takes {"model","input":"Say hi","max_output_tokens":16}; /v1/messages
+# takes {"model","max_tokens":16,"messages":[...]} plus header anthropic-version.
 ```
 
-**Aliases (D72, D187).** `admin_aliases_set {alias, target}` renames every model row
+Rate limiting is 429 `rate_limited` with `Retry-After` seconds; an upstream pass-through
+error is `provider_error` with `X-Atomic-Router-Provider: <plugin_id>` on data-plane
+responses and `details.provider` in admin/MCP JSON; the budget check validates `model`
+first (bad model still 400/404 even over budget), then 429 `budget_exceeded`; a missing
+setting error names the admin UI Plugins page and `admin_settings_set`.
+
+**Aliases (D72, D187, D200).** `admin_aliases_set {alias, target}` renames every model row
 declared `alias` to `target` in the same transaction, so requests for either name resolve
 to `target` and rows from different providers or model families join one price-sorted
 chain that fails over before commit — visible immediately, with no refresh. An alias may
 shadow a real model name (the alias wins; the shadowed name stops being canonical);
 `admin_aliases_remove` restores the rows' names and splits the chains immediately.
 `target` must be an existing canonical name that is not itself an alias key and
-`alias != target`; a dangling alias stays stored and returns 404 `unknown_model`. Alias
-names match `[A-Za-z0-9._:-]{1,100}` (no `/`).
+`alias != target` (errors name the fix; unknown models point at `/v1/models` and
+`search_tool`); a dangling alias stays stored and returns 404 `unknown_model`. Alias
+names match `[A-Za-z0-9._:/-]{1,100}` — `/` lets you shadow a real model such as
+`openai/gpt-4o-mini → mistralai/mistral-nemo` (REST path `/aliases/openai%2Fgpt-4o-mini`,
+D200).
 
 ## Tools and media (MCP)
 
 Opaque tools and media entries are MCP tools, not `/v1/models` rows:
-- `search_tool` with `{"query": "..."}` (optional `limit`, 1..50) searches the catalog;
-  `results[].name` is the registered tool name, and each result carries its effective
-  `price` (`{currency, rules}`) and `sort_price` (USD per canonical call) so you can pick
-  the cheapest entry (`admin_tools_search` returns the same fields).
-- `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
-- `tools/list` lists all catalog tools plus `search_tool` and the 20 `admin_*` tools,
-  paginated 100 per page (large dynamic catalogs such as monid's ~5,300 endpoints are many
-  pages — use `search_tool` to pick one). Catalogs are dynamic: plugins sync their
-  provider's live list into a snapshot (D147); a new model/tool appears without a new
-  plugin version.
-- **MCP Streamable HTTP header.** Every `POST /mcp` must send
-  `Accept: application/json, text/event-stream` (a `GET /mcp` stream needs
-  `Accept: text/event-stream`). With only `application/json` or no `Accept`, the server
-  returns HTTP 406 `Not Acceptable: Client must accept both application/json and
-  text/event-stream`. `curl` example:
-  `curl -sS http://127.0.0.1:8788/mcp -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' -d '{...}'`.
+- `search_tool` with `{"query": "..."}` (optional `limit`, 1..50) searches the catalog:
+  query words (stopwords/1-char dropped) become FTS5 OR prefix terms, ranking known-price
+  entries first, then bm25, price, name; zero results add a `hint` (D204). `results[].name`
+  is the registered tool name; each result carries its effective `price` (`{currency,
+  rules}`) and `sort_price` (USD per canonical call) (`admin_tools_search` same fields).
+- `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry. Resolution:
+  exact/normalized registered `mcp_name`, then provider-qualified `<short>:<local_name>`
+  (e.g. `fal:image_generate`; `<short>` = `local:<stem>` stem or GitHub asset stem minus
+  `.wasm` and `atomic_router_provider_`), then a unique declared name; ambiguity lists
+  priced-first candidates and a resolvable example; unknown names suggest closest and
+  point at `search_tool`/`/v1/models` (D201).
+- `tools/list` order: `search_tool`, then the 20 `admin_*` tools sorted by name, then
+  catalog entries by `mcp_name`, 100 per page (cursor = last name). Catalogs are dynamic
+  (D147): a new model/tool appears without a new plugin version.
+- **MCP Streamable HTTP.** `POST /mcp` only (`GET /mcp`, `GET /mcp/` → 405 `Allow: POST`);
+  every request sends `Accept: application/json, text/event-stream` (else 406) and a
+  `Content-Type: application/json` body. `initialize` negotiates `2025-11-25` (also when
+  offered `2026-07-28`, which has no handshake); 2026-07-28 clients send
+  `MCP-Protocol-Version: 2026-07-28`, `Mcp-Method`, `Mcp-Name` and `params._meta`. With
+  `[mcp] require_token = true`, send `Authorization: Bearer <data token>` (401 otherwise).
+  Example: `curl -sS http://127.0.0.1:8788/mcp -H 'Content-Type: application/json' -H
+  'Accept: application/json, text/event-stream' -d '{...}'`.
 - **Images endpoint.** `POST /v1/images/generations` with
-  `{"model": "<media entry, e.g. image_generate>", "prompt": "...", "n"?: 1, "size"?: "1024x1024", "response_format"?: "url"}`
-  maps onto the catalog media entry named by `model` (registered `mcp_name` or unique
-  declared name), returns `{"created", "data": [{"url"}]}`, and records an `image` request
-  with its `media` attempt row and cost. Only `response_format: "url"` is supported.
+  `{"model": "fal:image_generate", "prompt": "...", "size"?: "1024x1024", "response_format"?: "url"}`
+  (qualified `<short>:<local_name>` when a bare name is ambiguous, e.g. `image_generate`
+  exists in aimlapi and fal) maps onto the catalog media entry, returns
+  `{"created", "data": [{"url"}]}`, and records an `image` request with its `media`
+  attempt row and cost. Only `response_format: "url"` is supported.
 - **fal media entries and prices.** Eight curated entries have static per-call estimates
   (`image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free,
   `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575, `background_remove`
@@ -207,11 +233,15 @@ Twenty admin operations, available as REST under `/api/v1/admin` (bearer token) 
 `admin_models_reset_price`; `admin_tools_list`, `admin_tools_search`,
 `admin_tools_set_price`, `admin_tools_reset_price`; `admin_records_list`,
 `admin_records_get`, `admin_connect_info`. Lists are `{"items": [...]}`; `SearchItem`
-carries `price` and `sort_price`; `Record` carries `media_output` (URLs/metadata of media
-outputs, `null` when none); errors are `{"error": {"code", "message", "details"?}}`.
+carries `price` and `sort_price`; `Record` carries `media_output` and `entry`; errors are
+`{"error": {"code", "message", "details"?}}`.
 
-**Anything that can reach `/mcp` can call all `admin_*` tools** — it is the any-key plane,
-so treat `/mcp` as admin access; the bearer token only gates REST. `Plugin` records carry
+**Anything that can reach `/mcp` can call all `admin_*` tools** — treat `/mcp` as admin
+access (a LAN bind exposes it; `[mcp] require_token = true` gates it with a data token);
+the bearer token only gates REST. Admin REST needs `Content-Type: application/json` only
+for non-empty bodies; plugin paths and `plugin_id?` take short refs (`fal`); ids may be
+percent-encoded; `Record` adds `entry` (the tool name for `mcp_tool` rows, D208).
+`Plugin` records carry
 `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`, `sync_error`,
 `missing_settings`, `models_count`, `entries_count`; install resolves dependencies
 recursively and `admin_plugins_remove` is 409 `conflict` with `details.dependents` unless
@@ -233,12 +263,19 @@ budget, and REST `?format=csv` (or `Accept: text/csv`) exports them; record deta
 `media_output` and the estimated `prompt_breakdown` (router instruction / merged tools /
 client). Prices are editable per model/tool (`admin_*_set_price`, reset to plugin default);
 `[limits] budget_usd`/`budget_period` rejects billable requests with 429 `budget_exceeded`
-before upstream. `[tools] merge = "matching"` (default) with `merge_max = 64` bounds the
-catalog tools merged into chat requests.
+before upstream (after validating the model). `[tools] merge = "matching"` (default:
+whole request words ≥ 3 chars, stopwords dropped) with `merge_max = 32` bounds the catalog
+tools merged into chat requests; the count added is `X-Atomic-Router-Merged-Tools`.
 
-**Health and metrics.** `GET /healthz` and `GET /readyz` work without a key on every
-listener; `GET /metrics` (Prometheus text, aggregate counters, no secrets) is on the admin
-listener. Rotate the admin token with `atomic-router rotate-admin-token` (the old token
-stops working immediately). Optional `[auth] data_tokens`, `[limits] rate_limit_rpm`,
-`[limits] budget_usd`/`budget_period`, `[cors] allowed_origins` and `[mcp] allowed_hosts`
-are in `config.toml`; `docs/self-hosting.md` covers exposure, Docker, backups and logs.
+**Health, metrics, exposure.** `GET /healthz` and `GET /readyz` work without a key on
+every listener; `GET /metrics` (Prometheus text, aggregate counters, no secrets) is on
+the admin listener. Rotate the admin token with `atomic-router rotate-admin-token` (the
+old token stops working immediately). Optional `[auth] data_tokens`, `[mcp]
+require_token`, `[limits] rate_limit_rpm`, `[limits] budget_usd`/`budget_period` (`total`
+sums retained records only, bounded by `[telemetry] retention_days`), `[cors]
+allowed_origins` and `[mcp] allowed_hosts` are in `config.toml`. State is private (0700
+dirs, 0600 files incl. logs and plugin `/data`); backups are `router.sqlite3` (`.backup`),
+`admin.token`, `config.toml` and `plugins/` incl. `data/` — a DB-only restore self-heals
+missing modules from their recorded source id; plugin `hosts` entries cover both
+`http-fetch` and `ws-connect` (a host without a port allows any port). `docs/self-hosting.md`
+covers exposure (LAN sample with `require_token`), Docker, backups and logs.

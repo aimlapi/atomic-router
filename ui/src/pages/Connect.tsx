@@ -204,6 +204,12 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
               In <code class="text-foreground">[auth] data_tokens</code> mode the MCP plane requires one of your{' '}
               {keyCount()} configured data tokens, but that same token then grants all 20 admin tools.
             </Show>{' '}
+            <Show when={info().mcp_requires_token}>
+              <span class="font-medium text-foreground">
+                [mcp] require_token is on: every /mcp request (initialize included) must carry a configured data
+                token, so the MCP admin tools need one too.
+              </span>{' '}
+            </Show>
             Keep the listeners on loopback (the default), or restrict access; read the{' '}
             <code class="text-foreground">atomic-router-security</code> skill ({SECURITY_SKILL_URI}) for the caveats.
           </CardDescription>

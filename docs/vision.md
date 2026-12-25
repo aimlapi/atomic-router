@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-25 to D1–D195. The record is [`architecture.md`](./architecture.md),
+> 2026-12-25 to D1–D213. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q87).
@@ -41,11 +41,14 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 
 - **Rust, one binary, local, one developer (D1, D10, D46).** Three loopback listeners — data
   plane, MCP plane, admin API — one SQLite database, one Wasmtime host; binding off
-  loopback is allowed and warned, with opt-in data-plane tokens/CORS, an MCP Host
-  allowlist and live admin-token rotation for self-hosting (D135, D136). A busy port falls
-  back to an OS-assigned port with the readiness line printing actual addresses, the
-  installer sets up a login service, and `atomic-router connect` / the admin UI Connect
-  page hand a client the exact URLs and key rule (D180–D183, D190–D192).
+  loopback is allowed and warned, with opt-in data-plane tokens/CORS, MCP token auth
+  (`[mcp] require_token`, since a LAN MCP bind otherwise exposes all 20 admin tools), an
+  MCP Host allowlist and live admin-token rotation for self-hosting (D135, D136, D211);
+  the managed directory is private (0700 dirs, 0600 files, D199) with a documented backup
+  set (D198). A busy port falls back to an OS-assigned port with the readiness line and
+  `<managed_dir>/run.json` recording actual addresses, the installer sets up a per-config
+  login service, and `atomic-router connect` / the admin UI Connect page hand a client
+  the exact URLs and key rule (D180–D183, D190–D192, D196, D197).
 - **Two faces to agents (D26, D27).** Standardized APIs adopted exactly — chat (OpenAI Chat
   Completions, OpenAI Responses, Anthropic Messages), realtime (OpenAI Realtime, adapted
   inside the module, D42/D44), decision models (Typesafe Decisions API with `model`, D92),
@@ -90,7 +93,7 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   is a page, and static assets need no token.
 - **Skills and pricing travel with plugins (D41, D47, D53, D62, D65, D153).** Agent Skills
   (`SKILL.md`) over the MCP Skills extension — the router's four user/authoring skills
-  (≤ 40 KiB, bundled and offline) and plugin-bundled workflow skills — with `instructions`
+  (≤ 48 KiB, bundled and offline; D212) and plugin-bundled workflow skills — with `instructions`
   pointing at them; a plugin declares its prices as rate rules over usage measures and the
   router computes cost from them.
 - **Any agent, any supported protocol, any model (D52).** Translation is the point: Claude

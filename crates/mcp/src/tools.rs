@@ -49,7 +49,7 @@ pub fn search_tool_definition() -> Tool {
     tool
 }
 
-/// The 19 `admin_*` tools generated from the annotated admin functions (D63, D93).
+/// The 20 `admin_*` tools generated from the annotated admin functions (D63, D93, D190).
 pub fn admin_tool_definitions() -> Vec<Tool> {
     Control::admin_ops()
         .into_iter()

@@ -398,6 +398,7 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "mcp_servers",
         "MCP is admin",
         "exposes all 20 admin_* tools",
+        "[mcp] require_token is on",
         "admin_settings_set",
         "your data_token",
         "data token",

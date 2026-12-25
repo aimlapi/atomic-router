@@ -10,9 +10,9 @@ sequenceDiagram
     participant I as ingress
     participant Cat as catalog
 
-    A->>I: GET /v1/models[?include=pricing,aliases] (any key — D15)
+    A->>I: GET /v1/models[?include=pricing,aliases][&surface=…] (any key unless data_tokens / require_token)
     I->>I: detect shape — Anthropic iff the request carries the anthropic-version or x-api-key header (presence, any value), else OpenAI
-    I->>Cat: canonical model names (all standardized surfaces, deduplicated, sorted by id)
+    I->>Cat: canonical model names (requested surfaces or all, deduplicated, sorted by id)
     Cat-->>I: canonical names + owned_by; with include: cheapest price row, alias map
     I-->>A: OpenAI list shape, or Anthropic list shape (+ pricing/aliases when included)
 ```
@@ -35,6 +35,10 @@ sequenceDiagram
   absent → null). `aliases` adds the sorted alias names targeting
   that canonical name (`[]` when none). Without `include`, the default shape is unchanged and
   aliases are not listed (aliases are routing metadata, visible in `admin_aliases_list`).
+- **`?surface=` (D202)** — repeatable or comma-separated (`chat`, `realtime`, `decision`,
+  `audio_tts`, `audio_stt`, `embedding`); keeps a canonical name when at least one of its
+  model rows is on a requested surface; an unknown value → 400 `invalid_request`, an
+  empty value is ignored; combines with `include` and the Anthropic shape.
 - A spend-budget rejection (429 `budget_exceeded`, D141) never blocks `/v1/models`.
 
 

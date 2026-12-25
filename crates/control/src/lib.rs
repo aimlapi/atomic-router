@@ -196,6 +196,8 @@ pub struct Control {
     pub listen: connect::ListenAddrs,
     /// Number of configured `[auth] data_tokens` entries (never the values; D136, D190).
     pub data_tokens_count: usize,
+    /// `[mcp] require_token` (D211): the MCP plane requires a configured data token.
+    pub mcp_requires_token: bool,
     /// Wake handle of the background `catalog_sync_loop` (D185); set by the composition root.
     catalog_wake: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
 }
@@ -228,6 +230,7 @@ impl Control {
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             listen: connect::ListenAddrs::default(),
             data_tokens_count: 0,
+            mcp_requires_token: false,
             catalog_wake: std::sync::OnceLock::new(),
         }
     }
@@ -235,9 +238,15 @@ impl Control {
     /// Sets the bound listener addresses and the `[auth] data_tokens` count used by
     /// `admin_connect_info` (D190). Called once at boot; a test-built `Control` keeps the
     /// default loopback addresses and any-key mode.
-    pub fn with_connect(mut self, listen: connect::ListenAddrs, data_tokens_count: usize) -> Self {
+    pub fn with_connect(
+        mut self,
+        listen: connect::ListenAddrs,
+        data_tokens_count: usize,
+        mcp_requires_token: bool,
+    ) -> Self {
         self.listen = listen;
         self.data_tokens_count = data_tokens_count;
+        self.mcp_requires_token = mcp_requires_token;
         self
     }
 

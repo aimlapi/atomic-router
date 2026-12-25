@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D195. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D213. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -44,13 +44,17 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   8789) (D46, D71, D76, D131, D132). Every listener also answers `/healthz` and `/readyz`
   (no auth); the admin listener serves `/metrics` (D136). Inside: the provider host
   (Wasmtime), the SQLite database (0600 with its `-wal`/`-shm` sidecars, D135), the boot
-  settings. A busy listener port falls back to an OS-assigned port on the same host and
-  the readiness line on stderr prints the actual addresses (`listening data=<addr>
-  mcp=<addr> admin=<addr>`); `--data-addr`/`--mcp-addr`/`--admin-addr` override one run
-  (D180). `atomic-router service install|status|start|stop|restart|uninstall` manages a
-  login service (macOS LaunchAgent / Linux systemd user unit, logs in
-  `~/.atomic-router/logs/`, D182); `atomic-router connect` prints the client connection
-  summary (D192).
+  settings. The managed tree is private: 0700 dirs, 0600 files (config, token, `run.json`,
+  database, modules, plugin `/data`, logs; `umask(0o077)`, D199). A busy listener port
+  falls back to an OS-assigned port on the same host and the readiness line on stderr
+  prints the actual addresses (`listening data=<addr> mcp=<addr> admin=<addr>`);
+  `--data-addr`/`--mcp-addr`/`--admin-addr` override one run (D180). Boot records the
+  actual bound addresses in `<managed_dir>/run.json` (0600, removed on clean shutdown,
+  D196). `atomic-router service install|status|start|stop|restart|uninstall` manages a
+  login service (macOS LaunchAgent with a per-config-path label, install-time HOME/`Umask
+  0077`, idempotent install / Linux systemd user unit, logs in `~/.atomic-router/logs/`
+  0700/0600, D182, D197); `status` reads `run.json` + `/healthz`; `atomic-router connect`
+  reads `run.json` and prints the client connection summary (D192, D196).
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
   whole connector and the catalog entry, and the **only** extension point (D23). Installed
   from a GitHub release asset or a local `.wasm` file (D31, D40, D77).
@@ -280,15 +284,20 @@ and the removed D128 plugin).
   must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
   `Not Acceptable: Client must accept both application/json and text/event-stream`).
 - **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 20 admin
-  tools (any-key, D79). `tools/list` is sorted by name and paginated (100, opaque cursor).
+  tools (any-key unless `[mcp] require_token = true`, D79, D211). `tools/list` order is
+  `search_tool`, then the 20 admin tools sorted by name, then catalog entries by
+  `mcp_name`, paginated 100 (cursor = last tool name; D204). `GET /mcp` is 405 `Allow:
+  POST`; `initialize` negotiates `2025-11-25` (also when offered `2026-07-28`).
   Standardized models are not MCP tools in v1 (D74).
-- **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (`bm25` over
-  `mcp_name`, name, description, tags, schema text), v1 only (D70, D104); each result
+- **`search_tool(query, limit?)`** — full-text search in SQLite FTS5 (OR of prefix terms
+  after dropping stopwords/1-char words; ranked known-price entries first, then `bm25`,
+  `sort_price`, `mcp_name`; zero results add a `hint`; D70, D104, D204); each result
   carries the entry's effective `price` and `sort_price` (D143); semantic search and the
   local embedding model are deferred (D70).
 - **Admin tools** — `admin_<resource>_<verb>`, every admin operation with its REST route
-  from the same annotated Rust function (D37, D63); they ride the any-key MCP plane (D79)
-  — anything reaching `/mcp` can call all of them. `admin_settings_list {"reveal": true}`
+  from the same annotated Rust function (D37, D63); they ride the MCP plane (any-key by
+  default, D79, or gated by `[mcp] require_token = true` + `[auth] data_tokens`, D211) —
+  anything reaching `/mcp` can call all of them. `admin_settings_list {"reveal": true}`
   returns plaintext secrets only with the admin bearer on the MCP request or `[mcp]
   reveal_secrets = true`; otherwise the values stay masked `"••••"` (D135).
 - **Skills** — Agent Skills (`SKILL.md`) over the MCP Skills extension
@@ -298,12 +307,14 @@ and the removed D128 plugin).
   `skill://<skill>/SKILL.md` when one owner has the skill, D137), and `skills/list` /
   `skills/get` return rmcp 3.17's `Skill {uri, frontmatter{name,description}, resources}`
   shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
-  four skills ≤ 40 KiB (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
+  four skills ≤ 48 KiB (D212) (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
   `add-a-plugin`, D153); plugins bundle theirs in the descriptor (`jobs` on the jobs combo,
   `hirebase`, `monid`, `atomic-mail`, D65, D151). The
   `instructions` field points agents at the router's skills (D47). `tools/call` resolves a
-  registered `mcp_name` first and an unambiguous declared plugin-local tool name second;
-  errors list candidates (D137).
+  registered `mcp_name`, then a provider-qualified `<short>:<local_name>` (e.g.
+  `fal:image_generate`), then an unambiguous declared plugin-local tool name; ambiguity
+  lists priced-first candidates and a resolvable example, unknown names suggest the
+  closest (D137, D201).
 - **System-prompt injection** (D129): with `[system_prompt] enabled` (the default),
   `ingress` prepends a short router instruction as the first system message of every chat
   request — the MCP endpoint (derived from the bound `[listen].mcp` listener, wildcard
@@ -312,10 +323,12 @@ and the removed D128 plugin).
   round, and absent from decisions, embeddings, audio and realtime.
 - **Catalog tool merge modes** (D88, D140): every chat request merges catalog entries into
   its normalized `tools` as `{name, description, parameters}` unless client-declared (same
-  name shadows), in `mcp_name` order, capped at `[tools] merge_max = 64` (0 = uncapped).
+  name shadows), in `mcp_name` order, capped at `[tools] merge_max = 32` (0 = uncapped,
+  D205).
   `[tools] merge = "matching"` (default since D147) merges only entries whose tag or
-  plugin-local-name words appear in client message text (case-insensitive words; simple
-  plural `s`); `all` merges all entries; `off` adds none. The response record stores
+  plugin-local-name words equal a whole request word (3+ chars, stopwords dropped; simple
+  plural `s`; D205); `all` merges all entries; `off` adds none; the count added is
+  `X-Atomic-Router-Merged-Tools`. The response record stores
   an estimated prompt breakdown (`router_prompt`, `merged_tools`, `client`;
   `ceil(serialized JSON chars / 4)`, not tokenizer counts) exposed on record detail/list
   and in CSV. Measured: ~5,441 prompt tokens with fal + test plugin installed (10 entries), 2,188 with
@@ -356,7 +369,7 @@ and the removed D128 plugin).
 - **Tool resolution is always on** for chat (D35, D61, D88, D90, D140, D147): `ingress`
   merges catalog entries into the chat request's `tools` according to `[tools] merge`
   (`matching` default = keywords in request text; `all` = every entry whose `mcp_name` is
-  not already client-declared; `off` = none), capped at `[tools] merge_max = 64` entries
+  not already client-declared; `off` = none), capped at `[tools] merge_max = 32` entries
   after filtering in `mcp_name` order (0 = uncapped); every tool call in a round that resolves to
   the catalog (and is not shadowed by a client-declared tool) is run by the router via
   `invoke(surface = entry.kind, entry = manifest.name, payload = full opaque envelope, D90)`
@@ -438,7 +451,8 @@ and the removed D128 plugin).
   models, tools, records** (D34, D63); `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (D69, minimum 32 chars, constant-time compare, live rotation
   via `atomic-router rotate-admin-token`) is required on REST only — the `admin_*` MCP
-  tools ride the any-key MCP plane (D79). The admin listener also serves unauthenticated
+  tools ride the MCP plane (any-key by default or `[mcp] require_token = true`, D79,
+  D211); `admin_connect_info` adds `mcp_requires_token` (D211). The admin listener also serves unauthenticated
   `GET /healthz`, `/readyz`, `/metrics` (Prometheus text, aggregate counters, D136), as
   does every listener for `/healthz`/`/readyz`. Every admin op logs one INFO `admin op`
   line (REST and MCP, D136). The CLI is process management only — `rotate-admin-token`,
@@ -496,10 +510,14 @@ and the removed D128 plugin).
   `admin_records_get`.
 - **Security** (D69, D79, D135, D136): [threat model and posture](../spec/security.md);
   plugins sandboxed (D31, D57); loopback by default (non-loopback binds log a WARN); data
-  and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set;
-  only REST admin requires the bearer token; secret settings masked (`reveal` over MCP
-  needs the admin bearer or `[mcp] reveal_secrets = true`); state files mode 0600; plugins
-  unsigned but sha256-recorded.
+  and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set
+  (data plane) and/or `[mcp] require_token = true` (MCP plane, same tokens, D211); a LAN
+  MCP bind exposes all 20 admin tools without it; only REST admin requires the bearer
+  token; secret settings masked (`reveal` over MCP needs the admin bearer or `[mcp]
+  reveal_secrets = true`); managed tree private (0700 dirs / 0600 files incl. logs and
+  plugin `/data`, D199); backups are `router.sqlite3` (`.backup`), `admin.token`,
+  `config.toml` and `plugins/` (D198, self-healing missing modules from the recorded
+  source); plugins unsigned but sha256-recorded.
 
 ## 12. Risks and limits
 
@@ -508,10 +526,10 @@ and the removed D128 plugin).
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
 | **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.2.0` (D57, D84, D147) |
 | **Unsigned third-party plugins** | A plugin can be malicious; a combo can call its dependencies | Sandbox, allowlist, budgets, settings scoped to the plugin; `call-plugin` limited to declared dependencies, validated entries/models, depth 8; sha256 recorded, no signature — trust the pinned tag (D69, D148, spec/security.md) |
-| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`/rate limit/CORS (D136) |
-| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid 5,202), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` + `merge_max = 64` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` finds one entry (D70, D82, D100, D147) |
+| **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key by default (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`, `[mcp] require_token` (D211), rate limit/CORS (D136) |
+| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid 5,202), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first (D70, D82, D100, D147, D204, D205) |
 | **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
-| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 64 cap by default since D147; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge (D140, D147); record `prompt_breakdown` attributes it |
+| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 32 cap by default since D205; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge and `X-Atomic-Router-Merged-Tools` reports the count (D140, D147, D205); record `prompt_breakdown` attributes it |
 | **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
 | **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
 | **First-run network** | Default plugins and GitHub installs need the network; boot continues on failure | Boot warns and skips; retry next boot or `admin_plugins_install` (D77) |
@@ -573,7 +591,7 @@ doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
 fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
-`AGENTS.md` carries the commands that run. Contract 0.2.0 dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195.
+`AGENTS.md` carries the commands that run. Contract 0.2.0 dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213.
 
 ## 16. Open questions
 

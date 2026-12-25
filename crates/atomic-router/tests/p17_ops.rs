@@ -468,7 +468,7 @@ fn p17_connect_reports_busy_port_fallback_and_listen_overrides() {
     // A stale run.json (dead pid + dead admin socket) falls back with a stale note.
     std::fs::write(
         managed.join("run.json"),
-        r#"{"pid":4000000000,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:39987","mcp":"127.0.0.1:39988","admin":"127.0.0.1:39989","version":"0.2.0"}"#,
+        r#"{"pid":4000000000,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:39987","mcp":"127.0.0.1:39988","admin":"127.0.0.1:39989","version":"0.2.1"}"#,
     )
     .unwrap();
     let output = run_cli(
@@ -517,7 +517,7 @@ fn live_run_json(admin: &str) -> String {
         "data": "127.0.0.1:1",
         "mcp": "127.0.0.1:2",
         "admin": admin,
-        "version": "0.2.0",
+        "version": "0.2.1",
     })
     .to_string()
 }

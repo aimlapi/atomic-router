@@ -1,4 +1,4 @@
-//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 19
+//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 20
 //! admin tools), skills/resources, instructions (data-shapes §6/§7, D41, D47, D63, D64,
 //! D66, D70, D90, D99, D104, D105).
 

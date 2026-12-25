@@ -177,7 +177,7 @@ fn write_live_run_json(managed_dir: &Path, admin: &str) {
             "data": "127.0.0.1:1",
             "mcp": "127.0.0.1:2",
             "admin": admin,
-            "version": "0.2.0",
+            "version": "0.2.1",
         })
         .to_string(),
     )

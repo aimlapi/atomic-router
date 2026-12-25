@@ -278,7 +278,7 @@ mod tests {
             data: "127.0.0.1:1".to_string(),
             mcp: "127.0.0.1:2".to_string(),
             admin,
-            version: "0.2.0".to_string(),
+            version: "0.2.1".to_string(),
         };
         let path = write(dir.path(), &info).unwrap();
         assert_eq!(path, dir.path().join(RUN_FILE_NAME));

@@ -8161,3 +8161,112 @@ skipped) and logs a WARN on failure.
 **Tests.** `p17_permissions_tightened_to_0700_and_0600`,
 `p14_macos_service_install_status_uninstall_with_launchctl_shim` (log dir/file modes),
 `p14_linux_service_install_status_uninstall_with_systemctl_shim`.
+
+---
+
+## D211 — `[mcp] require_token`: opt-in token auth on the MCP plane; `admin_connect_info.mcp_requires_token`
+
+*2026-12-25*
+
+**Decision.** New `[mcp] require_token = false` boot-config key (embedded default
+`config/default.toml`, schema/validation, `spec/data-shapes.md` §2). When `true`:
+(1) `[auth] data_tokens` must be non-empty — validation fails with config key
+`mcp.require_token` (`requires at least one [auth] data_tokens entry`) when it is empty;
+(2) every `/mcp` request (`initialize` included, POST and GET; `/mcp/` treated the same)
+must carry `Authorization: Bearer <token>` or `x-api-key: <token>` matching one of
+`[auth] data_tokens` (constant-time compare), else HTTP 401 with the data-plane
+`unauthorized` OpenAI envelope (`{"error":{"message","type":"unauthorized","param":null,
+"code":"unauthorized"}}`). The MCP middleware order is Host allowlist (403) → token (401)
+→ method (`GET` 405 with `Allow: POST`) → body; `GET /healthz` and `GET /readyz` on the
+MCP listener stay unauthenticated. With `require_token = false` the MCP plane stays
+any-key (D15, D79). `admin_connect_info` (`GET /connect`) gains
+`mcp_requires_token: bool` (REST/MCP parity, no new secret); `atomic-router connect`
+prints an MCP-auth line when true; the Connect page shows a one-line note when true
+(`ui/dist` rebuilt). `docs/self-hosting.md` LAN sample binds MCP and shows
+`require_token = true` with the warning that by default `/mcp` exposes all 20 admin tools.
+
+**Why.** `[auth] data_tokens` only gated the data plane, so a LAN MCP bind
+(`0.0.0.0:8788`) exposed all 20 `admin_*` tools (settings writes, plugin install/remove,
+prices, aliases, records) to anyone who could reach the port; operators need one config
+switch that closes the agent-facing admin plane with the same tokens.
+
+**Cost.** An MCP client on a `require_token = true` instance must send the data token on
+every request (including `initialize`) and the admin bearer-reveal shortcut still needs
+the admin token; switching requires at least one `[auth] data_tokens` entry and a restart.
+
+**Refs.** D15, D79, D135, D136, D203, D209; `config/default.toml`,
+`crates/config/src/schema.rs`, `crates/mcp/src/lib.rs`, `crates/control/src/{lib.rs,connect.rs}`,
+`crates/atomic-router/src/lib.rs`, `ui/src/{lib/types.ts,pages/Connect.tsx}`;
+`spec/data-shapes.md` §2/§4/§6/§7, `spec/security.md`, `skills/atomic-router-security/SKILL.md`.
+
+**Tests.** `p8_mcp_require_token` (401 without/wrong token on `initialize`, `tools/call`
+and GET; Bearer and `x-api-key` accepted; `/healthz` open; empty `data_tokens` boot
+config error), `p16_connect_mcp_requires_token_flag` (flag true over REST/MCP parity,
+401/200 over MCP), `config::schema::tests::mcp_auth_cors_and_rate_limit_parse_and_validate`
+(`require_token` parse + validation), `p7_admin_ui` bundle string.
+
+---
+
+## D212 — Docs, spec and skills truth pass for D196–D210; bundled-skills cap raised to 48 KiB
+
+*2026-12-25*
+
+**Decision.** All user docs, spec, bundled skills and plugin skills are brought to the
+merged D196–D210 behavior and v0.2.1 state: `README.md` (≤ ~120 lines, points at connect
+live URLs, service, key rule, a qualified media example, jobs, backups), `docs/usage.md`,
+`docs/plugins.md`, `docs/self-hosting.md` (LAN sample with MCP bound + `require_token`,
+service hardening, `run.json`, backup set + self-heal, permissions, curl|sh caveat,
+`[system_prompt] mcp_url`, `retention_days` × `budget_period = "total"`),
+`docs/keys-needed.md`, `llms.txt`, `SECURITY.md` (0.2.x, 20 admin tools, permissions,
+trust model, token scope, LAN MCP admin note); spec (`data-shapes.md`, `security.md`,
+`implementation-plan.md`, `glossary.md`, L0–L4/flows, `open-questions.md` state);
+the four bundled skills (`atomic-router`, `atomic-router-plugins`,
+`atomic-router-security`, `add-a-plugin`) and the plugin skills where behavior changed.
+The bundled-skills byte budget in `crates/mcp/src/skills.rs` (D153) is raised from 40 KiB
+to **48 KiB** (49,152 bytes); the four skills stay at or below it and lean. ADR bound
+headers are set to D1–D213 (D211–D213 appended by this stream).
+
+**Why.** D196–D210 were recorded only in ADRs (plus partial spec drifts); the user docs
+and skills still described v0.2.0 behavior (any-key MCP, alias without `/`, `merge_max =
+64`, `GET /mcp` stream, single-label launchd, 0644 state, no `run.json`, no `require_token`
+or `mcp_requires_token`), and the new `require_token` + tryout fixes no longer fit in
+40 KiB without gutting the coverage.
+
+**Cost.** Bundled skills prompt/list bytes rise at most 8 KiB (48 KiB cap); docs stay
+hand-maintained against the ADR log and drift on new behavior unless updated in the same
+change.
+
+**Refs.** D153, D193, D195, D196–D210, D211; `README.md`, `docs/{usage,plugins,self-hosting,keys-needed}.md`,
+`llms.txt`, `SECURITY.md`, `skills/*/SKILL.md`, `crates/provider-*/SKILL.md`,
+`spec/*.md`, `spec/L3-flows/*.md`, `crates/mcp/src/skills.rs`.
+
+**Tests.** `mcp::skills::tests::...` budget assertion (≤ 48 KiB);
+`p7_admin_ui` bundle strings; `cargo test --workspace` (docs-bearing tests such as
+`p13_distribution` bundled-skills count).
+
+---
+
+## D213 — v0.2.1 release prep: workspace/UI version 0.2.1 and `[plugins] default` ids at `v0.2.1`
+
+*2026-12-25*
+
+**Decision.** Workspace version `0.2.1` (`Cargo.toml`, `Cargo.lock` refreshed);
+`[plugins] default` GitHub ids use tag `v0.2.1` in `config/default.toml`,
+`PluginsConfig::default()`, the config default tests and the `spec/data-shapes.md` §2
+default block; `ui/package.json` + `ui/package-lock.json` at `0.2.1` (SPA `ui/dist`
+rebuilt for the D211 Connect note); `p13_distribution` fixture ids/outputs and the
+`run.json` version fixtures in `p14_service`/`p17_ops`/`runinfo` tests updated to
+`0.2.1` (no stale `0.2.0` assertions; the WIT contract stays `0.2.0`). No push, no tag.
+
+**Why.** Release prep for v0.2.1 after the tryout-fix streams D196–D210 and D211.
+
+**Cost.** A fresh install fetches assets from the `v0.2.1` release (the release must be
+cut with those assets); existing installs unaffected until reinstall.
+
+**Refs.** D194 (v0.2.0 prep), D147; `Cargo.toml`, `config/default.toml`,
+`crates/config/src/schema.rs`, `ui/package.json`, `spec/data-shapes.md`;
+`p13_distribution`, `p14_service`, `p17_ops`.
+
+**Tests.** `config::schema` default plugin-id tests, `p13_distribution`,
+full AGENTS verification sequence + conformance + `cd ui && npm ci && npm run build && npm
+run typecheck`.

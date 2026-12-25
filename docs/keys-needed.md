@@ -33,6 +33,19 @@ per-meter `used` / `included` / `remaining`; the published Free-plan included us
 | salary benchmarks | `m_salary_benchmarks` | 5 |
 | resume embeds | `m_resume_embeds` | 0 (needs a pay-as-you-go balance) |
 
+**Free-plan resume ingest.** `jobs_profile ingest` still tries `hirebase_embed_resume`
+first; with 0 included embeds it does not dead-end: a **text** resume is parsed locally
+into profile suggestions (`parsed_locally: true`, `uploaded: false`, normal result + the
+embed error and top-up URL `https://api.hirebase.org/v2/billing/portal`), while a
+**file** resume returns an `embed_failed` tool error naming the plan meter, the top-up
+portal and `jobs_profile set` as the alternative. `jobs_create_resume save embed:true`
+still saves the resume without embedding when the quota is exhausted
+(`saved: true, embedded: false`). `jobs_find_companies` with `estimate: true` accepts
+`limit: 0` and returns the total in `total_matches`; `jobs_match` on a role object without
+a description refetches the job with `hirebase_get_job` (`$0.005` per job, listed in
+`costs` and `refetched_job_ids`) — pass a description/requirements object or `job_ids` to
+skip it.
+
 Hiring Manager API (`hirebase_contacts`, used by `jobs_get_contacts`): 5 free lookups
 (`hiring_manager_free_lookups` in `hirebase_usage`), then included plan runs or $0.30
 per run that finds at least one contact; work-email reveal $0.05 and phone reveal $0.40
@@ -51,8 +64,12 @@ account.
 ## Application submission
 
 The `jobs` combo plugin sends a resume with `jobs_send_resume` through the Atomic Mail
-dependency (setting `api_key` on the `atomic-mail` plugin; `confirm: true` required after
-the user sees the preview). The alternatives below are optional backups:
+dependency (setting `api_key` on the `atomic-mail` plugin). Recipients (`to` and
+`reply_to`) must be `local@domain.tld`; the dry-run preview is a normal (non-error) result
+`{sent:false, needs_confirmation:true, preview, warnings, message}`, warns `no attachment`
+when `preview.attachment` is null, and `confirm: true` is required after the user sees it
+(the duplicate guard needs `resend: true` to repeat). The alternatives below are optional
+backups:
 
 | Key / capability | Why | Where to get it |
 | --- | --- | --- |

@@ -39,7 +39,7 @@ D95).
 | Router administration | 20 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63, D190) | — | admin API + MCP |
 | Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg` | admin listener, no auth |
 | Ops endpoints | status, readiness, Prometheus metrics (D136) | `GET /healthz`, `GET /readyz` (all listeners); `GET /metrics` (admin listener) | no auth; aggregate counters only |
-| MCP transport | Streamable HTTP, revision 2026-07-28 (stateless headers; `initialize` negotiates 2025-11-25; `GET /mcp` 405 `Allow: POST`), `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp` (`/mcp/` alias), any key | — | MCP (D32, D75, D204) |
+| MCP transport | Streamable HTTP, revision 2026-07-28 (stateless headers; `initialize` negotiates 2025-11-25; `GET /mcp` 405 `Allow: POST`), `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp` (`/mcp/` alias), any key or none unless `[mcp] require_token = true` (D211) | — | MCP (D32, D75, D204, D211) |
 | System-prompt injection | router instruction prepended as the first system message on every normalized chat request (`[system_prompt]`, D129; default names the MCP endpoint, the `atomic-router` skill and `search_tool`) | all three chat routes | chat data plane (`ingress`) |
 
 Standardized models are not exposed as MCP tools in v1 (D74). Server: `atomic-router` with

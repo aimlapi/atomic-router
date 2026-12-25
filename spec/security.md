@@ -1,4 +1,4 @@
-# Security — threat model and posture (D69, D135, D136, D199)
+# Security — threat model and posture (D69, D135, D136, D199, D211)
 
 Local, single-developer machine (D10). Trust boundary: the loopback interface by default;
 a deliberate off-loopback bind is allowed and warned about (D136). Everything below is the
@@ -15,12 +15,12 @@ v1 posture, with what is accepted explicitly.
 
 | Adversary | Path | Mitigation |
 | --- | --- | --- |
-| Malicious web page in a browser | Cross-origin requests / DNS rebinding to `127.0.0.1` ports | All listeners bind `127.0.0.1` by default (a non-loopback bind logs a WARN). No CORS headers by default; `[cors] allowed_origins` (opt-in) matches `*` or exact origins and adds `Access-Control-Allow-Origin`/`Vary`, with a 204 `OPTIONS` preflight. The MCP plane checks the `Host` header: loopback always, the bound IP when specific, any IP literal on a wildcard bind, and `[mcp] allowed_hosts` entries (D135) — anything else 403. Admin API requires a bearer token (`<managed_dir>/admin.token`, mode 0600, 32 random bytes hex, minimum 32 ASCII graphic chars, constant-time compare, generated at first boot; `atomic-router rotate-admin-token` rotates it live). POST/PUT on the data plane and admin REST require `application/json` (multipart only on `/v1/audio/transcriptions`) — wrong content type → 415 `unsupported_media_type` — and request bodies are capped at `body_limit_bytes` → 413 `payload_too_large` (D115). Data/MCP accept any key by design (D15) unless `[auth] data_tokens` is set; a web page can still spend on them; accepted. |
+| Malicious web page in a browser | Cross-origin requests / DNS rebinding to `127.0.0.1` ports | All listeners bind `127.0.0.1` by default (a non-loopback bind logs a WARN). No CORS headers by default; `[cors] allowed_origins` (opt-in) matches `*` or exact origins and adds `Access-Control-Allow-Origin`/`Vary`, with a 204 `OPTIONS` preflight. The MCP plane checks the `Host` header: loopback always, the bound IP when specific, any IP literal on a wildcard bind, and `[mcp] allowed_hosts` entries (D135) — anything else 403. Admin API requires a bearer token (`<managed_dir>/admin.token`, mode 0600, 32 random bytes hex, minimum 32 ASCII graphic chars, constant-time compare, generated at first boot; `atomic-router rotate-admin-token` rotates it live). POST/PUT on the data plane and admin REST require `application/json` (multipart only on `/v1/audio/transcriptions`) — wrong content type → 415 `unsupported_media_type` — and request bodies are capped at `body_limit_bytes` → 413 `payload_too_large` (D115). Data/MCP accept any key by design (D15) unless `[auth] data_tokens` is set; `[mcp] require_token = true` (with `[auth] data_tokens`) gates `/mcp` too (D211), though a web page can still spend on the data plane; accepted. |
 | Malicious plugin (third-party wasm) | Runs in-process next to keys and the database | Default-deny WASI: clocks, random and filesystem with one preopen `/data` (its own directory) (world imports `wasi:clocks`, `wasi:random`, `wasi:filesystem`, D85), no env, no stdio, no sockets. Outbound HTTP/WS only through host calls (`http-fetch`, `ws-connect`), host must match the descriptor's `hosts` allowlist (no port = any port on that host). `call-plugin` reaches only declared dependencies, after the host checks the dependency is installed and the entry/model exists in its catalog, in the dependency's own sandbox, depth ≤ 8, with the dependency's deadline capped by the outer one (D148). CPU budget 5 s (epoch preemption, structured abort), 256 MiB memory per instance and a deadline for every call: `describe_ms`/`install_ms`/`sync_ms`/the surface deadline (D82, D147). `get-setting` returns only the calling plugin's settings (a dependency's settings are not readable by the caller). Modules never touch SQLite or the managed directory outside `/data`; a dynamic plugin's snapshot is a JSON file in its own `/data` (D147). |
 | Dynamic catalog content | A compromised/changed provider list injects entries or prices | Catalogs go through the same descriptor validation (`shared::validate`: caps 8192 models/entries, 16 MiB descriptor, reserved names, `mcp_name` uniqueness); operator price edits survive refresh; a sync failure keeps the previous snapshot; `describe()`/`sync()` run in the plugin sandbox with its hosts allowlist (D147). |
 | Private repository token | `ATOMIC_ROUTER_GITHUB_TOKEN` sent to GitHub on install/fetch | Sent only to the configured GitHub base origin (`Authorization: Bearer`), dropped by reqwest on the cross-host redirect to the signed asset URL; never logged; error messages name the env var, not its value (D152). |
 | Supply chain | Wrong or swapped release asset | GitHub id pins `<org>/<repo>:<tag>:<asset>`; the wasm's sha256 is recorded at install and shown by `admin_plugins_get`; **no signature in v1** — trust anchor is the tag and the operator's choice (D31). Updating is naming a new tag. |
-| Other local processes / users | Loopback ports are reachable on the machine; shared hosts / NAS | Same-user trust accepted: data and MCP accept any key (D15) unless `[auth] data_tokens` requires `Authorization: Bearer <token>` or `x-api-key: <token>` (constant-time; per-token `[limits] rate_limit_rpm` optional) — any local process can otherwise spend. REST admin needs the token file (0600) to read settings or change configuration; the MCP admin tools are any-key by design (D79), so a process that can reach the MCP plane can read settings (secrets masked; `reveal=true` returns plaintext only with the admin bearer on the MCP request or `[mcp] reveal_secrets = true`, D135) and change configuration too. The router sets `umask(0o077)` at startup and keeps the whole managed tree private (D199): `managed_dir`, `plugins/`, every `plugins/<slug>/` and its `data/`, `models/` and `logs/` are mode 0700; `router.sqlite3` and its `-wal`/`-shm` sidecars, `admin.token`, `config.toml`, `run.json`, each `module.wasm`, plugin `/data` files (e.g. jobs profile/resume/applications) and service logs are mode 0600 (existing files/dirs are tightened at boot). Group/other users on the host cannot read keys or plugin PII (permissions are POSIX mode bits; no encryption at rest). `run.json` holds only pid, timestamp, bound listener addresses and version (no secrets; 0600); `Admin` responses, `/connect` and `connect` expose `admin_token_path` only, never the token. |
+| Other local processes / users | Loopback ports are reachable on the machine; shared hosts / NAS | Same-user trust accepted: data and MCP accept any key (D15) unless `[auth] data_tokens` requires `Authorization: Bearer <token>` or `x-api-key: <token>` (constant-time; per-token `[limits] rate_limit_rpm` optional) — any local process can otherwise spend. REST admin needs the token file (0600) to read settings or change configuration; the MCP admin tools are any-key by default (D79), so a process that can reach the MCP plane can read settings (secrets masked; `reveal=true` returns plaintext only with the admin bearer on the MCP request or `[mcp] reveal_secrets = true`, D135) and change configuration too — `[mcp] require_token = true` (D211) makes every `/mcp` request present a configured `[auth] data_tokens` token (401 otherwise, `initialize` included). The router sets `umask(0o077)` at startup and keeps the whole managed tree private (D199): `managed_dir`, `plugins/`, every `plugins/<slug>/` and its `data/`, `models/` and `logs/` are mode 0700; `router.sqlite3` and its `-wal`/`-shm` sidecars, `admin.token`, `config.toml`, `run.json`, each `module.wasm`, plugin `/data` files (e.g. jobs profile/resume/applications) and service logs are mode 0600 (existing files/dirs are tightened at boot). Group/other users on the host cannot read keys or plugin PII (permissions are POSIX mode bits; no encryption at rest). `run.json` holds only pid, timestamp, bound listener addresses and version (no secrets; 0600); `Admin` responses, `/connect` and `connect` expose `admin_token_path` only, never the token. |
 | Malicious upstream | Response content | Not interpreted beyond translation; no prompt or response content is stored in records (D25, D68), except extracted media output URLs/metadata (`media_output`, up to 8 items, URL ≤ 2,048 chars) on media invocations (D143). Those URLs are untrusted provider-controlled data: the admin UI renders them only as links and image/video/audio previews in the record detail (admin listener, bearer-gated SPA); they are never interpreted by the router. |
 | Key leakage through output | Admin responses, records, errors, logs | Secret settings are masked `"••••"` in `admin_settings_list` unless `reveal=true` (REST, bearer-gated) or `reveal=true` over MCP with the admin bearer or `[mcp] reveal_secrets = true` (D135); keys never appear in request records, error messages or `tracing` logs, and `/metrics` carries aggregate counters only. |
 
@@ -41,12 +41,18 @@ v1 posture, with what is accepted explicitly.
 - **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 20 admin
   tools — the admin token protects the REST admin listener only, not the MCP admin tools
   (D79); a local process that can reach the MCP plane can already run tools and spend.
-  Anything reaching `/mcp` can call all `admin_*` tools. `admin_settings_list
-  {"reveal": true}` returns plaintext secrets only when the request carries the admin
-  bearer token or `[mcp] reveal_secrets = true`; otherwise `reveal` is ignored and secrets
-  stay masked `"••••"` (`null` when unset). The plane's `Host` allowlist is loopback +
-  the bound address + `[mcp] allowed_hosts` + any IP literal on a wildcard bind (D135),
-  logged at boot; other Host values 403.
+  Unless `[mcp] require_token = true` (D211): then every `/mcp` request (`initialize`
+  included, POST and GET) must carry `Authorization: Bearer <token>` or `x-api-key:
+  <token>` matching one of `[auth] data_tokens` (constant-time), else 401 `unauthorized`
+  in the OpenAI envelope; a matching token still grants all 20 admin tools and the data
+  plane's token scope is the same list. Anything reaching `/mcp` can call all `admin_*`
+  tools. `admin_settings_list {"reveal": true}` returns plaintext secrets only when the
+  request carries the admin bearer token or `[mcp] reveal_secrets = true`; otherwise
+  `reveal` is ignored and secrets stay masked `"••••"` (`null` when unset). The plane's
+  `Host` allowlist is loopback + the bound address + `[mcp] allowed_hosts` + any IP
+  literal on a wildcard bind (D135), logged at boot; other Host values 403. A LAN bind
+  (`0.0.0.0:8788`) exposes the MCP admin tools to the network unless `[mcp] require_token
+  = true` is set (or the listener is firewalled / behind a proxy).
 - **Admin plane** (`127.0.0.1:8789`, `/api/v1/admin/*`): `Authorization: Bearer <token>`
   required on every request; missing/wrong → 401 `unauthorized`; comparison is
   constant-time and the token is re-read from `<managed_dir>/admin.token` per request so
@@ -116,8 +122,11 @@ The plugin's `/data` snapshot, profile/resume files and application log stay loc
 
 - Any local process (or web page able to send a simple request) can spend provider keys via
   data/MCP — zero-setup is the point (D15); the admin token gates the REST admin listener
-  only, the MCP admin tools are any-key (D79). Setting `[auth] data_tokens` closes the data
-  plane; the MCP plane stays any-key (it is the agent-facing admin plane).
+  only, the MCP admin tools are any-key by default (D79). Setting `[auth] data_tokens`
+  closes the data plane; `[mcp] require_token = true` (with the same `data_tokens`) closes
+  the MCP plane too (D211) — by default the MCP plane stays any-key (it is the agent-facing
+  admin plane). A LAN MCP bind therefore exposes all 20 admin tools unless `require_token`
+  is set.
 - On a wildcard MCP bind any IP-literal `Host` passes the allowlist (hostnames still need
   `[mcp] allowed_hosts`); the data plane has no Host check (D136).
 - Plugins are unsigned; the operator trusts the exact GitHub tag they install (D31, D69).
@@ -131,6 +140,9 @@ The plugin's `/data` snapshot, profile/resume files and application log stay loc
   first-boot `config.toml` (which can hold `[auth] data_tokens`) are protected by
   filesystem permissions (mode 0600, D135, D136).
 - No audit log beyond request records (D68) and the INFO admin-op lines (D136); admin
-  operations are traced through `tracing`.
+  operations are traced through `tracing`. Logs are 0600 inside a 0700 `logs/` directory
+  (D199). The backup set is `router.sqlite3` (SQLite `.backup`), `admin.token`,
+  `config.toml` and `plugins/` (D198); keep the backup 0600 in a 0700 directory — it holds
+  provider keys in plaintext and `config.toml` can hold `[auth] data_tokens`.
 - `/metrics` and the health endpoints are unauthenticated on the admin listener
   (aggregate counts only; no secrets).

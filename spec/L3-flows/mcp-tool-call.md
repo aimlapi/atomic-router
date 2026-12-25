@@ -57,11 +57,15 @@ sequenceDiagram
   plugin's `described_at` is older than `refresh_min_interval_ms` (single flight), retries
   the lookup once, then answers `-32602` if still unknown. `tools/list` and `search_tool`
   never trigger lazy refresh.
-- Registered MCP name = composite name (D64). `search_tool` is FTS5 `bm25` over
-  `entries_fts` (mcp_name, local name, description, tags, schema text), default limit 10,
-  clamped to 1..50; its result is text content JSON
-  `{"results":[{"name","description","plugin_id","score"}]}` where `name` is the registered
-  `mcp_name` (data-shapes §6). `tools/list` is sorted by name, page 100.
+- Registered MCP name = composite name (D64). `search_tool` is FTS5 over `entries_fts`
+  (mcp_name, local name, description, tags, schema text): the query is split into words,
+  stopwords and 1-char tokens are dropped, an OR of prefix terms is built, and ranking is
+  known-price entries first, then `bm25` ascending, then `sort_price`, then `mcp_name`
+  (D204); default limit 10, clamped to 1..50; a zero-result response adds a `hint`. Its
+  result is text content JSON `{"results":[{"name","description","plugin_id","score"}]}`
+  where `name` is the registered `mcp_name` (data-shapes §6). `tools/list` order is
+  `search_tool`, then the 20 admin tools sorted by name, then catalog entries sorted by
+  `mcp_name`, page 100 (D204).
 - **Addressing rule (D90):** `surface = entry.kind` (deadline `tool_run_ms` for `tool`,
   `media_ms` for `media`), `entry = manifest.name` (plugin-local), payload is the full
   `atomic-router.opaque.request/v1` envelope including `schema`; the attempt row records

@@ -168,6 +168,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
                 admin: admin_addr,
             },
             data_tokens_count,
+            resolved.config.mcp.require_token,
         ),
     );
     // Retention prune at boot and every 24 h (data-shapes §1, D68; dropped counter D89).
@@ -287,6 +288,8 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
             reveal_secrets: resolved.config.mcp.reveal_secrets,
+            require_token: resolved.config.mcp.require_token,
+            data_tokens: resolved.config.auth.data_tokens.clone(),
             host_allowlist: mcp_allowlist,
         },
         managed_dir: resolved.managed_dir.clone(),
@@ -678,6 +681,7 @@ pub async fn connect(
                         &ui_url,
                         &token_path.display().to_string(),
                         resolved.config.auth.data_tokens.len(),
+                        resolved.config.mcp.require_token,
                         serde_json::json!({}),
                         0,
                         0,
@@ -740,6 +744,7 @@ fn connect_info_from_addrs(
         &ui_url,
         &token_path.display().to_string(),
         resolved.config.auth.data_tokens.len(),
+        resolved.config.mcp.require_token,
         serde_json::json!({}),
         0,
         0,

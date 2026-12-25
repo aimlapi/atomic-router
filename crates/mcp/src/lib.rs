@@ -1,6 +1,6 @@
 //! MCP plane: `rmcp` 3.17 Streamable HTTP server at `/mcp` (MCP revision 2026-07-28,
-//! stateless, any key; data-shapes §7, D32, D41, D47, D63, D64, D70, D75, D79, D104,
-//! D105).
+//! stateless, any key unless `[mcp] require_token = true` (D211); data-shapes §7, D32,
+//! D41, D47, D63, D64, D70, D75, D79, D104, D105).
 
 pub mod hosts;
 pub mod server;
@@ -40,6 +40,11 @@ pub struct McpConfig {
     /// `[mcp] reveal_secrets`: `admin_settings_list reveal=true` over MCP returns plaintext
     /// secrets without the admin bearer token (D135).
     pub reveal_secrets: bool,
+    /// `[mcp] require_token` (D211): every `/mcp` request must carry one of
+    /// `[auth] data_tokens` as `Authorization: Bearer <token>` or `x-api-key`.
+    pub require_token: bool,
+    /// `[auth] data_tokens` values checked when `require_token` is true (D211).
+    pub data_tokens: Vec<String>,
     /// The Host-header allowlist derived from `listen.mcp` + `[mcp] allowed_hosts` (D135).
     pub host_allowlist: HostAllowlist,
 }
@@ -181,6 +186,39 @@ async fn request_id_middleware(
             "Forbidden: Host header is not allowed",
         )
             .into_response();
+    }
+    // `[mcp] require_token` (D211): every `/mcp` request (`initialize` included) must
+    // carry one of `[auth] data_tokens` as `Authorization: Bearer <token>` or `x-api-key`.
+    if state.config.require_token {
+        let presented = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::to_string)
+            .or_else(|| {
+                request
+                    .headers()
+                    .get("x-api-key")
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::to_string)
+            });
+        let authorized = presented.as_deref().is_some_and(|token| {
+            state.config.data_tokens.iter().any(|allowed| {
+                atomic_router_shared::auth::constant_time_eq(allowed.as_bytes(), token.as_bytes())
+            })
+        });
+        if !authorized {
+            let error = atomic_router_shared::error::RouterError::new(
+                atomic_router_shared::error::ErrorKind::Unauthorized,
+                "MCP endpoint requires a configured token: Authorization: Bearer <token> or x-api-key: <token>",
+            );
+            return (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(error.openai_envelope()),
+            )
+                .into_response();
+        }
     }
     if request.method() != Method::POST {
         return method_not_allowed();

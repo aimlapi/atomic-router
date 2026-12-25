@@ -314,6 +314,8 @@ export interface ConnectInfo {
   ui_url: string;
   admin_token_path: string;
   client_key: ConnectClientKey;
+  /** `[mcp] require_token` (D211): every `/mcp` request needs a configured data token. */
+  mcp_requires_token: boolean;
   models: Record<string, number>;
   counts: { plugins: number; tools: number };
   skills_uri: string;

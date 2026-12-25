@@ -191,6 +191,7 @@ pub fn connect_info_json(
     ui_url: &str,
     admin_token_path: &str,
     data_tokens_count: usize,
+    mcp_requires_token: bool,
     models: Value,
     plugins: usize,
     tools: usize,
@@ -208,6 +209,7 @@ pub fn connect_info_json(
         "ui_url": ui_url,
         "admin_token_path": admin_token_path,
         "client_key": client_key_info(data_tokens_count),
+        "mcp_requires_token": mcp_requires_token,
         "models": models,
         "counts": { "plugins": plugins, "tools": tools },
         "skills_uri": SKILLS_URI,
@@ -232,6 +234,11 @@ pub fn render_connect_summary(info: &Value) -> String {
         text(&info["client_key"]["mode"]),
         text(&info["client_key"]["note"]),
     ));
+    if info["mcp_requires_token"].as_bool() == Some(true) {
+        out.push_str(
+            "MCP auth: [mcp] require_token = true — every /mcp request (initialize included) needs one of the configured [auth] data_tokens.\n",
+        );
+    }
     if let Some(models) = info["models"].as_object()
         && !models.is_empty()
     {
@@ -321,6 +328,7 @@ impl Control {
             &ui_url,
             &self.admin_token_path().display().to_string(),
             self.data_tokens_count,
+            self.mcp_requires_token,
             models_by_surface(self)?,
             plugins,
             tools,

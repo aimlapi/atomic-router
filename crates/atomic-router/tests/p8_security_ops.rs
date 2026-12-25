@@ -8,6 +8,7 @@ mod support;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 use atomic_router_shared::surface::{
@@ -913,6 +914,130 @@ async fn p8_data_plane_tokens_and_cors() {
             .get("access-control-allow-origin")
             .is_none()
     );
+}
+
+#[tokio::test]
+async fn p8_mcp_require_token() {
+    let h = Harness::start_with(
+        "[mcp]\nrequire_token = true\n\n[auth]\ndata_tokens = [\"secret-token-1\", \"secret-token-2\"]\n",
+    );
+    let client = reqwest::Client::new();
+    let initialize = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2025-11-25",
+            "capabilities": {},
+            "clientInfo": {"name": "test", "version": "1.0"},
+        },
+    });
+
+    // initialize and tools/call without a token (or with a wrong one) → 401 unauthorized
+    // in the data-plane envelope; `initialize` is included (D211).
+    for token in [None, Some("wrong-token")] {
+        let mut request = client
+            .post(h.mcp_url("/mcp"))
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .json(&initialize);
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 401);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "unauthorized");
+        assert_eq!(body["error"]["type"], "unauthorized");
+    }
+    let (status, _, text) = mcp_call_raw(&h, "admin_plugins_list", json!({}), None, None).await;
+    assert_eq!(status, 401, "{text}");
+    assert_eq!(parse_jsonrpc(&text)["error"]["code"], "unauthorized");
+
+    // Either configured token authenticates via Authorization: Bearer or x-api-key.
+    let response = client
+        .post(h.mcp_url("/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .bearer_auth("secret-token-1")
+        .json(&initialize)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let init = parse_jsonrpc(&response.text().await.unwrap());
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+
+    let (status, _, text) = mcp_call_raw(
+        &h,
+        "admin_plugins_list",
+        json!({}),
+        None,
+        Some("secret-token-2"),
+    )
+    .await;
+    assert_eq!(status, 200, "{text}");
+    assert_eq!(parse_jsonrpc(&text)["result"]["isError"], json!(false));
+
+    let response = client
+        .post(h.mcp_url("/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "admin_plugins_list")
+        .header("x-api-key", "secret-token-1")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "admin_plugins_list", "arguments": {}, "_meta": mcp_meta()},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = parse_jsonrpc(&response.text().await.unwrap());
+    assert_eq!(body["result"]["isError"], json!(false), "{body}");
+
+    // GET /mcp is authenticated first: no token → 401, with a token → 405 Allow: POST.
+    let response = client.get(h.mcp_url("/mcp")).send().await.unwrap();
+    assert_eq!(response.status(), 401);
+    let response = client
+        .get(h.mcp_url("/mcp"))
+        .bearer_auth("secret-token-1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 405);
+    assert_eq!(response.headers()["allow"], "POST");
+
+    // /healthz on the MCP listener stays unauthenticated.
+    let (status, _, _) = get_text(&h, &h.mcp_url("/healthz")).await;
+    assert_eq!(status, 200);
+
+    // `require_token = true` with empty `[auth] data_tokens` is a config error at boot.
+    let home = tempfile::tempdir().unwrap();
+    let managed = home.path().join("managed");
+    let config_path = home.path().join("config.toml");
+    std::fs::write(
+        &config_path,
+        format!(
+            "[listen]\ndata = \"127.0.0.1:0\"\nmcp = \"127.0.0.1:0\"\nadmin = \"127.0.0.1:0\"\n\n[database]\npath = \"{}/router.sqlite3\"\n\n[paths]\nmanaged_dir = \"{}\"\n\n[plugins]\ndefault = []\n\n[mcp]\nrequire_token = true\n",
+            managed.display(),
+            managed.display(),
+        ),
+    )
+    .unwrap();
+    let output = Command::new(BIN)
+        .arg("--config")
+        .arg(&config_path)
+        .env("HOME", home.path())
+        .output()
+        .expect("run binary");
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("mcp.require_token"), "{stderr}");
 }
 
 #[tokio::test]

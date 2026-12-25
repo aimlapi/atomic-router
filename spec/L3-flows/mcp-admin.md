@@ -4,8 +4,9 @@
   the matching route under `/api/v1/admin`.
 - **Preconditions.** Router running; for REST, `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (D69, D79; constant-time, rotatable live). The MCP admin
-  tools are any-key (D79) but the MCP plane checks the `Host` allowlist (D135); anything
-  reaching `/mcp` can call all `admin_*` tools.
+  tools are any-key by default (D79) unless `[mcp] require_token = true` (then every `/mcp`
+  request carries a configured `[auth] data_tokens` token, D211) and the MCP plane checks
+  the `Host` allowlist (D135); anything reaching `/mcp` can call all `admin_*` tools.
 - **REST request rules (D203).** `Content-Type: application/json` is required only when
   the request has a body; empty-body POST/PUT/DELETE needs no Content-Type. Plugin
   references in `admin_plugins_get` and the settings routes accept the unique short name /
@@ -43,8 +44,9 @@ sequenceDiagram
   [`data-shapes.md`](../data-shapes.md) §6.
 - REST auth: bearer token checked by `control` on every REST request (constant-time,
   re-read from `admin.token` per request, D136); missing/wrong → 401 `unauthorized`
-  envelope. MCP admin tools ride the any-key MCP plane (D15, D79) — they need no token and
-  may read settings and change configuration. `admin_settings_list {"reveal": true}` over
+  envelope. MCP admin tools ride the MCP plane (D15, D79) — any-key by default, or gated by
+  `[mcp] require_token = true` + `[auth] data_tokens` (D211); they need no admin token
+  and may read settings and change configuration. `admin_settings_list {"reveal": true}` over
   MCP returns plaintext secrets only with the admin bearer on the MCP request or `[mcp]
   reveal_secrets = true`; otherwise it is masked like `reveal=false` (D135). Every admin op
   logs one INFO `admin op` line (`op`, `surface`, `ok`, `error_code`, D136).

@@ -204,6 +204,7 @@ async fn p16_connect_rest_and_mcp_any_key_mode() {
             "fresh install {surface}: {rest}"
         );
     }
+    assert_eq!(rest["mcp_requires_token"], json!(false), "{rest}");
     assert_eq!(rest["counts"], json!({"plugins": 0, "tools": 0}));
     assert!(
         !rest_text.contains(&h.admin_token),
@@ -316,6 +317,60 @@ async fn p16_connect_required_data_tokens_mode() {
     for secret in ["secret-token-1", "secret-token-2", h.admin_token.as_str()] {
         assert!(!mcp_text.contains(secret), "MCP leaked {secret}");
     }
+}
+
+#[tokio::test]
+async fn p16_connect_mcp_requires_token_flag() {
+    let h = Harness::start_with(
+        "[mcp]\nrequire_token = true\n\n[auth]\ndata_tokens = [\"secret-token-1\"]\n",
+    );
+    let (status, rest, _) = admin_connect(&h, Some(&h.admin_token)).await;
+    assert_eq!(status, 200, "{rest}");
+    assert_eq!(rest["mcp_requires_token"], json!(true), "{rest}");
+    assert_eq!(rest["client_key"]["mode"], "required", "{rest}");
+    assert_eq!(rest["client_key"]["required_keys_count"], 1, "{rest}");
+
+    // Over MCP with require_token on, the connect op needs the configured data token.
+    let response = reqwest::Client::new()
+        .post(h.mcp_url("/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "admin_connect_info")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "admin_connect_info", "arguments": {}, "_meta": mcp_meta()},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 401);
+    let response = reqwest::Client::new()
+        .post(h.mcp_url("/mcp"))
+        .header("Content-Type", "application/json")
+        .header("Accept", "application/json, text/event-stream")
+        .header("MCP-Protocol-Version", "2026-07-28")
+        .header("Mcp-Method", "tools/call")
+        .header("Mcp-Name", "admin_connect_info")
+        .bearer_auth("secret-token-1")
+        .json(&json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "admin_connect_info", "arguments": {}, "_meta": mcp_meta()},
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body = parse_jsonrpc(&response.text().await.unwrap());
+    let payload: Value =
+        serde_json::from_str(body["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(payload, rest, "REST/MCP connect parity");
+    assert_eq!(payload["mcp_requires_token"], json!(true));
 }
 
 fn free_port() -> u16 {

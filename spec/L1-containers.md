@@ -54,7 +54,7 @@ flowchart TB
   a configured token, otherwise `atomic-router-local` is the sample key); the REST admin
   plane requires the bearer token
   from `<managed_dir>/admin.token` (D69, D79, min 32 chars, constant-time, live rotation);
-  the MCP admin tools are any-key and bounded by the `Host` allowlist (D135); `/healthz`
+  the MCP admin tools are any-key unless `[mcp] require_token = true` (D211), and bounded by the `Host` allowlist (D135); `/healthz`
   and `/readyz` (all listeners) and `/metrics` (admin) need no auth (D136).
 - **The router holds the provider keys.** Provider modules declare the settings they need
   (keys are settings of kind `secret`); the operator sets their values in SQLite; the router

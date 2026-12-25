@@ -7,7 +7,8 @@ description: Build a wasm provider module for atomic-router and install it with 
 
 A plugin is a wasm component typed by the WIT package `atomic-router:provider@0.2.0`
 (`wit/provider.wit` in the atomic-router repository). It exports `describe`, `install`,
-`sync` and one generic `invoke` (covering every surface) and may call the `host-api` imports
+`sync` and one generic `invoke` (covering every surface); `/data` files must be written
+0600 in 0700 dirs (the host runs with `umask 0o077`, D199). It may call the `host-api` imports
 (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`, `now-ms`) plus WASI 0.3
 clocks, random and filesystem with one preopen `/data` (its private data directory).
 Outbound HTTP/WS hosts must be listed in the descriptor's `hosts`.
@@ -51,7 +52,8 @@ bundled wasm-component-ld and produces the same component.)
   and `description` frontmatter)
 - `settings`: `name`, `kind` (`string|secret|bool|number|url`), `required`, `default`,
   `description`
-- `hosts`: exact hostnames or `host:port` entries for `http-fetch` / `ws-connect`
+- `hosts`: exact hostnames or `host:port` entries for `http-fetch` / `ws-connect` (both
+  checked; an entry without a port allows any port on that host)
 
 Limits: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills (≤ 32 files,
 ≤ 128 KiB each), ≤ 16 dependencies, ≤ 16 MiB serialized descriptor (monid's 5,202-entry
@@ -127,8 +129,12 @@ does not validate `arguments` against `input_schema` — reject missing or wrong
 The registered name is lowercased, every char outside `[a-z0-9_-]` becomes `_`, and names
 over 64 chars become `raw[..55] + "_" + sha256_hex(raw)[..8]`. Reserved names:
 `search_tool`, `admin_*`. `tools/list`, `search_tool`, and the chat `tools` merge expose
-the registered name; `tools/call` also accepts the declared name when exactly one
-installed entry has it (an ambiguous short name errors with the candidate list). Skills
+the registered name; `tools/call` and `/v1/images/generations` also accept a
+provider-qualified `<short>:<local_name>` (e.g. `fal:image_generate`) where `<short>` is
+the `local:<stem>` stem or the GitHub asset stem minus `.wasm` and without a leading
+`atomic_router_provider_` — name shipped assets `atomic_router_provider_<short>.wasm` —
+then the declared name when exactly one installed entry has it (ambiguity lists
+priced-first candidates plus a resolvable example, D201). Skills
 are served at `skill://<plugin-slug>/<skill>/SKILL.md` (local slug
 `local_<wasm-stem>`); the short `skill://<skill>/SKILL.md` also resolves when exactly one
 owner declares that skill name. `skills/list` shows the canonical URIs.
@@ -176,6 +182,10 @@ tool:
   oversized or non-wasm local `/absolute/path/module.wasm` is a `400 invalid_request`
   (`details.field = "source"`) and leaves no `plugins/<slug>` directory or catalog rows
   (D136).
+- A database-only restore self-heals your plugin by re-fetching `module.wasm` from the
+  recorded source id (GitHub ids need network; a local `/abs/file.wasm` install must be
+  reinstalled), keeping settings and operator prices; a failed re-fetch marks `status =
+  "error"` with `status_error` (D198).
 - `admin_plugins_refresh` re-describes the plugin and, for a dynamic plugin, calls
   `sync()` first; `admin_plugins_remove` deletes it (record, catalog rows, module, data
   directory; 409 with `details.dependents` unless `force=true`);
