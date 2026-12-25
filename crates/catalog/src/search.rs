@@ -1,9 +1,10 @@
-//! `search_tool`: FTS5 `bm25` over `entries_fts` (data-shapes §6/§7, D70, D104).
+//! `search_tool`: FTS5 `bm25` over `entries_fts` (data-shapes §6/§7, D70, D104, D204).
 //!
-//! Query handling lives in `store` (`Db::search_entries_fts`): whitespace terms are
-//! wrapped as FTS5 quoted phrases (inner `"` doubled) and ANDed; empty query → no results;
-//! `limit` is clamped to 1..=50; results are ordered by `bm25` ascending, ties `mcp_name`
-//! ascending, and `name` is the registered `mcp_name`.
+//! Query handling lives in `store` (`Db::search_entries_fts`): word tokens are prefix
+//! terms ORed together with stopwords dropped; empty query → no results; `limit` is
+//! clamped to 1..=50; known-price entries rank before unknown-price ones, then `bm25`
+//! ascending, then `sort_price`, ties `mcp_name` ascending; `name` is the registered
+//! `mcp_name`.
 
 use atomic_router_shared::error::RouterError;
 use atomic_router_shared::price::Price;

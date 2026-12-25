@@ -76,7 +76,8 @@ pub fn router(state: Arc<McpState>) -> Router {
         config,
     );
     Router::new()
-        .route_service("/mcp", service)
+        .route_service("/mcp", service.clone())
+        .route_service("/mcp/", service)
         .route("/healthz", axum::routing::get(healthz))
         .route("/readyz", axum::routing::get(readyz))
         .layer(middleware::from_fn_with_state(
@@ -125,7 +126,15 @@ fn jsonrpc_response(status: StatusCode, code: i64, message: &str) -> Response {
 }
 
 fn method_not_allowed() -> Response {
-    jsonrpc_response(StatusCode::METHOD_NOT_ALLOWED, -32601, "method not found")
+    let mut response = jsonrpc_response(
+        StatusCode::METHOD_NOT_ALLOWED,
+        -32601,
+        "Method Not Allowed: the atomic-router MCP endpoint is stateless Streamable HTTP and accepts POST JSON-RPC requests only; POST to /mcp with Accept: application/json, text/event-stream",
+    );
+    response
+        .headers_mut()
+        .insert(header::ALLOW, HeaderValue::from_static("POST"));
+    response
 }
 
 async fn fallback() -> Response {
@@ -140,14 +149,17 @@ fn is_tools_call(value: &Value) -> bool {
 
 /// Buffers the `/mcp` POST body to detect `tools/call`, allocates a UUIDv7 for it (visible
 /// to the handler through the HTTP request extensions) and sets `X-Request-Id` on the
-/// response. Non-POST methods on `/mcp` answer 405 JSON-RPC `-32601` (stateless server: no
-/// server-initiated GET stream, D107); other paths pass through to the 404 fallback.
+/// response. Non-POST methods on `/mcp` (and `/mcp/`) answer 405 with `Allow: POST` and a
+/// human JSON-RPC `-32601` message (stateless server: no server-initiated GET stream,
+/// D107, D204); `/mcp/` POST requests are treated as `/mcp`; other paths pass through to
+/// the 404 fallback.
 async fn request_id_middleware(
     State(state): State<Arc<McpState>>,
     request: Request,
     next: Next,
 ) -> Response {
-    if request.uri().path() != "/mcp" {
+    // `/mcp/` is the same endpoint as `/mcp` (D204).
+    if !matches!(request.uri().path(), "/mcp" | "/mcp/") {
         return next.run(request).await;
     }
     let host = request

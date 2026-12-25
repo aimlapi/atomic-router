@@ -25,6 +25,7 @@ use serde_json::{Map, Value, json};
 use crate::attempts::{self, AttemptFailure};
 use crate::{IngressState, errors, now_ms, routes};
 
+/// Fallback example used when no media entry is registered at all (D201).
 const IMAGE_ENTRY_HINT: &str = "image_generate";
 
 pub(crate) async fn handle(
@@ -60,7 +61,7 @@ struct ImageRequest {
     size: Option<(u64, u64)>,
 }
 
-fn parse_request(body: &Value) -> Result<ImageRequest, RouterError> {
+fn parse_request(body: &Value, example: &str) -> Result<ImageRequest, RouterError> {
     let object = body.as_object().ok_or_else(|| {
         RouterError::new(
             ErrorKind::InvalidRequest,
@@ -71,7 +72,12 @@ fn parse_request(body: &Value) -> Result<ImageRequest, RouterError> {
         .get("model")
         .and_then(Value::as_str)
         .filter(|model| !model.is_empty())
-        .ok_or_else(|| invalid("model", "missing or empty `model`"))?
+        .ok_or_else(|| {
+            invalid(
+                "model",
+                format!("missing or empty `model` (for example `{example}`)"),
+            )
+        })?
         .to_string();
     let prompt = object
         .get("prompt")
@@ -221,32 +227,44 @@ async fn resolve_media_entry(
         }
         resolution = lookup(state)?;
     }
+    let example = state
+        .catalog
+        .media_example()?
+        .unwrap_or_else(|| IMAGE_ENTRY_HINT.to_string());
     let suggestions = match resolution {
         ToolResolution::Found(entry) => {
             if entry.kind != EntryKind::Media {
                 return Err(invalid(
                     "model",
                     format!(
-                        "model `{model}` resolves to tool entry `{}`; /v1/images/generations requires a media entry such as `{IMAGE_ENTRY_HINT}`",
+                        "model `{model}` resolves to tool entry `{}`; /v1/images/generations requires a media entry (for example `{example}`)",
                         entry.local_name
                     ),
                 ));
             }
             return Ok(entry);
         }
-        ToolResolution::Ambiguous(candidates) => {
-            return Err(invalid(
-                "model",
+        ToolResolution::Ambiguous {
+            candidates,
+            example: candidate_example,
+        } => {
+            return Err(RouterError::new(
+                ErrorKind::InvalidRequest,
                 format!(
-                    "model `{model}` is ambiguous: matches {}; pass the registered mcp_name",
+                    "model `{model}` is ambiguous: matches {}; use a provider-qualified name such as `{candidate_example}` or one of the registered names",
                     candidates.join(", ")
                 ),
-            ));
+            )
+            .with_details(json!({
+                "field": "model",
+                "candidates": candidates,
+                "example": candidate_example,
+            })));
         }
         ToolResolution::NotFound(suggestions) => suggestions,
     };
     let mut message = format!(
-        "unknown model `{model}`: /v1/images/generations resolves `model` to a catalog media entry (for example `{IMAGE_ENTRY_HINT}`); use search_tool to list them"
+        "unknown model `{model}`: /v1/images/generations resolves `model` to a catalog media entry (for example `{example}`); use search_tool to list them"
     );
     if !suggestions.is_empty() {
         message.push_str(&format!("; did you mean: {}?", suggestions.join(", ")));
@@ -452,9 +470,10 @@ async fn invoke_entry(
                 .unwrap_or(false);
             if is_error {
                 let (code, message) = opaque_error(&blocks);
-                return failed(AttemptFailure::Provider(RouterError::provider_error(
-                    502, code, message,
-                )));
+                return failed(AttemptFailure::Provider(
+                    RouterError::provider_error(502, code, message)
+                        .with_details(json!({ "provider": entry.plugin_id })),
+                ));
             }
             let data: Vec<Value> = extract_media_outputs(&blocks)
                 .into_iter()
@@ -539,7 +558,11 @@ async fn run(
     total_deadline: tokio::time::Instant,
 ) -> Result<Response, RouterError> {
     let body = read_json_body(&state, request, total_deadline).await?;
-    let parsed = parse_request(&body)?;
+    let example = state
+        .catalog
+        .media_example()?
+        .unwrap_or_else(|| IMAGE_ENTRY_HINT.to_string());
+    let parsed = parse_request(&body, &example)?;
     let entry = resolve_media_entry(&state, &parsed.model, total_deadline).await?;
     let arguments = entry_arguments(&entry, &parsed)?;
     let tracker = attempts::CallTracker::new(&request_id, total_deadline);
@@ -644,45 +667,61 @@ mod tests {
 
     #[test]
     fn parses_openai_images_request_and_validates_fields() {
-        let parsed = parse_request(&json!({
-            "model": "image_generate", "prompt": "a cat", "n": 2,
-            "size": "1024x768", "response_format": "url", "extra": true
-        }))
+        let parsed = parse_request(
+            &json!({
+                "model": "image_generate", "prompt": "a cat", "n": 2,
+                "size": "1024x768", "response_format": "url", "extra": true
+            }),
+            "fal:image_generate",
+        )
         .unwrap();
         assert_eq!(parsed.model, "image_generate");
         assert_eq!(parsed.prompt, "a cat");
         assert_eq!(parsed.n, Some(2));
         assert_eq!(parsed.size, Some((1024, 768)));
         assert_eq!(
-            parse_request(&json!({"prompt": "x"})).unwrap_err().details,
+            parse_request(&json!({"prompt": "x"}), "fal:image_generate")
+                .unwrap_err()
+                .details,
             Some(json!({"field": "model"}))
         );
         assert_eq!(
-            parse_request(&json!({"model": "m"})).unwrap_err().details,
-            Some(json!({"field": "prompt"}))
-        );
-        assert_eq!(
-            parse_request(&json!({"model": "m", "prompt": " "}))
+            parse_request(&json!({"model": "m"}), "fal:image_generate")
                 .unwrap_err()
                 .details,
             Some(json!({"field": "prompt"}))
         );
         assert_eq!(
-            parse_request(&json!({"model": "m", "prompt": "x", "n": 0}))
+            parse_request(&json!({"model": "m", "prompt": " "}), "fal:image_generate")
                 .unwrap_err()
                 .details,
+            Some(json!({"field": "prompt"}))
+        );
+        assert_eq!(
+            parse_request(
+                &json!({"model": "m", "prompt": "x", "n": 0}),
+                "fal:image_generate"
+            )
+            .unwrap_err()
+            .details,
             Some(json!({"field": "n"}))
         );
         assert_eq!(
-            parse_request(&json!({"model": "m", "prompt": "x", "size": "big"}))
-                .unwrap_err()
-                .details,
+            parse_request(
+                &json!({"model": "m", "prompt": "x", "size": "big"}),
+                "fal:image_generate"
+            )
+            .unwrap_err()
+            .details,
             Some(json!({"field": "size"}))
         );
         assert_eq!(
-            parse_request(&json!({"model": "m", "prompt": "x", "response_format": "b64_json"}))
-                .unwrap_err()
-                .details,
+            parse_request(
+                &json!({"model": "m", "prompt": "x", "response_format": "b64_json"}),
+                "fal:image_generate"
+            )
+            .unwrap_err()
+            .details,
             Some(json!({"field": "response_format"}))
         );
     }

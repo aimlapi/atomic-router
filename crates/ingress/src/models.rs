@@ -1,14 +1,17 @@
 //! `GET /v1/models`: canonical names of all standardized-surface models (deduplicated,
 //! sorted by id ascending) in the OpenAI shape, or the Anthropic shape iff
 //! `anthropic-version` or `x-api-key` is present (data-shapes §5, D76). Opt-in
-//! `?include=pricing,aliases` adds per-model effective prices and aliases (D141).
+//! `?include=pricing,aliases` adds per-model effective prices and aliases (D141);
+//! `?surface=chat,embedding` (repeatable or comma-separated) filters by model surface
+//! (D202).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use atomic_router_catalog::PublicModel;
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::price::Price;
+use atomic_router_shared::surface::Surface;
 use axum::http::HeaderMap;
 use axum::response::Response;
 use serde_json::{Value, json};
@@ -22,7 +25,17 @@ struct Include {
     aliases: bool,
 }
 
-fn percent_decode(input: &str) -> String {
+/// Surfaces accepted by `?surface=` (the standardized model surfaces, D202).
+const MODEL_SURFACES: [&str; 6] = [
+    "chat",
+    "realtime",
+    "decision",
+    "audio_tts",
+    "audio_stt",
+    "embedding",
+];
+
+pub(crate) fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
@@ -44,32 +57,68 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+#[cfg(test)]
 fn parse_include(query: Option<&str>) -> Result<Include, RouterError> {
+    Ok(parse_filters(query)?.0)
+}
+
+/// Parses `include` and the repeatable/comma-separated `surface` filter (D141, D202).
+fn parse_filters(query: Option<&str>) -> Result<(Include, Vec<Surface>), RouterError> {
     let mut include = Include::default();
+    let mut surfaces: Vec<Surface> = Vec::new();
     let Some(query) = query else {
-        return Ok(include);
+        return Ok((include, surfaces));
     };
     for pair in query.split('&') {
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        if percent_decode(key) != "include" {
-            continue;
-        }
+        let key = percent_decode(key);
         let decoded = percent_decode(value);
-        for token in decoded.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-            match token {
-                "pricing" => include.pricing = true,
-                "aliases" => include.aliases = true,
-                other => {
-                    return Err(RouterError::new(
-                        ErrorKind::InvalidRequest,
-                        format!("unknown include value {other:?}; expected pricing or aliases"),
-                    )
-                    .with_field("include"));
+        match key.as_str() {
+            "include" => {
+                for token in decoded.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    match token {
+                        "pricing" => include.pricing = true,
+                        "aliases" => include.aliases = true,
+                        other => {
+                            return Err(RouterError::new(
+                                ErrorKind::InvalidRequest,
+                                format!(
+                                    "unknown include value {other:?}; expected pricing or aliases"
+                                ),
+                            )
+                            .with_field("include"));
+                        }
+                    }
                 }
             }
+            "surface" => {
+                for token in decoded.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+                    if !MODEL_SURFACES.contains(&token) {
+                        return Err(RouterError::new(
+                            ErrorKind::InvalidRequest,
+                            format!(
+                                "unknown surface value {token:?}; expected one of {}",
+                                MODEL_SURFACES.join(", ")
+                            ),
+                        )
+                        .with_field("surface"));
+                    }
+                    let surface: Surface = token.parse().map_err(|_| {
+                        RouterError::new(
+                            ErrorKind::InvalidRequest,
+                            format!("unknown surface value {token:?}"),
+                        )
+                        .with_field("surface")
+                    })?;
+                    if !surfaces.contains(&surface) {
+                        surfaces.push(surface);
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    Ok(include)
+    Ok((include, surfaces))
 }
 
 fn per_million(price: &Price, measure: &str) -> Option<f64> {
@@ -102,28 +151,37 @@ pub(crate) fn handle(
     headers: &HeaderMap,
     query: Option<&str>,
 ) -> Response {
-    let include = match parse_include(query) {
-        Ok(include) => include,
+    let (include, surfaces) = match parse_filters(query) {
+        Ok(filters) => filters,
         Err(error) => return errors::error_response(&error, &request_id),
     };
-    let names = match state.catalog.canonical_models() {
+    let mut names = match state.catalog.canonical_models() {
         Ok(names) => names,
         Err(error) => return errors::error_response(&error, &request_id),
     };
-    let pricing: HashMap<String, PublicModel> = if include.pricing {
+    let mut pricing: HashMap<String, PublicModel> = HashMap::new();
+    if include.pricing || !surfaces.is_empty() {
         match state.catalog.public_models() {
             Ok(rows) => {
-                let mut map = HashMap::new();
-                for row in rows {
-                    map.entry(row.name.clone()).or_insert(row);
+                if !surfaces.is_empty() {
+                    // Keep a canonical name when at least one of its rows is on a requested
+                    // surface; `/v1/models` names stay deduplicated and sorted (D202).
+                    let allowed: HashSet<String> = rows
+                        .iter()
+                        .filter(|row| surfaces.contains(&row.surface))
+                        .map(|row| row.name.clone())
+                        .collect();
+                    names.retain(|name| allowed.contains(name));
                 }
-                map
+                if include.pricing {
+                    for row in rows {
+                        pricing.entry(row.name.clone()).or_insert(row);
+                    }
+                }
             }
             Err(error) => return errors::error_response(&error, &request_id),
         }
-    } else {
-        HashMap::new()
-    };
+    }
     let aliases: HashMap<String, Vec<String>> = if include.aliases {
         match state.catalog.aliases() {
             Ok(aliases) => {
@@ -219,6 +277,19 @@ mod tests {
         let err = parse_include(Some("include=bogus")).unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidRequest);
         assert_eq!(err.details.unwrap()["field"], "include");
+    }
+
+    #[test]
+    fn surface_filter_parsing() {
+        let (include, surfaces) = parse_filters(Some("surface=chat")).unwrap();
+        assert_eq!(include, Include::default());
+        assert_eq!(surfaces, vec![Surface::Chat]);
+        let (_, surfaces) =
+            parse_filters(Some("surface=chat,embedding&surface=chat&include=aliases")).unwrap();
+        assert_eq!(surfaces, vec![Surface::Chat, Surface::Embedding]);
+        let error = parse_filters(Some("surface=bogus")).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidRequest);
+        assert_eq!(error.details.unwrap()["field"], "surface");
     }
 
     #[test]

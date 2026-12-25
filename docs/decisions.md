@@ -7590,3 +7590,214 @@ budget held). Headers carry the latest ADR (`D1–D195` / `D79–D195`).
 
 **Tests.** `grep` for stale `19 admin`, `v0.1.0` default ids and `D1–D178`/`D79–D192`
 headers; full AGENTS.md verification sequence.
+
+## D200 — Alias keys allow `/`; alias-target and unknown-model errors name the fix
+
+*2026-12-25*
+
+**Context.** Tryout finding B1/B6–B8: canonical model names almost all contain `/`
+(`openai/gpt-4o-mini`, `mistralai/mistral-nemo`), so shadowing a real model with an alias
+— the core alias/fallback scenario — was impossible: alias validation rejected `/`. A
+target that happened to be an alias key reported `unknown canonical model`, and an unknown
+model error gave no pointer to `/v1/models` or `search_tool`.
+
+**Decision.**
+- `valid_alias` accepts `[A-Za-z0-9._:/-]{1,100}` (whitespace/control still rejected); the
+  REST path accepts the URL-encoded `%2F` form (`PUT`/`DELETE /api/v1/admin/aliases/{alias}`),
+  which axum matches and the admin extractor percent-decodes; MCP args are plain strings.
+  The admin UI already encodes alias names with `encodeURIComponent`.
+- `aliases_set` checks whether the target is itself an alias key before the canonical-model
+  lookup and returns `invalid_request` `details.field = "target"`, message `target "…" is
+  itself an alias key; point the alias at a canonical model`.
+- `routing::plan`'s `unknown_model` message points at `/v1/models` or `search_tool`; the
+  `details {model, surface}` shape is unchanged.
+- Chain merge/shadow/removal is verified end-to-end for `openai/gpt-4o-mini →
+  mistralai/mistral-nemo` across two provider copies (row rename in the same transaction,
+  contract-chain failover, removal restores the canonical row).
+
+**Why.** The documented shadowing/fallback feature must work for every catalogue chat
+model name; error messages should say what to do next.
+
+**Refs.** D72, D136, D187; `crates/control/src/aliases.rs`, `crates/routing/src/lib.rs`;
+`crates/atomic-router/tests/p15_alias_fallback.rs`.
+
+**Tests.** `p15_alias_with_slash_shadows_canonical_model_and_merges_chain`,
+`p8_alias_charset_validation`.
+
+## D201 — Provider-qualified media/tool names, priced-first ambiguity and resolvable examples
+
+*2026-12-25*
+
+**Context.** Tryout findings: `/v1/images/generations` example `image_generate` is
+ambiguous on the default install (aimlapi + fal both declare it) and the error advised
+`pass the registered mcp_name` while suggesting the same ambiguous bare name; "did you
+mean" ranked an unpriced dynamic entry above the curated/priced one; MCP and images used
+the same resolver.
+
+**Decision.**
+- `catalog::resolve_tool` order: exact registered `mcp_name` → normalized `mcp_name` →
+  provider-qualified `<short>:<local_name>` (or `<plugin_key>:<local_name>`) → declared
+  plugin-local name when unique → `Ambiguous { candidates, example }` → `NotFound`.
+  The provider short name comes from a new `shared::naming::short_plugin_name`: `local:<stem>`
+  → `<stem>`, GitHub asset stem without `.wasm` and without a leading
+  `atomic_router_provider_` (e.g. `fal`), so `fal:image_generate` resolves unambiguously.
+- Ambiguous candidates and `did you mean` suggestions are ranked priced/curated first
+  (`sort_price` below the unknown sentinel, cheapest first, then `mcp_name`); equal edit
+  distance prefers priced entries.
+- Ambiguous errors list the sorted candidates and a resolvable example (provider-qualified
+  when the short name is unique, else the registered `mcp_name`); MCP error data carries
+  `{candidates, example}`.
+- `Catalog::media_example` returns the cheapest priced media entry's resolvable qualified
+  name; the images missing-model, unknown-model and not-a-media messages use it (fallback
+  `image_generate` only when no media entry is registered).
+
+**Why.** A default install must have a documented example that actually resolves, and
+ambiguity errors must not be circular.
+
+**Refs.** D137, D143; `crates/shared/src/naming.rs`, `crates/catalog/src/lib.rs`,
+`crates/ingress/src/images.rs`, `crates/mcp/src/server.rs`.
+
+**Tests.** `p18_media_qualified_names_and_ambiguous_errors`, `p10_wire_media`.
+
+## D202 — `/v1/models?surface=` filter
+
+*2026-12-25*
+
+**Context.** `/v1/models` listed all 459 standardized-surface models with no surface
+filter; Freehand's model picker showed `audio_stt` models first, which 404 on chat.
+`?surface=chat` was ignored.
+
+**Decision.** `GET /v1/models` accepts `?surface=chat|realtime|decision|audio_tts|audio_stt|embedding`,
+repeatable and comma-separated (`?surface=chat,embedding`, `?surface=chat&surface=embedding`).
+A canonical name is kept when at least one of its model rows is on a requested surface
+(deduplicated, `id` ascending); `?include=pricing,aliases` combine unchanged, and the
+Anthropic shape honors the filter. An unknown surface value → 400 `invalid_request`
+(message names the six valid values; data-plane envelopes carry no `details`); an empty
+value is ignored.
+
+**Why.** OpenAI-compatible clients need a usable chat-model list without inspecting
+`pricing.surface`.
+
+**Refs.** D141, D142; `crates/ingress/src/models.rs`.
+
+**Tests.** `p18_models_surface_filter`, unit `models::tests::surface_filter_parsing`.
+
+## D203 — `rate_limited` + `Retry-After`, provider attribution, model-before-budget, admin/connect fixes
+
+*2026-12-25*
+
+**Context.** Tryout findings: rate-limit 429 reused `overloaded` and sent no `Retry-After`;
+an upstream 401 was passed through with no provider named; over-budget requests returned
+429 before model validation; `missing required setting` gave no remediation; admin POSTs
+required `Content-Type` even with no body; plugin settings routes required the full
+versioned URL-encoded id and 404 listed no candidates; connect snippets in required
+`data_tokens` mode showed the any-key sample.
+
+**Decision.**
+- Add `ErrorKind::RateLimited` (closed set 21 kinds, code/type `rate_limited`, HTTP 429);
+  the data-plane rate limit returns it with `details {limit: "rate_limit_rpm"}` and a
+  `Retry-After` header in whole seconds until the next fixed window.
+- Pass-through `provider_error`s carry `details {provider: plugin_id}` (from
+  `classify_host_error`, pre-commit stream `ProviderEvent`, the images opaque-error path and
+  the MCP `host_error`); data-plane error responses also set
+  `X-Atomic-Router-Provider: <plugin_id>`. Body envelopes stay unchanged.
+- The spend-cap check validates `model` first (chat/embeddings/audio/decisions plan, images
+  resolve, realtime query, multipart `model` for transcription): an unknown/malformed model
+  returns its 404/400 even over budget; a valid model still gets 429 `budget_exceeded` and
+  the error record.
+- `missing required setting …` messages add `; set it in the admin UI (Plugins) or call
+  admin_settings_set (REST: PUT /api/v1/admin/settings/<plugin_id>/<name>)` (chat surfaces
+  and MCP tool errors).
+- Admin extraction reads the body first; `Content-Type: application/json` is required only
+  when a POST/PUT/DELETE body is non-empty (empty bodies need no header).
+- `admin_plugins_get`, `admin_settings_list?plugin_id=` and `admin_settings_set` resolve a
+  plugin short reference — id/key, unique slug, unique short provider name or asset stem
+  (`fal`, `atomic_router_provider_fal`). Unknown → 404 `not_found` with
+  `details.candidates`; ambiguous → 409 `conflict` with `details.candidates`.
+- In required `data_tokens` mode `admin_connect_info` returns
+  `client_key.sample = "<your data_token>"`, uses the placeholder in every snippet and
+  states the configured token count in the note; any-key mode keeps `atomic-router-local`.
+
+**Why.** Each item was a real-user blocker in the v0.2.0 tryouts; error discriminators and
+remediation text must match what clients act on.
+
+**Refs.** D69, D81, D114, D141, D190; `crates/shared/src/error.rs`,
+`crates/ingress/src/{routes.rs,attempts.rs,security.rs,errors.rs,tool_loop.rs,images.rs}`,
+`crates/control/src/{router.rs,plugins.rs,settings.rs,connect.rs}`, `crates/mcp/src/tools.rs`.
+
+**Tests.** `p8_data_plane_rate_limit`, `p18_upstream_attribution_and_missing_setting_hint`,
+`p18_budget_validates_model_before_budget`,
+`p18_admin_plugin_short_refs_and_empty_body_content_type`, `p16_connect`,
+`p4_admin_rest_validation`.
+
+## D204 — MCP `GET /mcp` 405, `tools/list` order, protocol negotiation, `search_tool` OR/prefix ranking
+
+*2026-12-25*
+
+**Context.** Tryout findings: `GET /mcp` 405 carried a bare `method not found`; `/mcp/`
+was 404; `search_tool` was the last of ~1,042 tools (page 11); `initialize` answered
+`2025-11-25` to a `2026-07-28` offer without documentation; natural queries returned
+`[]` and ranking hid priced curated entries behind unpriced dynamic ones.
+
+**Decision.**
+- `GET /mcp` and `GET /mcp/` return 405 with `Allow: POST` and a human JSON-RPC `-32601`
+  message (stateless Streamable HTTP: POST only); `/mcp/` is routed as the same endpoint
+  for POST. Other unknown paths keep the 404 `-32601` fallback.
+- `tools/list` order is `search_tool`, then the 20 admin tools sorted by name, then catalog
+  entries sorted by `mcp_name`; pagination preserves that order with the cursor being the
+  last tool name of the page (an unknown cursor yields an empty page).
+- Protocol negotiation follows rmcp 3.17/SEP-2567: `initialize` echoes `2025-11-25` when
+  offered and answers `2025-11-25` when offered `2026-07-28` (that revision has no
+  `initialize` handshake); `MCP-Protocol-Version: 2026-07-28` headers/`_meta` are the
+  normal stateless path. Documented in `data-shapes.md` §7.
+- `search_entries_fts` splits the query into word tokens, drops stopwords and 1-character
+  tokens (falling back to raw tokens when all were stopwords), and builds an FTS5 OR of
+  prefix phrases (`"imag"* OR "cat"*`). Ranking: known-price entries (`sort_price` below
+  the sentinel) first, then `bm25` ascending, then `sort_price`, then `mcp_name`. A
+  zero-result `search_tool` response adds a short `hint`; limit/fields are unchanged.
+  A shared `shared::text::STOPWORDS` table serves search and merge matching.
+
+**Why.** Agents must find `search_tool` on page 1, natural queries must return tools, and
+curated known-price entries must rank ahead of unpriced dynamic ones.
+
+**Refs.** D70, D104, D105, D120, D137; `crates/mcp/src/{lib.rs,tools.rs,server.rs}`,
+`crates/store/src/catalog.rs`, `crates/catalog/src/search.rs`, `crates/shared/src/text.rs`.
+
+**Tests.** `p18_mcp_get_405_order_and_protocol_negotiation`,
+`p18_search_tool_natural_query_ranking_and_hint`, `p4_search_tool_fts`,
+`tools::tests::p4_mcp_pagination_order`.
+
+## D205 — Tool merge: stopword/whole-word matching, default `merge_max` 32, merged-count header
+
+*2026-12-25*
+
+**Context.** Tryout finding 3.3: the default `[tools] merge = "matching"` merged 64
+entries (~10.8k estimated input tokens) into an ordinary Freehand request because request
+words such as `with`, `from`, `exactly` matched catalog tags; the only visibility was the
+admin `prompt_breakdown`.
+
+**Decision.**
+- `tool_matches_request` compares whole words only: request words must be 3+ characters
+  and not English stopwords (`shared::text::is_stopword`); keywords are whole tag or
+  local-name words of 2+ characters that are not stopwords; the simple plural `s` still
+  matches. `matching` therefore merges ~2 entries for `"echo image"` and 0 for
+  `"Reply with exactly: hello from router"` / `"Say hi in three words"` against the test
+  catalogue, instead of hitting the cap on stopwords.
+- Default `[tools] merge_max` drops 64 → 32 (config default, `config/default.toml`, config
+  tests); explicit `merge_max` validation stays `0..=1024`. Client-declared tools still
+  merge (same rule) and shadow same-name entries; the added JSON stays small because only
+  real matches merge.
+- Chat responses (stream and complete) carry `X-Atomic-Router-Merged-Tools: <n>` with
+  the number of catalog entries added; `prompt_breakdown.merged_tools` remains the token
+  estimate.
+
+**Why.** A default-on merge must not silently add thousands of tokens to ordinary agent
+prompts, and clients need a cheap signal of how much was added.
+
+**Refs.** D88, D140, D142, D147; `crates/translation/src/tools.rs`,
+`crates/ingress/src/tool_loop.rs`, `crates/config/src/schema.rs`, `config/default.toml`.
+
+**Tests.** `p18_tool_merge_header_and_ordinary_prompt_cost`,
+`p9_tools_merge_matching_filters_by_request_words`, `p11_merge_default_matching_and_merge_max_cap`,
+`translation::tools::tests::matching_ignores_stopwords_and_short_words`,
+`config::schema::tests::tools_merge_defaults_and_values`.

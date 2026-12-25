@@ -33,7 +33,7 @@ v1 posture, with what is accepted explicitly.
   `/readyz` requires `Authorization: Bearer <token>` or `x-api-key: <token>` matching an
   entry (constant-time), else 401 `unauthorized`; optional `[limits] rate_limit_rpm` caps
   requests per minute per presented token (`"anonymous"` when auth is off) → 429 with code
-  `overloaded` (`details.limit = "rate_limit_rpm"`); optional `[limits] budget_usd` per
+  `rate_limited` with `Retry-After` seconds (`details.limit = "rate_limit_rpm"`, D203); optional `[limits] budget_usd` per
   `budget_period` returns 429 `budget_exceeded` on billable routes once recorded spend
   reaches the cap (D141); optional `[cors] allowed_origins` enables CORS headers and a 204
   `OPTIONS` preflight. Defaults: any key, unlimited, no cap, no CORS headers, `OPTIONS` 405
@@ -123,7 +123,7 @@ The plugin's `/data` snapshot, profile/resume files and application log stay loc
 - Plugins are unsigned; the operator trusts the exact GitHub tag they install (D31, D69).
   A combo plugin inherits the trust of its declared dependencies (D148).
 - Dynamic catalogs can be thousands of entries (monid 5,202); `tools/list` is paginated
-  and the chat `tools` merge is `matching` + `merge_max = 64` by default to bound prompt
+  and the chat `tools` merge is `matching` (stopword-filtered, D205) + `merge_max = 32` by default to bound prompt
   cost (D147).
 - The admin SPA token sits in the browser's `localStorage` for the admin origin (D132);
   clearing site data or pressing sign out forgets it.

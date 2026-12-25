@@ -482,9 +482,19 @@ async fn p4_admin_all_ops_parity() {
     assert!(names.contains(&naming::mcp_name("local:parity", "echo").as_str()));
     assert!(names.contains(&naming::mcp_name("local:parity", "image").as_str()));
     assert_eq!(names.len(), 23);
-    let mut sorted = names.clone();
+    // tools/list order (D204): search_tool first, then admin tools sorted, then catalog.
+    assert_eq!(names[0], "search_tool");
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| name.starts_with("admin_"))
+            .count(),
+        20
+    );
+    let rest = &names[1..];
+    let mut sorted = rest.to_vec();
     sorted.sort();
-    assert_eq!(names, sorted, "tools/list sorted by name");
+    assert_eq!(rest, sorted, "admin then catalog tools sorted by name");
 
     // 1 — admin_plugins_list
     assert_parity(
@@ -910,13 +920,29 @@ async fn p4_search_tool_fts() {
     // Case-insensitive and multi-term AND (every term quoted).
     let (_, body) = search(&h, json!({"query": "ECHO arguments"})).await;
     assert_eq!(body["results"][0]["name"], echo_name);
+    // Natural queries OR/prefix match (D204): both entries share the word `image`/`echo`.
     let (_, body) = search(&h, json!({"query": "echo image"})).await;
-    assert_eq!(body["results"], json!([]));
+    let names: Vec<&str> = body["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 2, "{body}");
+    assert!(names.contains(&echo_name.as_str()));
+    assert!(names.contains(&image_name.as_str()));
     let (_, body) = search(&h, json!({"query": "echo OR image"})).await;
-    assert_eq!(
-        body["results"],
-        json!([]),
-        "OR is a quoted literal term, not an FTS operator"
+    assert_eq!(body["results"].as_array().unwrap().len(), 2);
+    // A natural sentence finds image tools by prefix/OR matching (stopwords ignored).
+    let (_, body) = search(&h, json!({"query": "generate an image of a cat"})).await;
+    let results = body["results"].as_array().unwrap();
+    assert!(
+        results.iter().any(|r| r["name"] == image_name.as_str()),
+        "{body}"
+    );
+    assert!(
+        !results.iter().any(|r| r["name"] == echo_name.as_str()),
+        "{body}"
     );
     let (_, body) = search(&h, json!({"query": "ec\"ho"})).await;
     assert!(
@@ -926,11 +952,17 @@ async fn p4_search_tool_fts() {
     let (_, body) = search(&h, json!({"query": "image"})).await;
     assert_eq!(body["results"][0]["name"], image_name);
 
-    // Empty/whitespace query → no results.
-    let (_, body) = search(&h, json!({"query": ""})).await;
-    assert_eq!(body["results"], json!([]));
-    let (_, body) = search(&h, json!({"query": "   "})).await;
-    assert_eq!(body["results"], json!([]));
+    // Empty/whitespace query → no results and a short hint; zero-result queries hint too.
+    for query in ["", "   ", "zzzznotfound"] {
+        let (_, body) = search(&h, json!({"query": query})).await;
+        assert_eq!(body["results"], json!([]), "query {query:?}");
+        assert!(
+            body["hint"]
+                .as_str()
+                .is_some_and(|hint| hint.contains("tools/list")),
+            "query {query:?}: {body}"
+        );
+    }
 
     // "object" appears in both entries' schema_text; default lists both, ranked by bm25
     // ascending with equal-score ties by mcp_name ascending, limit clamped to 1..50.
@@ -1446,7 +1478,7 @@ async fn p4_admin_errors() {
     assert_eq!(status, 404);
     assert_eq!(
         body["error"]["details"],
-        json!({"resource": "plugin", "id": "nope"})
+        json!({"resource": "plugin", "id": "nope", "candidates": ["errors"]})
     );
     let (status, body) = admin_put(
         &h,

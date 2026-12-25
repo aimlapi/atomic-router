@@ -16,6 +16,11 @@ connect, sync triggers, alias chain merge, pre-commit stream-error failover) lan
 existing answers; the bundled-skills byte budget stays at 40 KiB after the D193 update
 (40,281 bytes).
 
+**State 2026-12-25 (tryout2/API fixes).** No new gaps: the D200–D205 fixes (slash aliases,
+provider-qualified media/tool names, `/v1/models?surface=`, rate-limit/attribution/budget
+error rules, MCP polish, `search_tool` OR/prefix ranking, merge matching/default/header)
+landed inside existing answers.
+
 **Ranking rule.** Least specified × largest blast radius. A question whose answer can move a
 higher layer (L0–L2) comes before one that only moves L3 or L4. Within a layer, prefer the
 question the most other questions depend on.

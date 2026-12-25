@@ -300,18 +300,41 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
     }
 
-    /// `search_tool` over `entries_fts` (D104): whitespace-split terms, each wrapped as an
-    /// FTS5 quoted phrase (inner `"` doubled), ANDed; empty query → no results; `limit`
-    /// clamped to 1..=50; `bm25` ascending, ties `mcp_name` ascending; `name` = `mcp_name`.
+    /// `search_tool` over `entries_fts` (D104, D204): the query is split into word tokens,
+    /// stopwords/short tokens dropped (falling back to the raw tokens when every token is a
+    /// stopword), and each token becomes an FTS5 prefix phrase ORed together
+    /// (`"imag"* OR "cat"*`) so a natural query matches rather than requiring every word;
+    /// empty query → no results; `limit` clamped to 1..=50. Entries with a known price
+    /// (`sort_price` below the unknown sentinel) rank before unknown-price entries, then
+    /// `bm25` ascending, then `sort_price` ascending, ties `mcp_name` ascending; `name` =
+    /// `mcp_name`.
     pub fn search_entries_fts(&self, query: &str, limit: i64) -> Result<Vec<SearchRow>> {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+        let raw_tokens: Vec<String> = query
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|token| !token.is_empty())
+            .map(str::to_ascii_lowercase)
             .collect();
+        let filtered: Vec<String> = raw_tokens
+            .iter()
+            .filter(|token| token.len() >= 2 && !atomic_router_shared::text::is_stopword(token))
+            .cloned()
+            .collect();
+        let tokens = if filtered.is_empty() {
+            raw_tokens
+        } else {
+            filtered
+        };
+        let mut terms: Vec<String> = Vec::new();
+        for token in tokens {
+            let term = format!("\"{}\"*", token.replace('"', "\"\""));
+            if !terms.contains(&term) {
+                terms.push(term);
+            }
+        }
         if terms.is_empty() {
             return Ok(Vec::new());
         }
-        let match_expr = terms.join(" AND ");
+        let match_expr = terms.join(" OR ");
         let limit = limit.clamp(1, 50);
         let conn = self.lock();
         let mut stmt = conn.prepare(
@@ -320,7 +343,7 @@ impl Db {
              JOIN entries e ON e.mcp_name = entries_fts.mcp_name
              JOIN plugins p ON p.plugin_key = e.plugin_key
              WHERE entries_fts MATCH ?1
-             ORDER BY bm25(entries_fts) ASC, entries_fts.mcp_name ASC
+             ORDER BY (e.sort_price >= 1e30) ASC, bm25(entries_fts) ASC, e.sort_price ASC, entries_fts.mcp_name ASC
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![match_expr, limit], |row| {

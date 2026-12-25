@@ -79,7 +79,7 @@ async fn mcp_connect(h: &Harness) -> (Value, String) {
 }
 
 /// Asserts every URL and snippet uses the harness's actual bound ports (never port 0).
-fn assert_bound_urls(h: &Harness, info: &Value) {
+fn assert_bound_urls(h: &Harness, info: &Value, sample: &str) {
     let data = format!("http://{}", h.data_addr);
     let mcp = format!("http://{}/mcp", h.mcp_addr);
     let admin = format!("http://{}/api/v1/admin", h.admin_addr);
@@ -104,7 +104,7 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
     let snippets = &info["snippets"];
     let freehand = &snippets["freehand"];
     assert_eq!(freehand["api_base"], openai_base.as_str(), "{freehand}");
-    assert_eq!(freehand["api_key"], "atomic-router-local", "{freehand}");
+    assert_eq!(freehand["api_key"], sample, "{freehand}");
     assert_eq!(freehand["mcp_url"], mcp.as_str(), "{freehand}");
 
     let claude = &snippets["claude_code"];
@@ -113,10 +113,7 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
         data.as_str(),
         "{claude}"
     );
-    assert_eq!(
-        claude["env"]["ANTHROPIC_AUTH_TOKEN"], "atomic-router-local",
-        "{claude}"
-    );
+    assert_eq!(claude["env"]["ANTHROPIC_AUTH_TOKEN"], sample, "{claude}");
     assert!(
         claude["shell"]
             .as_str()
@@ -127,12 +124,12 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
 
     let cursor = &snippets["cursor"];
     assert_eq!(cursor["base_url"], openai_base.as_str(), "{cursor}");
-    assert_eq!(cursor["api_key"], "atomic-router-local", "{cursor}");
+    assert_eq!(cursor["api_key"], sample, "{cursor}");
     assert_eq!(cursor["mcp"]["url"], mcp.as_str(), "{cursor}");
 
     let sdk = &snippets["openai_sdk"];
     assert_eq!(sdk["base_url"], openai_base.as_str(), "{sdk}");
-    assert_eq!(sdk["api_key"], "atomic-router-local", "{sdk}");
+    assert_eq!(sdk["api_key"], sample, "{sdk}");
     assert!(
         sdk["python"].as_str().unwrap().contains(&openai_base),
         "{sdk}"
@@ -150,7 +147,7 @@ fn assert_bound_urls(h: &Harness, info: &Value) {
     );
     assert_eq!(
         generic["config"]["mcpServers"]["atomic-router"]["headers"]["Authorization"],
-        "Bearer atomic-router-local",
+        format!("Bearer {sample}"),
         "{generic}"
     );
     assert!(
@@ -176,7 +173,7 @@ async fn p16_connect_rest_and_mcp_any_key_mode() {
 
     let (status, rest, rest_text) = admin_connect(&h, Some(&h.admin_token)).await;
     assert_eq!(status, 200, "{rest}");
-    assert_bound_urls(&h, &rest);
+    assert_bound_urls(&h, &rest, "atomic-router-local");
     assert_eq!(
         rest["client_key"],
         json!({
@@ -278,16 +275,33 @@ async fn p16_connect_required_data_tokens_mode() {
     let h = Harness::start_with("[auth]\ndata_tokens = [\"secret-token-1\", \"secret-token-2\"]\n");
     let (status, rest, rest_text) = admin_connect(&h, Some(&h.admin_token)).await;
     assert_eq!(status, 200, "{rest}");
-    assert_bound_urls(&h, &rest);
+    assert_bound_urls(&h, &rest, "<your data_token>");
     assert_eq!(rest["client_key"]["mode"], "required", "{rest}");
     assert_eq!(rest["client_key"]["required_keys_count"], 2, "{rest}");
-    assert_eq!(rest["client_key"]["sample"], "atomic-router-local");
+    // Required mode: snippets carry a placeholder instead of the any-key sample (D203).
+    assert_eq!(rest["client_key"]["sample"], "<your data_token>", "{rest}");
     assert!(
         rest["client_key"]["note"]
             .as_str()
             .unwrap()
             .contains("data_tokens"),
         "{rest}"
+    );
+    assert!(
+        rest["client_key"]["note"]
+            .as_str()
+            .unwrap()
+            .contains("2 configured tokens"),
+        "{rest}"
+    );
+    assert_eq!(rest["snippets"]["freehand"]["api_key"], "<your data_token>");
+    assert_eq!(
+        rest["snippets"]["claude_code"]["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "<your data_token>"
+    );
+    assert_eq!(
+        rest["snippets"]["mcp"]["config"]["mcpServers"]["atomic-router"]["headers"]["Authorization"],
+        "Bearer <your data_token>"
     );
     // Configured data tokens never leak — only their count does.
     for secret in ["secret-token-1", "secret-token-2"] {
@@ -420,7 +434,9 @@ async fn p16_connect_cli_summary_live_and_fallback() {
         stdout.contains("Client API key (required mode)"),
         "{stdout}"
     );
-    assert!(stdout.contains("atomic-router-local"), "{stdout}");
+    assert!(stdout.contains("<your data_token>"), "{stdout}");
+    assert!(stdout.contains("1 configured token"), "{stdout}");
+    assert!(!stdout.contains("Bearer atomic-router-local"), "{stdout}");
     assert!(stdout.contains("not answering"), "{stdout}");
     assert!(!stdout.contains("secret-token-1"), "{stdout}");
 }

@@ -10,7 +10,7 @@ use atomic_router_shared::surface::{RequestKind, RequestStatus, Surface, WireFor
 use atomic_router_telemetry::RequestDraft;
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 use crate::{IngressState, errors, models, realtime, security, surfaces, tool_loop};
@@ -106,22 +106,25 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         } else {
             presented.as_deref().unwrap_or("anonymous")
         };
-        let allowed = state
+        let verdict = state
             .rate_limiter
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .check(key, state.config.rate_limit_rpm, crate::now_ms());
-        if !allowed {
-            let mut error = RouterError::new(
-                ErrorKind::Overloaded,
+        if let Err(retry_after_s) = verdict {
+            let error = RouterError::new(
+                ErrorKind::RateLimited,
                 format!(
                     "rate limit exceeded: {} requests per minute",
                     state.config.rate_limit_rpm
                 ),
             )
             .with_details(serde_json::json!({ "limit": "rate_limit_rpm" }));
-            error.status = 429;
-            return cors(errors::error_response(&error, &request_id));
+            let mut response = cors(errors::error_response(&error, &request_id));
+            if let Ok(value) = HeaderValue::from_str(&retry_after_s.to_string()) {
+                response.headers_mut().insert(header::RETRY_AFTER, value);
+            }
+            return response;
         }
     }
 
@@ -166,6 +169,11 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
         // request cannot slip past the cap while the async writer is behind.
         let spent = persisted + state.telemetry.pending_cost_usd();
         if spent >= state.config.budget_usd {
+            // Validate the model before rejecting for budget (D203): an unknown model is
+            // a 404 even when the spend cap is reached; a valid model still gets 429.
+            if let Err(error) = precheck_model(&state, &method, &path, request).await {
+                return cors(wire_error_response(wire_format, &error, &request_id));
+            }
             let remaining = (state.config.budget_usd - spent).max(0.0);
             let error = RouterError::new(
                 ErrorKind::BudgetExceeded,
@@ -240,6 +248,152 @@ async fn handle(State(state): State<Arc<IngressState>>, request: Request) -> Res
     cors(response)
 }
 
+/// Validates the request's `model` before the spend-cap check (D203): unknown or
+/// malformed model inputs win over `budget_exceeded`. Only called when the budget is
+/// already exhausted (the caller returns 429 right after an `Ok`), so the normal hot path
+/// never buffers the body twice.
+async fn precheck_model(
+    state: &Arc<IngressState>,
+    method: &Method,
+    path: &str,
+    request: Request,
+) -> Result<(), RouterError> {
+    let surface = match (method.as_str(), path) {
+        ("POST", "/v1/chat/completions" | "/v1/responses" | "/v1/messages") => Some(Surface::Chat),
+        ("POST", "/v1/embeddings") => Some(Surface::Embedding),
+        ("POST", "/v1/audio/speech") => Some(Surface::AudioTts),
+        ("POST", "/v1/audio/transcriptions") => Some(Surface::AudioStt),
+        ("POST", "/v1/decisions") => Some(Surface::Decision),
+        ("GET", "/v1/realtime") => {
+            let model = request.uri().query().and_then(|query| {
+                query.split('&').find_map(|pair| {
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    (key == "model")
+                        .then(|| crate::models::percent_decode(value))
+                        .filter(|model| !model.is_empty())
+                })
+            });
+            return match model {
+                Some(model) => {
+                    atomic_router_routing::plan(state.catalog.as_ref(), Surface::Realtime, &model)
+                        .map(|_| ())
+                }
+                None => Ok(()),
+            };
+        }
+        ("POST", "/v1/images/generations") => {
+            let model = buffer_json_model(state, request).await?;
+            let Some(model) = model else {
+                return Ok(());
+            };
+            return match state.catalog.resolve_tool(&model) {
+                Ok(atomic_router_catalog::ToolResolution::Found(entry)) => {
+                    if entry.kind == atomic_router_shared::surface::EntryKind::Media {
+                        Ok(())
+                    } else {
+                        Err(RouterError::new(
+                            ErrorKind::InvalidRequest,
+                            format!(
+                                "model `{model}` resolves to tool entry `{}`; /v1/images/generations requires a media entry",
+                                entry.local_name
+                            ),
+                        )
+                        .with_field("model"))
+                    }
+                }
+                Ok(atomic_router_catalog::ToolResolution::Ambiguous {
+                    candidates,
+                    example,
+                }) => Err(RouterError::new(
+                    ErrorKind::InvalidRequest,
+                    format!(
+                        "model `{model}` is ambiguous: matches {}; use a provider-qualified name such as `{example}` or one of the registered names",
+                        candidates.join(", ")
+                    ),
+                )
+                .with_details(serde_json::json!({
+                    "field": "model",
+                    "candidates": candidates,
+                    "example": example,
+                }))),
+                Ok(atomic_router_catalog::ToolResolution::NotFound(_)) => {
+                    let example = state
+                        .catalog
+                        .media_example()
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| "image_generate".to_string());
+                    Err(RouterError::new(
+                        ErrorKind::UnknownModel,
+                        format!(
+                            "unknown model `{model}`: /v1/images/generations resolves `model` to a catalog media entry (for example `{example}`); use search_tool to list them"
+                        ),
+                    )
+                    .with_details(serde_json::json!({ "model": model })))
+                }
+                Err(error) => Err(error),
+            };
+        }
+        _ => None,
+    };
+    let Some(surface) = surface else {
+        return Ok(());
+    };
+    if surface == Surface::AudioStt {
+        let limit = state.config.body_limit_bytes;
+        let Ok(bytes) = axum::body::to_bytes(request.into_body(), limit).await else {
+            return Ok(());
+        };
+        return match multipart_model(&bytes) {
+            Some(model) => {
+                atomic_router_routing::plan(state.catalog.as_ref(), surface, &model).map(|_| ())
+            }
+            None => Ok(()),
+        };
+    }
+    let model = buffer_json_model(state, request).await?;
+    match model {
+        Some(model) => {
+            atomic_router_routing::plan(state.catalog.as_ref(), surface, &model).map(|_| ())
+        }
+        None => Ok(()),
+    }
+}
+
+/// Buffers a JSON request body and extracts its non-empty `model` field.
+async fn buffer_json_model(
+    state: &Arc<IngressState>,
+    request: Request,
+) -> Result<Option<String>, RouterError> {
+    let limit = state.config.body_limit_bytes;
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), limit).await else {
+        return Ok(None);
+    };
+    Ok(serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("model")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_string)
+        }))
+}
+
+/// Extracts the `model` form field from a multipart body without decoding attachments.
+fn multipart_model(bytes: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(bytes);
+    let marker = "name=\"model\"";
+    let start = text.find(marker)? + marker.len();
+    let rest = &text[start..];
+    let value_start = rest.find("\r\n\r\n")? + 4;
+    let value = &rest[value_start..];
+    let end = value.find("\r\n").unwrap_or(value.len());
+    let model = value[..end].trim();
+    (!model.is_empty()).then(|| model.to_string())
+}
+
 /// Billable data-plane routes that carry a request kind and wire format (D141);
 /// `/v1/models` and ops routes are `None`.
 fn billable_route(method: &str, path: &str) -> Option<(RequestKind, WireFormat)> {
@@ -268,7 +422,8 @@ pub(crate) fn wire_error_response(
 ) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = atomic_router_translation::error_body(wire_format, error);
-    errors::with_request_id((status, axum::Json(body)).into_response(), request_id)
+    let response = errors::with_request_id((status, axum::Json(body)).into_response(), request_id);
+    errors::with_provider_header(response, error)
 }
 
 /// Reads the request body up to `limit` bytes; beyond it → 413 `payload_too_large`.

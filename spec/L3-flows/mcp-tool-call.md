@@ -16,15 +16,15 @@ sequenceDiagram
     participant Tel as telemetry
 
     A->>M: tools/list (cursor pagination, page 100) or search_tool(query, limit?)
-    M->>Cat: entries + FTS5 bm25 search (D70)
+    M->>Cat: entries + FTS5 OR/prefix search, priced first then bm25 (D70, D204)
     Cat-->>M: matching entries (mcp_name, description, inputSchema)
     M-->>A: MCP tools
 
-    A->>M: tools/call(name or declared short name, arguments)
+    A->>M: tools/call(name, <short>:<local_name> or declared short name, arguments)
     M->>M: request id (UUIDv7)
-    M->>Cat: resolve mcp_name → declared short name → entry + plugin (D137)
+    M->>Cat: resolve mcp_name → <short>:<local_name> → declared short name → entry + plugin (D137, D201)
     alt ambiguous declared name
-        M-->>A: JSON-RPC -32602 listing candidate registered names
+        M-->>A: JSON-RPC -32602 listing candidate registered names (priced first) + resolvable example
     else unknown name (after one lazy refresh when eligible, D99)
         M-->>A: JSON-RPC -32602 unknown tool with did-you-mean candidates
     else resolved
@@ -41,6 +41,9 @@ sequenceDiagram
 
 ## Notes
 
+- `tools/list` puts `search_tool` first, then the 20 admin tools, then catalog entries
+  (D204); `search_tool` OR/prefix matching is described in `data-shapes.md` §6, and a
+  zero-result response carries a `hint`.
 - **Opaque** (D26, D30, D66): the manifest supplies the MCP tool's `description` and
   `inputSchema`; the arguments JSON passes through unvalidated; the module encapsulates
   every multi-step exchange. One synchronous `complete` result within `tool_run_ms` (60 s)

@@ -164,6 +164,77 @@ fn hosts_from(descriptor: &Value) -> Vec<String> {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PluginsListArgs {}
 
+/// The plugin's asset stem (`atomic_router_provider_fal` for a GitHub asset, the local
+/// stem for `local:<stem>`) — a short-reference candidate next to the slug (D203).
+fn plugin_asset_stem(plugin: &PluginRow) -> Option<String> {
+    if let Some(stem) = atomic_router_shared::naming::local_stem(&plugin.plugin_key) {
+        return Some(stem.to_string());
+    }
+    let asset = atomic_router_shared::naming::parse_github_key(&plugin.plugin_key)?.2;
+    Some(asset.strip_suffix(".wasm").unwrap_or(asset).to_string())
+}
+
+/// The short reference candidates of one plugin (its unique short name, else its key).
+fn plugin_candidate(plugin: &PluginRow) -> String {
+    atomic_router_shared::naming::short_plugin_name(&plugin.plugin_key)
+        .unwrap_or_else(|| plugin.plugin_key.clone())
+}
+
+impl Control {
+    /// Resolves a plugin reference (D203): exact `plugins.id` or `plugins.plugin_key`,
+    /// else a unique slug, asset stem / short provider name (`fal`,
+    /// `atomic_router_provider_fal`). An unknown reference is 404 `not_found` with the
+    /// accepted candidate short references in `details.candidates`; an ambiguous short
+    /// reference is 409 `conflict` with `details.candidates`.
+    pub(crate) fn resolve_plugin_ref(&self, reference: &str) -> Result<PluginRow, RouterError> {
+        if let Some(plugin) = self.db.get_plugin(reference).map_err(store_internal)? {
+            return Ok(plugin);
+        }
+        let plugins = self.db.list_plugins().map_err(store_internal)?;
+        let wanted = reference.to_ascii_lowercase();
+        let matches: Vec<&PluginRow> = plugins
+            .iter()
+            .filter(|plugin| {
+                plugin.slug.eq_ignore_ascii_case(&wanted)
+                    || plugin_asset_stem(plugin).is_some_and(|stem| {
+                        stem.eq_ignore_ascii_case(&wanted)
+                            || stem
+                                .strip_prefix("atomic_router_provider_")
+                                .is_some_and(|short| short.eq_ignore_ascii_case(&wanted))
+                    })
+            })
+            .collect();
+        match matches.as_slice() {
+            [plugin] => Ok((*plugin).clone()),
+            [] => {
+                let mut candidates: Vec<String> = plugins.iter().map(plugin_candidate).collect();
+                candidates.sort();
+                candidates.dedup();
+                let mut error = RouterError::not_found("plugin", reference);
+                error.details = Some(json!({
+                    "resource": "plugin",
+                    "id": reference,
+                    "candidates": candidates,
+                }));
+                Err(error)
+            }
+            many => {
+                let mut candidates: Vec<String> =
+                    many.iter().map(|plugin| plugin_candidate(plugin)).collect();
+                candidates.sort();
+                Err(RouterError::new(
+                    ErrorKind::Conflict,
+                    format!(
+                        "plugin reference {reference:?} is ambiguous: matches {}",
+                        candidates.join(", ")
+                    ),
+                )
+                .with_details(json!({ "candidates": candidates })))
+            }
+        }
+    }
+}
+
 #[admin_args]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PluginIdArgs {
@@ -1029,11 +1100,7 @@ impl Control {
     )]
     /// Returns one plugin with its descriptor view and setting descriptors.
     async fn plugins_get(&self, args: PluginIdArgs) -> Result<Value, RouterError> {
-        let plugin = self
-            .db
-            .get_plugin(&args.plugin_id)
-            .map_err(store_internal)?
-            .ok_or_else(|| RouterError::not_found("plugin", &args.plugin_id))?;
+        let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
         let descriptor = if plugin.status == PluginStatus::Incompatible {
             Value::Null
         } else {
