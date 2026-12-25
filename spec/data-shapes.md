@@ -743,6 +743,7 @@ ToolEntry   { plugin_id, plugin_key, kind: "tool"|"media", local_name, mcp_name,
               plugin_price: Price, price: Price, price_source, sort_price: number, refreshed_at }
 SearchItem  { name, description, plugin_id, score, price: Price, sort_price: number } // name = registered mcp_name; effective price (D143)
 Record      { id, started_at, finished_at, kind, wire_format, model: string|null,
+              entry: string|null, // first attempt entry (local tool name) for mcp_tool rows, else null (D208)
               status: "ok"|"error"|"cancelled", http_status: number|null, latency_ms,
               tokens_in, tokens_out, cached_tokens_in, cost_usd, error_code: string|null,
               error_message: string|null, attempts, tool_rounds,
@@ -837,6 +838,11 @@ the previous page), exclusive under that order (D105).
 | 18 | `admin_records_list` | GET `/records` | query `limit?` (1..500, default 50), `before?` (cursor `"<started_at>:<id>"`, exclusive), `model?`, `alias?` (requested model equals alias), `plugin?` (an attempt has this `plugin_id`), `kind?`, `status?` → `{"items":[Record],"counts":Counts,"budget":Budget}` (ordered `started_at DESC, id DESC`); REST also `format?=json|csv` or `Accept: text/csv` → CSV (D141) |
 | 19 | `admin_records_get` | GET `/records/{id}` | — → `{"request":Record,"attempts":[Attempt]}` |
 | 20 | `admin_connect_info` | GET `/connect` | — → `ConnectInfo` (bound listener URLs, client key mode/sample/count, per-surface model counts, plugin/tool counts, skill URI and client snippets; never secret values, D190) |
+
+`Record.entry` (D208) is the first non-null `request_attempts.entry` (the plugin-local tool
+entry name, e.g. `jobs_send_resume`, never the hashed `mcp_name`) for `kind = "mcp_tool"`
+records and `null` for every other kind or when no attempt has an entry; it is present in
+both `admin_records_list` items and `admin_records_get` `request`.
 
 `admin_records_list` counts and budget (D141): `Counts = {requests, tokens_in, tokens_out,
 cached_tokens_in, cost_usd, by_model: [{model, requests, cost_usd}], by_alias: [{alias,

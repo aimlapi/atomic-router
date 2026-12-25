@@ -7590,3 +7590,124 @@ budget held). Headers carry the latest ADR (`D1–D195` / `D79–D195`).
 
 **Tests.** `grep` for stale `19 admin`, `v0.1.0` default ids and `D1–D178`/`D79–D192`
 headers; full AGENTS.md verification sequence.
+
+---
+
+## D206 — `jobs_match` scores the same job text from objects or `job_ids`; estimate `limit: 0` returns the total match count
+
+*2026-12-25*
+
+**Decision.** `jobs_find_companies` `open_role` objects now carry compact job text:
+`description` (the upstream `description`, falling back to `description_markdown` then
+`description_raw`, truncated to the same 6,000 chars `jobs_match` uses) and
+`requirements` (the same `requirements` / `requirements_summary` / up to 4 `skills`
+extraction `jobs_match` uses). `jobs_match` uses a `jobs` object as-is when it has both a
+non-empty description and a requirements-bearing field; an object lacking job text is
+refetched with `hirebase_get_job` (`return_markdown_description: true`, $0.005 per job)
+and the refetch is listed in `costs` (total + note) and `refetched_job_ids`. An object
+with neither job text nor a job id is a 400 `invalid_request`. `normalized_job` prefers
+`description` over `description_markdown`/`description_raw` so a search role object and a
+`hirebase_get_job` record of the same job produce identical decision `state.jobs`,
+questions and scores. `jobs_find_companies` allows `limit: 0` only when `estimate:true`
+(`limit` 1–25 otherwise): `jobs_find_companies` passes `limit: 0` to the free
+`hirebase_estimate` and returns the total in `total_matches` (also in
+`estimate.matching_jobs`); with `limit` 1–25 `total_matches` is the estimate's
+`matching_jobs` when Hirebase knows it and `null` when capped at the limit. Tool
+descriptions and `skills/jobs/SKILL.md` document the positions and costs.
+
+**Why.** The tryout passed a search-result role object to `jobs_match` and got a
+materially different (flattering) score and no must-haves because the role object had no
+description; `limit: 0` was rejected by `jobs_find_companies` although the note and
+Hirebase skill promised it for the total match count.
+
+**Refs.** D151, D171; `crates/provider-jobs/src/tools.rs`; `skills/jobs/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jobs --lib`: the same job fixture scored
+through `jobs_find_companies` role objects and through `job_ids` yields identical decision
+state, questions, scores and must-haves; a text-less object refetches with cost/note and
+`refetched_job_ids`; text-less/no-id errors; estimate `limit: 0` returns `total_matches`
+and non-estimate zero is rejected.
+
+---
+
+## D207 — Jobs profile validation, optional links, Free-plan ingest fallback, send-resume safety, private `/data` files
+
+*2026-12-25*
+
+**Decision.** Four tightenings in `crates/provider-jobs`:
+
+- **Profile validation.** `jobs_profile set` validates `preferences.seniority`
+  (`Entry`/`Junior`/`Mid`/`Senior`/`Executive`), `preferences.work_arrangement`
+  (`Remote`/`Hybrid`/`In-Person`) and `preferences.salary_floor` (finite number >= 0,
+  never a string); bad values are 400 `invalid_request`. Enum input is
+  case-insensitive and stored canonicalized. `links` is optional: `[]`, `null`, `""` or
+  `"none"` are accepted, normalized to `[]`, and `links` is removed from the fixed
+  missing list (14 required fields; `next_question` no longer asks for links).
+- **Resume ingest on a Free plan.** `jobs_profile ingest` keeps the consent gate and
+  still calls `hirebase_embed_resume` first. On a dependency error (including 429
+  `limit_exceeded` / `insufficient_balance` for 0 included embeds) a **text** resume is
+  parsed locally into profile-shaped suggestions (name, email, phone, links, summary,
+  skills; `profile::suggestions_from_text`), saved as suggestions and returned as a
+  normal result `{parsed, applied:false, parsed_locally:true, uploaded:false, note,
+  embed_error, costs}`; a **file** resume returns an `is_error:true` `embed_failed` result
+  with the plan/meter explanation (`m_resume_embeds`, Free plan includes 0 resume embeds),
+  the full top-up URL `https://api.hirebase.org/v2/billing/portal` and the
+  `jobs_profile set` alternative. `jobs_create_resume save embed:true` still saves the
+  resume and returns `{saved:true, embedded:false, embed_error, note}` instead of
+  propagating the quota error.
+- **`jobs_send_resume` safety.** Recipients (`to` entries and `reply_to`) are validated
+  as `local@domain.tld` before the preview (400 `invalid_request`; `test-agent@atomicmail`
+  is rejected). The preview is a normal result (`is_error:false`):
+  `{sent:false, needs_confirmation:true, preview:{...}, warnings:[], message}`; a preview
+  without an attachment has `preview.attachment:null` and a `no attachment` warning. The
+  duplicate guard (is_error:true, `resend:true` bypass) and the `confirm:true` send are
+  unchanged.
+- **Private PII files.** New `fsutil` writes every jobs-crate `/data` file
+  (`profile.json`, `profile_suggestions.json`, `resume.md`, `resumes/<job_id>.md`,
+  `resume_embedding.json`, `applications.jsonl`, `contacts_tasks.json`) atomically with
+  mode 0600 inside directories narrowed to 0700 on unix; on wasm32-wasip2 (`cfg(unix)` is
+  false) the host process umask (`0o077`, Fix E) governs created files.
+
+**Why.** The job-seeker tryout stored `seniority:"Entry-level"` and
+`salary_floor:"sixty five thousand"` verbatim, could never mark a profile complete without
+inventing a link, dead-ended on the Free plan's 0 resume embeds with a generic
+`limit_exceeded`, saw a normal preview rendered as an error and could send to a malformed
+address or with no attachment, and left world-readable PII files behind.
+
+**Refs.** D151, D171; `crates/provider-jobs/src/{fsutil,profile,tools}.rs`;
+`skills/jobs/SKILL.md`.
+
+**Tests.** `cargo test -p atomic-router-provider-jobs --lib`: profile enum/salary
+validation and canonicalization, links none/empty completion (14 missing fields), local
+text parser, ingest quota fallback (text ok + file error + actionable strings), resume
+save embed quota, email/reply_to validation, no-attachment preview warning, non-error
+preview, and 0600 files inside 0700 dirs on unix.
+
+---
+
+## D208 — Atomic Mail skill matches verbatim JMAP responses; `Record.entry` names the `mcp_tool` in records
+
+*2026-12-25*
+
+**Decision.** `skills/atomic-mail/SKILL.md` states that the plugin forwards the hosted
+Atomic Mail MCP response content verbatim and that several read/search tools answer raw
+JMAP-shaped JSON (`{"methodResponses":[["Email/query", {...}, "c0"], ...]}`) rather than a
+flat object; the tool bullets were adjusted to describe where the fields live instead of
+promising flattened shapes. The provider code is unchanged (no shape rewriting) and its
+skill test now asserts the drift note. `admin_records_list` and `admin_records_get`
+add `Record.entry`: for `kind = "mcp_tool"` rows it is the first non-null attempt `entry`
+(the plugin-local tool name, e.g. `jobs_send_resume`), and `null` for every other kind or
+when no attempt has an entry; `spec/data-shapes.md` documents `Record.entry`. CSV columns
+are unchanged.
+
+**Why.** The tryout saw raw JMAP `methodResponses` from mail tools despite the skill's
+friendly shapes, and records list rows for `mcp_tool` had no tool name (`model:null`,
+entry only in record detail).
+
+**Refs.** D149, D151, D105, D141; `skills/atomic-mail/SKILL.md`;
+`crates/provider-atomic-mail/src/lib.rs`; `crates/control/src/records.rs`;
+`spec/data-shapes.md`; `crates/atomic-router/tests/p4_mcp_admin.rs`.
+
+**Tests.** `cargo test -p atomic-router-provider-atomic-mail --lib` (skill mentions
+verbatim outputs and `methodResponses`); `cargo test -p atomic-router --test p4_mcp_admin`
+(records list/get expose `entry` for `mcp_tool` rows and `null` for chat/embedding rows).
