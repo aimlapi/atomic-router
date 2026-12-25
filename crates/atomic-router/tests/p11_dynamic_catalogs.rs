@@ -148,7 +148,7 @@ async fn set_setting(h: &Harness, plugin_id: &str, name: &str, value: &str) -> (
     admin_request(
         h,
         reqwest::Method::PUT,
-        &format!("/settings/{}/{name}", pid(&plugin_id)),
+        &format!("/settings/{}/{name}", pid(plugin_id)),
         Some(json!({ "value": value })),
     )
     .await

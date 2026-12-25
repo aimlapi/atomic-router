@@ -198,8 +198,8 @@ async fn p9_tools_merge_matching_filters_by_request_words() {
     let h = Harness::start_with("[tools]\nmerge = \"matching\"\n");
     let (plugin_id, _) = install_plugin(&h, "match", "match1").await;
     configure_ok(&h, &plugin_id).await;
-    let echo = format!("local_match__echo");
-    let image = format!("local_match__image");
+    let echo = "local_match__echo".to_string();
+    let image = "local_match__image".to_string();
 
     // "Say hi" matches no entry → no tools array at all.
     let (status, request_id) = send_chat(&h, "match1", chat_body("test-chat", "Say hi")).await;
@@ -428,9 +428,8 @@ async fn p9_spend_budget_caps_requests_and_surfaces_remaining() {
         metrics.contains("atomic_router_budget_usd{budget_period=\"total\"} 0.001000"),
         "{metrics}"
     );
-    assert_eq!(
+    assert!(
         metrics.contains("atomic_router_budget_remaining_usd{budget_period=\"total\"} 0.000000"),
-        true,
         "{metrics}"
     );
 
@@ -613,6 +612,7 @@ async fn p9_models_pricing_tie_breaks_by_plugin_id() {
     assert_eq!(chat["pricing"]["source"], "operator", "{chat}");
 }
 
+#[allow(clippy::too_many_arguments)]
 fn sample_request(
     id: &str,
     started_at: i64,

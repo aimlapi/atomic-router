@@ -410,6 +410,7 @@ fn write_exec(path: &Path, contents: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod shim");
 }
 
+#[cfg(target_os = "macos")]
 fn current_uid() -> String {
     let output = Command::new("id").arg("-u").output().expect("run id -u");
     assert!(output.status.success());

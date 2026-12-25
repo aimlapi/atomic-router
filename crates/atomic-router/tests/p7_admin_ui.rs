@@ -23,9 +23,7 @@ fn asset_urls(index: &str) -> Vec<String> {
     let mut rest = index;
     while let Some(start) = rest.find("/assets/") {
         let tail = &rest[start..];
-        let end = tail
-            .find(|c: char| matches!(c, '"' | '\'' | '>' | ')'))
-            .unwrap_or(tail.len());
+        let end = tail.find(['"', '\'', '>', ')']).unwrap_or(tail.len());
         out.push(tail[..end].to_string());
         rest = &tail[end..];
     }
@@ -423,25 +421,24 @@ async fn p7_admin_ui_plugin_json_carries_dependency_and_sync_fields() {
     assert_eq!(plugin["status"], "active", "{plugin}");
 
     // The fields the admin UI plugin views read (D147, D148).
-    for body in [&plugin] {
-        assert_eq!(body["dependencies"], serde_json::json!([]), "{body}");
-        assert_eq!(
-            body["missing_dependencies"],
-            serde_json::json!([]),
-            "{body}"
-        );
-        assert_eq!(body["catalog_ttl_s"], 0, "{body}");
-        assert_eq!(body["synced_at"], 0, "{body}");
-        assert_eq!(body["sync_error"], Value::Null, "{body}");
-        // D184/D186: required setting unset is reported; catalog counts are the static rows.
-        assert_eq!(
-            body["missing_settings"],
-            serde_json::json!(["api_key"]),
-            "{body}"
-        );
-        assert_eq!(body["models_count"], 6, "{body}");
-        assert_eq!(body["entries_count"], 2, "{body}");
-    }
+    let body = &plugin;
+    assert_eq!(body["dependencies"], serde_json::json!([]), "{body}");
+    assert_eq!(
+        body["missing_dependencies"],
+        serde_json::json!([]),
+        "{body}"
+    );
+    assert_eq!(body["catalog_ttl_s"], 0, "{body}");
+    assert_eq!(body["synced_at"], 0, "{body}");
+    assert_eq!(body["sync_error"], Value::Null, "{body}");
+    // D184/D186: required setting unset is reported; catalog counts are the static rows.
+    assert_eq!(
+        body["missing_settings"],
+        serde_json::json!(["api_key"]),
+        "{body}"
+    );
+    assert_eq!(body["models_count"], 6, "{body}");
+    assert_eq!(body["entries_count"], 2, "{body}");
     let list: Value = client
         .get(h.admin_url("/api/v1/admin/plugins"))
         .bearer_auth(&h.admin_token)

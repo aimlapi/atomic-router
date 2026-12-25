@@ -162,11 +162,13 @@ fn current_exe() -> anyhow::Result<PathBuf> {
     Ok(std::fs::canonicalize(&exe).unwrap_or(exe))
 }
 
+#[cfg(target_os = "macos")]
 fn path_str(path: &Path) -> anyhow::Result<&str> {
     path.to_str()
         .ok_or_else(|| anyhow!("path is not valid UTF-8: {}", path.display()))
 }
 
+#[cfg(target_os = "macos")]
 fn current_uid() -> anyhow::Result<String> {
     run_ok("id", &["-u"]).context("resolve current user id")
 }
