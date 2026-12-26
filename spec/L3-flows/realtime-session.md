@@ -24,7 +24,7 @@ sequenceDiagram
     R->>Cat: alias → canonical name, targets
     R-->>I: ordered chain
     I-->>C: 101 Switching Protocols
-    loop until one opens, before the first server event (commit point; each attempt first_event_ms from the invoke call, incl. pool-queue wait, D100)
+    loop until one opens, before the first server event (commit point; each attempt first_event_ms from the invoke call, incl. pool-queue wait, D100; the D248 chat wire/content split does not apply)
         I->>H: invoke(surface=realtime, model=target, realtime.session/v1 payload)
         H->>P: invoke(call with invocation.inbound) → session-handle {outbound}
         P->>U: provider-native realtime protocol (module-side adaptation)

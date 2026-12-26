@@ -37,7 +37,7 @@ D95).
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 OR/prefix tokens, stopwords dropped, known-price entries first then `bm25` (D70, D204) | MCP tool | MCP |
 | Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
 | Router administration | 25 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63, D190; update D247, analytics D251; telemetry ops are planned, D255) | — | admin API + MCP |
-| Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg` | admin listener, no auth |
+| Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg`, any other committed `ui/dist` file (e.g. `/fonts/*`) by path before `index.html` | admin listener, no auth (D256) |
 | Ops endpoints | status, readiness, Prometheus metrics (D136) | `GET /healthz`, `GET /readyz` (all listeners); `GET /metrics` (admin listener) | no auth; aggregate counters only |
 | MCP transport | Streamable HTTP, revision 2026-07-28 (stateless headers; `initialize` negotiates 2025-11-25; `GET /mcp` 405 `Allow: POST`), `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp` (`/mcp/` alias), any key or none unless `[mcp] require_token = true` (D211) | — | MCP (D32, D75, D204, D211) |
 | System-prompt injection | router instruction prepended as the first system message on every normalized chat request (`[system_prompt]`, D129; the default names the MCP endpoint, the four bundled skills (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin`), plugin skills and `search_tool`) | all three chat routes | chat data plane (`ingress`) |
@@ -48,10 +48,10 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 
 Shipped provider modules: `provider-aimlapi` (D117, D121, D147 — all surfaces plus opaque
 entries; dynamic models + Agent Tools), `provider-openrouter` (D125, D147 — chat,
-embedding; dynamic 489 chat + 43 embedding models, D156), `provider-fal` (D126, D147, D157 —
-the full 1,500-endpoint catalog as dynamic `media` entries plus the 8 curated ones and
+embedding; dynamic ~530 chat + ~40 embedding models, D156), `provider-fal` (D126, D147, D157 —
+the full ~1,500-endpoint catalog as dynamic `media` entries plus the 8 curated ones and
 `fal_schema` on the fal Queue API; hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 — eight static `tool`
-entries plus the 5,202-endpoint dynamic catalog and a bundled `monid` skill on
+entries plus the ~5,300-endpoint dynamic catalog and a bundled `monid` skill on
 `https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
 sixteen static `tool` entries (`hirebase_contacts`, D172) and the bundled `hirebase` skill on
 `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail` (D149 — the
@@ -65,18 +65,18 @@ supersedes the removed D128 plugin and D130's `jobs` skill).
 
 | Shape | Where | Status |
 | --- | --- | --- |
-| Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124, D147, D148, D211) |
-| SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105) |
-| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136, D141, D147, D211) |
+| Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124, D147, D148, D211, D248, D257) |
+| SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105, D248, D251, D256) |
+| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136, D141, D147, D211, D247, D248, D249, D251, D255, D256, D257) |
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
-| Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115) |
+| Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115, D248, D251, D257) |
 | Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100, D141, D143, D202) |
-| Admin operations (25), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105, D148, D184, D190, D203, D231) |
-| Admin UI serving, routes and auth model | [data-shapes.md](./data-shapes.md) §6, [security.md](./security.md), [L3 admin-ui flow](./L3-flows/admin-ui.md) | decided (D131, D132) |
-| MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113, D120, D137, D201, D204, D211) |
+| Admin operations (25), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105, D148, D184, D190, D203, D231, D247, D251, D255, D256, D257) |
+| Admin UI serving, routes and auth model | [data-shapes.md](./data-shapes.md) §6, [security.md](./security.md), [L3 admin-ui flow](./L3-flows/admin-ui.md) | decided (D131, D132, D252, D256, D257) |
+| MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113, D120, D137, D201, D204, D211, D247, D256, D257) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68, D85, D89, D100, D105) |
-| Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101, D136, D141, D147, D205, D211, D238) |
-| Threat model | [security.md](./security.md) | decided (D69, D79, D135, D136, D148, D199, D211) |
+| Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101, D136, D141, D147, D205, D211, D238, D247, D248, D251, D255, D256, D257) |
+| Threat model | [security.md](./security.md) | decided (D69, D79, D135, D136, D148, D199, D211, D247, D248, D251, D255, D256, D257) |
 
 ## Storage
 
@@ -102,14 +102,15 @@ D45, D71, D82).
 | Database | `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
 | Wasm host | `wasmtime` 52.0.0 + `wasmtime-wasi` 52.0.0 (WASI 0.3 async) | decided (D3, D75) |
 | Wasm tooling | `wit-bindgen` 0.64.1; guest builds with `cargo build --release --target wasm32-wasip2` (rustc's `wasm-component-ld`); `cargo-component` 0.21.1 pinned but cannot decode `wit-bindgen` 0.64.1's world | decided (D3, D75, D112) |
-| Wasm boundary | WIT `atomic-router:provider@0.2.0` (`sync`, `dependencies`, `catalog-ttl-s`, `call-plugin`); JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58, D84, D85, D90, D95, D100, D105, D147, D148) |
+| Wasm boundary | WIT `atomic-router:provider@0.3.0` (`sync`, `dependencies`, `catalog-ttl-s`, `call-plugin`, `timeout-ms`); JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58, D84, D85, D90, D95, D100, D105, D147, D148, D248, D257) |
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 | decided (D75, D106) |
 | Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10, `schemars` 1.2.3 | decided (D75, D106) |
 | Dev dependencies | `tempfile` 3.27.0; `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 / `bm25`, in-database | decided (D70, D104) |
-| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5 (`@tailwindcss/vite`), class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; Vitest 4.1.12 helper tests; `ui/dist` committed and embedded with `include_dir` 0.7.4; `tower` 0.5.3 (`util`) for the API/SPA dispatch; npm lockfile `ui/package-lock.json` | decided (D131, D132, D144, D237) |
+| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.16.3, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5 (`@tailwindcss/vite`), class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3, aimlapi kit deps `@kobalte/core` 0.13.15, `@floating-ui/dom` 1.7.4, `tailwind-variants` 3.1.1, `unplugin-icons` 24.0.1, `@iconify-json/ph` 1.2.2, `@iconify-json/lucide` 1.2.169, dev tooling `dependency-cruiser` 17.4.3, `knip` 6.58.0, `jscpd` 5.4.4; Vitest 4.1.12 helper tests; `ui/dist` committed and embedded with `include_dir` 0.7.4; `tower` 0.5.3 (`util`) for the API/SPA dispatch; npm lockfile `ui/package-lock.json` | decided (D131, D132, D144, D237, D252, D254) |
+| Anti-slop gates | Rust `cargo machete --skip-target-dir` + `cargo deny check bans`; UI `dependency-cruiser` 17.4.3, `knip` 6.58.0, `jscpd` 5.4.4 | decided (D254) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
 deliberately. Sources: research [spec-closeout-references](../docs/research/2026-12-23-spec-closeout-references.md) and [spec-closeout-additions](../docs/research/2026-12-23-spec-closeout-additions.md).

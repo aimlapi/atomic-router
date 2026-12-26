@@ -1,4 +1,4 @@
-# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242, D245, D247, D250)
+# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242, D245, D247, D248, D250, D251, D255, D256, D257)
 
 Local, single-developer machine (D10). Trust boundary: the loopback interface by default;
 a deliberate off-loopback bind is allowed and warned about (D136). Everything below is the
@@ -135,8 +135,10 @@ The plugin's `/data` snapshot, profile/resume files and application log stay loc
 ## Update trust model (D247)
 
 - **Signed checksum list.** Each release signs `SHA256SUMS` — not each asset — with
-  Ed25519 minisign (`minisign -S -E -t "atomic-router <tag>"`), uploaded as
-  `SHA256SUMS.minisig`. The router verifies the signature with the public key compiled
+  Ed25519 minisign: `minisign -S -s <key_file> -m SHA256SUMS -t "atomic-router ${TAG}"
+  -x SHA256SUMS.minisign`, uploaded as `SHA256SUMS.minisig`. The workflow pins minisign
+  2.0.1; no `-E` with `-s` (2.x rejects them together) — the secret key file carries the
+  Ed25519 algorithm (`.github/workflows/release.yml`). The router verifies the signature with the public key compiled
   into the binary (`crates/update/src/pubkey.rs`) and requires the trusted comment to
   equal `atomic-router <tag>`; `[update] minisign_pubkey` overrides the key for forks.
   The secret key is the GitHub secret `MINISIGN_SECRET_KEY`; a missing secret fails the
@@ -211,7 +213,7 @@ client, no endpoint, no state file, no admin ops. The planned design:
   `[mcp] allowed_hosts`); the data plane has no Host check (D136).
 - Plugins are unsigned; the operator trusts the exact GitHub tag they install (D31, D69).
   A combo plugin inherits the trust of its declared dependencies (D148).
-- Dynamic catalogs can be thousands of entries (monid 5,202); `tools/list` is paginated
+- Dynamic catalogs can be thousands of entries (monid ~5,300); `tools/list` is paginated
   and the chat `tools` merge is `matching` (stopword-filtered, D205) + `merge_max = 32` by default to bound prompt
   cost (D147).
 - The admin SPA token sits in the browser's `localStorage` for the admin origin (D132);

@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-26 to D1–D254. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-26 to D1–D257. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -24,7 +24,7 @@ an MCP server (D26, D27).
 | [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
 | [`spec/L4-tech.md`](../spec/L4-tech.md) | Wire formats, surfaces, routes, stack and versions. |
 | [`spec/provider-contract.md`](../spec/provider-contract.md) | The WIT world, descriptor and normalized payloads (D57, D58). |
-| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105, D147–D246). |
+| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105, D147–D257). |
 | [`spec/security.md`](../spec/security.md) | Threat model and security posture (D69). |
 | [`spec/implementation-plan.md`](../spec/implementation-plan.md) | Workspace, phases, test plan, verification (D78). |
 | [`spec/glossary.md`](../spec/glossary.md) | The code's names (D54). |
@@ -45,12 +45,15 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   (no auth); the admin listener serves `/metrics` (D136). Inside: the provider host
   (Wasmtime), the SQLite database (0600 with its `-wal`/`-shm` sidecars, D135), the boot
   settings. The managed tree is private: 0700 dirs, 0600 files (config, token, `run.json`,
-  database, modules, plugin `/data`, logs, `updates/state.json`; `umask(0o077)`, D199). Two
-  background task runs after readiness: the **update task** (checks `[update] repo`
+  database, modules, plugin `/data`, logs, `updates/state.json`; `umask(0o077)`, D199). Four
+  background tasks run after readiness: the **update loop** (checks `[update] repo`
   releases, downloads + verifies a minisign-signed tarball into
-  `<managed_dir>/updates/<version>/`, stages it, and on `POST /update/apply` drains and
-  restarts by exit 75 under a service supervisor or `execv` in the foreground, D247); it
-  never blocks boot. A telemetry task is planned and not in v0.4.0 (D255). A
+  `<managed_dir>/updates/<version>/`, stages it, refreshes installed plugins from the old
+  tag when `update_plugins`, and on `POST /update/apply` drains and restarts by exit 75
+  under a service supervisor or `execv` in the foreground, D247, D257); the **catalog sync
+  loop** (`catalog_check_interval_s`, D147); the daily **raw retention prune** (D68); and
+  the **analytics rollup prune** (boot + daily, D251); none blocks boot. A usage-telemetry
+  task is planned, not in v0.4.0 (D255). A
   busy listener port
   falls back to an OS-assigned port on the same host and the readiness line on stderr
   prints the actual addresses (`listening data=<addr> mcp=<addr> admin=<addr>`);
@@ -76,7 +79,7 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 
 | Component | Owns | Never does |
 | --- | --- | --- |
-| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the system-prompt injection (D129), the failover attempt loop and commit point (D56), the tool-resolution loop (D61) and the configurable catalog tool merge into chat `tools` (D88, D140), spend-budget enforcement (D141), `/v1/models` including pricing/aliases (D141), error encoding | provider calls directly, policy, business logic |
+| `ingress` | data-plane listeners, the route table and wire-format detection (D76), request id, the system-prompt injection (D129), the failover attempt loop and wire/content commit points (D56, D248), the tool-resolution loop (D61) and the configurable catalog tool merge into chat `tools` (D88, D140), spend-budget enforcement (D141), `/v1/models` including pricing/aliases (D141), error encoding | provider calls directly, policy, business logic |
 | `mcp` | the MCP plane (`rmcp`, Streamable HTTP, revision 2026-07-28): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
 | `routing` | pure policy: `plan(surface, model_name)` applies aliases (D72, D91) and returns the ordered target chain by `sort_price` (D62) | bytes, wire formats, attempt outcomes, I/O |
 | `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes and matching rule, prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
@@ -125,9 +128,10 @@ Invariants — the boundaries that must not leak:
     single filesystem preopen (D57, D85).
 11. **The admin listener is API-first**: `/api/v1/admin/*` goes to `control` unchanged
     (bearer, 25 ops, JSON 404/405 envelopes); all other paths are served from the embedded
-    `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Unknown `/api/...` paths stay
-    JSON 404 and are never swallowed by the SPA fallback; static files need no auth (D131,
-    D132).
+    `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Any committed `ui/dist` file
+    (e.g. `/fonts/*`, the Inter OFL notice) is served by its relative path before the
+    `index.html` fallback. Unknown `/api/...` paths stay JSON 404 and are never swallowed
+    by the SPA fallback; static files need no auth (D131, D132, D256).
 
 Diagram: [`spec/L2-components.md`](../spec/L2-components.md).
 
@@ -138,7 +142,7 @@ Full contract: [`spec/provider-contract.md`](../spec/provider-contract.md) (D57,
 ### 5.1 The boundary
 
 A module is a WebAssembly component typed by the WIT world `provider-world` in package
-`atomic-router:provider@0.2.0` (`wit/provider.wit`, D111, D147, D148). It exports
+`atomic-router:provider@0.3.0` (`wit/provider.wit`, D111, D147, D148, D257). It exports
 **`describe()`**, **`install()`**, **`sync()`** and **`invoke(call)`** (an `async func`) and
 imports `host-api` (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`,
 `now-ms`) plus WASI clocks, random and filesystem (D85). `invocation` is `{surface, model?, entry?, payload, inbound?}`: `payload`
@@ -151,9 +155,10 @@ is a UTF-8 JSON envelope and `inbound` is the optional host-created client→mod
 is none; for an opaque entry `surface = entry.kind` (`tool` | `media`), `entry =
 manifest.name` (plugin-local, never the `mcp_name`), `model` is none, and the payload is the
 full `atomic-router.opaque.request/v1` envelope including `schema`. The host accepts only
-components typed by `atomic-router:provider@0.2.0` exactly whose `describe().contract`
-equals `"atomic-router:provider@0.2.0"` (D84, D147); another version is persisted as a
-plugin record `status = 'incompatible'` and skipped.
+components typed by `atomic-router:provider@0.3.0` exactly whose `describe().contract`
+equals `"atomic-router:provider@0.3.0"` (D84, D147, D257); another version is persisted as
+a plugin record `status = 'incompatible'` with an actionable `status_error` and skipped
+(a 0.2.0 wasm cannot type-check the positional `timeout-ms` record change, D248, D257).
 
 ### 5.2 What a module declares
 
@@ -283,8 +288,8 @@ each is an opaque entry routed **synchronously, single request in → single res
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
 (D30, D64). Catalogs are dynamic by default (D147): a plugin's `sync()` pulls the
-provider's live list (fal 1,500 endpoints, aimlapi 1,511 rows / 793 ids → 448 models + 979 Agent Tools, openrouter
-489 chat + 43 embedding models, monid 5,202 endpoints, Atomic Mail's 14 MCP tools, Jev's models) into a `/data`
+provider's live list (fal ~1,500 endpoints, aimlapi ~450 models + ~980 entries, openrouter
+~530 chat + ~40 embedding models, monid ~5,300 endpoints, Atomic Mail's 14 MCP tools, Jev's models) into a `/data`
 snapshot that `describe()` returns. Plugins compose: `provider-hirebase` (D130, D172) bundles
 sixteen `hirebase_*` tools over Hirebase's live job index; `provider-atomic-mail` (D149)
 wraps the hosted Atomic Mail MCP; `provider-jev` (D150) serves TypeSafe System One on the
@@ -382,10 +387,13 @@ and the removed D128 plugin).
   pure `shared::price::sort_price` function (`catalog` on catalog writes, `control` on
   operator edits); operator price edits change it. Ties break by plugin id, then declared
   name. No reliability re-ordering in v1 (D78).
-- **Failover** (D22, D56, D188): the chain is ordered once per round; `ingress` walks it,
-  failing over at once on any error or timeout **before the commit point** (first response
-  event written to the client), including a provider stream whose first event is `finish`
-  `reason=error`; no retries; after the commit point errors are in-protocol (D67).
+- **Failover** (D22, D56, D188, D248): the chain is ordered once per round; `ingress` walks
+  it, failing over at once on any error or timeout **before the content commit** (first
+  real content/state frame queued; headers may already be sent — the wire commit),
+  including a provider stream whose first event is `finish` `reason=error`; a keepalive
+  moves neither commit. No retries; after headers a pre-content failure is an in-protocol
+  SSE error frame on HTTP 200 (never followed by `[DONE]`), and after the content commit
+  errors are in-protocol (D67).
 - **Prices** (D53, D62, D147): rate rules over usage measures (`input_tokens`, `output_tokens`,
   `cached_input_tokens`, custom `measures`), written from the descriptor, editable by the
   operator (`price_source = 'operator'` survives refresh), reset to the plugin default on
@@ -437,14 +445,20 @@ and the removed D128 plugin).
 | Admin UI (embedded SPA on the admin listener) | [`admin-ui.md`](../spec/L3-flows/admin-ui.md) |
 | Skills over MCP | [`mcp-skills.md`](../spec/L3-flows/mcp-skills.md) |
 
+> v0.4.0 adds no new flow files: the update flow (D247) and the analytics query (D251) are
+> covered by `provider-load.md` / `mcp-admin.md` / `admin-ui.md`, and streaming keepalive
+> with the wire/content commit points (D248) is folded into `llm-chat-request.md`
+> (best-effort, D51).
+
 ## 9. State and configuration
 
 - **One SQLite database holds everything** (D20, D24, D55): plugins (incl. `dependencies`,
   `catalog_ttl_s`, `synced_at`, `sync_error` since migration 0004, D147/D148), settings,
   models, entries, skills, aliases, requests, request_attempts, the FTS index, and the
   two hourly analytics rollups `analytics_requests_hourly` / `analytics_attempts_hourly`
-  plus the raw covering indexes (migration 0005, D251); analytics reads use a dedicated
-  read-only WAL connection. Plugin catalog snapshots live in `plugins/<slug>/data/` files,
+  plus the raw covering indexes (migration 0005, D251), and the nullable `timeout_ms` column
+  on `models`/`entries` (migration 0006, D248; `user_version = 6`); analytics reads use a
+  dedicated read-only WAL connection. Plugin catalog snapshots live in `plugins/<slug>/data/` files,
   not SQLite; the update state lives in `updates/state.json` (D247); the planned usage
   telemetry state `telemetry.json` is not in v0.4.0 (D255). DDL:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §1. Only `store` touches it (D55).
@@ -503,8 +517,8 @@ and the removed D128 plugin).
   `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`,
   `sync_error`, `missing_settings`, `models_count` and `entries_count`;
   `admin_plugins_install` resolves dependencies; `admin_plugins_remove` is 409
-  `details.dependents` unless `force=true` (D147, D148, D184). The 20th op,
-  `admin_connect_info` (`GET /api/v1/admin/connect`, D190), returns the bound URLs, client key rule (data plane and MCP plane stated separately, D231),
+  `details.dependents` unless `force=true` (D147, D148, D184). `admin_connect_info`
+  (`GET /api/v1/admin/connect`, D190), returns the bound URLs, client key rule (data plane and MCP plane stated separately, D231),
   counts and client snippets (never secret values). Ops 21–24 are the update surface
   (`admin_update_info|check|apply|ignore`, `GET /update`, `POST /update/check`,
   `POST /update/apply` → 202, `POST /update/ignore`; D247) and op 25 the analytics
@@ -520,27 +534,29 @@ and the removed D128 plugin).
   (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
   (FTS search with prices, prices), aliases, records (alias/plugin/model filters, counts,
   budget, CSV export; detail shows attempts, media output previews/links and the estimated
-  prompt breakdown). `GET /` and client
-  routes return `index.html` (`no-cache`), `/assets/*` return hashed files (`immutable`),
-  static files need no auth; the SPA calls the same REST API same-origin with
+  prompt breakdown). `GET /` and client routes return `index.html` (`no-cache`),
+  `/assets/*` return hashed files (`immutable`), any other committed `ui/dist` file (e.g.
+  `/fonts/*`, the Inter OFL notice) is served by its relative path before the `index.html`
+  fallback, static files need no auth; the SPA calls the same REST API same-origin with
   `Authorization: Bearer <token>` from `<managed_dir>/admin.token`, stored in
   `localStorage`, and a 401 returns to login.
 - **Three listeners** (D46, D71): data plane, MCP plane, admin API, each on its own port.
 
 ## 11. Failure, observability, security
 
-- **Failure** (D56, D59, D67, D81, D188): fail over before the commit point on any error,
-  timeout, trap or missing setting (including an in-band provider stream `finish`
+- **Failure** (D56, D59, D67, D81, D188, D248): fail over before the content commit on any
+  error, timeout, trap or missing setting (including an in-band provider stream `finish`
   `reason=error` before any client event; its attempt row has `http_status` NULL); no
-  retries. **Chain exhausted before commit (last-failure-wins)**: the client receives the
+  retries. **Chain exhausted before headers (last-failure-wins)**: the client receives the
   last attempt's failure in its own kind — provider error → `provider_error` (provider
-  status; 502 for an in-band pre-commit stream error), deadline → `timeout` 504,
-  trap/`cpu_budget`/memory →
-  `wasm_trap` 502, missing setting → `configuration_error` 400, session limit →
-  `overloaded` 503, module protocol failure → `chain_exhausted` 502 (only when no more
-  specific kind applies); `total_ms` expiry before commit is `timeout` 504 (`details.deadline:
-  "total_ms"` on `RouterError`). After commit → in-protocol error event (code `timeout` for
-  `idle_ms` / `total_ms`). Deadlines, timeouts and cancellation in D59/D82; error envelopes
+  status; 502 for an in-band pre-content stream error), deadline → `timeout` 504,
+  trap/`cpu_budget`/memory → `wasm_trap` 502, missing setting → `configuration_error` 400,
+  session limit → `overloaded` 503, module protocol failure → `chain_exhausted` 502 (only
+  when no more specific kind applies); `total_ms` expiry before headers is `timeout` 504
+  (`details.deadline: "total_ms"` on `RouterError`). After the wire commit (headers sent)
+  a pre-content failure is an in-protocol SSE error frame on HTTP 200, never followed by
+  `[DONE]`; after the content commit a failure is an in-protocol error event (code
+  `timeout` for `idle_ms` / `total_ms`; `idle_ms` runs only after the content commit). Deadlines, timeouts and cancellation in D59/D82; error envelopes
   per listener in [`spec/data-shapes.md`](../spec/data-shapes.md) §4. The data-plane
   envelopes (OpenAI, Anthropic, Decisions) carry `code`/`type` and `message` only;
   `RouterError.details` is serialized in the admin REST envelope and MCP tool-error text
@@ -571,11 +587,11 @@ and the removed D128 plugin).
 | Risk / limit | What it means | Mitigation or acceptance |
 | --- | --- | --- |
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
-| **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.2.0` (D57, D84, D147) |
+| **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.3.0` (D57, D84, D147, D257) |
 | **Unsigned third-party plugins** | A plugin can be malicious; a combo can call its dependencies | Sandbox, allowlist, budgets, settings scoped to the plugin; `call-plugin` limited to declared dependencies, validated entries/models, depth 8; sha256 recorded, no signature — trust the pinned tag (D69, D148, spec/security.md) |
 | **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key by default (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`, `[mcp] require_token` (D211), rate limit/CORS on data and MCP planes (D136, D226) |
-| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid 5,202), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first then name/tag-weighted bm25 (D70, D82, D100, D147, D204, D205, D242) |
-| **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
+| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid ~5,300), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first then name/tag-weighted bm25 (D70, D82, D100, D147, D204, D205, D242) |
+| **Streaming commit points** | A failure after the content commit cannot fail over; headers sent make a pre-content failure an SSE error frame on HTTP 200 | Keepalives are not content (failover stays open); after the content commit streams receive an in-protocol error event (D56, D67, D248); accepted |
 | **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 32 cap by default since D205; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 0` (unlimited since D248; `idle_ms` / `nonstream_ms` bound each attempt), every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge and `X-Atomic-Router-Merged-Tools` reports the count (D140, D147, D205); record `prompt_breakdown` attributes it |
 | **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
 | **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
@@ -626,7 +642,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 | Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70, D104) |
 | Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
-| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.15.4, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5, class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3; `ui/dist` committed, embedded with `include_dir` 0.7.4; design tokens and UI-kit recipes ported from aimlapi-front | decided (D131, D132, D144, D237) |
+| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.16.3, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5, class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3, aimlapi kit deps `@kobalte/core` 0.13.15, `@floating-ui/dom` 1.7.4, `tailwind-variants` 3.1.1, `unplugin-icons` 24.0.1, `@iconify-json/ph` 1.2.2, `@iconify-json/lucide` 1.2.169, dev tooling `dependency-cruiser` 17.4.3, `knip` 6.58.0, `jscpd` 5.4.4; `ui/dist` committed, embedded with `include_dir` 0.7.4; design tokens and UI-kit recipes ported from aimlapi-front | decided (D131, D132, D144, D237, D252, D254) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
 deliberately.
@@ -638,7 +654,7 @@ doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
 fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
-`AGENTS.md` carries the commands that run. Contract 0.2.0 dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key-guidance/override/sample-model fixes, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB skills cap, docs truth pass, D231–D240; test-only seams + graceful teardown/coverage script, D241; v0.3.0 prep + acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245.
+`AGENTS.md` carries the commands that run. Contract 0.2.0 (0.3.0 since D257) dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key-guidance/override/sample-model fixes, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB skills cap, docs truth pass, D231–D240; test-only seams + graceful teardown/coverage script, D241; v0.3.0 prep + acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245; v0.4.0 wave — auto-update, D247; streaming keepalive/timeouts + contract 0.3.0, D248, D257; aimlapi-only default plugins, D249; telemetry design, D250, D255; usage analytics rollups + query op, D251; admin UI on the aimlapi UI kit, D252; public presentation, D253; anti-slop gates, D254; v0.4.0 integration, D256; review-wave fixes + docs/coherence sweep, D257.
 
 ## 16. Open questions
 

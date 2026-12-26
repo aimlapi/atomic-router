@@ -9600,10 +9600,10 @@ of `limit`; `error_rate = errors / requests` (6 dp); `cost_usd = sum(cost_nanos)
 Attribution: requests from `requests` (one row per client operation, `cost_usd` = sum of
 its attempts), provider/tool from `request_attempts` (`plugin_id`, `provider_model`,
 `entry`); the two are never summed into one total (`Σ requests.cost_usd == Σ
-attempts.cost_usd`). Percentiles are opt-in and run on the raw `requests` table via a
-per-connection Rust aggregate `r_percentile(value, P)` (nearest-rank, registered on the
-read-only reader connection; no SQLite compile flag — see D256), not a window-function
-query. Admin UI `/analytics`: KPI cards, hand-rolled Solid SVG charts
+attempts.cost_usd`). Percentiles are opt-in and run on the raw `requests` table via
+SQLite's `percentile(latency_ms, P)` with `LIBSQLITE3_FLAGS=-DSQLITE_ENABLE_PERCENTILE`
+(compile flag only, no new crate); the fallback is a per-connection Rust aggregate, not a
+window-function query. Admin UI `/analytics`: KPI cards, hand-rolled Solid SVG charts
 (`--chart-1..6`), breakdown tabs (model, provider, provider model, tool/media, kind),
 filters, CSV link — composed only from the ported UI kit (D252).
 
@@ -9626,7 +9626,7 @@ sub-hour detail are limited to the raw window (30 days); distinct `requests` for
 span two hours (documented); one extra SQLite compile flag; migration 0005 backfill runs
 once (≈ 2 s at 1M rows).
 
-**Refs.** `spec/data-shapes.md` §1 (DDL 0005, rollups), §6 (op 25, args, response, CSV,
+**Refs.** `spec/data-shapes.md` §1 (DDL 0005, rollups), §6 (op 28, args, response, CSV,
 errors), §9; `crates/store/migrations/0005_analytics.sql`; `crates/store/src/analytics.rs`;
 `crates/control/src/analytics.rs`; `docs/usage.md` "Usage analytics"; research
 `v04/research/r4-user-analytics/report.md`.
@@ -9993,3 +9993,76 @@ first-party wire (`json` default), `Authorization: Bearer` +
 `crates/control-macros/src/lib.rs`; `crates/atomic-router/src/{lib.rs,main.rs}`;
 `crates/mcp/src/{server.rs,tools.rs,lib.rs}`; `crates/admin-ui/src/lib.rs`;
 `crates/atomic-router/tests/p23_update.rs`…`p26_mcp_update_surface.rs`.
+
+---
+
+## D257 — v0.4.0 review-wave fixes: contract 0.3.0, header clamps, update restart/verify hardening, analytics concurrency, MCP arg flexibility, UI fixes, docs/coherence sweep
+
+*2026-12-26*
+
+**Decision.**
+- **Provider contract 0.3.0.** The `timeout-ms: option<u64>` fields added to `record
+  model` and `record manifest` by D248 change the positional component-model record ABI,
+  so the contract is `atomic-router:provider@0.3.0` (supersedes D248's "contract stays
+  0.2.0" rule). The host instantiates only components typed by the 0.3.0 package whose
+  `describe().contract` is `"atomic-router:provider@0.3.0"`; old 0.2.0 wasms are recorded
+  `status = 'incompatible'` with an actionable `status_error` (rebuild/refresh the
+  plugin), and v0.3.1 shipped plugins must be refreshed — `[update] update_plugins`
+  reinstalls installed plugins pinned to this repo's old release tag from the new tag.
+  `wit/provider.wit` carries the 0.3.0 package line; the provider-contract spec WIT block
+  stays verbatim identical.
+- **Per-request timeout headers.** A nonzero header value is clamped to its ceiling:
+  `x-atomic-router-timeout-ms` to `min(header, total_ms)` when `total_ms > 0` (else 30
+  days), `x-atomic-router-first-event-ms`/`x-atomic-router-idle-ms` to 30 days,
+  `x-atomic-router-keepalive-ms` to `1000..=300000`; `0` disables that deadline for the
+  request on all four headers; malformed values are ignored. `details.deadline` includes
+  `analytics_query_ms` (the 3 s analytics reader deadline).
+- **Update hardening.** `POST /update/apply` with `[update] enabled = false` is 409
+  `conflict` `details.reason = "update_disabled"`; `POST /update/ignore {"version": null}`
+  clears `ignored_version`; `release_url` is always `https://`; apply re-verifies the
+  staged file's hash and `--version` before replacing the binary; restart exits 75 in the
+  SIGTERM apply window under a supervisor; readiness is marked only after the servers
+  serve; staging takes the state lock; the background update loop refreshes installed
+  plugins from the old tag (`update_plugins`).
+- **Analytics concurrency.** The analytics query runs without blocking the writer (its
+  own read-only reader connection; the Tokio worker is not blocked and the reader mutex
+  is not held across the query); an empty bucketless, ungrouped query returns `rows: []`;
+  `source = attempts` counts `requests` as a per-group distinct count (rows/totals may
+  over-count across groups).
+- **MCP arg flexibility.** `admin_update_ignore` accepts `{"version": null}`; MCP tool
+  arguments tolerate omitted/null optional fields (update ops, analytics query, records
+  list); catalog `tools/call` honours the entry's per-entry `timeout_ms`.
+- **Admin UI fixes.** The SPA fallback serves any committed `ui/dist` file (fonts, Inter
+  OFL notice) before `index.html`; the Analytics page, update banner and Settings About
+  card; CSV formula-injection guard covers leading whitespace; `release_url` is
+  scheme-validated (`https://`); the update banner/About card show the deployed version.
+- **Docs and coherence sweep.** Every owned doc/spec updated for D247–D257: telemetry §16
+  keeps only the D255 truth; wire vs content commit points and keepalive in usage,
+  architecture and `llm-chat-request.md`; D251 restored verbatim (append-only); migration
+  0006 (D248) documented in data-shapes §1, architecture §9 and L2; sign command matches
+  `.github/workflows/release.yml` (`minisign -S -s <key_file> -m SHA256SUMS -t
+  "atomic-router ${TAG}" -x SHA256SUMS.minisign`, no `-E` with `-s`, key file carries
+  Ed25519); stack pins (`@solidjs/router` 0.16.3, kit deps, anti-slop tooling);
+  dynamic-catalog counts approximated; `admin_*` counts 25; implementation-plan counts
+  and excluded-crate wording; open-questions state line and Q87 wording; ADR bounds
+  D1–D257 (data-shapes D79–D257).
+
+**Why.** The v0.4.0 review wave (coherence, docs, security, user tryouts) found
+truthfulness drift and edge-case mismatches against D247–D256; the contract bump is
+forced by the positional record ABI rather than an optional additive field.
+
+**Cost.** All shipped plugins are rebuilt for 0.3.0 and pre-0.4.0 wasms are
+`incompatible` until refreshed; docs/spec churn across all owned files.
+
+**Refs.** `spec/provider-contract.md`, `spec/data-shapes.md` (§1, §2, §4, §6, §9),
+`spec/security.md`, `spec/L2-components.md`, `spec/L4-tech.md`,
+`spec/implementation-plan.md`, `spec/open-questions.md`, `spec/glossary.md`,
+`spec/L3-flows/*`, `docs/{usage,architecture,vision}.md`; `wit/provider.wit`;
+`crates/ingress/src/tool_loop.rs`; `crates/control/src/{update,analytics}.rs`;
+`crates/update/src/*`; `crates/admin-ui/src/lib.rs`; `.github/workflows/release.yml`;
+research `v04/research/{coherence,review-docs,review-security,review-user}/report.md`.
+
+**Tests.** `p23_update` (5), `p24_analytics` (2), `p25_defaults_and_ops` (5),
+`p26_mcp_update_surface` (3); `p0_boot`/`p11_dynamic_catalogs` schema version 6;
+`p15` D248 200 + SSE error frame; p4/p18 counts 28/25; WIT diff against
+`wit/provider.wit`; documentation link/anchor and stale-string greps.

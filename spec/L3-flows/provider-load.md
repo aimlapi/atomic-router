@@ -36,11 +36,11 @@ sequenceDiagram
 
     Ad->>Ctl: plugins_install(source)
     Ctl->>Ctl: fetch GitHub asset (≤64 MiB) or copy local .wasm · sha256
-    Ctl->>H: instantiate (component type atomic-router:provider@0.2.0 exact) · describe() (describe_ms)
+    Ctl->>H: instantiate (component type atomic-router:provider@0.3.0 exact) · describe() (describe_ms)
     H->>P: describe()
     P-->>H: descriptor
     alt wrong contract / type
-        Ctl->>S: module copied; persist plugin record status=incompatible (contract, status_error, hosts='[]', described_at=0; no catalog rows, no hook); return Plugin
+        Ctl->>S: module copied; persist plugin record status=incompatible (contract, actionable status_error, hosts='[]', described_at=0; no catalog rows, no hook); return Plugin
     else valid descriptor (invalid_descriptor / invalid_skill → 400 rollback)
         Ctl->>S: one transaction — plugin record (active, described_at) + settings descriptors + catalog rows
         Ctl->>H: install() (install_ms; sees install settings else declared defaults, D87, D107)
@@ -66,9 +66,11 @@ sequenceDiagram
 ## Failure paths
 
 - **Wrong contract (package version or `describe().contract` not exactly
-  `atomic-router:provider@0.2.0`, D84, D147)**: install copies the module, persists a plugin record
-  with `status = 'incompatible'`, `status_error` set, `hosts = '[]'`, `described_at = 0`,
-  no catalog rows, `install()` not run; reinstall (update) replaces it. **Invalid
+  `atomic-router:provider@0.3.0`, D84, D147, D257)**: install copies the module, persists a
+  plugin record with `status = 'incompatible'`, an actionable `status_error` (a pre-0.3.0
+  wasm must be rebuilt/refreshed — v0.3.1 plugins are refreshed by `[update]
+  update_plugins` from this repo's old tag), `hosts = '[]'`, `described_at = 0`, no catalog
+  rows, `install()` not run; reinstall (update) replaces it. **Invalid
   descriptor/skill**: 400 `invalid_descriptor` / `invalid_skill` (`details.errors`), or 409
   `conflict` for a reserved name / same-descriptor `mcp_name` collision; on install,
   rollback and nothing persisted; on refresh (admin or lazy) the last good catalog and

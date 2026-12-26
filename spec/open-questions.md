@@ -29,6 +29,12 @@ answers (Q59, Q65, Q72, Q80).
 the docs/spec/skills truth pass with the bundled-skills cap raised to 48 KiB (D212; 64 KiB after D238) and
 the v0.2.1 version bump (D213) extend Q72 and Q68/Q87 inside the existing answers.
 
+**State 2026-12-26 (v0.4.0 wave, D247–D257).** No new gaps: the update flow (D247), the
+timeout model + contract 0.3.0 (D248, D257), aimlapi-only default plugins (D249),
+telemetry design (D250, D255), usage analytics (D251), the admin UI kit (D252),
+presentation (D253), anti-slop gates (D254), integration (D256) and the review-wave
+fixes/docs sweep (D257) extend the existing answers.
+
 **Ranking rule.** Least specified × largest blast radius. A question whose answer can move a
 higher layer (L0–L2) comes before one that only moves L3 or L4. Within a layer, prefer the
 question the most other questions depend on.
@@ -126,6 +132,6 @@ the reason.
 | Q82 | Where are nested dependency calls recorded and who pays/attributes their cost? | `telemetry`, `store` | answered — one `requests` row per client operation; the caller's attempt and one `request_attempts` row per nested `call-plugin` call (dependency plugin_id, entry/provider_model, usage, cost) on the same request, `attempt_index` in occurrence order; request sums/budget/by_plugin include it; no schema change (D148) |
 | Q83 | Where and in what format does a plugin persist its dynamic catalog snapshot? | `provider contract`, `plugins` | answered — JSON file under the plugin's `/data`, atomic temp+rename, format plugin-private; no SQLite in the guest; host never reads it (D147) |
 | Q84 | What happens when a plugin with dependents is removed? | `control`, admin UI | answered — 409 `conflict` `details.dependents` unless `force=true`; forced removal leaves dependents with missing dependencies answering `dependency_unavailable`; admin shows `missing_dependencies` (D148) |
-| Q85 | How is an unknown or unavailable price represented, and what are the new catalog caps? | `shared`, `catalog` | answered — `{"currency":"USD","rules":[]}` is valid (cost 0 unless `measures.usd`, `sort_price` sentinel 1e30, `/v1/models` null rates); free services use a zero `calls` rule; caps 8192 models / 8192 entries / 16 MiB descriptor / 16 dependencies from measured catalogs (fal 1500, openrouter 489, aimlapi 1511+979, monid 5202, hirebase 16 static) (D147, D148) |
+| Q85 | How is an unknown or unavailable price represented, and what are the new catalog caps? | `shared`, `catalog` | answered — `{"currency":"USD","rules":[]}` is valid (cost 0 unless `measures.usd`, `sort_price` sentinel 1e30, `/v1/models` null rates); free services use a zero `calls` rule; caps 8192 models / 8192 entries / 16 MiB descriptor / 16 dependencies from measured catalogs (fal ~1,500, openrouter ~530 chat + ~40 embedding, aimlapi ~450 models + ~980 entries, monid ~5,300, hirebase 16 static) (D147, D148) |
 | Q86 | What does a provider's dynamic catalog change do to the chat `tools` merge? | `translation`, `config` | answered — `[tools] merge` default `matching`, `merge_max` cap after filtering (0 = uncapped; 64 in D147, default 32 since D205), `matching` matches whole words of 3+ chars and drops stopwords (D205), count in `X-Atomic-Router-Merged-Tools`; `tools/list` stays 100/page, `search_tool` unchanged (D147) |
-| Q87 | How are the repo's plugins distributed to users, and how do user docs reach the router? | `distribution`, `docs` | answered — repo public, release assets (8 wasms + binaries + `install.sh` + `SHA256SUMS`), `[plugins] default` lists the 8 GitHub ids (D249: the default install ships the aimlapi plugin only), one-liner `install.sh` with checksum + `ATOMIC_ROUTER_GITHUB_TOKEN` for private forks, 4 router-bundled skills ≤ 64 KiB (D152, D153, D212, D238) |
+| Q87 | How are the repo's plugins distributed to users, and how do user docs reach the router? | `distribution`, `docs` | answered — repo public, release assets list the 8 plugin wasms (+ binaries, `install.sh`, `SHA256SUMS`), `[plugins] default` holds the aimlapi id only (D249), one-liner `install.sh` with checksum + `ATOMIC_ROUTER_GITHUB_TOKEN` for private forks, 4 router-bundled skills ≤ 64 KiB (D152, D153, D212, D238) |
