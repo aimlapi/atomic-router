@@ -79,6 +79,11 @@ syn = { version = "=3.0.10", features = ["full"] }
 futures-util = { version = "=0.3.34", default-features = false, features = ["sink"] }
 # Dev (D106)
 tempfile = "=3.27.0"
+# Auto-update (D247)
+flate2 = "=1.1.11"
+tar = "=0.4.46"
+minisign-verify = "=0.2.4"
+semver = "=1.0.28"
 
 [workspace.lints.cargo]
 unused_workspace_dependencies = "warn"

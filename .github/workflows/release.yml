@@ -158,6 +158,42 @@ jobs:
           done > SHA256SUMS
           cat SHA256SUMS
 
+      - name: Install minisign
+        run: |
+          set -euo pipefail
+          # Pinned minisign 2.0.1 (static Linux x86_64 binary). The secret key is an
+          # unencrypted Ed25519 key generated with `minisign -G -E -W`.
+          curl -fsSL -o /tmp/minisign-2.0.1-linux.tar.gz \
+            https://github.com/jedisct1/minisign/releases/download/2.0.1/minisign-2.0.1-linux.tar.gz
+          tar -xzf /tmp/minisign-2.0.1-linux.tar.gz -C /tmp
+          sudo install -m 0755 /tmp/minisign-linux/x86_64/minisign /usr/local/bin/minisign
+          minisign -v
+
+      - name: Sign SHA256SUMS
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MINISIGN_SECRET_KEY:-}" ]; then
+            echo "::error::MINISIGN_SECRET_KEY secret is missing; releases cannot be unsigned (D247)"
+            exit 1
+          fi
+          key_file="$(mktemp)"
+          trap 'rm -f "$key_file"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$key_file"
+          chmod 600 "$key_file"
+          rm -f dist/SHA256SUMS.minisig
+          # Minisign 2.x rejects -E together with -s; the secret key file carries the
+          # Ed25519 algorithm. The trusted comment binds the release tag (D247).
+          minisign -S -s "$key_file" -m dist/SHA256SUMS -t "atomic-router ${TAG}" -x dist/SHA256SUMS.minisig
+          rm -f "$key_file"
+          # Verify with the built-in public key (crates/update/src/pubkey.rs) before upload.
+          minisign -V -P "RWQl1yKLPV+jSleYF0Oux/IdvMLfcvl9+uPxR7HA1eWEhF3U/+zzaB/S" \
+            -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig
+          grep -qx "trusted comment: atomic-router ${TAG}" dist/SHA256SUMS.minisig
+
       - name: List release assets
         run: ls -l dist
 
