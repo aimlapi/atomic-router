@@ -23,3 +23,7 @@ One sequence diagram per flow, one file per trigger. A flow file has:
 | [mcp-admin.md](./mcp-admin.md) | an agent or operator edits the router through the MCP admin tools or the admin REST API |
 | [admin-ui.md](./admin-ui.md) | an operator opens the embedded admin SPA on the admin listener and signs in with the admin token |
 | [mcp-skills.md](./mcp-skills.md) | an agent asks for the skills the router (and its plugins) bundle |
+
+v0.4.0 adds no new flow files: update (D247) and analytics (D251) are folded into
+`provider-load.md` / `mcp-admin.md` / `admin-ui.md`, and streaming keepalive with the
+wire/content commit points (D248) into `llm-chat-request.md`.

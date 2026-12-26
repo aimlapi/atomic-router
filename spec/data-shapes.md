@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D254). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D257). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -61,6 +61,7 @@ CREATE TABLE models (
   price_source  TEXT NOT NULL,     -- 'plugin' | 'operator'
   sort_price    REAL NOT NULL,     -- USD per canonical call; sentinel 1e30 = no rule (sorts last)
   refreshed_at  INTEGER NOT NULL,  -- unix ms of the last describe/refresh that wrote this row (= plugins.described_at at that write); operator price edits do not change it (D109)
+  timeout_ms    INTEGER,           -- D248: optional per-entry attempt timeout (ms); NULL = surface default, 0 = no deadline
   PRIMARY KEY (plugin_key, surface, declared_name)
 );
 CREATE INDEX models_name ON models(name);
@@ -79,6 +80,7 @@ CREATE TABLE entries (
   price_source  TEXT NOT NULL,
   sort_price    REAL NOT NULL,     -- USD per `{calls: 1}`; sentinel 1e30 = no rule (D86)
   refreshed_at  INTEGER NOT NULL,  -- unix ms of the last describe/refresh that wrote this row (= plugins.described_at at that write); operator price edits do not change it (D109)
+  timeout_ms    INTEGER,           -- D248: optional per-entry attempt timeout (ms); NULL = surface default, 0 = no deadline
   PRIMARY KEY (plugin_key, kind, local_name)
 );
 
@@ -263,6 +265,12 @@ cascade: they are pruned independently by `[telemetry] analytics_retention_days 
 (0 = keep forever) — `DELETE FROM analytics_*_hourly WHERE hour < <cutoff>` (D251).
 Raw-only features (percentiles, sub-hour detail) are limited to the raw window.
 
+**Migration 0006 (D248).** `0006_timeout_ms.sql` adds the nullable `timeout_ms INTEGER`
+column to `models` and `entries` (`ALTER TABLE … ADD COLUMN timeout_ms INTEGER`): `NULL`
+uses the surface's global timeout key, `> 0` is the entry's attempt deadline (capped by
+`total_ms` and 30 days), `0` = no deadline (D248). No backfill. The schema version
+(`PRAGMA user_version`) is **6**.
+
 ## 2. Boot config (`config.toml`)
 
 TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
@@ -370,7 +378,7 @@ enabled          = true               # false = no background checks, no manual 
 check_interval_s = 86400              # background check period, 0 = manual only; 3600..=604800
 channel          = "stable"           # "stable" | "prerelease"
 repo             = "aimlapi/atomic-router"  # owner/name; private forks use this + ATOMIC_ROUTER_GITHUB_TOKEN
-update_plugins   = true               # reinstall untouched default plugin wasms from the new tag after a binary update
+update_plugins   = true               # refresh installed plugins pinned to this repo's old release tag (e.g. pre-0.3.0-contract wasms) from the new tag after a binary update (D247, D257)
 drain_timeout_s  = 10                 # graceful drain before an update restart, 0..=120
 minisign_pubkey  = ""                 # "" = built-in official Ed25519 minisign public key; fork override
 # env overrides: ATOMIC_ROUTER_GITHUB_TOKEN (private repos/forks; sent only to GitHub origins),
@@ -451,7 +459,7 @@ entries are capped at `[tools] merge_max = 32` (default, D205; 0 = uncapped; val
 `0..=1024`), keeping the first `merge_max` entries in `mcp_name` ascending order. The
 merge runs once in `prepare`, shared by all tool-loop rounds and all three chat wire
 formats, and the number added is returned in `X-Atomic-Router-Merged-Tools`. Client-declared
-tools are never altered and shadow a same-name catalog entry. With monid's 5,202 entries,
+tools are never altered and shadow a same-name catalog entry. With monid's ~5,300 entries,
 `all` uncapped would merge megabytes; `matching` + 32 keeps an ordinary agent prompt to a
 handful of entries (0 for pure stopword prompts) and `prompt_breakdown.merged_tools`
 reports the capped merge.
@@ -658,11 +666,14 @@ A module cannot raise its own deadline above the config clamp. `idle_ms` stays g
 Example: a batch tool `timeout_ms = 604_800_000` (7 days), a 3D render `86_400_000`
 (24 h).
 
-**Per-request overrides (D248).** Only with `[timeouts] allow_request_override = true`
-(default `false`); ignored otherwise. Headers: `x-atomic-router-timeout-ms` (caps
-`total_ms`, 0 disables), `x-atomic-router-first-event-ms`, `x-atomic-router-idle-ms`,
-`x-atomic-router-keepalive-ms`; each value is clamped to 30 days and to its config
-maximum, a malformed value is ignored (no error).
+**Per-request overrides (D248, D257).** Only with `[timeouts] allow_request_override =
+true` (default `false`); ignored otherwise. Headers: `x-atomic-router-timeout-ms`,
+`x-atomic-router-first-event-ms`, `x-atomic-router-idle-ms`,
+`x-atomic-router-keepalive-ms`. A nonzero header value is clamped to its ceiling —
+`x-atomic-router-timeout-ms` to `min(header, total_ms)` when `total_ms > 0` (else 30
+days), `first-event`/`idle` to 30 days, `keepalive` to `1000..=300000`; `0` disables that
+deadline for the request on any of the four headers; a malformed value is ignored (no
+error).
 
 Queue wait counts only against `total_ms`, never against an attempt deadline; an attempt
 deadline (the global `first_event_ms`/`nonstream_ms`/`tool_run_ms`/`media_ms` or the
@@ -729,10 +740,10 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   undescribable plugin is `status = "error"` with `status_error`) → write
   `<managed_dir>/run.json` (0600, atomic temp+rename) with the actual bound addresses →
   log INFO `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the
-  readiness line, D105) → start the background `catalog_sync_loop` (first pass
-  immediately, D147), the update task (first check 90 s + jitter 0–90 s when `[update]
-  enabled`, D247) and the analytics rollup prune (daily, D251) (a telemetry task is
-  planned, not in v0.4.0, D255). The update boot guard runs before the
+  readiness line, D105) → start the four background tasks: the `catalog_sync_loop` (first
+  pass immediately, D147), the update loop (first check 90 s + jitter 0–90 s when
+  `[update] enabled`, D247), the daily raw retention prune (D68) and the analytics rollup
+  prune (boot + daily, D251); a telemetry task is planned, not in v0.4.0 (D255). The update boot guard runs before the
   database: a pending update increments `boots` and more than 2 failed boots restore the
   previous binary and exit 75 (D247). On clean shutdown (SIGINT/SIGTERM, e.g. service stop) the listeners
   stop gracefully and `run.json` is removed (D196). Logs go to **stderr** (D105). The
@@ -932,7 +943,7 @@ ambiguous media model, D201); `unknown_model {model, surface?}`; `not_found
 D203); `conflict {mcp_name?|slug?|dependents?|candidates?}`; `provider_error {provider}`
 (D203); `invalid_descriptor` / `invalid_skill
 {errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"|"dependency", dependency?}` (D148);
-`overloaded {limit: "max_realtime_sessions"}`; `rate_limited {limit: "rate_limit_rpm"}` (D203); `budget_exceeded {limit: "budget_usd", budget_usd, spent_usd, remaining_usd, period}` (D141); `timeout {deadline}` (the closed vocabulary: `first_event_ms`, `nonstream_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`; an entry `timeout_ms` or per-request header override is reported under its config key, D248; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
+`overloaded {limit: "max_realtime_sessions"}`; `rate_limited {limit: "rate_limit_rpm"}` (D203); `budget_exceeded {limit: "budget_usd", budget_usd, spent_usd, remaining_usd, period}` (D141); `timeout {deadline}` (the closed vocabulary: `first_event_ms`, `nonstream_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`, `analytics_query_ms` (the 3 s reader deadline of `admin_analytics_query`, D251); an entry `timeout_ms` or per-request header override is reported under its config key, D248; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
 
 Per-listener envelopes:
 
@@ -1191,8 +1202,8 @@ the in-memory job: `current_version` is the running binary's version; `enabled` 
 downloading | staged | applying | error`); `checked_at` is the last check attempt and
 `last_success_at` the last successful one (RFC 3339 UTC, or `null`); `latest` is `null`
 unless a newer release is known and not ignored, and carries the release `tag`,
-`release_url` (the changelog link), matched `asset`, `size`, `sha256` and whether the
-signature already verified; `staged` is `true` when a verified staged binary exists for
+`release_url` (the changelog link, always `https://`), matched `asset`, `size`, `sha256`
+and whether the signature already verified; `staged` is `true` when a verified staged binary exists for
 `latest.version`; `download` is non-null while a download runs (`bytes`, `total` when the
 server sent `Content-Length`, `started_at`); `ignored_version` is the one skipped version
 (or `null`); `applying` is `true` from an accepted apply until the restart; `rolled_back`
@@ -1213,11 +1224,13 @@ the foreground (`restart` = `"service"` or `"foreground"`); a second apply while
 `applying` returns the same 202 body; no staged update → 409 `conflict` with
 `details.reason = "update_not_staged"`; unwritable/foreign install dir → 409 `conflict`
 with `details.reason = "install_dir_not_writable"` / `"managed_externally"` and
-`details.path`; `details.reason` is also `details.field`-free (the reason lives in
-`details.reason`, the path in `details.path`). `POST /update/ignore {version}` sets
-`ignored_version`, clears `latest`/stage when they are that version and answers the
-resulting `UpdateInfo` (`status: "idle"`); a newer version is offered again; a missing or
-malformed `version` is 400 `invalid_request` (`details.field = "version"`). Update
+`details.path`; with `[update] enabled = false` apply is 409 `conflict` with
+`details.reason = "update_disabled"`; `details.reason` is also `details.field`-free (the
+reason lives in `details.reason`, the path in `details.path`). `POST /update/ignore
+{version}` sets `ignored_version`, clears `latest`/stage when they are that version and
+answers the resulting `UpdateInfo` (`status: "idle"`); `{"version": null}` clears
+`ignored_version`; a newer version is offered again; a missing or malformed `version` is
+400 `invalid_request` (`details.field = "version"`). Update
 responses never contain a token or secret.
 
 **Planned telemetry ops (not implemented in v0.4.0, D255; not among the 25 ops).**
@@ -1254,10 +1267,13 @@ range independent of `limit`/`order`**: `requests`, `errors` (status != ok), `er
 = errors/requests (6 dp), `tokens_in`, `tokens_out`, `cached_tokens_in`, `cost_usd`
 (sum of integer `cost_nanos` / 1e9, 9 dp), `latency_ms_avg` (1 dp, `null` when no
 timed rows), `latency_ms_max`; `source = attempts` adds `attempts` and counts `requests`
-as `COUNT(DISTINCT request_id)`. Each row carries `bucket_start` (ISO-8601 UTC
-`YYYY-MM-DDHH:00:00.000Z` for hour, `YYYY-MM-DDT00:00:00.000Z` otherwise) when bucketed
-and one key per `group_by` dimension (an empty `model` is `null`); `row_count` =
-`rows.len()`; `truncated` is true when more rows exist than `limit`. `percentiles`
+as a per-group `COUNT(DISTINCT request_id)` (a request whose attempts fall in different
+groups is counted once in each, so rows and totals can over-count across groups). Each
+row carries `bucket_start` (ISO-8601 UTC `YYYY-MM-DDHH:00:00.000Z` for hour,
+`YYYY-MM-DDT00:00:00.000Z` otherwise) when bucketed and one key per `group_by` dimension
+(an empty `model` is `null`); `row_count` = `rows.len()`; `truncated` is true when more
+rows exist than `limit`; an empty bucketless, ungrouped query returns `rows: []` (with
+zeroed `totals`). `percentiles`
 adds `latency_ms_p50` / `latency_ms_p95` / `latency_ms_p99` to `totals` and every row,
 computed on the raw `requests` table (`status = 'ok'` rows) with the Rust aggregate
 `r_percentile(value, P)` (nearest-rank, registered on the read-only reader connection,
@@ -1283,7 +1299,9 @@ failure; 401 without the admin bearer (REST).
 **Admin UI serving (D131, D132).** The same listener serves the embedded SolidJS SPA
 (`ui/dist`, crate `atomic-router-admin-ui`) on every non-API `GET`/`HEAD` path: `GET /`
 and client routes → `index.html` (`Cache-Control: no-cache`); `GET /assets/*` → hashed
-assets (`public, max-age=31536000, immutable`); `GET /favicon.svg` → root file. Static
+assets (`public, max-age=31536000, immutable`); `GET /favicon.svg` → root file; any other
+committed `ui/dist` file (e.g. `/fonts/*`, the Inter OFL notice) → that embedded file
+before the `index.html` fallback (D256). Static
 files need no bearer token; the SPA authenticates to `/api/v1/admin/*` with the same
 `Authorization: Bearer <token>` (stored in `localStorage`, any 401 returns to login).
 Unknown `/api/...` paths stay JSON 404 `not_found` (JSON 405 for a wrong method) and are
@@ -1339,8 +1357,8 @@ the previous page), exclusive under that order (D105).
 | 20 | `admin_connect_info` | GET `/connect` | — → `ConnectInfo` (bound listener URLs, client key mode/sample/count, per-surface model counts, plugin/tool counts, skill URI and client snippets; never secret values, D190) |
 | 21 | `admin_update_info` | GET `/update` | — → `UpdateInfo` (reads state + in-memory job only, no network, D247) |
 | 22 | `admin_update_check` | POST `/update/check` | empty body → `UpdateInfo` (immediate single-flight check; a running check returns the current state; `enabled = false` returns `enabled: false`, `status: "idle"`, D247) |
-| 23 | `admin_update_apply` | POST `/update/apply` | empty body → 202 `{status: "applying", from_version, to_version, restart: "service"|"foreground", restart_in_ms: 300}`; idempotent while applying; 409 `conflict` (`details.reason = "update_not_staged" | "install_dir_not_writable" | "managed_externally"`, D247) |
-| 24 | `admin_update_ignore` | POST `/update/ignore` | body `{"version": "0.4.0"}` → `UpdateInfo` (`ignored_version` set, stage removed, `status: "idle"`; a newer version is offered again; bad/empty version → 400 `invalid_request` `details.field = "version"`, D247) |
+| 23 | `admin_update_apply` | POST `/update/apply` | empty body → 202 `{status: "applying", from_version, to_version, restart: "service"|"foreground", restart_in_ms: 300}`; idempotent while applying; 409 `conflict` (`details.reason = "update_disabled" | "update_not_staged" | "install_dir_not_writable" | "managed_externally"`, D247, D257) |
+| 24 | `admin_update_ignore` | POST `/update/ignore` | body `{"version": "0.4.0"}` → `UpdateInfo` (`ignored_version` set, stage removed, `status: "idle"`; `{"version": null}` clears `ignored_version`; a newer version is offered again; bad/empty version → 400 `invalid_request` `details.field = "version"`, D247, D257) |
 | 25 | `admin_analytics_query` | GET `/analytics` | query args = `AnalyticsArgs` below → `AnalyticsResponse`; REST `format=csv` or `Accept: text/csv` → CSV (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="analytics.csv"`, RFC 4180 CRLF, capped 50,000 rows); MCP always JSON (D251) |
 
 `Record.entry` (D208) is the first non-null `request_attempts.entry` (the plugin-local tool
@@ -1508,7 +1526,7 @@ name when no other installed entry has it (D137, D201).
   cached entry metadata (`mcp_name`, `local_name`, `description`, `tags`, keyed by the
   catalog write generation) and parses `input_schema` only for the selected entries
   (≤ `merge_max`, D218). With dynamic catalogs (D147)
-  the list can be thousands of entries (monid 5,202 → 53 pages); clients that need one
+  the list can be thousands of entries (monid ~5,300 → ~53 pages); clients that need one
   tool use `search_tool` rather than walking every page. `tools/call` resolves an entry
   by registered `mcp_name`, else a normalized registered name, else a provider-qualified
   `<short>:<local_name>` (`fal:image_generate`, D201), else the declared plugin-local
@@ -1602,7 +1620,7 @@ start; D55, D89, D109).
 | dynamic catalog | `catalog_ttl_s = 0` (static; plugins that sync set 86400), background check every 60 s, `sync_ms` 180000 | D147 |
 | retention | raw records 30 days (`budget_period = "total"` sums retained records only, so retention bounds the total window); analytics rollups 400 days (`[telemetry] analytics_retention_days`, 0 = forever) | D68, D141, D251 |
 | default plugins | `[plugins] default` = the aimlapi plugin only (`github:aimlapi/atomic-router:<tag>:atomic_router_provider_aimlapi.wasm`); the other seven shipped providers are installed by the user | D249 |
-| update | `[update] enabled = true`, `check_interval_s = 86400` (0 = manual, else 3600..=604800), `channel = "stable"`, `repo = "aimlapi/atomic-router"`, `update_plugins = true`, `drain_timeout_s = 10`, `minisign_pubkey = ""` (built-in Ed25519 key); state under `<managed_dir>/updates/` | D247 |
+| update | `[update] enabled = true`, `check_interval_s = 86400` (0 = manual, else 3600..=604800), `channel = "stable"`, `repo = "aimlapi/atomic-router"`, `update_plugins = true` (refreshes installed plugins from this repo's old tag; e.g. pre-0.3.0-contract wasms), `drain_timeout_s = 10`, `minisign_pubkey = ""` (built-in Ed25519 key); state under `<managed_dir>/updates/` | D247, D257 |
 | usage telemetry | **planned, v0.4.0 sends nothing** (D255): reserved `[telemetry]` keys `enabled = true`, `endpoint = "https://api.aimlapi.com/v1/oss/telemetry"`, `key = ""` (public write token, empty = inactive), `format = "json"`, `interval_s = 86400`, `timeout_s = 10`; `DO_NOT_TRACK=1` / `ATOMIC_ROUTER_NO_TELEMETRY=1` disable; `telemetry.json` 0600; §2 planned subsection | D250, D255 |
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |

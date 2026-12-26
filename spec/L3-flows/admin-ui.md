@@ -14,7 +14,7 @@ sequenceDiagram
     participant S as store
 
     B->>UI: GET / or client route (no auth)
-    UI-->>B: index.html (no-cache); hashed /assets/* (immutable)
+    UI-->>B: index.html (no-cache); hashed /assets/* (immutable); other committed ui/dist files by path
     Note over B: Login screen — token from <managed_dir>/admin.token
     B->>Ctl: GET /api/v1/admin/plugins (Authorization: Bearer <token>)
     alt token ok
@@ -31,7 +31,9 @@ sequenceDiagram
 
 ## Notes
 
-- Serving and route rules: D132. Shapes: [`data-shapes.md`](../data-shapes.md) §6.
+- Serving and route rules: D132, D256 (any committed `ui/dist` file, e.g. `/fonts/*` and the
+  Inter OFL notice, is served by its relative path before the `index.html` fallback). Shapes:
+  [`data-shapes.md`](../data-shapes.md) §6.
 - `GET /healthz`, `GET /readyz` and `GET /metrics` on the admin listener are explicit
   unauthenticated routes before the SPA fallback (JSON status; Prometheus text, aggregate
   counters only) — never `index.html` (D136).
@@ -47,7 +49,7 @@ sequenceDiagram
   MCP plane (`[mcp] require_token`, D231), per-client snippets
   (Freehand as copy-paste `freehand --provider openai-chat …` and `freehand mcp add …
   commands plus a `~/.freehand/config.json` snippet, Claude Code, Cursor, OpenAI SDK,
-  generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 28
+  generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 25
   `admin_*` tools without the admin token (linking the `atomic-router-security` skill),
   the admin token path with a `cat` copy command (never the token value) and the bundled
   skill URIs. In `required` mode the snippets and key field render `<your data_token>` and

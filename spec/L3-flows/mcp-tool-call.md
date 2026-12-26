@@ -47,7 +47,8 @@ sequenceDiagram
 - **Opaque** (D26, D30, D66): the manifest supplies the MCP tool's `description` and
   `inputSchema`; the arguments JSON passes through unvalidated; the module encapsulates
   every multi-step exchange. One synchronous `complete` result within `tool_run_ms` (60 s)
-  or `media_ms` (300 s); no async run handle in v1.
+  or `media_ms` (300 s), unless the entry's `timeout_ms` overrides it (`0` = none, clamped
+  30 days, capped by `total_ms`, D248, D256); no async run handle in v1.
 - **Name resolution (D137):** `tools/call` resolves the exact/normalized registered
   `mcp_name` first, then the declared plugin-local `manifest.name` when exactly one entry
   has it; ambiguity returns `-32602` with the candidate registered names, a miss returns
