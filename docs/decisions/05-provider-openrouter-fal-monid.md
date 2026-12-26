@@ -1,0 +1,537 @@
+# Providers: OpenRouter, fal, Monid
+
+> Scope: the OpenRouter, fal, and Monid provider plugins — descriptors, catalogs, pricing, and provider-specific quirks.
+>
+> Part of the atomic-router ADR log — index: [`../decisions.md`](../decisions.md). ADR IDs are permanent addresses; the cluster is a filing location only.
+
+---
+
+### D125. OpenRouter provider module (`crates/provider-openrouter`)
+
+*2026-12-24*
+
+**Decision.** Add a second real guest wasm provider module, package
+`atomic-router-provider-openrouter` (workspace member 18, `cdylib`, `wasm32-wasip2`, plain
+cargo like D112; built wasm
+`target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm`). It targets
+OpenRouter's OpenAI-compatible API at `https://openrouter.ai/api/v1`.
+
+- **Surfaces**: `chat` (non-streaming + SSE streaming, client tools + `tool_choice`,
+  `extensions` forwarded top-level verbatim exactly as provider-aimlapi — e.g.
+  `reasoning_effort` / `reasoning` reasoning controls, mapped fields win on collision,
+  tool/image/tool-result message mapping, usage/cost, finish reasons, upstream error
+  mapping) and `embedding` (`POST /embeddings`). Decision, audio, realtime and opaque
+  entries are not declared; other surfaces return `provider_error{400,
+  unsupported_surface}`. `describe()` is static (D119): no `/v1/models` call at
+  describe, install or request time.
+- **Models — 16 static**: 4 cheapest paid chat, 8 strong popular chat across vendors, 2
+  free `:free` chat, 2 cheap embeddings. Prices and context lengths are a live snapshot
+  of `GET https://openrouter.ai/api/v1/models` (489 models) and `GET
+  https://openrouter.ai/api/v1/embeddings/models` (43 models) taken 2026-12-24, converted
+  from per-token USD to per-1M-token rules (`prompt` → `input_tokens`, `completion` →
+  `output_tokens`, `input_cache_read` → `cached_input_tokens`). A model whose catalogue
+  record has no `input_cache_read` ships no cached rule (the measure then costs 0 by the
+  `data-shapes.md` §3 rule; listed `—` below). The WIT `model` record has no context
+  field, so context lengths are recorded here (`context_length` from the live record;
+  `top_provider.context_length` can be lower, e.g. `qwen/qwen4-35b-a3b` 500,000 vs
+  1,048,576); upstream tiered long-context overrides are not represented in the flat
+  descriptor (base rate below; `openai/gpt-5.5` doubles ≥272k prompt tokens and
+  `x-ai/grok-4.7` doubles ≥200k). Live `usage.cost` can differ from descriptor-rate
+  multiplication (observed ~4.3× on `deepseek/deepseek-v4.1-flash-1214`) and is carried
+  as `measures.usd`.
+
+| declared_name | surface | capabilities | ctx | in / cached / out ($/1M) |
+| --- | --- | --- | --- | --- |
+| `deepseek/deepseek-v4.1-flash-1214` | chat | streaming, tools, vision, reasoning | 1,048,576 | 0.02 / 0.018 / 0.10 |
+| `qwen/qwen4-35b-a3b` | chat | streaming, tools, vision, reasoning | 1,048,576 | 0.02 / — / 0.15 |
+| `nvidia/nemotron-3.5-lightning` | chat | streaming, tools, reasoning | 262,144 | 0.025 / 0.005 / 0.10 |
+| `mistralai/mistral-nemo` | chat | streaming, tools | 131,072 | 0.029 / — / 0.03 |
+| `anthropic/claude-sonnet-4.6` | chat | streaming, tools, vision, reasoning | 1,000,000 | 3.0 / 0.30 / 15.0 |
+| `openai/gpt-5.5` | chat | streaming, tools, vision, reasoning | 1,050,000 | 5.0 / 0.50 / 30.0 |
+| `google/gemini-3.5-flash` | chat | streaming, tools, vision, reasoning, audio_in | 1,048,576 | 1.5 / 0.15 / 9.0 |
+| `deepseek/deepseek-v3.2` | chat | streaming, tools, reasoning | 163,840 | 0.26 / 0.13 / 0.38 |
+| `meta-llama/llama-4-maverick` | chat | streaming, tools, vision | 524,288 | 0.35 / 0.17 / 1.0 |
+| `qwen/qwen3.8-max-0902` | chat | streaming, tools, vision, reasoning | 1,000,000 | 2.0 / 0.25 / 6.0 |
+| `x-ai/grok-4.7` | chat | streaming, tools, vision, reasoning | 500,000 | 2.0 / 0.50 / 6.0 |
+| `mistralai/mistral-large-4-0` | chat | streaming, tools, vision, reasoning | 1,048,576 | 0.70 / 0.07 / 2.10 |
+| `z-ai/glm-5.3:free` | chat | streaming, tools, reasoning | 1,048,576 | 0 / — / 0 |
+| `google/gemma-4-31b-it:free` | chat | streaming, tools, vision, reasoning | 262,144 | 0 / — / 0 |
+| `perplexity/pplx-embed-v1-0.6b` | embedding | — | 32,000 | 0.004 (input only) |
+| `openai/text-embedding-3-small` | embedding | — | 8,192 | 0.02 (input only) |
+
+- **Settings**: `api_key` (secret, required, no default), `base_url` (url, default
+  `https://openrouter.ai/api/v1`), plus optional `http_referer` (string) and `title`
+  (string) — sent as `HTTP-Referer` and `X-Title` attribution headers when non-empty.
+  **Hosts**: `["openrouter.ai"]`. `install()` validates present settings only: absent
+  `api_key` is tolerated with a warning (D87), a present empty `api_key`, a non-http(s)
+  `base_url`, or a control character in `http_referer`/`title` is `provider_error{400,
+  invalid_setting}`.
+- **Usage/cost**: `usage` normalizes as in provider-aimlapi (uncached `input_tokens`,
+  `cached_input_tokens`, `output_tokens`; `prompt_tokens_details.cached_tokens`,
+  `cached_tokens`, `prompt_cache_hit/miss_tokens`); OpenRouter's numeric `usage.cost`
+  (also on the final streaming chunk via `stream_options.include_usage`) is carried as
+  `measures.usd`. Chat/embedding price rules are token-based and carry no `usd` rule, so
+  `request_attempts.cost_usd` / `requests.cost_usd` stay the descriptor-rate estimate
+  (`data-shapes.md` §3) while the upstream-reported USD is preserved on the attempt
+  `usage.measures.usd` (record-only; matching the D121/D122 entry pattern would need a
+  `usd` price rule and a double-count-free `compute_cost`). Error mapping preserves an
+  upstream `error.code` string or numeric code as a string plus the message, otherwise
+  `upstream_error`; the provider-error `status` is the upstream HTTP status.
+- **Tests/wiring**: 17 provider-crate unit tests (descriptor/data-shapes validity,
+  settings validation, attribution headers, chat/embedding request translation,
+  extensions passthrough, SSE text/reasoning/tools/usage/cost/finish, stream errors, plain
+  JSON fallback, non-stream response, error mapping, embedding response). Workspace
+  wiring: root `Cargo.toml` member; `workspace_deps` allowlist gains the crate (18
+  members); `AGENTS.md`, `README.md` and `spec/implementation-plan.md` verification
+  commands list the build, the `cargo test -p atomic-router-provider-openrouter --lib`
+  unit-test line and the new exclusions.
+
+**Why.** Second real provider module exercising the same contract against a
+multi-vendor catalogue; needed for real chat/embeddings traffic through the router.
+
+**Cost.** `hosts` is fixed to `openrouter.ai`, so a `base_url` override on another host
+(e.g. a local stub) is rejected by the host allowlist unless the descriptor is extended
+(as D117). Catalogue prices are a dated static snapshot and can drift; operators override
+via `admin_models_set_price`. No entries/skills, no decision/audio/realtime.
+
+---
+
+### D126. fal.ai provider module (`crates/provider-fal`)
+
+*2026-12-24*
+
+**Decision.** Add a third real guest wasm provider module, package
+`atomic-router-provider-fal` (workspace member 19, `cdylib`, `wasm32-wasip2`, plain cargo
+like D112; built wasm
+`target/wasm32-wasip2/release/atomic_router_provider_fal.wasm`). It targets the fal.ai
+Queue API at `https://queue.fal.run`.
+
+- **Surfaces**: media entries only (kind `media`, invoked as `surface = media` through the
+  existing opaque envelope). Eight entries: seven queue entries and one free read.
+  Other surfaces return `provider_error{400, unsupported_surface}`. `describe()` is
+  static (D119): no fal API call at describe, install or request time.
+- **Entries, endpoints, schemas, prices** (all prices USD, static per-call estimates from
+  `GET https://api.fal.ai/v1/models/pricing` and `POST
+  https://api.fal.ai/v1/models/pricing/estimate`, snapshot 2026-12-24; input/output JSON
+  Schemas extracted verbatim from the per-model OpenAPI
+  `https://fal.ai/api/openapi/queue/openapi.json?endpoint_id=<id>` the same day, `$ref`s
+  inlined, top-level `type: object` + `additionalProperties: true` added, `required`
+  exact; embedded in `src/schemas.rs`):
+
+| entry | fal endpoint | required | price rule `calls` (USD/call) | observed price / source |
+| --- | --- | --- | --- | --- |
+| `image_generate` | `fal-ai/flux/schnell` | `prompt` | 0.003 | estimate exact: `megapixels` qty 1 × $0.003 for `image_size: square` (1 MP billing minimum); list $0.003/megapixels |
+| `image_edit` | `ideogram/v4.6/edit` | `prompt`, `image_url` | 0.06 | list $0.001/units; model page: per output image ≤2K very_low $0.008, low $0.03, medium $0.06 (default), high $0.22 |
+| `video_generate` | `fal-ai/pixverse/v6/text-to-video` | `prompt` | 0.225 | estimate complete/exact: 5 s (default) × $0.045/s at 720p (default) without audio; list base $0.005/seconds (page: 360p $0.02/s, 540p $0.035/s, 720p $0.045/s, 1080p $0.09/s; with audio $0.025/$0.035/$0.045/$0.06/$0.09/$0.115) |
+| `video_get` | (read by id) | `id` | 0.0 | free read (D122 pattern: `measures.calls = 1`, no `measures.usd`) |
+| `audio_tts` | `heygen/heygen-voice/turbo` | `text` | 0.004 | list $0.004 per 1000 characters; nominal 1,000-character call |
+| `audio_stt` | `fal-ai/cohere-transcribe` | `audio_url` | 0.004166667 | list $0.00006944444 per second; nominal 60-second clip (× 60) |
+| `upscale` | `fal-ai/esrgan` | `image_url` | 0.000575 | list $0.000575 per compute second; nominal 1-second call |
+| `background_remove` | `fal-ai/imageutils/rembg` | `image_url` | 0.000575 | list $0.000575 per compute second; nominal 1-second call |
+
+  Each entry carries exactly one `calls` price rule at the static estimate, so `sort_price`
+  equals the estimated call cost (`calls: 1 × rate / 1`). The module also reports
+  `measures.usd` equal to the estimate; it has no `usd` rule and therefore costs 0 in the
+  router's cost formula (no double count). Operators override with `admin_tools_set_price`.
+  Output schemas are declared for the seven model endpoints (`null` for `video_get`, whose
+  output is either the queue status or model output). Required string fields are also
+  validated locally before submit → `provider_error{400, invalid_request}`. Other cheap
+  candidates checked and not declared: `pixverse/v7/text-to-video` ($0.00444/units; page
+  $0.03552/s at 480p, $0.07104/s at 720p — costlier than v6 at 720p), `bytedance/seedance-2.0/mini/text-to-video`
+  ($0.007/1000 tokens), `fal-ai/index-tts-2/text-to-speech` ($0.002/s, requires `audio_url`
+  + `prompt`), `fal-ai/wizper` ($0.001111/compute-second), `fal-ai/birefnet/v2` ($0.000575/compute-second).
+- **Queue call pattern**: `POST {base_url}/{endpoint_id}` with `Authorization: Key <api_key>`,
+  `Content-Type: application/json`, and `X-Fal-Request-Start-Timeout: <start_timeout_s>`
+  (default 30 s; not the deprecated `X-Fal-Request-Timeout`). Submit accepts 200/202
+  `QueueStatus`, requires `status`, `request_id`, `status_url` and `response_url`, and keeps
+  `status_url`/`response_url` verbatim (fal returns owner/app-only URLs, not the full
+  endpoint path; a poll's `COMPLETED` status may omit `response_url`, so the submitted URL
+  is kept as the fallback). The status poll is `GET <status_url>`: HTTP 202 → pending; HTTP 200 with
+  `status == "COMPLETED"` → done unless `error`/`error_type` is present (→ 502,
+  `code = error_type` else `generation_error`, message from `error`); HTTP 200
+  `IN_QUEUE`/`IN_PROGRESS` → pending; any other 200 status → 502 `upstream_error`; 404 →
+  404 `not_found` (unknown or expired); other non-2xx → `upstream_http_error` (status and
+  upstream `error_type`/`detail` preserved, 422 `detail[]` messages joined). Poll starts at
+  `poll_ms` (default 1000 ms), backs off ×1.5 to a cap of `max(poll_ms, 2000)` ms, bounded
+  by a 240 s budget inside the host `media_ms` default 300 s; expiry → 504 `timeout` with
+  the request id and `status_url`. A done request fetches `GET <response_url>` → HTTP 200
+  JSON output returned as one `text` content block (raw JSON text) with `measures.calls = 1`
+  and `measures.usd = <static estimate>`. No `image` content block is emitted: fal outputs
+  URLs, and an MCP image block needs base64 `data` plus the media host (e.g.
+  `v3b.fal.media`) in the allowlist. 404 on the result → 404 `not_found`.
+- **`video_get`** follows the aimlapi read pattern (D122): `id` (`request_id`), optional
+  `status_url`, `response_url`, `endpoint_id` (default `fal-ai/pixverse/v6/text-to-video`).
+  With `status_url` absent it derives `{base_url}/{owner}/{app}/requests/{id}[/status]`
+  where owner/app are the first two path segments of `endpoint_id`; explicit URLs win. A
+  pending status returns the queue status JSON; `COMPLETED` fetches `response_url` and
+  returns the model output JSON. Read-only: `measures.calls = 1`, no `measures.usd`.
+- **Settings / hosts**: `api_key` (secret, required, no default), `base_url` (url, default
+  `https://queue.fal.run`), `start_timeout_s` (number, default `30`; valid > 0 and ≤ 3600),
+  `poll_ms` (number, default `1000`; valid 50–10000). **Hosts**: `["queue.fal.run"]` (no
+  sync `fal.run`, no Platform API; a `base_url` on another host needs the allowlist).
+  `install()` validates present settings only: absent `api_key` is tolerated with a warning
+  (D87); present empty `api_key`, non-http(s) `base_url`, or out-of-range numbers →
+  `provider_error{400, invalid_setting}`. `invoke` with no `api_key` → 400 `missing_setting`
+  `api_key`.
+- **Tests/wiring**: 17 provider-crate unit tests (descriptor/settings/entries/static price
+  rules and `sort_price` math, upstream schema required fields and limits, contract-limit
+  descriptor validation, settings validation, header building and seconds formatting,
+  submit request building and required-field rejection, submit `QueueStatus` parsing and
+  missing `request_id`/URL errors, 202/IN_QUEUE/COMPLETED/error/404 status classification,
+  result output and error mapping, outcome envelope `calls`/`usd`, `video_get` URL
+  derivation/explicit URLs/query-stripped fallback, submitted `response_url` fallback,
+  backoff/timeout error, opaque envelope/entry parsing, HTTP error shapes). Workspace
+  wiring: root `Cargo.toml` member (19); `workspace_deps` allowlist gains the crate;
+  `AGENTS.md`, `README.md`, `spec/implementation-plan.md` verification commands list the
+  build, the `cargo test -p atomic-router-provider-fal --lib` line and the new exclusions;
+  `docs/architecture.md`, `docs/vision.md`, `spec/provider-contract.md`,
+  `spec/data-shapes.md`, `spec/L2-components.md`, `spec/L4-tech.md` updated. **Live smoke**
+  (temp config `/tmp/ar-fal-smoke`, unique ports, local install): plugin `active`, contract
+  `atomic-router:provider@0.1.0`, hosts `["queue.fal.run"]`; admin `tools` listed all 8
+  media entries with `sort_price` 0 / 0.000575 / 0.000575 / 0.003 / 0.004 / 0.004166667 /
+  0.06 / 0.225; MCP `tools/list` exposed all 8; MCP `tools/call`
+  `local_atomic_router_provider_fal__image_generate` with
+  `{"prompt":"a red fox in snow, minimal flat illustration","image_size":"square","num_images":1}`
+  returned a 512×512 image URL in 2.55 s (`isError: false`); record
+  `01a2a501-3e5a-7208-81d6-ea438af751d9` (`mcp_tool`, `mcp`, `ok`) `cost_usd = 0.003`,
+  attempt `media`/`image_generate` `usage = {"measures":{"calls":1.0,"usd":0.003}}`,
+  `cost_usd = 0.003`. Re-run on the final build after EGM fixes: 2.41 s, record
+  `01a2a514-22ce-756f-bca9-9bd3c7e3f4fe`, `cost_usd = 0.003`, same attempt `usage`.
+  Live spend $0.009 total across three smoke runs (budget $0.05).
+
+**Why.** Third provider module, media-only on an async queue API; covers the cheap
+well-known fal jobs (image generate/edit, video generate/get, TTS, STT, upscale, background
+removal) through the existing opaque machinery without changing the contract.
+
+**Cost.** Prices are a dated static snapshot and several per-call estimates use nominal
+quantities (1,000 chars TTS, 60 s STT, 1 compute-second upscale/rembg) — operators override
+via `admin_tools_set_price`. No sync API, webhooks, cancel or `audio_generate` entry; the
+`video_get` derived URL assumes the first two endpoint path segments are owner/app (explicit
+`status_url`/`response_url` avoid the assumption).
+
+---
+
+### D127. Monid tool provider module (`crates/provider-monid`)
+
+*2026-12-24*
+
+**Decision.** Add a fourth real guest wasm provider module, package
+`atomic-router-provider-monid` (workspace member 20, `cdylib`, `wasm32-wasip2`, plain cargo
+like D112; built wasm `target/wasm32-wasip2/release/atomic_router_provider_monid.wasm`). It
+wraps the Monid tool gateway ("OpenRouter for agent tools") at `https://api.monid.ai`.
+
+- **Surfaces**: opaque `tool` entries only (kind `tool`, invoked as `surface = tool`
+  through the existing opaque envelope). Eight entries; no models, no chat / embedding /
+  decision / media surface (`invoke` on any other surface → `provider_error{400,
+  unsupported_surface}`). `describe()` is static (D119): no Monid call at describe, install
+  or request time.
+- **Entries, paths, inputs** (all paths relative to `base_url`, default
+  `https://api.monid.ai`; OpenAPI snapshot 2026-12-23/24):
+
+  | entry | upstream call | arguments → upstream |
+  | --- | --- | --- |
+  | `monid_discover` | `POST /v1/discover/endpoints` | `q` (required), `limit`, `category`, `min_score` → `minScore`, `readonly`, `tags`, `exclude_tags` → `excludeTags`, `include_unavailable` → `includeUnavailable`, `supports_x402` → `supportsX402`, `flatten` |
+  | `monid_inspect` | `POST /v1/inspect` | `provider`, `endpoint` (both required) |
+  | `monid_run` | `POST /v1/run` | `provider`, `endpoint` (required), `input` (`{body?, queryParams?, pathParams?}` validated as objects, unknown keys rejected), `max_cost_usd` → `maxCost` (default: the `max_cost_usd` setting), `tag` (default: the `tag` setting), `wait_ms` (0–55000, default 55000) |
+  | `monid_run_get` | `GET /v1/runs/{runId}` | `run_id` (required, percent-encoded), `output` (`inline\|omit\|slice\|link`), `output_offset` → `outputOffset`, `output_max_bytes` → `outputMaxBytes` (both require `output=slice`) |
+  | `monid_run_stop` | `POST /v1/runs/{runId}/stop` | `run_id` (required) |
+  | `monid_balance` | `GET /v1/wallet/balance` | none |
+  | `monid_catalog` | `GET /public/v1/endpoints` | `q`, `category`, `provider`, `limit`, `cursor`, `readonly`, `supports_x402` → `supportsX402`, `x402_network` → `x402Network`, `effects`, `tags`, `exclude_tags` → `excludeTags` |
+  | `monid_whoami` | `GET /v1/auth/whoami` | none |
+
+  All entries are kind `tool`, tags `["monid", …, "tools"]`, `output_schema: null`, and
+  priced `[{"measure":"calls","rate":0,"per":1},{"measure":"usd","rate":1,"per":1}]`
+  (aimlapi opaque pattern, D121): `sort_price` is `1 × 0 / 1 = 0`; actual cost is reported
+  as `measures.usd` and the router computes `cost_usd = usd × 1.0 / 1.0`.
+- **Run / poll semantics** (`monid_run`): a run body (JSON object with non-empty string
+  `runId` and string `status`) is accepted on any HTTP status — a synchronous `/v1/run`
+  mirrors the provider's own HTTP status, so a `COMPLETED` run with a non-2xx provider
+  response arrives as 4xx/5xx with the run body. `COMPLETED` returns the run JSON as one
+  text content block (`is_error = true` when `providerResponse.httpStatus` is outside
+  200–299); `FAILED`, `TIMED_OUT`, `STOPPED` return the run JSON with `is_error = true`;
+  `BLOCKED` (HTTP 200) is `provider_error{402, "blocked", reason}`. A `202` `RunAccepted`
+  or a pending body (`READY`, `RUNNING`, `STOPPING`) is polled with `GET /v1/runs/{runId}`
+  at 1 s backing off ×1.5 to 2 s, bounded by `wait_ms` (default 55000 ms, inside the host
+  `tool_run_ms` 60 s deadline); a poll body that reaches `BLOCKED` is the same 402 error
+  and a terminal poll returns its outcome. If the budget ends while pending the last run
+  body (`runId`, `status`, …) is returned as a non-error text block with no `measures.usd`,
+  so the agent can call `monid_run_get`; `wait_ms: 0` returns the accepted body
+  immediately. `monid_run_get` returns the run JSON with the same `is_error` rule as a free
+  read: `measures.calls = 1` only, no `measures.usd` (aimlapi `video_get` pattern, D122 —
+  the run's cost is in the returned JSON and is reported once by `monid_run`).
+  `monid_run_stop` returns the 202 `{runId,status:"STOPPING",message}` JSON (409 maps to a
+  provider error); `monid_discover`, `monid_inspect`, `monid_balance`, `monid_catalog` and
+  `monid_whoami` return the upstream JSON as text (`calls = 1`, no `usd`). No response
+  retries; no request `Idempotency-Key` is generated.
+- **Cost mapping**: `measures.usd` on `monid_run` reads the terminal run's `cost.value`
+  (USD, finite, ≥ 0), else `billing.reportedCost` (`MICRO_DOLLAR` → `/1e6`, `USD` →
+  value), else `0` when the declared `price.amount.value` is 0; absent when the run is
+  pending or carries no cost. A live sync run reported `cost.value = 0.00015` and
+  `billing.reportedCost = {value: 150, unit: "MICRO_DOLLAR"}` (same $0.00015).
+- **Errors**: Monid error envelope `{code, message, errorCode, hints?}` → `provider_error
+  {status: code (fallback HTTP status), code: errorCode (fallback "upstream_error"),
+  message}` (message truncated at 500 chars); non-JSON non-2xx → `{status, "upstream_error",
+  body or "Monid returned HTTP <status>"}`; 200 invalid JSON → 502 `upstream_error`; a
+  `host http-fetch` transport failure → 502 `upstream_error`. `BLOCKED` → 402 `blocked`
+  with `reason`; `400 MAX_COST_EXCEEDED`, `404 NOT_FOUND`, `410 ENDPOINT_RETIRED` (the 410
+  body carries `deprecation`), `429 RATE_LIMITED` pass through with status + `errorCode`.
+- **Settings / hosts**: `api_key` (secret, required, no default), `base_url` (url, default
+  `https://api.monid.ai`), `max_cost_usd` (number, default `0.5`, valid 0–1000, rounded to
+  at most 6 decimals as `maxCost`; a per-call `max_cost_usd` overrides it), `tag` (string,
+  optional, default none; valid 1–128 printable ASCII, no `#`, no leading/trailing space,
+  trimmed; a per-call `tag` overrides it). **Hosts**: `["api.monid.ai"]` (the public
+  registry `/public/v1/endpoints` is on the same host; a `base_url` on another host needs
+  the allowlist). `install()` validates present settings only: absent `api_key` tolerated
+  with a WARN (D87); present empty `api_key`, non-http(s) `base_url`, out-of-range
+  `max_cost_usd` or invalid `tag` → `provider_error{400, invalid_setting}`. `invoke` with
+  no `api_key` → 400 `missing_setting`. Bearer auth `Authorization: Bearer <api_key>`,
+  `Accept: application/json`, `Content-Type: application/json` on POST; the configured key
+  is never logged or returned.
+- **Bundled skill**: the descriptor carries one skill `monid` (owner = the plugin slug,
+  served as `skill://<owner>/monid/SKILL.md`; `crates/provider-monid/SKILL.md`, frontmatter
+  `name: monid` + description) covering the discover → inspect → run loop, `maxCost` budget
+  rules (`max_cost_usd`, show the inspected price before expensive runs), run status /
+  `monid_run_get` / `monid_run_stop`, `monid_balance` / `monid_catalog` / `monid_whoami`,
+  and error handling. This is the first provider module with a bundled skill. The MCP
+  `initialize` instructions now state that installed plugins may declare skills listed by
+  `skills/list` under `skill://<owner>/<skill>/SKILL.md` (the static instructions cannot
+  enumerate plugin skills).
+- **Tests/wiring**: 30 provider-crate unit tests (entry set/lookup, kind `tool` only,
+  `calls 0` + `usd 1.0/1.0` price rules and `sort_price` 0, input schemas and required
+  fields, contract-limit descriptor validation incl. skill frontmatter, settings validation
+  and tag/max-cost helpers, request shapes for all eight entries, discover/run/catalog
+  argument validation, cost parsing `cost` → `billing.reportedCost` → free price, run
+  outcome `is_error` rules, BLOCKED 402, status classification, HTTP 200/202/4xx run-body
+  vs error-envelope handling, poll-response run-body precedence, envelope fallbacks,
+  free-read no-`usd`, pending outcome `{runId,status}`, backoff constants, opaque
+  envelope/entry parsing). Workspace wiring:
+  root `Cargo.toml` member (20); `workspace_deps` allowlist gains the crate and 20
+  members; `AGENTS.md`, `README.md`, `spec/implementation-plan.md` verification commands
+  list the build, the `cargo test -p atomic-router-provider-monid --lib` line and the new
+  exclusions; `docs/architecture.md`, `docs/vision.md`, `spec/provider-contract.md`,
+  `spec/data-shapes.md`, `spec/L2-components.md`, `spec/L4-tech.md` updated. **Live
+  smoke** (temp config `/tmp/ar-monid-smoke`, port-0 listeners, local install, budget
+  $0.02): plugin `local:atomic_router_provider_monid` (`slug
+  local_atomic_router_provider_monid`) `active`, contract `atomic-router:provider@0.1.0`,
+  hosts `["api.monid.ai"]`; admin `tools` listed all 8 `tool` entries with `sort_price` 0;
+  MCP `tools/list` exposed all 8 `local_atomic_router_provider_monid__monid_*` tools;
+  `skills/list` and `resources/list` listed
+  `skill://local_atomic_router_provider_monid/monid/SKILL.md` and `resources/read` returned
+  SKILL.md (4,121 bytes / 4,067 characters); `monid_discover` (free) returned `litescrape
+  /greenhouse/jobs` at $0.00015; `monid_inspect` (free) returned `method: GET`, required
+  `["board"]`, price $0.00015; `monid_balance` returned the wallet balance / held;
+  `monid_run` with `{"provider":"litescrape","endpoint":"/greenhouse/jobs","input":{"queryParams":{"board":"cloudflare","limit":3}},"max_cost_usd":0.00015}`
+  returned `COMPLETED`, 3 jobs, `providerResponse.httpStatus` 200, `cost.value = 0.00015`,
+  `billing.reportedCost = {value: 150, unit: "MICRO_DOLLAR"}` (`isError: false`); record
+  (`mcp_tool`, `mcp`, `ok`) `cost_usd = 0.00015`, attempt `tool`/`monid_run` `usage =
+  {"measures":{"calls":1.0,"usd":0.00015}}`, `cost_usd = 0.00015`; `monid_run_get`
+  returned the same completed run and its record reported `calls: 1.0` only, `cost_usd =
+  0`. Re-run on the final build after EGM fixes (poll clock before POST, poll run-body
+  precedence): discover 1.32 s, inspect 0.40 s, balance $65.64211 / held $0.07433, run 6.05
+  s, runId `01MAJJHMVKKGY4AMWQQ8EXWKPX`, record
+  `01a2a528-d20e-7352-867a-fa5042b21171` `cost_usd = 0.00015`, same attempt usage; run_get
+  0.44 s, record `01a2a528-e9b3-74b3-85b2-cea05d463450` `cost_usd = 0`. Live spend $0.00015
+  per smoke pass ($0.00045 across three passes, budget $0.02). **EGM**: fresh-context
+  review found 1×P2 (poll budget started after the POST) and 3×P3 (poll run-body
+  precedence, ADR byte count, `spec/data-shapes.md` `instructions` bullet) — all fixed;
+  30 unit tests.
+
+**Why.** Fourth provider module and the first `tool`-only one: Monid is a discovery +
+pay-per-call gateway, so the plugin exposes the generic discover → inspect → run loop
+rather than fixed endpoints, with a bundled skill teaching the loop and the cost cap.
+
+**Cost.** `monid_run` can return a pending run when an async endpoint outlives the 55 s
+poll budget; its cost is then visible only in the `monid_run_get` JSON, not as a router
+`measures.usd` (D122 read pattern). `maxCost` is an estimate gate, not a hard ceiling for
+metered/per-result endpoints. Prices are per-endpoint upstream data, not in the catalog
+(`sort_price` 0, cost comes from `measures.usd`); operators can override with
+`admin_tools_set_price`.
+
+---
+
+### D156. `provider-openrouter` dynamic catalog: 489 chat + 43 embedding models, public listing, capability/price mapping (Stream 2a)
+
+*2026-12-24*
+
+**Decision.** Implements the D147 best practice for `crates/provider-openrouter` while
+keeping the D125 chat/embedding behavior and settings unchanged.
+
+- **Sync and listing.** `sync()` reads the `base_url` (default
+  `https://openrouter.ai/api/v1`), the optional attribution settings, and calls
+  `GET {base_url}/models` then `GET {base_url}/embeddings/models`. The listing requests
+  are sent **without `Authorization`**: `GET /api/v1/models` is public and the
+  authenticated response is account-filtered (measured 2026-12-24: 489 public chat models
+  vs 457 with the dev key); `HTTP-Referer`/`X-Title` are forwarded when set. A missing
+  required `api_key` is still a no-op `ok` without network (D147); the key is used by
+  `invoke()`, not by catalog listing. Every 2xx `data` array is required; a non-2xx or
+  missing `data` is a sync failure (previous snapshot kept). Hosts stay `["openrouter.ai"]`
+  and there are no new settings.
+- **Mapping.** Chat items (`surface = chat`) map per-token USD strings (`prompt`,
+  `input_cache_read`, `completion`) to per-1M-token rules rounded to 1e-9 per 1M
+  (`input_tokens`, `cached_input_tokens`, `output_tokens`); a missing, negative (`-1`,
+  variable router models) or non-finite value omits that rule, so a model with no fixed
+  price is `{"currency":"USD","rules":[]}` (D147, 9 models today). Free models keep
+  zero-rate rules. Capabilities are derived into the closed set: `streaming` always;
+  `tools` when `supported_parameters` contains `tools`; `vision` when
+  `architecture.input_modalities` (or the modality input half) contains `image`;
+  `reasoning` when `supported_parameters` contains `reasoning`/`include_reasoning`/
+  `reasoning_effort` or the `reasoning` object is non-null; `audio_in`/`audio_out` from
+  the input/output modalities. Embedding items (`surface = embedding`) map `prompt` to
+  `input_tokens` only and carry no capabilities (matching D125's baseline). Items with an
+  empty or > 128-char `id` are skipped; `(surface, declared_name)` is deduped, sorted by
+  surface then name, and capped at `MAX_MODELS = 8192` (measured 489 + 43 = 532).
+- **Snapshot and describe.** Snapshot `/data/catalog.json`,
+  `{"schema_version":1,"models":[{declared_name,surface,capabilities,price{rules}}]}`,
+  written atomically (`.tmp` + rename), `catalog_ttl_s = 86400`. `describe()` returns the
+  snapshot's models when a valid non-empty snapshot exists (the live list is
+  authoritative, so removed models vanish) and falls back to D125's 16 static baseline
+  models on a missing, malformed, wrong-version or empty snapshot; the static descriptor
+  keeps settings, hosts and entries unchanged.
+- **Tests and smoke.** Unit tests cover snapshot round-trip, capability/price mapping
+  (vision/tools/reasoning/audio, free, `-1` empty rules, embedding), malformed/absent
+  snapshot fallback, 8192 caps, public listing headers and keyless no-op. Live read-only
+  smoke through `admin_plugins_install` (keyless: 16 baseline models) +
+  `admin_settings_set` + `admin_plugins_refresh`: 0.84 s → 532 models (489 chat, 43
+  embedding), `/v1/models` 532 entries, snapshot 157,643 bytes, `openrouter/auto` pricing
+  `rules: []` with `null` token rates. Cost $0 (listing only). Conformance kit passes on
+  the wasm.
+
+**Refs.** D125, D147, D154, D155; `crates/provider-openrouter/src/lib.rs`.
+
+---
+
+### D157. `provider-fal` dynamic catalog: 1,493 dynamic media entries + 8 curated + `fal_schema`, pricing prose, catalog base-URL settings (Stream 2a)
+
+*2026-12-24*
+
+**Decision.** Implements the D147 best practice for `crates/provider-fal`, keeping the
+eight curated media entries and their static estimates and the Queue opaque behavior.
+
+- **Sync and listing.** `sync()` walks all `GET {api_base_url}/v1/models?limit=100` cursor
+  pages (`has_more`/`next_cursor`, cursor percent-encoded, repeated cursor/page-limit
+  guards) — measured 2026-12-24: 15 pages, 1,500 unique endpoints, ~11.7 s. The endpoint
+  accepts unauthenticated listing but rate-limits after the first page (HTTP 429
+  measured), so with the required `api_key` present the listing sends
+  `Authorization: Key <key>`; a missing `api_key` is a no-op `ok` without network (D147).
+  The seven curated endpoint ids (unique across the eight curated entries: flux/schnell,
+  ideogram/v4.6/edit, pixverse/v6/text-to-video, heygen-voice/turbo, cohere-transcribe,
+  esrgan, imageutils/rembg) are skipped from the dynamic set. The static `fal_schema`
+  tool entry is added alongside the eight curated entries; dynamic entries are capped to
+  `8192 - 9 = 8183` so the total descriptor entries stay ≤ 8192.
+- **Pricing prose merge (best effort).** After the listing, `sync()` fetches
+  `{fal_base_url}/api/models?page=N` (37 pages of 40, ~26 s; 1,449 items, 918 with
+  `pricingInfoOverride`/`billingMessage`) and appends the prose as `Pricing: …` to the
+  matching dynamic entry's description (newlines flattened, description bounded to 2,400
+  chars). Pricing failures log WARN and keep the listing; the endpoint's price stays
+  `{"currency":"USD","rules":[]}` (D147 unknown price). Total measured refresh ~38 s
+  (inside `sync_ms = 180000`).
+- **Entries.** Dynamic entry name `fal_<slug>` where `slug` is the endpoint id lowercased
+  with runs outside `[a-z0-9-]` replaced by `_` (no collisions across 1,500 endpoints;
+  longest name 66 chars). Kind `media`, generic permissive `input_schema`
+  `{"type":"object","properties":{},"additionalProperties":true,"description":…}`,
+  `output_schema: null`, empty price rules. Description: `display_name — description`
+  (falling back to the endpoint id) plus `(fal endpoint <id>; model_url: <url>)` and the
+  optional pricing prose. Tags: `fal`, `media`, category and metadata tags, deduped,
+  capped at 16. Invoking a dynamic media entry resolves its name back to the
+  `endpoint_id` from the snapshot and submits through the generic Queue path with no
+  required-field checks and no `measures.usd` (unknown price reports cost 0).
+- **`fal_schema` static tool.** Kind `tool`, name `fal_schema`, price `calls = 0.0`
+  (free), required `endpoint_id` in its input schema, invoked on `surface = tool` through
+  the opaque envelope (no `api_key` needed): `GET
+  {fal_base_url}/api/openapi/queue/openapi.json?endpoint_id=<percent-encoded>` and returns
+  the raw JSON text in an opaque response with `measures.calls = 1` and no `usd`.
+  Upstream non-2xx maps through `upstream_http_error`.
+- **Snapshot and describe.** `/data/catalog.json`,
+  `{"schema_version":1,"entries":[{name,endpoint_id,description,tags}]}`, atomic
+  `.tmp` + rename, `catalog_ttl_s = 86400`; missing/malformed snapshot yields the 9
+  static entries (8 curated + `fal_schema`). Valid snapshots append deduped dynamic media
+  entries after the static ones; removed endpoints vanish. Measured snapshot 853,170 bytes
+  for 1,493 entries.
+- **Settings and hosts.** Settings add optional `api_base_url` (url, default
+  `https://api.fal.ai`, model listing base) and `fal_base_url` (url, default
+  `https://fal.ai`, pricing prose + OpenAPI base) after the existing four; both are
+  validated as http(s) URLs when present and exist so the conformance kit (which rewrites
+  every `url` setting to its loopback stub) and tests can point them at a stub. Hosts add
+  `api.fal.ai` and `fal.ai` alongside `queue.fal.run`.
+- **Conformance stub touch (cross-stream).** Because the kit's opaque check invokes the
+  first tool entry (`fal_schema`), `crates/conformance/src/matrix.rs` (Stream 3's file)
+  gains three canned path-stub routes — `api/openapi/queue/openapi.json`, `api/models`,
+  `v1/models` — so the kit never calls the real fal.ai/api.fal.ai. This is the only edit
+  outside the two provider crates and docs.
+- **Tests and smoke.** Unit tests cover snapshot round-trip, endpoint mapping (generic
+  schema, empty rules, description/model_url/pricing prose, bounded description),
+  curated-endpoint skip + dedupe, malformed/absent snapshot fallback, 8192 caps, optional
+  URL validation, keyless no-op and hosts. Live read-only smoke through
+  `admin_plugins_install` (keyless: 9 entries incl. `fal_schema`) +
+  `admin_settings_set` + `admin_plugins_refresh`: 38.58 s (second 37.83 s) → 1,502 entries
+  (1,493 dynamic + 8 curated + `fal_schema`), 912 dynamic entries with pricing prose,
+  curated `fal-ai/flux/schnell` skipped (`fal_fal-ai_flux_schnell` absent), snapshot
+  853,170 bytes; MCP `tools/call` of `fal_schema` for `fal-ai/flux/schnell` returned the
+  8,366-char OpenAPI JSON. Cost $0 (listing + OpenAPI only). Conformance kit passes.
+
+**Refs.** D126, D147, D154, D155; `crates/provider-fal/src/{lib,opaque}.rs`;
+`crates/conformance/src/matrix.rs`.
+
+---
+
+### D159. `provider-monid` dynamic endpoint catalog, `provider-hirebase` static no-op (Stream 2b of D147)
+
+*2026-12-24*
+
+**Decision.** Implements D147 for `provider-monid` and finishes `provider-hirebase`.
+
+- **Monid mapping.** `catalog_ttl_s = 86_400`; `sync()` pages
+  `GET {base_url}/public/v1/endpoints?limit=50` with the returned `cursor` (50 is the API
+  maximum; 5,202 endpoints = 105 pages, checked against a 500-page bound), maps every
+  endpoint to a `tool` entry `monid_{provider}_{endpoint}` (provider and endpoint parts
+  lowercased, non-alphanumerics → `_`; names over 128 chars become the first 119 chars +
+  `_` + `sha256(name)[..8]`, 2 live names hit this), writes `/data/catalog.json` atomically
+  (`schema_version: 1`), and keeps the 8 static entries (static names win any dedupe;
+  entries = 8 + 5,202 = **5,210**). Each dynamic entry uses the generic `monid_run`
+  composite input schema without `provider`/`endpoint` (the same `input`
+  `{body, queryParams, pathParams}` plus `max_cost_usd`/`tag`/`wait_ms`), price
+  `calls` 0 + `usd` 1 (actual cost in `measures.usd`), description = display name +
+  display description + `(Monid <provider> <endpoint>; <price text>.)` (price text for
+  PER_CALL/PER_RESULT/PER_UNIT/TIERED/PER_UNIT_MATRIX; capped at 1200 chars), tags `monid`/
+  `tools`/provider + categories + endpoint tags. `invoke` resolves `(provider, endpoint)`
+  from the snapshot entry and pins them into the `monid_run` request (`input` and cost
+  arguments come from the caller). Missing/blank `api_key` → no-op `ok` sync; a failed page
+  keeps the previous snapshot; missing/malformed snapshot → static 8 entries.
+- **Measurements (live smoke 2026-12-24, $0 public listing).** Keyless descriptor = 8
+  entries. Keyed refresh: **62.93 s** first run (cold, ~0.6 s/page) and **22.14 s** second
+  run (~0.2 s/page), both well under `sync_ms` 180 s, so no config raise and no persisted
+  cross-sync cursor are needed. Descriptor = **5,210 entries**, compact JSON **7.68 MiB**
+  (cap 16 MiB), snapshot 1,909,796 bytes; keyless refresh with the snapshot took 0.73 s
+  for two describes + two ingests (describe ≈0.3 s, well under `describe_ms` 5 s; host
+  `admin_tools_list`/`tools/list` handle 5,210 entries, `tools/list` 53 pages). No change
+  to `sync_ms`, `describe_ms` or `MAX_DESCRIPTOR_BYTES`.
+- **Hirebase.** Contract 0.2.0 no-op `sync()`, 15 static tools, `catalog_ttl_s = 0` (the
+  provider has no listing endpoint); descriptor unchanged; added a unit test asserting
+  `sync()` returns `ok` and the descriptor stays static (15 tools, TTL 0). `SKILL.md`
+  untouched (Stream 6 owns the rename).
+- **Docs truth.** `README.md`, `docs/architecture.md`, `skills/atomic-router-plugins/
+  SKILL.md` and `spec/implementation-plan.md` now state aimlapi's 1,511 rows / 793 ids →
+  448 models + 979 Agent Tools, monid's 5,202-endpoint dynamic catalog, the static
+  12-model aimlapi baseline, and the two new `catalog.rs` files.
+
+**Why.** Monid's hand-picked 8 of 5,202 endpoints and aimlapi's curated slice were the
+reason for D147; monid's structured catalog lists description and price text that fit a
+generic per-endpoint tool with the existing `monid_run` semantics. Hirebase has no listing
+API, so it stays static by declaration (`catalog_ttl_s = 0`).
+
+**Cost.** Monid snapshots (~1.9 MB) and descriptors (~7.7 MiB) are the largest per-plugin
+payloads; every describe re-parses the snapshot in the guest (~0.3 s) and the host stores
+5,210 catalog rows; dynamic entries rely on `monid_inspect` for per-endpoint input
+schemas; sync spends 22–63 s of background time per TTL expiry.
+
+**Refs.** D127, D130, D147, D151, D155; `crates/provider-monid/src/{lib,catalog,opaque}.rs`;
+`crates/provider-monid/Cargo.toml` (`sha2`);
+`crates/provider-hirebase/src/lib.rs`; `README.md`; `docs/architecture.md`;
+`skills/atomic-router-plugins/SKILL.md`; `spec/implementation-plan.md`.
+
+**Tests.** `crates/provider-monid/src/catalog.rs`: entry-name normalization and >128-char
+hash suffix, endpoint mapping (description/price text/tags), `monid_run` composite schema
+parity, cursor page parsing, snapshot round-trip + atomic writer + malformed fallback,
+keyless no-op sync; `crates/provider-hirebase/src/lib.rs`: static 15-tool descriptor,
+TTL 0 and no-op `sync()`; conformance kit on both wasms (generous budgets); live smoke
+counts 5,210 monid entries and 15 hirebase entries.

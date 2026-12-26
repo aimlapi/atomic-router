@@ -1,9 +1,10 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-26 to D1–D258. The record is
-this document, [`decisions.md`](./decisions.md) and the shapes in
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-27 to D1–D259. The record is
+this document, [`decisions.md`](./decisions.md) (a generated index of the cluster files in
+[`decisions/`](./decisions/)) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
-date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
+date (D51). Citations: `D<n>` is an entry in `docs/decisions/` (indexed by `decisions.md`), `Q<n>` a row in
 [`spec/open-questions.md`](../spec/open-questions.md); terms are in
 [`spec/glossary.md`](../spec/glossary.md).*
 

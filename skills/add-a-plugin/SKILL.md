@@ -238,6 +238,7 @@ Before opening a PR, wire the new guest crate into every duplicated repository l
   through `[plugins] default` in `config/default.toml`.
 - Update the plugin table in `README.md`, the workspace layout and dependency tables in
   `spec/implementation-plan.md`, the relevant workspace counts, and
-  `docs/keys-needed.md`; append an ADR to `docs/decisions.md`.
+  `docs/keys-needed.md`; append an ADR to the owning cluster file under `docs/decisions/`
+  (next free `D<n>`) and regenerate `docs/decisions.md` with `scripts/gen-adr-index.py`.
 - Build and run the conformance kit, then install and exercise the module live through the
   admin API or MCP.

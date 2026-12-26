@@ -4,8 +4,8 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 
 ## Non-negotiables
 
-1. **Write decisions down.** A choice worth keeping gets an ADR in `docs/decisions.md` —
-   append-only: supersede, never edit.
+1. **Write decisions down.** A choice worth keeping gets an ADR in the owning cluster
+   file under `docs/decisions/` — append-only: supersede, never edit.
 2. **Unknowns go to the ledger.** A load-bearing gap: add a row to `spec/open-questions.md`
    (numbered `Q<n>`), ask the person with the `interview` skill. Never guess silently.
 3. **Keep the docs true.** When a change makes `docs/architecture.md`, `docs/vision.md` or a
@@ -30,7 +30,8 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | `docs/privacy.md` | Planned anonymous usage telemetry — v0.4.0 sends nothing; payload, what is never sent, opt-out, first-party collector, planned GitHub-native baseline, schema changelog. |
 | `docs/vision.md` | Target picture — why this exists. |
 | `docs/architecture.md` | The architecture — the consolidated design. |
-| `docs/decisions.md` | ADR log, append-only (`D1`, `D2`, …). |
+| `docs/decisions.md` | Generated ADR index (`D1`, `D2`, …): pointers and status only; never hand-edit. |
+| `docs/decisions/` | ADR cluster files (`NN-<topic>.md`), append-only — the reasoning lives here. |
 | `docs/research/` | Dated research notes; `README.md` is the index. |
 | `spec/` | Layered notes + Mermaid diagrams (L0–L4, flows) — best-effort, kept up to date (D51). Start at `spec/README.md`. |
 | `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>` (Q1–Q87 answered; new gaps get the next number). |
@@ -49,12 +50,29 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 
 ## Change flow (short form)
 
-1. Do the work; if you chose something, append an ADR (`docs/decisions.md`).
+1. Do the work; if you chose something, append an ADR to the owning cluster file under
+   `docs/decisions/` with the next free `D<n>`, then regenerate the index with
+   `scripts/gen-adr-index.py`.
 2. If the docs now lie, fix `docs/architecture.md`, `docs/vision.md` or `spec/` in the same change.
 3. Blocked by an unknown: add it to `spec/open-questions.md` and ask the person.
 4. Update `spec/open-questions.md` — close what is answered, add what opened.
 
 Full flow: `.agents/skills/change/SKILL.md`.
+
+## ADR tree discipline
+
+ADRs live in semantic cluster files under `docs/decisions/NN-<topic>.md`; `docs/decisions.md`
+is their generated index (pointers and status only — never reasoning).
+
+- **IDs are permanent addresses.** `D<n>` stays `D<n>` forever; never renumber, never reuse.
+  Cross-reference by ID, never by file path.
+- **A cluster file is append-only; supersede, never edit.** New ADRs get the next free `D<n>`
+  and go in the semantically appropriate cluster file. A changed decision is a new entry; the
+  old heading may carry a trailing `*(superseded by D<n> — reason)*` status note.
+- **Regenerate the index in the same change.** Edit `docs/decisions/*.md`, run
+  `scripts/gen-adr-index.py`, and run the checks:
+  `python3 scripts/gen-adr-index.py --check` and `python3 scripts/check-adr-refs.py --quiet`.
+  CI runs both.
 
 After builds, tests, tryouts or worktree work, clean up build artifacts and temp state per
 `.agents/skills/housekeeping/SKILL.md` (D214): no `target/` dirs, merged worktrees, temp
@@ -163,4 +181,5 @@ workspace and the ten guest crates, the eight provider `--lib` suites and `npm r
 ## Do not
 
 - Do not edit an existing ADR or research note — add a new one.
+- Do not hand-edit the generated region of `docs/decisions.md` — edit the cluster file and re-run the generator.
 - Do not put repo tours or restated docs in this file; link instead.

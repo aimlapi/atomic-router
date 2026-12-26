@@ -9,8 +9,8 @@ plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D13
 the boundary the implementation followed and the verification order that runs today; the
 v0.4.0 implementation streams (timeouts D248, update D247, analytics D251, UI D252,
 tooling D254), integration (D256) and the v0.4.0 review-wave fixes (D257) followed.
-**ADR bound: D1–D258** (the ledger has no D163–D164 entries — numbering gap
-documented in D239; D1–D258 minus that gap is 256 entries).
+**ADR bound: D1–D259** (the ledger has no D163–D164 entries — numbering gap
+documented in D239; D1–D259 minus that gap is 257 entries).
 
 ## Workspace layout
 
