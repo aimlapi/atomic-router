@@ -1,0 +1,2 @@
+#!/bin/sh
+printf 'atomic-router 9.9.9\n'
