@@ -46,9 +46,10 @@ bundled wasm-component-ld and produces the same component.)
   `dependencies`: plugin ids (≤ 16; pinned `github:org/repo:tag:asset`, key
   `github:org/repo:asset`, or `local:<stem>`; no self, no cycles)
 - `models`: `declared_name`, `surface` (`chat|realtime|decision|audio_tts|audio_stt|embedding`),
-  `capabilities` (closed set `streaming|tools|vision|reasoning|audio_in|audio_out`), `price`
+  `capabilities` (closed set `streaming|tools|vision|reasoning|audio_in|audio_out`), `price`,
+  optional `timeout_ms` (entry attempt deadline in ms, 0 = none, clamp 30 days, D248)
 - `entries`: `kind` (`tool|media`) + manifest (`name`, `description`, `input_schema` JSON
-  object, optional `output_schema`, `tags`, `price`)
+  object, optional `output_schema`, `tags`, `price`, optional `timeout_ms`)
 - `skills`: Agent Skills (`name`, `description`, `files` including `SKILL.md` with `name`
   and `description` frontmatter)
 - `settings`: `name`, `kind` (`string|secret|bool|number|url`), `required`, `default`,

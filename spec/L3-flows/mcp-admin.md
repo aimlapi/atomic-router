@@ -1,6 +1,6 @@
 # Flow — Admin operations: MCP admin tools and admin REST (D37, D63)
 
-- **Trigger.** An agent calls one of the 20 `admin_*` MCP tools, or an operator/script calls
+- **Trigger.** An agent calls one of the 28 `admin_*` MCP tools, or an operator/script calls
   the matching route under `/api/v1/admin`.
 - **Preconditions.** Router running; for REST, `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (D69, D79; constant-time, rotatable live). The MCP admin

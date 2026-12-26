@@ -5,19 +5,23 @@ drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3 fixes, D118–
 D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
-(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; Connect page Freehand commands/MCP warning/required-mode placeholder and admin UI clarity (plugin help map, records entry name, first-run checklist, login token), D209–D210; jobs/atomic-mail/records fixes, D206–D208; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout auth/docs/skills/release prep — `[mcp] require_token` + `admin_connect_info.mcp_requires_token`, docs/spec/skills truth pass with the bundled-skills budget raised to 48 KiB, workspace/UI/`[plugins] default` version v0.2.1, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key guidance/override/sample model, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB bundled-skills cap, docs truth pass, D231–D240; EGM core safety/performance fixes, D215–D230; test-only seams, graceful teardown and `scripts/coverage.sh`, D241; v0.3.0 prep + v0.2.1 acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245); this is
+(D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; Connect page Freehand commands/MCP warning/required-mode placeholder and admin UI clarity (plugin help map, records entry name, first-run checklist, login token), D209–D210; jobs/atomic-mail/records fixes, D206–D208; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout auth/docs/skills/release prep — `[mcp] require_token` + `admin_connect_info.mcp_requires_token`, docs/spec/skills truth pass with the bundled-skills budget raised to 48 KiB, workspace/UI/`[plugins] default` version v0.2.1, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key guidance/override/sample model, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB bundled-skills cap, docs truth pass, D231–D240; EGM core safety/performance fixes, D215–D230; test-only seams, graceful teardown and `scripts/coverage.sh`, D241; v0.3.0 prep + v0.2.1 acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245); the v0.4.0 design wave (auto-update, D247; streaming keepalive + timeout model, D248; aimlapi-only default plugins, D249; anonymous usage telemetry, D250; user usage analytics rollups + query op, D251; admin UI on the aimlapi UI kit, D252; public presentation, D253; anti-slop gates, D254); this is
 the boundary the implementation followed and the verification order that runs today.
-**ADR bound: D1–D246.**
+**ADR bound: D1–D254.**
 
 ## Workspace layout
 
 Cargo workspace at the repo root. Packages are named `atomic-router-<name>`; directories are
 `crates/<name>` (so `crates/test-plugin` is package `atomic-router-test-plugin`).
-Workspace members: the 26 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
+Workspace members: the 28 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
 `provider-openrouter` (D125), `provider-fal` (D126), `provider-monid` (D127),
 `provider-hirebase` (D130), `admin-ui` (D131), `provider-atomic-mail` (D149),
-`provider-jev` (D150), `provider-jobs` (D151) and `test-dep-plugin` (D148);
-resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed.
+`provider-jev` (D150), `provider-jobs` (D151) and `test-dep-plugin` (D148), plus the two
+v0.4.0 host crates `update` (D247) and `telemetry-report` (D250); resolver = 3; edition
+2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed. The new crates are host
+crates: the verification commands below are unchanged (they are in the workspace and in
+the excluded-from-guest list like every host crate; the eleven guest excludes stay the
+same).
 
 | crate dir | package | owns | component |
 | --- | --- | --- | --- |
@@ -31,8 +35,10 @@ resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` commit
 | `crates/provider-host` | `atomic-router-provider-host` | Wasmtime engine, WIT bindings (`wit/provider.wit`), instance pool, `describe`/`install`/`invoke`, streams, realtime sessions, host imports (settings snapshot via injected `SettingsSource`, `http-fetch` allowlist, WS, log, clock), budgets, deadlines, cancellation | `provider_host` |
 | `crates/ingress` | `atomic-router-ingress` | data-plane axum router (route table D76), wire-format detection, the system-prompt injection (D129) and catalog tool merge into chat `tools` (D88), attempt loop + commit point (D56), tool-resolution loop (D61/D88/D90), SSE/WS encoding, request id, error encoding, realtime WebSocket | `ingress` |
 | `crates/mcp` | `atomic-router-mcp` | `rmcp` 3.x Streamable HTTP server at `/mcp`: tools/list, tools/call, `search_tool`, admin tools (from `control`), skills, `instructions` | `mcp` |
-| `crates/control` | `atomic-router-control` | the 20 admin operations as annotated functions, axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
+| `crates/control` | `atomic-router-control` | the 28 admin operations as annotated functions (20 + update 4 + telemetry 3 + analytics 1, D247, D250, D251), axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
 | `crates/control-macros` | `atomic-router-control-macros` | `#[admin_op]` proc-macro: REST route + MCP tool schema from one function | `control` |
+| `crates/update` | `atomic-router-update` | self-update: GitHub release check, minisign verification of `SHA256SUMS`, staged download, apply/restart, crash-loop guard, post-update plugin refresh (D247) | `update` |
+| `crates/telemetry-report` | `atomic-router-telemetry-report` | anonymous usage telemetry: `atomic_router.usage/1` snapshot, wire serializers, sender task, `telemetry.json` (D250) | `telemetry-report` |
 | `crates/shared` | `atomic-router-shared` | `RouterError` + envelopes, surface/wire-format/kind enums, ids (UUIDv7), `price`/`sort_price`, naming/slug normalization, `validate` (D84 descriptor rules, D97), `settings::SettingsSource` (D102) | cross-cutting |
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
 | `crates/conformance` | `atomic-router-conformance` | provider conformance kit: runs the contract matrix against any `.wasm` plugin | tests |
@@ -211,7 +217,9 @@ No edge outside this table (enforced by `crates/atomic-router/tests/workspace_de
 | `routing` | `shared`, `catalog` |
 | `translation` | `shared` |
 | `control-macros` | — |
-| `control` | `shared`, `store`, `catalog`, `provider-host`, `control-macros` |
+| `control` | `shared`, `store`, `catalog`, `provider-host`, `control-macros`, `update`, `telemetry-report` |
+| `update` | `shared`, `config`, `store` |
+| `telemetry-report` | `shared`, `config`, `store` |
 | `ingress` | `shared`, `translation`, `routing`, `catalog`, `provider-host`, `telemetry` |
 | `mcp` | `shared`, `catalog`, `provider-host`, `control`, `telemetry` |
 | `provider-sdk` | — |

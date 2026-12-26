@@ -129,7 +129,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         decision_ms: timeouts.decision_ms.max(1) as u64,
         audio_ms: timeouts.audio_ms.max(1) as u64,
         embedding_ms: timeouts.embedding_ms.max(1) as u64,
-        total_ms: timeouts.total_ms.max(1) as u64,
+        total_ms: effective_total_ms(timeouts.total_ms),
     };
     let settings_source: Arc<dyn SettingsSource> = db.clone();
     let dependencies = Arc::new(
@@ -185,7 +185,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
             first_event_ms: timeouts.first_event_ms.max(1) as u64,
             idle_ms: timeouts.idle_ms.max(1) as u64,
-            total_ms: timeouts.total_ms.max(1) as u64,
+            total_ms: effective_total_ms(timeouts.total_ms),
             tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
             media_ms: timeouts.media_ms.max(1) as u64,
             decision_ms: timeouts.decision_ms.max(1) as u64,
@@ -285,7 +285,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         config: atomic_router_mcp::McpConfig {
             tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
             media_ms: timeouts.media_ms.max(1) as u64,
-            total_ms: timeouts.total_ms.max(1) as u64,
+            total_ms: effective_total_ms(timeouts.total_ms),
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
             reveal_secrets: resolved.config.mcp.reveal_secrets,
@@ -339,6 +339,17 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
 }
 
 /// Resolves when the shutdown watch flips to `true`.
+/// `[timeouts] total_ms = 0` means "no deadline" (D248). Until the timeout rewrite makes
+/// the ingress/host fields `Option<Duration>`, `0` is passed as the documented 30-day
+/// ceiling (the maximum any other timeout may take), which is effectively unlimited.
+fn effective_total_ms(value: i64) -> u64 {
+    if value > 0 {
+        value as u64
+    } else {
+        atomic_router_config::schema::MAX_TIMEOUT_MS as u64
+    }
+}
+
 async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
     if *rx.borrow() {
         return;

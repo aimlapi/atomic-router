@@ -9208,3 +9208,605 @@ Cognition "Don't Build Multi-Agents" and "Multi-Agents: What's Actually Working"
 
 **Tests.** None (documentation); the skill is reviewed by reading it against the workflow
 above and the change flow's existing rules.
+
+---
+
+## D247 — Auto-update: GitHub release check, signed staged binary, apply/restart (exit 75 or execv), crash-loop guard, plugin update
+
+*2026-12-26*
+
+**Decision.** The router updates itself from its GitHub releases with one background task
+and four admin ops. **Check.** Stable channel (default) reads the tag from the existing
+`github_latest_tag` web redirect (`https://github.com/<repo>/releases/latest` → 302 → tag)
+and builds deterministic asset URLs `releases/download/<tag>/<asset>` — no API quota;
+`channel = "prerelease"` lists `GET /repos/<repo>/releases?per_page=10` with `ETag` /
+`If-None-Match` (304 keeps state). `ATOMIC_ROUTER_GITHUB_API_BASE_URL` (default
+`https://api.github.com`) is the test seam next to the existing
+`ATOMIC_ROUTER_GITHUB_BASE_URL`; `ATOMIC_ROUTER_GITHUB_TOKEN` is sent only to GitHub
+origins and never logged or returned. The asset is matched from the **compile-time**
+target triple captured by `build.rs` (`ATOMIC_ROUTER_TARGET`) —
+`atomic-router-x86_64-unknown-linux-gnu.tar.gz`, `atomic-router-aarch64-apple-darwin.tar.gz`,
+`atomic-router-x86_64-apple-darwin.tar.gz`; any other target is `unsupported_platform`
+(no "closest" asset; no Linux aarch64 in v0.4.0). **Verify (fail closed).** Download
+`SHA256SUMS` + `SHA256SUMS.minisig`; verify the Ed25519 minisign signature over
+`SHA256SUMS` with the embedded public key (`crates/update/src/pubkey.rs`) and require the
+trusted comment `atomic-router <tag>` (binds the tag); `[update] minisign_pubkey` overrides
+the key for forks; then the asset's SHA-256 from `SHA256SUMS`, the GitHub asset `digest`
+when the API path carries one, and finally run the staged binary `--version` (5 s timeout,
+no config) expecting exactly `atomic-router <version>`. The release workflow signs
+`SHA256SUMS` with `minisign -S -E -m SHA256SUMS -t "atomic-router ${TAG}"` after checksums
+and uploads `SHA256SUMS.minisig`; the secret `MINISIGN_SECRET_KEY` is a GitHub secret
+(absent secret → the step fails in CI, releases cannot be unsigned). **Stage.**
+`<managed_dir>/updates/` (0700): `state.json` (0600), `.lock`, `<version>/` with the asset,
+`SHA256SUMS`, `SHA256SUMS.minisig` and the extracted `atomic-router` (0755), `previous/`
+with the last-known-good binary. Downloads stream to `<asset>.part` (0600) and are renamed
+on complete; caps: asset 128 MiB, extracted binary 256 MiB, `SHA256SUMS` 1 MiB, signature
+64 KiB; strict tar extraction (exactly one regular file named `atomic-router`, no absolute
+or `..` paths, entry and size caps); state writes are temp + rename + fsync; one staged
+version at a time. **Apply/restart.** `POST /update/apply` returns 202
+`{status:"applying", from_version, to_version, restart, restart_in_ms}` and schedules the
+restart ~300 ms later: stop accepting, drain in-flight requests up to `[update]
+drain_timeout_s` (10 s), copy the staged binary to a sibling temp in the install directory
+(0755, fsync), rename over the running executable (the running inode survives), then
+service mode (`XPC_SERVICE_NAME`, or `INVOCATION_ID`/`JOURNAL_STREAM`) exits **75** and
+the supervisor restarts it (launchd `KeepAlive`, systemd `Restart=on-failure`), while a
+foreground process `execv`s the new binary with the original argv. No helper, no
+`SO_REUSEPORT`, no `systemctl`/`launchctl` call from inside — strict stop-then-start, so
+the configured ports are free and no busy-port fallback fires. **Crash-loop guard.**
+`pending {from_version, to_version, boots, backup_path, started_at}` is written before the
+rename; each boot increments `boots`; after more than 2 failed boots the previous binary
+is restored, `rolled_back` recorded and the process exits 75 again; a successful readiness
+clears `pending`. **Plugins.** With `[update] update_plugins = true`, after the binary
+restart each installed plugin whose `source_ref` is exactly
+`github:aimlapi/atomic-router:v<old>:<asset>` is reinstalled from the new tag through the
+existing install path; a failure keeps the old wasm and records `plugin_error` — it never
+rolls the binary back and never rewrites `config.toml`. **Background.** One task after
+readiness: first check 90 s + jitter 0–90 s, then every `check_interval_s` (86400) ±
+jitter 0–30 min, single-flight; failures back off 1 h → 24 h (±10 %, honouring
+`Retry-After` / `x-ratelimit-reset`); a found update auto-downloads once;
+`enabled = false` disables everything, `check_interval_s = 0` keeps manual checks.
+State machine: `idle | checking | available | downloading | staged | applying | error`
+plus the `rolled_back` flag; `ignored_version` suppresses one exact version. **Surfacing.**
+Admin ops 21–24 (`admin_update_info` `GET /update`, `admin_update_check` `POST
+/update/check`, `admin_update_apply` `POST /update/apply`, `admin_update_ignore` `POST
+/update/ignore`); agent-visible `update` object in the `search_tool` and
+`admin_connect_info` JSON text only when a newer/staged version exists;
+`_meta["io.atomic-router/update"] = {available, version, staged}` on every successful
+`tools/call` result when known; one static sentence in `INSTRUCTIONS` naming
+`admin_update_info`. Admin UI: a global update banner (available/downloading → staged
+"Restart & update" + Release notes link + Later + Skip this version → applying → updated),
+"Check now" and "Last checked" in Settings; no blocking modal, no auto-restart. Not in
+v0.4.0: sticky `last_bound` fallback ports (the UI hint says to run `atomic-router
+connect`), Windows, delta/resumable downloads, release-note rendering, in-process Sigstore.
+
+**Why.** The router is installed as a user service with a fixed binary path and GitHub
+release assets; polling the releases page every day is polite (no unauthenticated REST
+quota on the stable path) and the existing install path already pins
+`github:org/repo:tag:asset`. `SHA256SUMS` alone is not a signature (a CDN/repo tamper
+changes both asset and sums); Ed25519 minisign over `SHA256SUMS` with a version-bearing
+trusted comment costs one CI step and a ~200-line verifier, and fail-closed is safe
+because the old binary keeps serving. Service supervisors restart on non-zero exit
+(exit 75) and a foreground run needs no supervisor (execv); refusing `SO_REUSEPORT`
+avoids two processes serving the same SQLite database. The crash-loop guard is the
+smallest thing that makes replacing a running binary safe: a staged binary that passes
+`--version` can still fail to boot. Plugins are pinned to the old tag in the user's
+written `config.toml` (`[plugins] default` was copied on first boot), so binary-only
+updates would leave provider fixes behind. Research: `r1-auto-update` (state machine,
+GitHub etiquette, minisign Ed25519 vs SLH-DSA 2.x default, trusted-comment downgrade
+argument, exit-code/execv comparison, `_meta` vendor-key legality in MCP 2026-07-28).
+
+**Cost.** A new host crate (`atomic-router-update`), a minisign keypair to guard
+(`MINISIGN_SECRET_KEY` + public key in the repo), a release-workflow signing step, exit
+75 semantics in `main.rs`, a second state directory under the managed dir, and a restart
+that briefly drops the listeners and in-flight streams after `drain_timeout_s`. A failed
+release cannot be patched without a new tag (key rotation is a release). Update text is
+never rendered as HTML (release notes are an external link).
+
+**Refs.** `spec/data-shapes.md` §2 `[update]`, §6 (`UpdateInfo`, ops 21–24), §7 (MCP
+`_meta` and `update` fields); `spec/security.md` (update trust model);
+`docs/usage.md` "Updates"; `docs/self-hosting.md` (update state, signing, release
+workflow); `crates/update/` (package `atomic-router-update`); `.github/workflows/release.yml`;
+`crates/atomic-router/src/{main.rs,lib.rs,runinfo.rs}`; `crates/control`, `crates/mcp`;
+research `v04/research/r1-auto-update/report.md`; D152 (GitHub ids), D180 (busy-port
+fallback), D196 (`run.json`), D197 (service units), D248 (`timeout_ms` rebuild note).
+
+**Tests.** `crates/update` unit tests: semver compare (tags like `v0.4.0`, prerelease
+ordering, non-semver ignored); target→asset mapping (three triples + unknown);
+minisign verification fixtures (valid, wrong key, wrong trusted comment, missing
+`.minisig`, tampered asset → `last_error.kind = signature|checksum`, no replace); tar
+extraction strictness; state round-trip and version dir cleanup; boot-guard counter and
+rollback. Integration (`crates/atomic-router/tests`): fake GitHub web/API server (stable
+redirect → tag → sums → asset, prerelease ETag/304, 403 + `Retry-After`, 404 then 200 with
+token, token never sent off-origin); `admin_update_info/check/ignore/apply` REST↔MCP
+parity, 409 `update_not_staged`, 202 body; restart: service env → exit 75, foreground
+`execv`, `run.json` removed and rewritten; two failed boots restore the previous binary;
+plugin refresh from the old tag; MCP `_meta["io.atomic-router/update"]` and the `update`
+field present only when a newer version exists; UI vitest for banner states. `p13`
+release-consistency test keeps `[plugins] default` on the release tag.
+
+---
+
+## D248 — Streaming keepalive and the timeout model: per-format keepalive frames, content vs wire commit, new defaults, per-entry `timeout_ms`, opt-in per-request headers
+
+*2026-12-26*
+
+**Decision.** **Keepalive.** A streaming chat request (all three wire formats) returns its
+200 response and SSE headers as soon as the request is validated and the attempt loop
+starts — before the first upstream frame — with `Content-Type: text/event-stream`,
+`Cache-Control: no-cache`, `X-Accel-Buffering: no`. While a stream is open between real
+frames (before the first content frame, between deltas, between tool rounds) the router
+writes a keepalive every `[timeouts] keepalive_ms` (default 15000, `0` = off, otherwise
+`1000..=300000`), reset after every real frame, **never** after the terminal frame:
+Chat Completions `: keepalive\n\n`; Responses `event: keepalive\ndata: {"type":"keepalive"}\n\n`;
+Anthropic Messages `event: ping\ndata: {"type":"ping"}\n\n`. Keepalives are wire bytes,
+not content: they do not set the content commit point (failover stays possible before the
+first real frame), do not reset `first_event_ms` / `idle_ms`, carry no tokens and no
+attempt row. Two booleans: `headers_sent` (wire commit) and `content_committed` (failover
+boundary). A pre-content failure after headers went out is an in-protocol SSE error frame
+on HTTP 200 (no `[DONE]` after an error); before headers it stays HTTP 504 as today.
+**Timeouts.** `[timeouts]` (ms unless `_s`, `0` = disabled, negative rejected, above 30
+days `2_592_000_000` ms / `2_592_000` s rejected): `keepalive_ms = 15000`,
+`first_event_ms = 2700000`, `idle_ms = 2700000`, **new** `nonstream_ms = 1200000`,
+`total_ms = 0` (was 600000), `tool_run_ms = 60000`, `media_ms = 300000`,
+`decision_ms = 30000`, `audio_ms = 300000`, `embedding_ms = 30000`,
+`realtime_idle_s = 300`, `realtime_max_s = 3600`, `describe_ms = 5000`,
+`install_ms = 30000`, `sync_ms = 180000`, **new** `connect_ms = 10000` (replaces the
+hard-coded 10 s host `http-fetch` connect timeout), **new** `allow_request_override =
+false`. Semantics: `first_event_ms` (streaming attempt) and `nonstream_ms` (whole attempt
+for `stream=false`, all three formats) run from invoke start to the first **content/state**
+frame — upstream pings, comments and empty deltas do not satisfy them; `idle_ms` runs
+after content commit and is reset only by content/state frames; `total_ms > 0` caps the
+whole logical request (all rounds, attempts, pool wait, tool time); `connect_ms` bounds
+the host HTTP connect; `decision_ms` / `embedding_ms` / `audio_ms` / `tool_run_ms` /
+`media_ms` / `realtime_*` unchanged in scope. Per-entry override: an optional
+`timeout_ms: u64` on descriptor `model` and entry `manifest` (the WIT records `model` and
+`manifest` gain `timeout-ms: option<u64>`); absent → the surface's global key; `> 0` →
+attempt deadline for that entry (capped by `total_ms` when set and by 30 days; a wasm
+module cannot raise a deadline above the config clamp); `0` → no deadline for that entry
+(e.g. a 7-day batch `timeout_ms = 604_800_000`, a 24 h render `86_400_000`). Per-request
+override only when `allow_request_override = true`: `x-atomic-router-timeout-ms` (caps
+`total_ms`), `x-atomic-router-first-event-ms`, `x-atomic-router-idle-ms`,
+`x-atomic-router-keepalive-ms`, each clamped to 30 days and to its config maximum;
+ignored when off. `details.deadline` vocabulary: `first_event_ms`, `nonstream_ms`,
+`idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`,
+`embedding_ms`, `realtime_idle_s`, `realtime_max_s`; Anthropic 504 maps to
+`timeout_error`. **Contract rule (0.2.0 stays).** The descriptor fields are additive
+optionals, so the contract string and the `describe().contract` predicate stay
+`atomic-router:provider@0.2.0`; the host's WIT is the authoritative layout. Component-model
+records are positional, so a module built against the pre-D248 WIT does not type-check
+against a 0.4.0 host and is recorded `incompatible`; the v0.4.0 release rebuilds all eight
+shipped providers from the new WIT and the updater reinstalls default plugins from the new
+tag (D247). Third-party providers rebuild against the 0.4.0 `wit/provider.wit`. A bump to
+0.3.0 is deferred to the next interface change that is not additive.
+
+**Why.** The router sent no bytes before the first upstream event (`ChatSession::start()`
+drove until the first frame, then built the response), and `first_event_ms = 30 s`,
+`idle_ms = 60 s`, `total_ms = 600 s` contradicted the requirement (15-min non-streaming
+work, chunks up to 45 min into a stream, tool calls lasting days). Every hop under a
+45-minute silence has an idle timeout far below it: nginx `proxy_read_timeout` 60 s, AWS
+ALB 60 s, Cloudflare 125 s (524), Node undici `headersTimeout`/`bodyTimeout` 300 s,
+Anthropic SDK streaming idle 300 s, Codex stream idle 300 s, Claude Code watchdog 300 s;
+Switchyard 0.5.0's server never emits keepalives and drops upstream comment frames, so
+only the router can keep the connection alive. Keepalives must be valid for each parser:
+OpenAI comments are ignored by every compliant parser but do not satisfy application-level
+timers (Codex), Anthropic documents `event: ping`, Responses has OpenAI's own
+`{"type":"keepalive"}` event (every 30 s since 2026-02); 15 s is a 4× margin under the
+60 s proxy defaults and matches axum's `KeepAlive` default and LiteLLM's example (LiteLLM
+clamps 1–300 s). `total_ms` as a 10-minute request cap has to be opt-in because a tool
+call may legitimately run for days; a per-entry `timeout_ms` belongs with the thing that
+knows how long the call takes. Research: `r2-streaming-timeouts` (R1–R4).
+
+**Cost.** Keepalives keep a failing connection open until `first_event_ms` / `idle_ms`
+(45 min) unless `total_ms` is set; `total_ms = 0` removes the default whole-request cap
+(watchdog is `idle_ms` + `nonstream_ms`); every existing test that relied on 30 s / 60 s
+/ 10 min defaults pins `[timeouts]`; `keepalive` events are unknown to strict typed
+clients (a config `comment` fallback is a possible follow-up); the WIT record change
+re-builds all guest plug-ins and makes pre-0.4.0 wasms `incompatible` until reinstalled;
+client-side timers (SDK 600 s default, undici 300 s, Claude Code watchdog) cannot be fixed
+by the router and are documented in `docs/usage.md`.
+
+**Refs.** `spec/data-shapes.md` §2 (timeouts, validation, scope table, keepalive bytes),
+§4 (`details.deadline`); `spec/provider-contract.md` (optional `timeout_ms`, validation
+and clamp); `wit/provider.wit` (`record model`, `record manifest`); `config/default.toml`;
+`crates/config/src/schema.rs`; `crates/ingress/src/{tool_loop.rs,surfaces.rs,images.rs}`;
+`crates/provider-host/src/{invoke.rs,host_api.rs,bindings.rs}`;
+`crates/translation/src/errors.rs`; `docs/usage.md` "Streaming keepalive and timeouts";
+research `v04/research/r2-streaming-timeouts/report.md`; D59, D82, D100, D105, D147.
+
+**Tests.** Per-format keepalive bytes and "none after the terminal frame"; headers
+immediately with a silent upstream and no `first_event_ms` expiry; keepalives during
+mid-stream and tool-round silence; `idle_ms` expiry → in-protocol error, no `[DONE]`;
+keepalives are not a commit (failover still happens before the first content frame; all
+attempts failing after headers → 200 + error event); upstream pings/comments/empty deltas
+do not reset `first_event_ms` / `idle_ms`; `keepalive_ms = 0` disables; `total_ms = 0`
+means no cap; 30-day clamp and negative rejection at the config level; per-entry
+`timeout_ms` (tool `604_800_000` honoured, `0` = none, clamp); per-request headers
+ignored by default and applied/clamped when enabled; client abort after a keepalive → 499
+and no leaked ticker; response headers `text/event-stream`, `no-cache`,
+`X-Accel-Buffering: no`, no `Content-Length`; non-stream attempt completing at 15 min and
+failing at `nonstream_ms` with `deadline = nonstream_ms` in all three envelopes; existing
+p2/p3/p5 timeout tests updated to pin `[timeouts]`.
+
+---
+
+## D249 — Default plugins: only the aimlapi provider installs at boot
+
+*2026-12-26*
+
+**Decision.** `[plugins] default` becomes a one-entry list:
+`github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm` (the tag moves
+to `v0.4.0` at the release step like every other default id). `PluginsConfig::default()`
+and `config/default.toml` both carry that single id. The other seven shipped providers
+(`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`, `jev`, `jobs`) are still built
+and uploaded as release assets and remain installable by GitHub id with
+`admin_plugins_install` / the admin UI / the CLI config — they are simply not installed
+on first boot. Existing installs keep whatever their written `config.toml` lists.
+
+**Why.** Installing all eight at boot made the first start slow and noisy: every plugin
+is fetched from GitHub, described, its keyless dynamic catalog (openrouter 532 models,
+fal ~1,500 endpoints, monid 5,202 endpoints) is listed and offered to the chat `tools`
+merge, and the Overview page shows seven providers that need keys before the user can
+call anything. The aimlapi provider is the house provider (chat, embeddings, decisions,
+audio, realtime, eight opaque entries) and is the one a new user is asked to key first.
+One default plugin keeps the first boot bounded and the catalog small; the rest are a
+deliberate choice.
+
+**Cost.** A user who wants OpenRouter/fal/… must install the plugin (one admin op or one
+UI click). Docs, specs, tests and the bundled skills that said "eight default plugins" /
+"eight shipped" were corrected in the same change (`docs/plugins.md`,
+`docs/usage.md`, `docs/architecture.md`, `spec/data-shapes.md`, `skills/**`); the release
+still ships all eight assets.
+
+**Refs.** `config/default.toml`; `crates/config/src/schema.rs` (`PluginsConfig`);
+`docs/plugins.md`; `spec/data-shapes.md` §2, §9; `skills/atomic-router/SKILL.md`;
+`skills/atomic-router-plugins/SKILL.md`; `crates/atomic-router/tests/p13_distribution.rs`
+(release-tag consistency).
+
+**Tests.** `crates/config`: `default_plugin_list_is_only_the_aimlapi_plugin` (the
+embedded TOML and `PluginsConfig::default()` equal the one-entry list);
+`p13_release_version_consistency` asserts one default id and that it uses the release
+tag; boot-default tests install from explicit id lists and are unaffected.
+
+---
+
+## D250 — Anonymous usage telemetry: vendor-neutral exporter, PostHog EU capture v1 default, opt-out with first-run notice, no secrets
+
+*2026-12-26*
+
+**Decision.** One anonymous snapshot per install per 24 h, `event =
+"atomic_router.daily"`, schema `atomic_router.usage/1`, built as a vendor-neutral
+serializer in a new host crate `atomic-router-telemetry-report` (package
+`atomic-router-telemetry-report`). The snapshot is allowlist-only: `schema`, `$lib`,
+`$lib_version`, `version`, `os`, `os_major`, `arch`, `run_mode`
+(`service|foreground|cli`), `ci`, `install_age_days`, `window_h`, `uptime_h`, `requests`,
+`requests_ok`, `requests_error`, `requests_by_kind`, `errors_by_code` (top 8 then
+`other`), `attempts`, `plugins_installed`, `plugins_used`, `providers_configured`,
+`surfaces`, `features` (booleans + `skills` count), `records`; zero counters are omitted;
+no prompt, key, model name, plugin slug, endpoint path or user identifier is ever sent;
+wire payload hard-capped at 2 KiB (lowest-priority buckets dropped in a fixed order).
+Wire formats (`[telemetry] format`): `posthog-v1` (default — `POST
+https://eu.i.posthog.com/i/v1/analytics/events`, `Authorization: Bearer <public token>`,
+`{"created_at": …, "batch": [{"event", "uuid", "distinct_id", "timestamp",
+"options": {"process_person_profile": false}, "properties"}]}`, `PostHog-Sdk-Info`,
+`PostHog-Request-Id`, `PostHog-Attempt`, `PostHog-Request-Timestamp` headers),
+`posthog-legacy` (`/batch/`, for self-hosted PostHog older than 2026-10-21), `otlp-json`
+(OTLP `resourceLogs`/`logRecord` envelope with `signoz-ingestion-key` for a SigNoz OTLP
+receiver) and `json` (the neutral envelope verbatim for a first-party collector). Config
+(`[telemetry]`, extended): `retention_days = 30` (raw records, unchanged), `enabled =
+true`, `endpoint = "https://eu.i.posthog.com/i/v1/analytics/events"`, `key = ""` (public
+write-only `phc_…` token; empty = inactive, nothing sent, `TelemetryInfo.configured =
+false`), `format = "posthog-v1"`, `interval_s = 86400` (`0` = disabled; a non-zero value
+below 3600 is honoured as 3600), `timeout_s = 10`, `analytics_retention_days = 400`
+(D251). Env overrides: `ATOMIC_ROUTER_TELEMETRY_ENDPOINT`, `ATOMIC_ROUTER_TELEMETRY_KEY`,
+`ATOMIC_ROUTER_TELEMETRY_FORMAT`; kill switches `DO_NOT_TRACK=1`,
+`ATOMIC_ROUTER_NO_TELEMETRY=1` and `enabled = false`. State: `<managed_dir>/telemetry.json`
+(0600) `{schema, install_id (UUIDv4), created_at, notice_shown, last_attempt_at,
+last_ok_at, last_status, pending}`; a pending snapshot is kept at most 7 days. Schedule:
+own tokio task, first snapshot 5 min after boot when the install is older than 24 h (or
+first run), then every `interval_s` ± 10 %; one retry on 408/429/5xx (max 2), then the
+pending snapshot waits for the next day; the task never blocks boot or requests. First-run
+notice (stderr at first boot, `install.sh`, one-time Admin UI card, `docs/privacy.md`)
+names the one-command opt-out, `DO_NOT_TRACK` and the docs URL before the first send.
+CLI: `atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset`
+(`off`/`on` rewrite only `[telemetry] enabled` in the config file, preserving other keys
+and comments). Admin ops 25–27: `admin_telemetry_info` (`GET /telemetry`),
+`admin_telemetry_send` (`POST /telemetry/send`, body `{dry_run?: bool}` →
+`{sent, status, preview?}`), `admin_telemetry_rotate_id` (`POST /telemetry/rotate_id`).
+Admin UI: a Telemetry card on Settings (toggle, install id, preview payload, send test).
+We have no PostHog project yet: `key` is empty today, so the shipped default sends
+nothing until ops creates the EU project and sets the public `phc_…` token in
+`config/default.toml` (or the release build). The pipeline is fully testable with `key`
+set and `endpoint` pointed at a local mock server, and through `telemetry send --dry-run`.
+
+**Why.** Maintainers need to know whether installs are alive and which version / OS /
+surface is used, without touching user content. SigNoz at `signoz.aimlapi.com` is behind
+Cloudflare Access (every path except `/mcp` answers 302 to `cloudflareaccess.com`) and
+the Community edition has no ingestion keys, so it cannot take a public write-only key
+today; PostHog EU Cloud capture v1 is ready now: the project token `phc_…` is designed to
+be public (POST-only, write-only), the EU ingest host is `eu.i.posthog.com` (Frankfurt,
+DPA, 12-month retention, IP discard), the free tier is 1M events/month (≈ 33k daily-active
+installs at one event per day), and ingestion is plain HTTPS JSON. Keeping the payload
+neutral and the wire a serializer lets the project switch to its own SigNoz OTLP endpoint
+or any collector by config, without a release. Opt-out (not opt-in) matches Ollama, Go,
+VS Code, Zed and `DO_NOT_TRACK`; the first-run notice before the first send and the
+`preview` CLI keep it honest. Research: `r3-telemetry` (§0–§10).
+
+**Cost.** A small, permanent network egress once a day (one HTTPS POST, ≤ 2 KiB) and an
+opt-out default users must trust; PostHog becomes a data processor (EU region, no PII);
+the token is not available yet (a release-config step); four serializers to keep tested.
+
+**Refs.** `spec/data-shapes.md` §2 `[telemetry]`, §6 telemetry ops, §7 (payload schema,
+wire formats); `docs/privacy.md`; `crates/telemetry-report/`;
+`crates/atomic-router/src/main.rs` (CLI); `crates/config/src/schema.rs`;
+`docs/usage.md` "Telemetry"; `docs/self-hosting.md`; research
+`v04/research/r3-telemetry/report.md`.
+
+**Tests.** Serializer unit tests: allowlist (unknown fields dropped), 2 KiB cap and
+drop order, zero-counter omission, schema version constant, each of the four wire
+formats as golden JSON (PostHog v1 headers + body, legacy `/batch/`, OTLP `resourceLogs`,
+neutral). State tests: install id created once with 0600, pending expiry at 7 days,
+rotate-id yields a new id. Scheduler tests with paused time: first snapshot after 5 min
+only when install age > 24 h; interval honoured (`0` = off); `DO_NOT_TRACK=1`,
+`ATOMIC_ROUTER_NO_TELEMETRY=1` and `enabled = false` produce zero HTTP requests; empty
+`key` → `configured: false` and no request; env overrides win over the file. Integration
+against a local mock HTTP server: 200 sent and `last_ok_at` set, 400 dropped, 429/500
+retried and kept pending, timeout 10 s. Admin/MCP parity for the three ops and
+`telemetry send --dry-run` prints the exact bytes without sending.
+
+---
+
+## D251 — User usage analytics: SQLite-native hourly rollups, covering indexes, structured query op (REST + MCP + CSV), read-only reader, retention, percentiles
+
+*2026-12-26*
+
+**Decision.** Analytics is computed inside the existing SQLite database (no DuckDB,
+DataFusion or external service). Migration `0005_analytics.sql` adds two hourly rollup
+tables `analytics_requests_hourly` and `analytics_attempts_hourly` (`WITHOUT ROWID,
+STRICT`; hour key `YYYY-MM-DDTHH:00Z`; dims `model|kind|wire_format|status|error_code`
+and `kind|plugin_id|provider_model|entry|status|error_code|request_kind`; sums of
+requests, errors, tokens, `cost_nanos` (integer nano-USD = `ROUND(cost_usd * 1e9)`),
+latency sum/max, attempts, tool rounds) plus the raw covering indexes
+`requests_analytics_model(model, started_at, status, kind, cost_usd, tokens_in,
+tokens_out, cached_tokens_in)` (replacing `requests_model`) and
+`request_attempts_analytics_provider(kind, plugin_id, started_at, provider_model, entry,
+cost_usd, tokens_in, tokens_out, cached_tokens_in, status, request_id)`, and backfills
+the rollups from existing rows in the same migration. The rollups are upserted inside the
+same transaction as the request/attempt insert (one upsert per distinct dimension
+combination; `latency_ms_max = MAX(...)`, `requests` counted once per distinct
+`(hour, dims)` per request on the attempts rollup). Raw retention (`[telemetry]
+retention_days = 30`) is unchanged and does not cascade to the rollups; they are pruned
+by `[telemetry] analytics_retention_days = 400` (`0` = keep forever), independently.
+Analytics reads run on a dedicated **read-only WAL reader connection**
+(`Connection::open_with_flags(SQLITE_OPEN_READ_ONLY)`, `PRAGMA query_only=ON`,
+`busy_timeout`) behind its own mutex, never the single writer; a progress handler aborts
+a query at 3 s → `timeout`. One admin op, the 28th: REST `GET /api/v1/admin/analytics`
+(query args; `?format=csv` or `Accept: text/csv` → RFC 4180 CSV attachment
+`analytics.csv`, capped 50,000 rows) and MCP `admin_analytics_query` — one structured
+query builder from whitelisted args, no raw SQL: `source` (`requests`|`attempts`),
+`range` (`24h|7d|30d|90d|all`, default 30d), `from`/`to` (RFC 3339 or unix ms, half-open
+`[from, to)`, UTC), `bucket` (`none|hour|day|week|month`), `group_by` (comma-separated,
+≤ 2 dims: requests `model,kind,status,wire_format,error_code`; attempts
+`plugin_id,provider_model,entry,kind,status,error_code,request_kind`), `order_by` (a
+metric name; default `bucket_start asc` with a bucket, else `cost_usd desc`), `order`,
+`limit` 1..=500 (default 100), `percentiles` (`p50,p95,p99`, opt-in), and equality /
+comma-list filters `model, kind, request_kind, status, wire_format, error_code,
+plugin_id, provider_model, entry`. Response (flat rows, canonical metric set always
+returned): `{source, from, to, from_ms, to_ms, bucket, group_by, currency: "USD",
+totals{requests, errors, error_rate, tokens_in, tokens_out, cached_tokens_in, cost_usd,
+latency_ms_avg, latency_ms_max}, rows[…same metrics + bucket_start + dims…], row_count,
+truncated, generated_at}`; `totals` is always over the whole filtered range independent
+of `limit`; `error_rate = errors / requests` (6 dp); `cost_usd = sum(cost_nanos)/1e9`
+(9 dp). `source = attempts` adds `attempts` and `requests = COUNT(DISTINCT request_id)`.
+Attribution: requests from `requests` (one row per client operation, `cost_usd` = sum of
+its attempts), provider/tool from `request_attempts` (`plugin_id`, `provider_model`,
+`entry`); the two are never summed into one total (`Σ requests.cost_usd == Σ
+attempts.cost_usd`). Percentiles are opt-in and run on the raw `requests` table via
+SQLite's `percentile(latency_ms, P)` with `LIBSQLITE3_FLAGS=-DSQLITE_ENABLE_PERCENTILE`
+(compile flag only, no new crate); the fallback is a per-connection Rust aggregate, not a
+window-function query. Admin UI `/analytics`: KPI cards, hand-rolled Solid SVG charts
+(`--chart-1..6`), breakdown tabs (model, provider, provider model, tool/media, kind),
+filters, CSV link — composed only from the ported UI kit (D252).
+
+**Why.** The data is already in SQLite (`requests`, `request_attempts`), and the volume
+is one developer's machine. Measured on a synthetic 1M-request / 1.5M-attempt database:
+rollup queries 0.02–0.17 ms; raw covering-index `GROUP BY model` 49 ms (was 869 ms
+without `ANALYZE` + index); provider grouping 69 ms vs 692 ms table scan; `percentile()`
+p95 over 1M rows 0.87 s (window-function equivalent 2.4 s); DuckDB would add 29–52 MB of
+static libraries plus 10–18 MB for `sqlite_scanner` and buys nothing at this scale.
+Ingest-time upserts are exact by construction (no watermark, no drift, ≈ 50 µs per
+request) and the 30-day raw retention no longer bounds history: 400-day hourly rollups
+keep spend visible after raw rows are pruned. Summing `REAL` cost drifts
+(4301.99999999991 in the benchmark), so the rollups store nano-USD integers; a separate
+read-only connection keeps a 1-second scan off the writer's `Mutex<Connection>`.
+Research: `r4-user-analytics` (§3–§6).
+
+**Cost.** Two wide covering indexes added ≈ 142 MB at 1M/1.5M rows; percentiles and
+sub-hour detail are limited to the raw window (30 days); distinct `requests` for the
+`attempts` source aggregated from hourly rows can over-count a request whose attempts
+span two hours (documented); one extra SQLite compile flag; migration 0005 backfill runs
+once (≈ 2 s at 1M rows).
+
+**Refs.** `spec/data-shapes.md` §1 (DDL 0005, rollups), §6 (op 28, args, response, CSV,
+errors), §9; `crates/store/migrations/0005_analytics.sql`; `crates/store/src/analytics.rs`;
+`crates/control/src/analytics.rs`; `docs/usage.md` "Usage analytics"; research
+`v04/research/r4-user-analytics/report.md`.
+
+**Tests.** Rollup correctness against raw aggregates (seeded random requests with
+failover/tool attempts, every dimension, hour/day/week/month buckets); invariants
+(`Σ requests.cost_usd == Σ attempts.cost_usd`, sum of rows == totals when not truncated,
+attempts `requests` ≤ requests); migration backfill equals raw aggregates and prune
+keeps rollups / deletes by the rollup cutoff; query-builder unit table (unknown dim →
+400 `invalid_request` `details.field = "group_by"`, third dim rejected, ISO/unix-ms
+parsing, `range` shorthand, half-open bounds, UTC day edges 23:59:59.999 and 00:00,
+Monday week start, every `order_by` asc/desc, limit clamp, `truncated`, totals
+independent of limit/order); percentiles match a Rust nearest-rank reference and are
+absent unless requested; REST↔MCP parity, 401 without token, CSV content type /
+disposition / CRLF / header / `Accept: text/csv`, invalid args 400, 3 s deadline →
+`timeout`; concurrency: a request insert during an analytics read commits without
+`SQLITE_BUSY`; UI vitest for chart path building and table sort mapping.
+
+---
+
+## D252 — Admin UI rebuilt on the aimlapi UI kit (isolated `ui/src/uikit/` copy), new Analytics, Updates and Telemetry surfaces
+
+*2026-12-26*
+
+**Decision.** The admin SPA is rebuilt on the AI/ML API UI kit (`aimlapi-front`),
+porting the kit (Vue + Tailwind v4 → Solid + Tailwind v4) into an isolated copy at
+`ui/src/uikit/` (tokens + components + variants + `lib/cn.ts`). `tokens.css` is already
+byte-identical to aimlapi-front's, so the visual identity comes from the kit components,
+not from retuned tokens. New npm deps: `tailwind-variants@3.1.1`, `@kobalte/core`,
+`@floating-ui/dom@1.7.4`; dev deps `unplugin-icons`, `@iconify-json/ph`,
+`@iconify-json/lucide` (icons for the ported components). The shell is rebuilt on kit
+primitives (sidebar 180 px, header `h-14` with `AppLogoMark` + "AI/ML API", 13 px
+links, `ThemeToggle`) and every existing page is migrated onto kit primitives with **no
+new visual components** — where the kit has no equivalent the page composes the kit's
+primitives. Three new surfaces are added the same way: the **Analytics** page (KPI cards,
+a hand-rolled Solid SVG stacked-bar/line chart using the `--chart-1..6` tokens, no chart
+library; breakdown tables; filters persisted in the URL; CSV link — reading the op 28
+JSON in D251), the **update banner/indicator** (global banner with available /
+downloading / staged "Restart & update" + Release notes / Skip this version / applying
+/ error states, polled every 30 s and after actions; "Check now" + "Last checked" in
+Settings — D247) and the **Telemetry card** on Settings (toggle, install id, preview
+payload, send test — D250). `ui/README.md` records the kit provenance, the isolation
+rule (all changes live in our copy; `uikit/` must not import pages/app) and the port
+notes. The dead `ui/src/components/ui/Textarea.tsx` is deleted. `ui/dist` stays committed
+and is rebuilt by `npm run build`.
+
+**Why.** The admin UI must look like the AI/ML API product and must not grow a second
+design system: the audit found the token set identical already and every existing
+primitive mapping to a kit equivalent (button, input, select, card, table, badge, dialog,
+dropdown, tooltip, tabs, toggle, spinner, toast, theme toggle). Translating Vue to Solid
+needs the Vue-specific pieces replaced by their Solid analogues (reka-ui → `@kobalte/core`,
+slots/emits → props/children, `@nuxt/icon` → `unplugin-icons`, floating-ui → `@floating-ui/dom`);
+`tailwind-variants` works unchanged. Keeping the copy isolated makes it transferable back
+and lets dependency-cruiser enforce the boundary (D254). Research: `r6-uikit`
+(§0, §5, §8).
+
+**Cost.** A second copy of the kit to keep in sync with aimlapi-front; a one-time Vue →
+Solid port; three new runtime deps and three dev deps in `ui/`; the committed `ui/dist`
+must be rebuilt in the same change; the UI tests gain kit-page assertions.
+
+**Refs.** `ui/src/uikit/**`; `ui/src/pages/{Analytics,Settings,Layout,...}.tsx`;
+`ui/package.json`; `ui/README.md`; `ui/dist/**`; `crates/atomic-router/tests/p7_admin_ui.rs`;
+`spec/data-shapes.md` §6 (the JSON the new pages read); research
+`v04/research/r6-uikit/report.md`.
+
+**Tests.** `cd ui && npm run build && npm run typecheck && npm run test` (vitest: chart
+path builder, format helpers, update-banner state machine, telemetry card); existing
+`p7_admin_ui` bundle-content assertions updated for the rebuilt SPA (kit strings, 28
+admin tools, Analytics page); visual parity checked manually against aimlapi-front.
+
+---
+
+## D253 — Public presentation: README rewrite, banner/social assets, design skill, repo metadata
+
+*2026-12-26*
+
+**Decision.** `README.md` is rewritten to ≤ 150 lines in the r5 outline: centred hero
+`<picture>` (dark/light 1280×360 banner) + one-line pitch, 5–6 badges (CI, release,
+Apache-2.0, Rust, downloads, Discussions), a nav line, a two-line one-liner, `## Install`
+(one fenced one-liner + pointer to `docs/self-hosting.md` for the env flags),
+`## 60-second quickstart` (four one-line steps), feature bullets / a short comparison
+table, a "why local-first" section, an architecture line, and links to `docs/` — no
+installer env vars, service internals or permission lists inline. Visual assets live
+under `docs/assets/`: `banner/` holds the dark/light 1280×640 social source SVGs, the
+rendered `banner-social.png` (dark, < 1 MB, the social-preview upload) and the
+1280×360 `banner-readme.{dark,light}.{svg,png}` pair, with the OFL Inter fonts under
+`docs/assets/fonts/` and the generator `scripts/render-banner.mjs` (`@resvg/resvg-js`
+2.6.2, exact palette: bg `#0F1114`, card `#14161A`, border `#282C33`, text `#F4F6FA`,
+body `#C9CFD9`, muted `#9AA1AD`, brand `#2463EB` / dark accent `#3C83F6`, light bg
+`#FCFCFC`, light fg `#14181F`); an admin UI screenshot `docs/assets/admin-ui.png` is
+retaken after the D252 rebuild. Repo metadata via `gh repo edit`: the 142-character
+description, the final 20 topics (adding `ai-gateway`, `mcp-server`, `self-hosted`,
+`developer-tools`), homepage; the social-preview upload stays a manual step (no API —
+`Settings → Social preview`). The repo gains `.agents/skills/design/SKILL.md` (the
+reusable design skill: README structure, banner spec, palette, asset pipeline,
+checklist), symlinked at `.claude/skills/design` and listed in the `AGENTS.md` skills
+table. `docs/keys-needed.md` stays the key-getting reference linked from the quickstart.
+
+**Why.** The README was accurate but written for operators, not for someone deciding in
+10 seconds whether to try it: no banner, no screenshot, badges scattered, install and
+service details inline. The best OSS dev-tool READMEs lead with a visual hero, a
+one-liner, a copy-paste install and a 60-second path, then link depth. The banner uses
+AI/ML API's own palette and logo mark so the project reads as a sibling of aimlapi.com.
+Research: `r5-readme` (§1–§5).
+
+**Cost.** Binary PNGs committed to the repo (banner < 1 MB each, fonts ~1 MB) and a node
+script to keep them reproducible; the social preview image and topics need a human /
+`gh` credentials; a design skill to keep truthful when the brand changes.
+
+**Refs.** `README.md`; `docs/assets/**`; `scripts/render-banner.mjs`;
+`.agents/skills/design/SKILL.md`; `.claude/skills/design`; `AGENTS.md`;
+research `v04/research/r5-readme/report.md`.
+
+**Tests.** None automated beyond the repo's own gates: `wc -l README.md ≤ 150`, the
+referenced assets exist and every PNG is < 1 MB (checked by the design skill
+checklist); `scripts/render-banner.mjs` re-renders the committed PNGs byte-stable on
+run; markdown links resolve.
+
+---
+
+## D254 — Anti-slop gates: dependency-cruiser, knip, jscpd, cargo-machete, cargo-deny; CI wiring; Dependabot policy including PR #20 and the Solid 2 note
+
+*2026-12-26*
+
+**Decision.** Four blocking gates in the existing CI `verify` job, all fast (≈ 6 s
+total): **TS/JS** devDependencies `dependency-cruiser@17.4.3`, `knip@6.58.0`,
+`jscpd@5.4.4` in `ui/package.json` with scripts `arch`, `arch:json`, `knip`, `knip:all`,
+`dup`, `check:arch` and configs `ui/.dependency-cruiser.mjs` (rules: no-circular error,
+not-to-unresolvable error, no-dead-modules error, lib-not-to-pages-or-app,
+components-not-to-pages, `uikit` not to pages/app, pages-not-to-pages, not-to-dev-dep,
+no-duplicate-dep-types warn; options: `tsPreCompilationDeps`, `doNotFollow`
+node_modules, includeOnly `^src`, explicit resolver extensions — **no `tsConfig`**, since
+TypeScript 7 has no compiler API — and pinned to 17.x because 18.x refuses Node 25),
+`ui/knip.json` (entry `src/index.tsx`, include files/dependencies/unlisted/binaries,
+exports/types advisory with a 33-item baseline, `ignoreDependencies: ["tailwindcss"]`)
+and `ui/.jscpd.json` (`minTokens` 70, threshold 3 %, ignore tests, typescript/tsx/css);
+one CI step `Admin UI — architecture, dead code, duplication` runs `npm run arch`,
+`npm run knip`, `npm run dup`. The dependency-cruiser rules know the D252 boundary:
+`ui/src/uikit/**` must not import pages or app code, and app/pages must not bypass a
+`uikit` primitive where the kit has an equivalent. **Rust**: `cargo-machete` 0.10.1
+(`taiki-e/install-action@cargo-machete`, `cargo machete --skip-targets`, clean baseline)
+blocking in `verify`; `deny.toml` (`multiple-versions = "warn"` — 23 transitive
+duplicates exist today; `wildcards = "allow"` because path deps of public crates trip
+the default deny; workspace-dependencies duplicates/unused deny) with a weekly `cargo
+deny check bans` job in `advisories.yml` via `taiki-e/install-action@cargo-deny` (the
+licence/advisory audit stays). The crate-graph gate stays
+`crates/atomic-router/tests/workspace_deps.rs` (D78; extended for the two new crates in
+D247/D250). **Not gated**: `cargo-modules --acyclic` (false cycles from inherent
+methods, real module cycles in ingress/provider-host/store, slow), `cargo-udeps`
+(nightly only), nextest / llvm-cov / semver-checks in this wave; clippy size lints stay
+advisory. **Existing violations**: fix = delete the dead
+`ui/src/components/ui/Textarea.tsx`; allow = `lib/` → `components/ui/`; ignore =
+`tailwindcss` in knip; the rest are advisory baselines kept in the report, not files.
+**Dependabot**: PR #20 (`@solidjs/router` 0.15.4 → 0.16.3) is low risk — 0.16.3 still
+peers `solid-js@^1.8.6`, a local merge built the identical bundle hash
+`index-B9mAbKiD.js` — wait for green `verify` + `coverage`, squash-merge, confirm main
+CI and `git status --porcelain -- ui/dist` empty. PR #3 (`solid-js` 2.0.6) and #6
+(`@solidjs/router` 2.0.1) are closed as a **coordinated Solid 2 migration** and stay
+ignored by Dependabot; #4 (`syn` 3.0.10) is merged. Nothing to recreate.
+
+**Why.** TypeScript/JS code written quickly grows cycles, dead exports and copy-paste;
+knip, dependency-cruiser and jscpd catch all three in ~5 s and fit Vite 8 / Solid 1.9 /
+vitest 4. On the Rust side the crate-dependency policy is already enforced by
+`workspace_deps.rs`; `cargo-machete` adds the unused-dependency check in ~1 s on stable;
+`cargo-deny bans` in the weekly advisory workflow catches duplicate and wildcard
+dependencies without blocking PRs on the 23 existing duplicates. Research: `r7-slop-tooling`
+(§0–§5).
+
+**Cost.** Three npm devDependencies to update; a new CI step that can fail on new
+duplication; a weekly deny job; dependency-cruiser needs explicit resolver extensions
+while TypeScript 7 lacks the compiler API; a Node 25 local trap pins v17.
+
+**Refs.** `ui/package.json`; `ui/.dependency-cruiser.mjs`; `ui/knip.json`;
+`ui/.jscpd.json`; `deny.toml`; `.github/workflows/{ci,advisories}.yml`;
+`.github/dependabot.yml`; `crates/atomic-router/tests/workspace_deps.rs`;
+`spec/implementation-plan.md` (workspace membership); research
+`v04/research/r7-slop-tooling/report.md`.
+
+**Tests.** The gates are themselves the tests: `cd ui && npm ci && npm run arch && npm
+run knip && npm run dup && npm run build && npm run typecheck && npm run test`; `cargo
+machete --skip-targets`; `cargo deny check bans`; `cargo test -p atomic-router --test
+workspace_deps` (28 members and the extended allowlist); CI `verify` + `coverage`
+green on main after PR #20.

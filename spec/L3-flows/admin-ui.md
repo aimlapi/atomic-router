@@ -21,7 +21,7 @@ sequenceDiagram
         Ctl->>S: read
         S-->>Ctl: data
         Ctl-->>B: 200 {"items":[...]}
-        B->>Ctl: the 20 admin ops (Bearer token, same-origin fetch); Connect page calls GET /api/v1/admin/connect
+        B->>Ctl: the 28 admin ops (Bearer token, same-origin fetch); Connect page calls GET /api/v1/admin/connect
         Ctl-->>B: JSON, or {"error":{code,message,details?}}
     else missing/wrong token
         Ctl-->>B: 401 {"error":{"code":"unauthorized",...}}
@@ -47,7 +47,7 @@ sequenceDiagram
   MCP plane (`[mcp] require_token`, D231), per-client snippets
   (Freehand as copy-paste `freehand --provider openai-chat …` and `freehand mcp add …
   commands plus a `~/.freehand/config.json` snippet, Claude Code, Cursor, OpenAI SDK,
-  generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 20
+  generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 28
   `admin_*` tools without the admin token (linking the `atomic-router-security` skill),
   the admin token path with a `cat` copy command (never the token value) and the bundled
   skill URIs. In `required` mode the snippets and key field render `<your data_token>` and

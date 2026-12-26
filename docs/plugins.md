@@ -10,8 +10,15 @@ Anything non-standard is an MCP tool, not a `/v1/models` row.
 
 ## The eight shipped plugins
 
-They live in this repository, are installed by GitHub release id through `[plugins]
-default` in `config/default.toml` at first boot, and ship as release assets:
+They live in this repository and ship as release assets, installable by GitHub release
+id. **Only the aimlapi plugin is in `[plugins] default` and installed at first boot**
+(D249); the other seven are installed by you — add their ids to `[plugins] default` in
+`config.toml`, install them from the admin UI, or call `admin_plugins_install` with
+`github:aimlapi/atomic-router:<tag>:<asset>`:
+
+```sh
+curl -sS -X POST -H "Authorization: Bearer $(cat ~/.atomic-router/admin.token)"   -H 'Content-Type: application/json'   -d '{"source":"github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_openrouter.wasm"}'   http://127.0.0.1:8789/api/v1/admin/plugins
+```
 
 | Plugin | Crate | Surfaces / catalog | Keys |
 | --- | --- | --- | --- |
@@ -44,7 +51,8 @@ TTL, D229). All jobs `/data` files are 0600 in 0700 dirs.
 
 - **GitHub id:** `github:<org>/<repo>:<tag>:<asset>` downloads the release asset at
   `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`. The released
-  tag's assets are what `[plugins] default` names (v0.3.1 in this tree).
+  tag's assets are what `[plugins] default` names (v0.3.1 in this tree, moved to the
+  release tag at release); the default list holds the aimlapi plugin only (D249).
 - **Local `.wasm`** (`/abs/file.wasm`): for developing or testing your own plugin.
 - REST `POST /api/v1/admin/plugins` (bearer token from `<managed_dir>/admin.token`) or MCP
   `admin_plugins_install`; an optional `settings` map sets values in the same call.
