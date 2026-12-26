@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="640" viewBox="0 0 1280 640" role="img" aria-label="atomic-router — one local router for every agent">
+  <title>atomic-router — one local router for every agent</title>
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#e5e7eb"/>
+    </pattern>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2463EB" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#2463EB" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="frame"><rect width="1280" height="640"/></clipPath>
+  </defs>
+  <rect width="1280" height="640" fill="#fcfcfc"/>
+  <rect width="1280" height="640" fill="url(#dots)"/>
+  <g clip-path="url(#frame)">
+    <circle cx="1180" cy="600" r="520" fill="url(#glow)"/>
+    <polygon points="1620,320 1470,579.8 1170,579.8 1020,320 1170,60.2 1470,60.2" fill="none" stroke="#e5e7eb" stroke-width="2"/>
+  </g>
+
+  <!-- lockup -->
+  <rect x="96" y="72" width="40" height="40" rx="10" fill="#2463EB"/>
+  <circle cx="107.25" cy="92" r="3.75" fill="#ffffff"/>
+  <circle cx="124.75" cy="83.25" r="3.125" fill="#ffffff"/>
+  <circle cx="124.75" cy="100.75" r="3.125" fill="#ffffff"/>
+  <path d="M110.5 90.25 122 84.875M110.5 93.75 122 99.125" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+  <text x="152" y="103" font-family="Inter" font-size="30" font-weight="600" fill="#14181f">atomic-router</text>
+
+  <!-- eyebrow -->
+  <text x="96" y="186" font-family="Inter" font-size="20" font-weight="500" letter-spacing="2" fill="#6a7181">OPEN SOURCE · APACHE-2.0 · RUST</text>
+
+  <!-- headline -->
+  <text x="96" y="262" font-family="Inter" font-size="76" font-weight="700" fill="#14181f">One local router</text>
+  <text x="96" y="338" font-family="Inter" font-size="76" font-weight="700" fill="#14181f">for every agent.</text>
+
+  <!-- sublines -->
+  <text x="96" y="392" font-family="Inter" font-size="28" font-weight="400" fill="#14181f">OpenAI · Responses · Anthropic APIs  ·  MCP tools  ·  media  ·  skills</text>
+  <text x="96" y="424" font-family="Inter" font-size="22" font-weight="400" fill="#6a7181">Every provider a sandboxed WebAssembly plugin. Keys and usage stay on your machine.</text>
+
+  <!-- chips -->
+  <rect x="96" y="450" width="192" height="44" rx="22" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+  <text x="116" y="479" font-family="Inter" font-size="19" font-weight="500" fill="#14181f">WASM providers</text>
+  <rect x="300" y="450" width="152" height="44" rx="22" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+  <text x="320" y="479" font-family="Inter" font-size="19" font-weight="500" fill="#14181f">MCP + skills</text>
+  <rect x="464" y="450" width="154" height="44" rx="22" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+  <text x="484" y="479" font-family="Inter" font-size="19" font-weight="500" fill="#14181f">Local SQLite</text>
+  <rect x="630" y="450" width="307" height="44" rx="22" fill="#ffffff" stroke="#e5e7eb" stroke-width="1.5"/>
+  <text x="650" y="479" font-family="Inter" font-size="19" font-weight="500" fill="#14181f">OpenAI/Anthropic compatible</text>
+
+  <!-- install pill -->
+  <rect x="96" y="514" width="785" height="44" rx="22" fill="#ffffff" stroke="#2463EB" stroke-width="1.5"/>
+  <text x="120" y="543" font-family="Inter" font-size="19" font-weight="500" fill="#14181f">$ curl -fsSL raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh</text>
+
+  <!-- footer -->
+  <text x="1184" y="590" text-anchor="end" font-family="Inter" font-size="18" font-weight="400" fill="#6a7181">github.com/aimlapi/atomic-router · <tspan fill="#14181f" font-weight="500">by AI/ML API</tspan></text>
+</svg>
