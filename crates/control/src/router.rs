@@ -94,6 +94,12 @@ const ROUTES: &[(&str, &str)] = &[
     ("POST", "/api/v1/admin/update/apply"),
     ("POST", "/api/v1/admin/update/ignore"),
     ("GET", "/api/v1/admin/analytics"),
+    ("GET", "/api/v1/admin/registries"),
+    ("POST", "/api/v1/admin/registries"),
+    ("GET", "/api/v1/admin/registries/{registry_id}"),
+    ("DELETE", "/api/v1/admin/registries/{registry_id}"),
+    ("POST", "/api/v1/admin/registries/{registry_id}/sync"),
+    ("GET", "/api/v1/admin/registries/{registry_id}/plugins"),
 ];
 
 /// Builds the admin listener router: the 25 ops, the admin 404/405 envelopes, the CSV
@@ -223,17 +229,13 @@ pub(crate) fn parse_query(query: &str) -> HashMap<String, String> {
     map
 }
 
-fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
-    RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
-}
-
 fn coerce(text: &str, kind: ArgKind, field: &str) -> Result<Value, RouterError> {
     match kind {
         ArgKind::String => Ok(Value::String(text.to_string())),
         ArgKind::Bool => match text {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
-            _ => Err(invalid_field(
+            _ => Err(RouterError::invalid_field(
                 field,
                 format!("`{field}` must be a boolean, got {text:?}"),
             )),
@@ -242,7 +244,10 @@ fn coerce(text: &str, kind: ArgKind, field: &str) -> Result<Value, RouterError> 
             .parse::<i64>()
             .map(|value| Value::Number(value.into()))
             .map_err(|_| {
-                invalid_field(field, format!("`{field}` must be an integer, got {text:?}"))
+                RouterError::invalid_field(
+                    field,
+                    format!("`{field}` must be an integer, got {text:?}"),
+                )
             }),
     }
 }
@@ -294,8 +299,10 @@ pub async fn extract_args<T: DeserializeOwned>(
         Some(serde_json::from_slice(&body_bytes).map_err(|error| {
             RouterError::new(
                 ErrorKind::InvalidRequest,
-                format!("invalid JSON body: {error}"),
+                format!("request body is not valid JSON: {error}"),
             )
+            .with_hint("check for a trailing comma, single quotes or a missing quote")
+            .with_docs(RouterError::DOCS_USAGE)
         })?)
     };
 
@@ -318,7 +325,7 @@ pub async fn extract_args<T: DeserializeOwned>(
                     .find(|(name, _)| name == field.name)
                     .map(|(_, value)| value.clone())
                     .ok_or_else(|| {
-                        invalid_field(
+                        RouterError::invalid_field(
                             field.name,
                             format!("missing path parameter `{}`", field.name),
                         )
@@ -332,7 +339,7 @@ pub async fn extract_args<T: DeserializeOwned>(
                 }
                 None => {
                     if !field.optional {
-                        return Err(invalid_field(
+                        return Err(RouterError::invalid_field(
                             field.name,
                             format!("missing query parameter `{}`", field.name),
                         ));
@@ -347,10 +354,21 @@ pub async fn extract_args<T: DeserializeOwned>(
                     }
                     None => {
                         if !field.optional {
-                            return Err(invalid_field(
+                            let error = RouterError::invalid_field(
                                 field.name,
                                 format!("missing body field `{}`", field.name),
-                            ));
+                            );
+                            return Err(if field.name == "value" {
+                                error
+                                    .with_hint(
+                                        "send {\"value\": \"<string>\"}, or {\"value\": null} to clear it",
+                                    )
+                                    .with_example("{\"value\": \"sk-…\"}")
+                            } else {
+                                error.with_hint(
+                                    "send the admin op's JSON body (see spec/data-shapes.md §6 or the admin UI)",
+                                )
+                            });
                         }
                     }
                 }
@@ -359,11 +377,19 @@ pub async fn extract_args<T: DeserializeOwned>(
         }
     }
 
-    serde_json::from_value::<T>(Value::Object(map)).map_err(|error| {
-        RouterError::new(
-            ErrorKind::InvalidRequest,
-            format!("invalid admin arguments: {error}"),
-        )
+    let text = serde_json::to_string(&Value::Object(map))
+        .map_err(|error| RouterError::new(ErrorKind::Internal, error.to_string()))?;
+    let mut deserializer = serde_json::Deserializer::from_str(&text);
+    serde_path_to_error::deserialize::<_, T>(&mut deserializer).map_err(|error| {
+        let path = error.path().to_string();
+        let message = if path.is_empty() || path == "." {
+            format!("invalid admin request: {}", error.inner())
+        } else {
+            format!("invalid admin request: {path}: {}", error.inner())
+        };
+        RouterError::new(ErrorKind::InvalidRequest, message)
+            .with_hint("send the admin op's JSON body (see spec/data-shapes.md §6 or the admin UI)")
+            .with_docs(RouterError::DOCS_USAGE)
     })
 }
 

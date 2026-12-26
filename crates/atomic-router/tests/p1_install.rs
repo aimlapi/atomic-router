@@ -946,8 +946,8 @@ fn p1_descriptor_validation() {
             json!({"name": "n", "kind": kind, "required": false, "default": default});
         assert_eq!(validate("local:demo", &d), Ok(()), "{kind}={default}");
     }
-    assert!(validate_setting_value(SettingKind::Bool, "true"));
-    assert!(!validate_setting_value(SettingKind::Bool, "1"));
+    assert!(validate_setting_value(SettingKind::Bool, "true").is_ok());
+    assert!(validate_setting_value(SettingKind::Bool, "1").is_err());
 
     // Skill rules.
     let mut d = valid_descriptor();

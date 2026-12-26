@@ -16,7 +16,7 @@ use harness::Harness;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
-const ADMIN_TOOLS: [&str; 25] = [
+const ADMIN_TOOLS: [&str; 31] = [
     "admin_plugins_list",
     "admin_plugins_get",
     "admin_plugins_install",
@@ -42,6 +42,12 @@ const ADMIN_TOOLS: [&str; 25] = [
     "admin_update_apply",
     "admin_update_ignore",
     "admin_analytics_query",
+    "admin_registries_list",
+    "admin_registries_get",
+    "admin_registries_add",
+    "admin_registries_remove",
+    "admin_registries_sync",
+    "admin_registries_plugins",
 ];
 
 fn pid(id: &str) -> String {
@@ -485,7 +491,7 @@ async fn p4_admin_all_ops_parity() {
     assert!(names.contains(&"search_tool"));
     assert!(names.contains(&naming::mcp_name("local:parity", "echo").as_str()));
     assert!(names.contains(&naming::mcp_name("local:parity", "image").as_str()));
-    assert_eq!(names.len(), 28);
+    assert_eq!(names.len(), 34);
     // tools/list order (D204): search_tool first, then admin tools sorted, then catalog.
     assert_eq!(names[0], "search_tool");
     assert_eq!(
@@ -493,7 +499,7 @@ async fn p4_admin_all_ops_parity() {
             .iter()
             .filter(|name| name.starts_with("admin_"))
             .count(),
-        25
+        31
     );
     let rest = &names[1..];
     let mut sorted = rest.to_vec();
@@ -1496,7 +1502,12 @@ async fn p4_admin_errors() {
     assert_eq!(status, 404);
     assert_eq!(
         body["error"]["details"],
-        json!({"resource": "plugin", "id": "nope", "candidates": ["errors"]})
+        json!({
+            "resource": "plugin",
+            "id": "nope",
+            "candidates": ["errors"],
+            "hint": "installed plugins: errors",
+        })
     );
     let (status, body) = admin_put(
         &h,
@@ -1507,7 +1518,13 @@ async fn p4_admin_errors() {
     assert_eq!(status, 404);
     assert_eq!(
         body["error"]["details"],
-        json!({"resource": "setting", "id": "nope"})
+        json!({
+            "resource": "setting",
+            "id": "nope",
+            "plugin_id": plugin_id,
+            "hint": format!("call admin_settings_list?plugin_id={plugin_id} to list settings"),
+            "docs": "https://github.com/aimlapi/atomic-router/blob/main/docs/usage.md",
+        })
     );
     let (status, body) = admin_put(
         &h,
@@ -1593,7 +1610,13 @@ async fn p4_admin_errors() {
     .await;
     assert_eq!(status, 409, "{body}");
     assert_eq!(body["error"]["code"], "conflict");
-    assert_eq!(body["error"]["details"], json!({"slug": "local_case"}));
+    assert_eq!(
+        body["error"]["details"],
+        json!({
+            "slug": "local_case",
+            "hint": "another plugin with the same file stem or asset is installed — remove it first (admin_plugins_remove <plugin id>) or rename the file",
+        })
+    );
 
     // 409 conflict {mcp_name}: a plugin key whose entry mcp_name normalizes into the
     // reserved `admin_*` namespace.
@@ -1607,7 +1630,10 @@ async fn p4_admin_errors() {
     assert_eq!(body["error"]["code"], "conflict");
     assert_eq!(
         body["error"]["details"],
-        json!({"mcp_name": "admin_repo__plugin_wasm__echo"})
+        json!({
+            "mcp_name": "admin_repo__plugin_wasm__echo",
+            "hint": "two plugins declare the same tool name \"admin_repo__plugin_wasm__echo\" — remove or rename one of the plugins",
+        })
     );
 
     // 409 conflict {mcp_name}: the same normalized name across two plugins whose slugs
@@ -1640,7 +1666,10 @@ async fn p4_admin_errors() {
     assert_eq!(body["error"]["code"], "conflict");
     assert_eq!(
         body["error"]["details"],
-        json!({"mcp_name": "local_cross_y__echo"})
+        json!({
+            "mcp_name": "local_cross_y__echo",
+            "hint": "two plugins declare the same tool name \"local_cross_y__echo\" — remove or rename one of the plugins",
+        })
     );
 
     // 409 conflict {mcp_name}: same-descriptor collision (two entries normalize to one
@@ -1675,7 +1704,10 @@ async fn p4_admin_errors() {
     assert_eq!(error.status, 409);
     assert_eq!(
         error.details,
-        Some(json!({"mcp_name": "local_collide__echo"}))
+        Some(json!({
+            "mcp_name": "local_collide__echo",
+            "hint": "two plugins declare the same tool name \"local_collide__echo\" — remove or rename one of the plugins",
+        }))
     );
 }
 

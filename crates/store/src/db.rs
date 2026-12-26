@@ -25,6 +25,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
     ),
     (5, include_str!("../migrations/0005_analytics.sql")),
     (6, include_str!("../migrations/0006_timeout_ms.sql")),
+    (7, include_str!("../migrations/0007_registries.sql")),
 ];
 
 /// Mode of the database and its sidecar files (`-wal`, `-shm`) (D135).

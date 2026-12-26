@@ -45,7 +45,17 @@ pub async fn run(
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    let mut resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let mut resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)
+        .map_err(|error| {
+            let path = atomic_router_config::bootstrap::effective_config_path(
+                cli_config.as_deref(),
+                &home,
+            );
+            anyhow::anyhow!(
+                "{error}\nfix: edit {} (or pass --config <path>)",
+                path.display()
+            )
+        })?;
     atomic_router_config::schema::apply_listen_overrides(
         &mut resolved.config,
         overrides.data.as_deref(),
@@ -196,7 +206,12 @@ pub async fn serve(
             data_tokens_count,
             resolved.config.mcp.require_token,
         )
-        .with_update(update.clone()),
+        .with_update(update.clone())
+        .with_registries(
+            resolved.config.registries.default.clone(),
+            resolved.config.registries.sync_interval_s,
+            timeouts.registry_sync_ms,
+        ),
     );
     // D247: the plugin refresher reinstalls untouched default provider plugins from the
     // new release tag after a binary update (same GitHub fetch + install path as boot).
@@ -247,6 +262,21 @@ pub async fn serve(
         rate_limiter: std::sync::Mutex::new(atomic_router_ingress::security::RateLimiter::new()),
     });
 
+    // D261: seed `[registries] default` rows (a removed row stays removed) and start the
+    // background registry sync loop (every 60 s checks `sync_interval_s` due; boot never
+    // blocks on the sync).
+    control.seed_default_registries();
+    if resolved.config.registries.sync_interval_s > 0 {
+        let registry_control = control.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                registry_control.sync_due_registries().await;
+            }
+        });
+    }
     // Boot: install `[plugins] default` ids whose plugin key is missing (D43, D77, D99);
     // a failed fetch/install warns and boot continues.
     let fetch = |id: &str| {
@@ -600,6 +630,10 @@ async fn shutdown_signal() {
 /// install logs a warning and boot continues (retried next boot or by
 /// `admin_plugins_install`). An installed version is never changed by boot.
 ///
+/// Registry ids (`registry:<id>` / `registry:<owner>/<repo>:<id>`) are resolved against
+/// the synced registry index before the fetch into `(github_id, expected_sha256)` and the
+/// sha256 is verified after download (D261); a failure warns and boot continues.
+///
 /// M-5: missing default assets are fetched in parallel (bounded to 4 concurrent fetches)
 /// before installing; a dynamic plugin's `sync()` is left to the background catalog loop
 /// (the install marks it due), so boot no longer waits 6 × `sync_ms` behind the fetch.
@@ -619,11 +653,68 @@ pub async fn boot_default_plugins(
         })
         .unwrap_or_default();
     let mut missing: Vec<(String, String)> = Vec::new();
+    let mut expected: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
+        std::collections::HashMap::new();
     for id in ids {
-        let key = if id.starts_with("github:") {
-            atomic_router_shared::naming::github_plugin_key(id)
+        let id_used = if id.starts_with("registry:") {
+            let Some((registry, plugin_id)) =
+                atomic_router_shared::naming::parse_registry_source(id)
+            else {
+                tracing::warn!(plugin = %id, "boot default registry id is not recognized");
+                continue;
+            };
+            let resolved = control.resolve_registry_plugin(registry, &plugin_id).await;
+            let (row, index, entry) = match resolved {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    tracing::warn!(plugin = %id, error = %error, "boot default registry resolution failed");
+                    continue;
+                }
+            };
+            let host_contract = atomic_router_control::registries::host_contract_version();
+            if entry.contract != host_contract {
+                tracing::warn!(
+                    plugin = %id,
+                    contract = %entry.contract,
+                    host_contract,
+                    "boot default registry plugin is contract-incompatible"
+                );
+                continue;
+            }
+            if let Some(min) = &entry.min_router_version
+                && let (Ok(required), Ok(current)) = (
+                    semver::Version::parse(min),
+                    semver::Version::parse(env!("CARGO_PKG_VERSION")),
+                )
+                && current < required
+            {
+                tracing::warn!(
+                    plugin = %id,
+                    required = %min,
+                    current = env!("CARGO_PKG_VERSION"),
+                    "boot default registry plugin needs a newer router"
+                );
+                continue;
+            }
+            let derived = format!("github:{}:{}:{}", row.repo, entry.version, entry.asset);
+            let mut map = std::collections::HashMap::new();
+            for candidate in &index.plugins {
+                if candidate.version == entry.version {
+                    map.insert(
+                        format!("github:{}:{}", row.repo, candidate.asset),
+                        candidate.sha256.clone(),
+                    );
+                }
+            }
+            expected.insert(derived.clone(), map);
+            derived
         } else {
-            atomic_router_shared::naming::local_plugin_key(id)
+            id.clone()
+        };
+        let key = if id_used.starts_with("github:") {
+            atomic_router_shared::naming::github_plugin_key(&id_used)
+        } else {
+            atomic_router_shared::naming::local_plugin_key(&id_used)
         };
         let Some(key) = key else {
             tracing::warn!(plugin = %id, "boot default plugin id is not recognized");
@@ -632,7 +723,7 @@ pub async fn boot_default_plugins(
         if installed_keys.contains(&key) {
             continue;
         }
-        missing.push((id.clone(), key));
+        missing.push((id_used, key));
     }
     if missing.is_empty() {
         return;
@@ -675,77 +766,115 @@ pub async fn boot_default_plugins(
                 continue;
             }
         };
+        let expected_map = expected.get(&id).cloned().unwrap_or_default();
+        if let Some(want) = expected_map.get(&key)
+            && &atomic_router_shared::naming::sha256_hex(&bytes) != want
+        {
+            tracing::warn!(
+                plugin = %id,
+                "boot default plugin sha256 mismatch; skipping install"
+            );
+            continue;
+        }
         let install_ms = control.host.config().install_ms;
         let budget = Duration::from_millis(install_ms).saturating_sub(started.elapsed());
-        if let Err(error) = control.install_bytes(&id, bytes, budget).await {
+        if let Err(error) = control
+            .install_bytes_with_expected(&id, bytes, budget, &expected_map)
+            .await
+        {
             tracing::warn!(plugin = %id, plugin_key = %key, error = %error, "boot default plugin install failed");
         }
     }
 }
 
-/// Fetches one boot-default plugin asset. A `github:<org>/<repo>:<tag>:<asset>` id is an
-/// HTTP GET of `{ATOMIC_ROUTER_GITHUB_BASE_URL|https://github.com}/<org>/<repo>/releases/
-/// download/<tag>/<asset>` (redirects followed, bounded by `install_ms`, at most
-/// `max_plugin_bytes`, D99); anything else is a local `.wasm` path (D77).
+/// Fetches one boot-default plugin asset through the shared source parser (D263): a
+/// GitHub id / release URL is an HTTP GET of `{ATOMIC_ROUTER_GITHUB_BASE_URL}/
+/// <org>/<repo>/releases/download/<tag>/<asset>` (redirects followed, bounded by
+/// `install_ms`, at most `max_plugin_bytes`, D99); a local path is read from disk (D77).
+/// `releases/latest/download/<asset>` is resolved and pinned before the fetch.
 fn fetch_default_asset(
     id: &str,
     install_ms: u64,
     max_plugin_bytes: u64,
 ) -> Result<Vec<u8>, String> {
-    let bytes = if id.starts_with("github:") {
-        let (org, repo, tag, asset) = atomic_router_shared::naming::parse_github_id(id)
-            .ok_or_else(|| format!("invalid github plugin id {id:?}"))?;
-        let url = format!(
-            "{}/{org}/{repo}/releases/download/{tag}/{asset}",
-            atomic_router_control::plugins::github_base_url()
-        );
-        let deadline = Duration::from_millis(install_ms.max(1));
-        let fetch = async {
-            let response = atomic_router_control::plugins::github_fetch(
-                &url,
-                deadline,
-                max_plugin_bytes as usize,
-            )
-            .await?;
-            if !(200..300).contains(&response.status) {
-                return Err(atomic_router_control::plugins::github_status_message(
-                    &url,
-                    response.status,
-                ));
-            }
-            Ok::<Vec<u8>, String>(response.body)
-        };
-        // `serve` runs on the multi-thread runtime (`#[tokio::main]`); boot's parallel
-        // fetch workers call this from plain OS threads.
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle)
-                if matches!(
-                    handle.runtime_flavor(),
-                    tokio::runtime::RuntimeFlavor::MultiThread
-                ) =>
-            {
-                tokio::task::block_in_place(|| handle.block_on(fetch))?
-            }
-            Ok(_handle) => std::thread::scope(|scope| {
-                scope
-                    .spawn(move || {
-                        tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .map_err(|error| error.to_string())?
-                            .block_on(fetch)
-                    })
-                    .join()
-                    .map_err(|_| "plugin fetch thread panicked".to_string())?
-            })?,
-            Err(_) => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())?
-                .block_on(fetch)?,
+    let parsed = atomic_router_control::plugins::parse_source(id).map_err(|e| e.message)?;
+    let bytes = match parsed {
+        atomic_router_control::plugins::ParsedSource::Local { path, .. } => {
+            std::fs::read(&path).map_err(|error| format!("read {path}: {error}"))?
         }
-    } else {
-        std::fs::read(id).map_err(|error| format!("read {id}: {error}"))?
+        atomic_router_control::plugins::ParsedSource::Registry { .. } => {
+            return Err(format!(
+                "registry plugin id {id:?} must be expanded before fetch"
+            ));
+        }
+        parsed @ (atomic_router_control::plugins::ParsedSource::Github { .. }
+        | atomic_router_control::plugins::ParsedSource::GithubLatest { .. }) => {
+            let deadline = Duration::from_millis(install_ms.max(1));
+            let fetch = async {
+                let parsed = atomic_router_control::plugins::resolve_latest_source(
+                    parsed,
+                    Instant::now() + deadline,
+                )
+                .await
+                .map_err(|error| error.message)?;
+                let atomic_router_control::plugins::ParsedSource::Github {
+                    org,
+                    repo,
+                    tag,
+                    asset,
+                    ..
+                } = parsed
+                else {
+                    return Err("unresolved plugin source".to_string());
+                };
+                let url = format!(
+                    "{}/{org}/{repo}/releases/download/{tag}/{asset}",
+                    atomic_router_control::plugins::github_base_url()
+                );
+                let response = atomic_router_control::plugins::github_fetch(
+                    &url,
+                    deadline,
+                    max_plugin_bytes as usize,
+                )
+                .await?;
+                if !(200..300).contains(&response.status) {
+                    return Err(atomic_router_control::plugins::github_status_message(
+                        &url,
+                        response.status,
+                    ));
+                }
+                Ok::<Vec<u8>, String>(response.body)
+            };
+            // `serve` runs on the multi-thread runtime (`#[tokio::main]`); boot's parallel
+            // fetch workers call this from plain OS threads.
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle)
+                    if matches!(
+                        handle.runtime_flavor(),
+                        tokio::runtime::RuntimeFlavor::MultiThread
+                    ) =>
+                {
+                    tokio::task::block_in_place(|| handle.block_on(fetch))?
+                }
+                Ok(_handle) => std::thread::scope(|scope| {
+                    scope
+                        .spawn(move || {
+                            tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .map_err(|error| error.to_string())?
+                                .block_on(fetch)
+                        })
+                        .join()
+                        .map_err(|_| "plugin fetch thread panicked".to_string())?
+                })?,
+                Err(_) => tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?
+                    .block_on(fetch)?,
+            }
+        }
     };
     if bytes.len() as u64 > max_plugin_bytes {
         return Err(format!(

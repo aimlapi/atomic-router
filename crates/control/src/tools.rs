@@ -19,14 +19,10 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("store: {error}"))
 }
 
-fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
-    RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
-}
-
 fn parse_kind(token: &str) -> Result<EntryKind, RouterError> {
     token
         .parse::<EntryKind>()
-        .map_err(|_| invalid_field("kind", format!("unknown entry kind {token:?}")))
+        .map_err(|_| RouterError::invalid_field("kind", format!("unknown entry kind {token:?}")))
 }
 
 /// The admin `ToolEntry` shape.

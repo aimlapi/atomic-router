@@ -222,15 +222,18 @@ async fn decode_request(
             Err(()) => return Err(total_timeout_error()),
         };
         if model.is_empty() {
-            return Err(
-                RouterError::new(ErrorKind::InvalidRequest, "missing or empty `model`")
-                    .with_field("model"),
-            );
+            return Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                "missing or empty `model` — pick one from /v1/models",
+            )
+            .with_field("model"));
         }
         let Some((audio_bytes, mime)) = audio else {
-            return Err(
-                RouterError::new(ErrorKind::InvalidRequest, "missing `file`").with_field("file"),
-            );
+            return Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                "missing `file` — send a multipart form with a \"file\" part",
+            )
+            .with_field("file"));
         };
         return Ok(DecodedSurface {
             model,

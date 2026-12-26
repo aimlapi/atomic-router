@@ -61,13 +61,6 @@ jobs:
       - name: Build provider components
         run: |
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
 
       - uses: actions/upload-artifact@v7
         with:
@@ -75,13 +68,6 @@ jobs:
           if-no-files-found: error
           path: |
             target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_fal.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_monid.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_atomic_mail.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_jev.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_jobs.wasm
 
   binary:
     name: binary (${{ matrix.asset }})

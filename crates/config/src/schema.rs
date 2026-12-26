@@ -49,6 +49,7 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub paths: PathsConfig,
     pub plugins: PluginsConfig,
+    pub registries: RegistriesConfig,
     pub timeouts: TimeoutsConfig,
     pub update: UpdateConfig,
     pub limits: LimitsConfig,
@@ -123,6 +124,25 @@ impl Default for PluginsConfig {
     }
 }
 
+/// Plugin registries (D261): boot-seeded default registries and the background sync
+/// period. `default[0]` is the default registry for `registry:<plugin-id>` installs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RegistriesConfig {
+    pub default: Vec<String>,
+    /// Background re-check period in seconds; `0` = manual only, else `3600..=604800`.
+    pub sync_interval_s: i64,
+}
+
+impl Default for RegistriesConfig {
+    fn default() -> Self {
+        Self {
+            default: vec!["github:aimlapi/atomic-router-plugins".to_string()],
+            sync_interval_s: 21600,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TimeoutsConfig {
@@ -143,6 +163,8 @@ pub struct TimeoutsConfig {
     pub describe_ms: i64,
     pub install_ms: i64,
     pub sync_ms: i64,
+    /// Plugin registry index sync timeout in ms (`1000..=120000`, D261).
+    pub registry_sync_ms: i64,
     /// Host `http-fetch` connect timeout in ms (`0` = disabled, D248).
     pub connect_ms: i64,
     /// Honour the opt-in `x-atomic-router-*-ms` per-request timeout headers (D248).
@@ -161,7 +183,7 @@ pub const KEEPALIVE_MAX_MS: i64 = 300_000;
 impl TimeoutsConfig {
     /// Every time timeout as `(key, value, max)` for validation and naming (`max` is the
     /// 30-day ceiling in the key's own unit; `_s` keys are seconds, the rest ms, D248).
-    pub fn entries(&self) -> [(&'static str, i64, i64); 16] {
+    pub fn entries(&self) -> [(&'static str, i64, i64); 17] {
         [
             ("keepalive_ms", self.keepalive_ms, KEEPALIVE_MAX_MS),
             ("first_event_ms", self.first_event_ms, MAX_TIMEOUT_MS),
@@ -178,6 +200,7 @@ impl TimeoutsConfig {
             ("describe_ms", self.describe_ms, MAX_TIMEOUT_MS),
             ("install_ms", self.install_ms, MAX_TIMEOUT_MS),
             ("sync_ms", self.sync_ms, MAX_TIMEOUT_MS),
+            ("registry_sync_ms", self.registry_sync_ms, MAX_TIMEOUT_MS),
             ("connect_ms", self.connect_ms, MAX_TIMEOUT_MS),
         ]
     }
@@ -201,6 +224,7 @@ impl Default for TimeoutsConfig {
             describe_ms: 5000,
             install_ms: 30000,
             sync_ms: 180000,
+            registry_sync_ms: 15000,
             connect_ms: 10000,
             allow_request_override: false,
         }
@@ -422,6 +446,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("database", &["path"]),
     ("paths", &["managed_dir"]),
     ("plugins", &["default"]),
+    ("registries", &["default", "sync_interval_s"]),
     (
         "timeouts",
         &[
@@ -440,6 +465,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "describe_ms",
             "install_ms",
             "sync_ms",
+            "registry_sync_ms",
             "connect_ms",
             "allow_request_override",
         ],
@@ -588,6 +614,12 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             return Err(ConfigError::new(
                 "timeouts.keepalive_ms",
                 format!("must be 0 or in {KEEPALIVE_MIN_MS}..={KEEPALIVE_MAX_MS}, got {value}"),
+            ));
+        }
+        if key == "registry_sync_ms" && !(1000..=120_000).contains(&value) {
+            return Err(ConfigError::new(
+                "timeouts.registry_sync_ms",
+                format!("must be in 1000..=120000, got {value}"),
             ));
         }
     }
@@ -793,6 +825,21 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::new(
             "paths.managed_dir",
             format!("must be absolute or ~-rooted, got {managed:?}"),
+        ));
+    }
+    for (i, id) in config.registries.default.iter().enumerate() {
+        if atomic_router_shared::naming::parse_registry_id(id).is_none() {
+            return Err(ConfigError::new(
+                "registries.default",
+                format!("entry {i} is not a registry id: {id:?}"),
+            ));
+        }
+    }
+    let sync_interval_s = config.registries.sync_interval_s;
+    if sync_interval_s != 0 && !(3600..=604800).contains(&sync_interval_s) {
+        return Err(ConfigError::new(
+            "registries.sync_interval_s",
+            format!("must be 0 or in 3600..=604800, got {sync_interval_s}"),
         ));
     }
     for (i, id) in config.plugins.default.iter().enumerate() {
@@ -1026,6 +1073,9 @@ fn parse_listen(value: &str) -> Result<(&str, u16), String> {
 }
 
 fn valid_plugin_id(id: &str) -> bool {
+    if id.starts_with("registry:") {
+        return atomic_router_shared::naming::parse_registry_source(id).is_some();
+    }
     if let Some(rest) = id.strip_prefix("github:") {
         let mut parts = rest.split(':');
         let (Some(repo_path), Some(tag), Some(asset), None) =
@@ -1049,6 +1099,52 @@ fn valid_plugin_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registries_config_defaults_and_bounds() {
+        let config = Config::default();
+        assert_eq!(
+            config.registries.default,
+            vec!["github:aimlapi/atomic-router-plugins".to_string()]
+        );
+        assert_eq!(config.registries.sync_interval_s, 21600);
+        assert_eq!(config.timeouts.registry_sync_ms, 15000);
+        let parsed = parse_toml(
+            "[registries]\ndefault = [\"aimlapi/atomic-router-plugins\", \"https://github.com/o/r\"]\nsync_interval_s = 3600\n[timeouts]\nregistry_sync_ms = 1000\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.registries.default.len(), 2);
+        assert_eq!(parsed.registries.sync_interval_s, 3600);
+        assert_eq!(parsed.timeouts.registry_sync_ms, 1000);
+        let parsed = parse_toml("[registries]\nsync_interval_s = 0\n").unwrap();
+        assert_eq!(parsed.registries.sync_interval_s, 0);
+        let err = parse_toml("[registries]\ndefault = [\"not a registry\"]\n").unwrap_err();
+        assert!(err.to_string().contains("registries.default"), "{err}");
+        let err = parse_toml("[registries]\nsync_interval_s = 10\n").unwrap_err();
+        assert!(
+            err.to_string().contains("registries.sync_interval_s"),
+            "{err}"
+        );
+        let err = parse_toml("[registries]\nbogus = 1\n").unwrap_err();
+        assert!(err.to_string().contains("registries.bogus"), "{err}");
+        let err = parse_toml("[timeouts]\nregistry_sync_ms = 999\n").unwrap_err();
+        assert!(
+            err.to_string().contains("timeouts.registry_sync_ms"),
+            "{err}"
+        );
+        let err = parse_toml("[timeouts]\nregistry_sync_ms = 120001\n").unwrap_err();
+        assert!(
+            err.to_string().contains("timeouts.registry_sync_ms"),
+            "{err}"
+        );
+        let parsed = parse_toml(
+            "[plugins]\ndefault = [\"registry:fal\", \"registry:aimlapi/atomic-router-plugins:jobs\"]\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.plugins.default.len(), 2);
+        let err = parse_toml("[plugins]\ndefault = [\"registry:Bad\"]\n").unwrap_err();
+        assert!(err.to_string().contains("plugins.default"), "{err}");
+    }
 
     #[test]
     fn default_toml_matches_default_config() {

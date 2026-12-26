@@ -239,7 +239,16 @@ fn descriptor() -> Descriptor {
         ],
         #[cfg(all(feature = "dep-caller", not(feature = "dep-failure")))]
         dependencies: vec!["local:atomic_router_test_dep_plugin".to_string()],
-        #[cfg(not(any(feature = "dep-caller", feature = "dep-failure")))]
+        #[cfg(all(
+            feature = "registry-dep",
+            not(any(feature = "dep-caller", feature = "dep-failure"))
+        ))]
+        dependencies: vec!["github:o/r:atomic_router_provider_dep.wasm".to_string()],
+        #[cfg(not(any(
+            feature = "dep-caller",
+            feature = "dep-failure",
+            feature = "registry-dep"
+        )))]
         dependencies: vec![],
         catalog_ttl_s,
     }

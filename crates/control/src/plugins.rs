@@ -34,10 +34,6 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("store: {error}"))
 }
 
-fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
-    RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
-}
-
 /// True when a describe error is the wasmtime function-type/instantiation trap produced
 /// by a module built against an older provider contract (D248 record-shape change).
 pub(crate) fn plugin_incompatible_error(error: &HostError) -> bool {
@@ -249,11 +245,17 @@ impl Control {
                 let mut candidates: Vec<String> = plugins.iter().map(plugin_candidate).collect();
                 candidates.sort();
                 candidates.dedup();
+                let hint = if candidates.is_empty() {
+                    "no plugins are installed — install one with admin_plugins_install".to_string()
+                } else {
+                    format!("installed plugins: {}", candidates.join(", "))
+                };
                 let mut error = RouterError::not_found("plugin", reference);
                 error.details = Some(json!({
                     "resource": "plugin",
                     "id": reference,
                     "candidates": candidates,
+                    "hint": hint,
                 }));
                 Err(error)
             }
@@ -268,7 +270,11 @@ impl Control {
                         candidates.join(", ")
                     ),
                 )
-                .with_details(json!({ "candidates": candidates })))
+                .with_details(json!({ "candidates": candidates }))
+                .with_hint(format!(
+                    "pass one of: {} as the plugin id",
+                    candidates.join(", ")
+                )))
             }
         }
     }
@@ -298,10 +304,14 @@ pub struct PluginsInstallArgs {
     pub source: String,
     #[arg(body)]
     pub settings: Option<BTreeMap<String, String>>,
+    /// Existing installed plugin to replace after this install succeeds (cross-key
+    /// migration keeping settings and operator prices, D261).
+    #[arg(body)]
+    pub replace: Option<String>,
 }
 
-#[derive(Clone)]
-pub(crate) enum ParsedSource {
+#[derive(Clone, Debug)]
+pub enum ParsedSource {
     Github {
         id: String,
         key: String,
@@ -310,6 +320,19 @@ pub(crate) enum ParsedSource {
         tag: String,
         asset: String,
     },
+    /// `https://github.com/<o>/<r>/releases/latest/download/<asset>`: resolved to a pinned
+    /// [`ParsedSource::Github`] tag by the async caller (D263).
+    GithubLatest {
+        org: String,
+        repo: String,
+        asset: String,
+    },
+    /// `registry:<plugin-id>` / `registry:<owner>/<repo>:<plugin-id>`: resolved against a
+    /// registry index by the installer (D261).
+    Registry {
+        registry: Option<(String, String)>,
+        plugin_id: String,
+    },
     Local {
         key: String,
         path: String,
@@ -317,55 +340,450 @@ pub(crate) enum ParsedSource {
 }
 
 impl ParsedSource {
-    fn key(&self) -> &str {
+    /// The plugin key (`github:<org>/<repo>:<asset>` / `local:<stem>`) of a resolved
+    /// source; `None` for `GithubLatest` and `Registry` until resolved.
+    pub fn key(&self) -> Option<&str> {
         match self {
-            ParsedSource::Github { key, .. } | ParsedSource::Local { key, .. } => key,
+            ParsedSource::Github { key, .. } | ParsedSource::Local { key, .. } => Some(key),
+            ParsedSource::GithubLatest { .. } | ParsedSource::Registry { .. } => None,
         }
     }
 
-    fn id(&self) -> String {
+    /// The stored canonical `id` of a resolved source (`github:<org>/<repo>:<tag>:<asset>`
+    /// or `local:<stem>`).
+    pub fn id(&self) -> String {
         match self {
             ParsedSource::Github { id, .. } => id.clone(),
             ParsedSource::Local { key, .. } => key.clone(),
+            ParsedSource::GithubLatest { .. } | ParsedSource::Registry { .. } => String::new(),
         }
     }
 }
 
-pub(crate) fn parse_source(source: &str) -> Result<ParsedSource, RouterError> {
-    if source.starts_with("github:") {
-        let (org, repo, tag, asset) = naming::parse_github_id(source).ok_or_else(|| {
-            invalid_field(
-                "source",
-                format!(
-                    "source must be github:org/repo:tag:asset or /abs/file.wasm, got {source:?}"
-                ),
-            )
-        })?;
-        Ok(ParsedSource::Github {
-            id: source.to_string(),
-            key: format!("github:{org}/{repo}:{asset}"),
-            org: org.to_string(),
-            repo: repo.to_string(),
-            tag: tag.to_string(),
-            asset: asset.to_string(),
-        })
-    } else if source.starts_with('/') && source.ends_with(".wasm") {
-        let key = naming::local_plugin_key(source).ok_or_else(|| {
-            invalid_field(
-                "source",
-                format!("source path has no file stem: {source:?}"),
-            )
-        })?;
-        Ok(ParsedSource::Local {
-            key,
-            path: source.to_string(),
-        })
-    } else {
-        Err(invalid_field(
-            "source",
-            format!("source must be github:org/repo:tag:asset or /abs/file.wasm, got {source:?}"),
-        ))
+fn github_source(org: String, repo: String, tag: String, asset: String) -> ParsedSource {
+    ParsedSource::Github {
+        id: format!("github:{org}/{repo}:{tag}:{asset}"),
+        key: format!("github:{org}/{repo}:{asset}"),
+        org,
+        repo,
+        tag,
+        asset,
     }
+}
+
+const SOURCE_EXAMPLE: &str = "https://github.com/aimlapi/atomic-router/releases/download/v0.4.0/atomic_router_provider_aimlapi.wasm";
+const SOURCE_EXAMPLE_COMPACT: &str =
+    "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm";
+const SOURCE_EXAMPLE_FILE: &str = "file:/abs/atomic_router_provider_aimlapi.wasm";
+
+fn source_error(
+    message: impl Into<String>,
+    hint: impl Into<String>,
+    example: Option<&str>,
+) -> RouterError {
+    let error = RouterError::invalid_field("source", message)
+        .with_hint(hint)
+        .with_docs(RouterError::DOCS_INSTALL);
+    match example {
+        Some(example) => error.with_example(example),
+        None => error,
+    }
+}
+
+fn asset_extension_error(source: &str) -> RouterError {
+    source_error(
+        format!("source {source:?} does not name a .wasm file (a plugin is a wasm component)"),
+        "use the release asset ending in .wasm",
+        Some(SOURCE_EXAMPLE),
+    )
+}
+
+fn file_stem_error(path: &str) -> RouterError {
+    source_error(
+        format!("source path {path:?} has no file name stem; a local plugin's key is local:<stem>"),
+        "rename the file to <name>.wasm",
+        Some(SOURCE_EXAMPLE_FILE),
+    )
+}
+
+fn parse_github_source(source: &str) -> Result<ParsedSource, RouterError> {
+    if let Some((org, repo, tag, asset)) = naming::parse_github_id(source) {
+        if !asset.ends_with(".wasm") {
+            return Err(asset_extension_error(source));
+        }
+        return Ok(github_source(
+            org.to_string(),
+            repo.to_string(),
+            tag.to_string(),
+            asset.to_string(),
+        ));
+    }
+    let rest = source.strip_prefix("github:").unwrap_or(source);
+    let parts: Vec<&str> = rest.split(':').collect();
+    let colon_before_slash = match (rest.find(':'), rest.find('/')) {
+        (Some(colon), Some(slash)) => colon < slash,
+        (Some(_), None) => true,
+        _ => false,
+    };
+    if colon_before_slash || parts.len() > 4 {
+        if parts.len() == 4 && parts.iter().all(|part| !part.is_empty()) {
+            let (org, repo, tag, asset) = (parts[0], parts[1], parts[2], parts[3]);
+            let compact = format!("github:{org}/{repo}:{tag}:{asset}");
+            let example =
+                format!("https://github.com/{org}/{repo}/releases/download/{tag}/{asset}");
+            return Err(source_error(
+                format!(
+                    "source {source:?} is not a valid github source: use \"/\" between org and repo (expected github:<org>/<repo>:<tag>:<asset>)"
+                ),
+                format!(
+                    "replace the \":\" after the org with \"/\": {compact} — or paste the release asset URL"
+                ),
+                Some(&example),
+            ));
+        }
+        return Err(source_error(
+            format!(
+                "source {source:?} is not a valid github source: use \"/\" between org and repo and \":\" before tag and asset (expected github:<org>/<repo>:<tag>:<asset>)"
+            ),
+            "replace the \":\" after the org with \"/\" — or paste the release asset URL",
+            Some(SOURCE_EXAMPLE),
+        ));
+    }
+    let missing = match parts.len() {
+        1 => Some("tag"),
+        2 => Some("asset"),
+        3 => {
+            let repo_path = parts[0];
+            let repo_ok = repo_path.split_once('/').is_some_and(|(org, repo)| {
+                !org.is_empty() && !repo.is_empty() && !repo.contains('/')
+            });
+            if !repo_ok {
+                None
+            } else if parts[1].is_empty() {
+                Some("tag")
+            } else if parts[2].is_empty() {
+                Some("asset")
+            } else if !parts[2].ends_with(".wasm") {
+                return Err(asset_extension_error(source));
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    let message = match missing {
+        Some(part) => format!(
+            "source {source:?} is not a valid github source: missing {part} (expected github:<org>/<repo>:<tag>:<asset>)"
+        ),
+        None => format!(
+            "source {source:?} is not a valid github source: expected github:<org>/<repo>:<tag>:<asset>"
+        ),
+    };
+    Err(source_error(
+        message,
+        "the github: form is github:<org>/<repo>:<tag>:<asset>",
+        Some(SOURCE_EXAMPLE_COMPACT),
+    ))
+}
+
+fn same_registry_origin(url: &reqwest::Url, base: &str) -> bool {
+    match reqwest::Url::parse(base) {
+        Ok(base) => {
+            url.scheme() == base.scheme()
+                && url.host_str() == base.host_str()
+                && url.port_or_known_default() == base.port_or_known_default()
+        }
+        Err(_) => false,
+    }
+}
+
+fn parse_url_source(source: &str) -> Result<ParsedSource, RouterError> {
+    let Ok(url) = reqwest::Url::parse(source) else {
+        return Err(source_error(
+            format!("source {source:?} is not a valid URL"),
+            "paste the release asset URL or use file:/abs/path.wasm",
+            Some(SOURCE_EXAMPLE),
+        ));
+    };
+    let base = github_base_url();
+    let is_github = url
+        .host_str()
+        .is_some_and(|host| host.eq_ignore_ascii_case("github.com"));
+    let github_origin = url.scheme() == "https" && is_github;
+    let base_origin = same_registry_origin(&url, &base);
+    if !github_origin && !base_origin {
+        if is_github || url.scheme() == "http" {
+            let example = if let Some(rest) = source.strip_prefix("http://") {
+                format!("https://{rest}")
+            } else {
+                source.replacen("http://", "https://", 1)
+            };
+            return Err(source_error(
+                format!("source {source:?} uses http://; use https://"),
+                "replace http:// with https://",
+                Some(&example),
+            ));
+        }
+        return Err(source_error(
+            format!(
+                "source {source:?} is not a GitHub release asset URL: only github.com /releases/download/<tag>/<asset> links are fetched directly"
+            ),
+            "download the file and install it with file:/abs/path.wasm",
+            Some("file:/abs/a.wasm"),
+        ));
+    }
+    if let Some((without_query, _query)) = source.split_once('?') {
+        return Err(source_error(
+            format!(
+                "source {source:?} has a query string; a GitHub release asset URL is https://github.com/<org>/<repo>/releases/download/<tag>/<asset>"
+            ),
+            "remove the \"?…\" part",
+            Some(without_query),
+        ));
+    }
+    let path = url.path();
+    let trimmed = path.strip_prefix('/').unwrap_or(path);
+    let segments: Vec<&str> = if trimmed.is_empty() {
+        Vec::new()
+    } else {
+        trimmed.split('/').collect()
+    };
+    let relpath = || {
+        source_error(
+            format!(
+                "source {source:?} is not a valid GitHub release asset URL: expected https://github.com/<org>/<repo>/releases/download/<tag>/<asset>"
+            ),
+            "copy the .wasm asset link from the release page",
+            Some(SOURCE_EXAMPLE),
+        )
+    };
+    if segments.len() < 3 || segments[2] != "releases" {
+        return Err(source_error(
+            format!(
+                "source {source:?} is a GitHub repository URL, not a release asset: expected https://github.com/<org>/<repo>/releases/download/<tag>/<asset>"
+            ),
+            "open the release, right-click the .wasm asset, and copy its link address",
+            Some(SOURCE_EXAMPLE),
+        ));
+    }
+    let (org, repo) = (segments[0], segments[1]);
+    if org.is_empty() || repo.is_empty() {
+        return Err(relpath());
+    }
+    match segments.get(3).copied() {
+        Some("download") => {
+            if segments.len() != 6
+                || segments[4].is_empty()
+                || segments[5].is_empty()
+                || segments[5].contains('/')
+            {
+                return Err(relpath());
+            }
+            let asset = segments[5];
+            if !asset.ends_with(".wasm") {
+                return Err(asset_extension_error(source));
+            }
+            Ok(github_source(
+                org.to_string(),
+                repo.to_string(),
+                segments[4].to_string(),
+                asset.to_string(),
+            ))
+        }
+        Some("latest") => {
+            if segments.len() != 6 || segments[4] != "download" || segments[5].is_empty() {
+                return Err(relpath());
+            }
+            let asset = segments[5];
+            if !asset.ends_with(".wasm") {
+                return Err(asset_extension_error(source));
+            }
+            Ok(ParsedSource::GithubLatest {
+                org: org.to_string(),
+                repo: repo.to_string(),
+                asset: asset.to_string(),
+            })
+        }
+        Some("tag") => Err(source_error(
+            format!(
+                "source {source:?} is a GitHub release page, not an asset: expected …/releases/download/<tag>/<asset>"
+            ),
+            "append /download/<asset> to the tag URL, or copy the .wasm asset's link address on that page",
+            Some(SOURCE_EXAMPLE),
+        )),
+        _ => Err(relpath()),
+    }
+}
+
+fn parse_file_source(source: &str) -> Result<ParsedSource, RouterError> {
+    let payload = &source["file:".len()..];
+    let path = if let Some(rest) = payload.strip_prefix("//localhost/") {
+        format!("/{rest}")
+    } else if let Some(rest) = payload.strip_prefix("///") {
+        format!("/{rest}")
+    } else {
+        payload.to_string()
+    };
+    if path.starts_with('~') {
+        return Err(source_error(
+            format!(
+                "source {source:?} uses ~, which is not expanded; file: needs an absolute path"
+            ),
+            "replace ~ with your home directory",
+            Some("file:/Users/you/foo.wasm"),
+        ));
+    }
+    if !path.starts_with('/') {
+        return Err(source_error(
+            format!(
+                "source {source:?} is a relative file: path; file: needs an absolute path such as file:/abs/foo.wasm"
+            ),
+            "use an absolute path: the router may run as a service whose working directory is not your shell's",
+            Some("file:/abs/foo.wasm"),
+        ));
+    }
+    if !path.ends_with(".wasm") {
+        return Err(asset_extension_error(source));
+    }
+    if path.rsplit('/').next() == Some(".wasm") {
+        return Err(file_stem_error(&path));
+    }
+    let Some(key) = naming::local_plugin_key(&path) else {
+        return Err(file_stem_error(&path));
+    };
+    Ok(ParsedSource::Local { key, path })
+}
+
+/// Parses a plugin install source (D263): the GitHub release asset URL, `file:/abs` (and
+/// `file:///` / `file://localhost/`), and the aliases `github:<org>/<repo>:<tag>:<asset>`,
+/// `/abs/path.wasm`, `registry:<plugin-id>`, `registry:<owner>/<repo>:<plugin-id>`.
+/// `releases/latest/download/<asset>` returns [`ParsedSource::GithubLatest`], pinned by
+/// [`resolve_latest_source`] before the fetch.
+pub fn parse_source(source: &str) -> Result<ParsedSource, RouterError> {
+    parse_source_with_latest(source, &mut |_, _| None)
+}
+
+/// [`parse_source`] with a synchronous latest-tag seam for unit tests.
+pub(crate) fn parse_source_with_latest(
+    source: &str,
+    resolve_latest: &mut dyn FnMut(&str, &str) -> Option<String>,
+) -> Result<ParsedSource, RouterError> {
+    let s = source.trim();
+    if s.is_empty() {
+        return Err(source_error(
+            "source is empty",
+            "pass a GitHub release asset URL or a local wasm file",
+            Some(SOURCE_EXAMPLE),
+        ));
+    }
+    if s.starts_with("https://") || s.starts_with("http://") {
+        return match parse_url_source(s)? {
+            ParsedSource::GithubLatest { org, repo, asset } => match resolve_latest(&org, &repo) {
+                Some(tag) => Ok(github_source(org, repo, tag, asset)),
+                None => Ok(ParsedSource::GithubLatest { org, repo, asset }),
+            },
+            other => Ok(other),
+        };
+    }
+    if s.starts_with("github:") {
+        return parse_github_source(s);
+    }
+    if s.starts_with("file:") {
+        return parse_file_source(s);
+    }
+    if s.starts_with('/') {
+        if !s.ends_with(".wasm") {
+            return Err(asset_extension_error(s));
+        }
+        if s.rsplit('/').next() == Some(".wasm") {
+            return Err(file_stem_error(s));
+        }
+        let Some(key) = naming::local_plugin_key(s) else {
+            return Err(file_stem_error(s));
+        };
+        return Ok(ParsedSource::Local {
+            key,
+            path: s.to_string(),
+        });
+    }
+    if s.starts_with("registry:") {
+        let Some((registry, plugin_id)) = naming::parse_registry_source(s) else {
+            return Err(source_error(
+                format!(
+                    "source {s:?} is not a valid registry source: expected registry:<plugin-id> or registry:<owner>/<repo>:<plugin-id>"
+                ),
+                "use registry:<plugin-id> (e.g. registry:openrouter) or registry:<owner>/<repo>:<plugin-id>",
+                Some("registry:openrouter"),
+            ));
+        };
+        return Ok(ParsedSource::Registry {
+            registry,
+            plugin_id,
+        });
+    }
+    if let Some((scheme, _rest)) = s.split_once(':') {
+        let looks_like_scheme = !scheme.is_empty()
+            && scheme
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+        if looks_like_scheme {
+            return Err(source_error(
+                format!(
+                    "source {s:?} uses the unsupported scheme \"{scheme}\": expected https://github.com/…/releases/download/<tag>/<asset> or file:/abs/path.wasm"
+                ),
+                "use a GitHub release asset URL or file:<absolute path>",
+                Some(SOURCE_EXAMPLE),
+            ));
+        }
+    }
+    Err(source_error(
+        format!(
+            "source {s:?} has no scheme: expected a GitHub release asset URL (https://github.com/<org>/<repo>/releases/download/<tag>/<asset>) or file:/abs/path.wasm"
+        ),
+        "prefix a local path with file: and make it absolute",
+        Some(SOURCE_EXAMPLE_FILE),
+    ))
+}
+
+/// Pins a `releases/latest/download/<asset>` source to its resolved tag (D263); other
+/// parsed sources pass through unchanged.
+pub async fn resolve_latest_source(
+    parsed: ParsedSource,
+    deadline: Instant,
+) -> Result<ParsedSource, RouterError> {
+    match parsed {
+        ParsedSource::GithubLatest { org, repo, asset } => {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match github_latest_tag(&org, &repo, remaining.max(Duration::from_millis(1))).await {
+                Ok(tag) => Ok(github_source(org, repo, tag, asset)),
+                Err(reason) => Err(RouterError::install_failed_hint(
+                    "fetch",
+                    format!("could not resolve the latest release of {org}/{repo}: {reason}"),
+                    format!(
+                        "pin a tag explicitly: https://github.com/{org}/{repo}/releases/download/<tag>/{asset}"
+                    ),
+                )
+                .with_example(format!(
+                    "{}/{org}/{repo}/releases/download/v1/{asset}",
+                    github_base_url()
+                ))
+                .with_docs(RouterError::DOCS_INSTALL)),
+            }
+        }
+        other => Ok(other),
+    }
+}
+
+/// The host provider contract version (`0.3.0` for `atomic-router:provider@0.3.0`).
+pub(crate) fn host_contract_version() -> &'static str {
+    atomic_router_provider_host::bindings::CONTRACT
+        .rsplit_once('@')
+        .map(|(_, version)| version)
+        .unwrap_or(atomic_router_provider_host::bindings::CONTRACT)
 }
 
 /// GitHub base URL (`ATOMIC_ROUTER_GITHUB_BASE_URL` keeps the loopback test override, D152).
@@ -402,6 +820,8 @@ pub struct GithubResponse {
     pub status: u16,
     pub final_url: String,
     pub body: Vec<u8>,
+    /// The `ETag` header of the final response, when present (registry index sync, D261).
+    pub etag: Option<String>,
 }
 
 /// Hard cap on `/releases/latest` metadata bodies (S-09): the redirect response is tiny;
@@ -430,6 +850,25 @@ pub async fn github_fetch(
     budget: Duration,
     max_bytes: usize,
 ) -> Result<GithubResponse, String> {
+    github_fetch_with(url, budget, max_bytes, None).await
+}
+
+/// [`github_fetch`] with an optional `If-None-Match` header (registry index sync, D261).
+pub async fn github_fetch_conditional(
+    url: &str,
+    budget: Duration,
+    max_bytes: usize,
+    if_none_match: Option<&str>,
+) -> Result<GithubResponse, String> {
+    github_fetch_with(url, budget, max_bytes, if_none_match).await
+}
+
+async fn github_fetch_with(
+    url: &str,
+    budget: Duration,
+    max_bytes: usize,
+    if_none_match: Option<&str>,
+) -> Result<GithubResponse, String> {
     let base = github_base_url();
     let token = github_token();
     let client = github_client();
@@ -438,26 +877,34 @@ pub async fn github_fetch(
     for _ in 0..=10 {
         let mut request = client.get(&current);
         if let Some(token) = &token
-            && same_origin(&current, &base)
+            && github_token_origin(&current, &base)
         {
             request = request.header("Authorization", format!("Bearer {token}"));
+        }
+        if let Some(etag) = if_none_match {
+            request = request.header("If-None-Match", etag);
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
         let response = tokio::time::timeout(remaining, request.send())
             .await
-            .map_err(|_| "github fetch timed out".to_string())?
-            .map_err(|error| format!("GET {current}: {error}"))?;
+            .map_err(|_| "timed out".to_string())?
+            .map_err(|_| "network error".to_string())?;
         let status = response.status().as_u16();
         if matches!(status, 301 | 302 | 303 | 307 | 308)
             && let Some(location) = response.headers().get("location")
         {
-            let location = location.to_str().map_err(|error| error.to_string())?;
+            let location = location.to_str().map_err(|_| "network error".to_string())?;
             let next = reqwest::Url::parse(&current)
                 .and_then(|base_url| base_url.join(location))
-                .map_err(|error| format!("invalid redirect from {current}: {error}"))?;
+                .map_err(|_| "network error".to_string())?;
             current = next.to_string();
             continue;
         }
+        let etag = response
+            .headers()
+            .get("etag")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
         if let Some(length) = response
             .headers()
             .get("content-length")
@@ -465,9 +912,7 @@ pub async fn github_fetch(
             .and_then(|value| value.parse::<usize>().ok())
             && length > max_bytes
         {
-            return Err(format!(
-                "GET {current}: response body is {length} bytes, above the {max_bytes} byte cap"
-            ));
+            return Err(format!("response body exceeds {max_bytes} bytes"));
         }
         let mut response = response;
         let mut body: Vec<u8> = Vec::new();
@@ -475,13 +920,11 @@ pub async fn github_fetch(
             let remaining = deadline.saturating_duration_since(Instant::now());
             let chunk = tokio::time::timeout(remaining, response.chunk())
                 .await
-                .map_err(|_| "github fetch timed out".to_string())?
-                .map_err(|error| format!("GET {current}: {error}"))?;
+                .map_err(|_| "timed out".to_string())?
+                .map_err(|_| "network error".to_string())?;
             let Some(chunk) = chunk else { break };
             if body.len() + chunk.len() > max_bytes {
-                return Err(format!(
-                    "GET {current}: response body exceeds {max_bytes} bytes"
-                ));
+                return Err(format!("response body exceeds {max_bytes} bytes"));
             }
             body.extend_from_slice(&chunk);
         }
@@ -489,9 +932,28 @@ pub async fn github_fetch(
             status,
             final_url: current,
             body,
+            etag,
         });
     }
-    Err(format!("GET {url}: too many redirects"))
+    Err("too many redirects".to_string())
+}
+
+/// The token is attached on the GitHub base origin (github.com or the loopback test
+/// override) and on `raw.githubusercontent.com` (private registry indexes redirect there,
+/// D261); never to a foreign redirect host.
+fn github_token_origin(url: &str, base: &str) -> bool {
+    if same_origin(url, base) {
+        return true;
+    }
+    match reqwest::Url::parse(url) {
+        Ok(parsed) => {
+            parsed.scheme() == "https"
+                && parsed
+                    .host_str()
+                    .is_some_and(|host| host.eq_ignore_ascii_case("raw.githubusercontent.com"))
+        }
+        Err(_) => false,
+    }
 }
 
 /// A GitHub fetch failure message: keeps the URL and status and hints the token env var on
@@ -652,12 +1114,42 @@ struct PendingDependency {
     declared_deps: Vec<String>,
 }
 
+/// Registry verification targets for one install (D261): top-level sha256 + size.
+struct RegistryVerify {
+    plugin_id: String,
+    version: String,
+    sha256: String,
+    size_bytes: Option<u64>,
+}
+
+/// Moves every file/directory under `from` into `to` (creating subdirectories, replacing
+/// files with the same name; falls back to copy+remove across devices).
+fn move_dir_contents(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            crate::create_private_dir(&target)?;
+            move_dir_contents(&source, &target)?;
+        } else if std::fs::rename(&source, &target).is_err() {
+            std::fs::copy(&source, &target)?;
+            std::fs::remove_file(&source)?;
+        }
+    }
+    Ok(())
+}
+
 fn dependency_stage_error(declared_id: &str, message: impl Into<String>) -> RouterError {
     RouterError::new(
         ErrorKind::InstallFailed,
         format!("dependency {declared_id}: {}", message.into()),
     )
     .with_details(json!({ "stage": "dependency", "dependency": declared_id }))
+    .with_hint(format!(
+        "install the dependency first or fix the dependent's release tag (admin_plugins_install \"{declared_id}\")"
+    ))
+    .with_docs(RouterError::DOCS_INSTALL)
 }
 
 impl Control {
@@ -684,7 +1176,11 @@ impl Control {
             return Ok(format!("github:{org}/{repo}:{tag}:{asset}"));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let tag = github_latest_tag(org, repo, remaining.max(Duration::from_millis(1))).await?;
+        let tag = github_latest_tag(org, repo, remaining.max(Duration::from_millis(1)))
+            .await
+            .map_err(|error| {
+                format!("could not resolve the latest release of {org}/{repo}: {error}")
+            })?;
         Ok(format!("github:{org}/{repo}:{tag}:{asset}"))
     }
 
@@ -696,6 +1192,7 @@ impl Control {
         parsed: &ParsedSource,
         descriptor: &Value,
         deadline: Instant,
+        expected_sha256: &HashMap<String, String>,
     ) -> Result<Vec<PendingDependency>, RouterError> {
         let installed: HashSet<String> = self
             .db
@@ -718,10 +1215,16 @@ impl Control {
                 continue;
             }
             if key.starts_with("local:") {
-                return Err(invalid_field(
+                let stem = key.strip_prefix("local:").unwrap_or(&key);
+                return Err(RouterError::invalid_field(
                     "dependencies",
                     format!("missing local dependency {declared:?}; install it first"),
-                ));
+                )
+                .with_hint(format!(
+                    "install a .wasm whose file stem is \"{stem}\" (key local:{stem}) first"
+                ))
+                .with_example(format!("file:/abs/{stem}.wasm"))
+                .with_docs(RouterError::DOCS_INSTALL));
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -742,7 +1245,7 @@ impl Control {
                     format!("dependency {declared} is not a GitHub plugin"),
                 ));
             }
-            let dep_key = dep_parsed.key().to_string();
+            let dep_key = dep_parsed.key().unwrap_or_default().to_string();
             if installed.contains(&dep_key) || by_key.contains_key(&dep_key) {
                 continue;
             }
@@ -751,6 +1254,23 @@ impl Control {
                 .fetch_plugin(&dep_parsed, remaining.max(Duration::from_millis(1)))
                 .await
                 .map_err(|error| dependency_stage_error(&root, error.message))?;
+            if let Some(expected) = expected_sha256.get(&dep_key) {
+                let got = naming::sha256_hex(&bytes);
+                if &got != expected {
+                    let tag = match &dep_parsed {
+                        ParsedSource::Github { tag, .. } => tag.clone(),
+                        _ => String::new(),
+                    };
+                    return Err(RouterError::install_failed_hint(
+                        "verify",
+                        format!(
+                            "{dep_key} {tag} sha256 mismatch: expected {expected}, got {got} — the release asset changed after registry.json was published"
+                        ),
+                        "re-sync the registry with admin_registries_sync and reinstall",
+                    )
+                    .with_docs(RouterError::DOCS_INSTALL));
+                }
+            }
             let scratch = std::env::temp_dir().join(format!(
                 "atomic-router-dep-{}-{}-{}",
                 std::process::id(),
@@ -895,7 +1415,9 @@ impl Control {
                 Some(tag.clone()),
                 PluginSource::Github,
             ),
-            ParsedSource::Local { .. } => {
+            ParsedSource::Local { .. }
+            | ParsedSource::GithubLatest { .. }
+            | ParsedSource::Registry { .. } => {
                 return Err(dependency_stage_error(
                     &node.root,
                     "dependency source is not a GitHub plugin",
@@ -1008,9 +1530,10 @@ impl Control {
         parsed: &ParsedSource,
         descriptor: &Value,
         deadline: Instant,
+        expected_sha256: &HashMap<String, String>,
     ) -> Result<(), RouterError> {
         let closure = self
-            .collect_dependency_closure(parsed, descriptor, deadline)
+            .collect_dependency_closure(parsed, descriptor, deadline, expected_sha256)
             .await?;
         for node in closure {
             let root = node.root.clone();
@@ -1171,21 +1694,68 @@ impl Control {
             ParsedSource::Local { path, .. } => {
                 // Local files are the client's own input: unreadable / oversized is a 400
                 // (invalid_request, details.field = "source"), not an upstream 502 (D136).
-                let bytes = std::fs::read(path).map_err(|error| {
-                    invalid_field(
-                        "source",
-                        format!("cannot read local plugin {path}: {error}"),
-                    )
-                })?;
+                let bytes = match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        let example_name = std::path::Path::new(path)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "plugin.wasm".to_string());
+                        let error = match error.kind() {
+                            std::io::ErrorKind::NotFound => {
+                                let mut hint = "check the path exists on the machine running the router (in service mode that is not necessarily your shell's directory)".to_string();
+                                if path.contains('%') {
+                                    hint.push_str("; paths are literal, not percent-decoded — write spaces as spaces: `file:/abs/my plugin.wasm`");
+                                }
+                                source_error(
+                                    format!("local plugin file not found: {path}"),
+                                    hint,
+                                    Some(&format!("file:/abs/{example_name}")),
+                                )
+                            }
+                            std::io::ErrorKind::IsADirectory => {
+                                let stem = std::path::Path::new(path)
+                                    .file_stem()
+                                    .map(|stem| stem.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "plugin".to_string());
+                                source_error(
+                                    format!(
+                                        "local plugin path is a directory, not a .wasm file: {path}"
+                                    ),
+                                    "pass the .wasm file inside it",
+                                    Some(&format!("file:{path}/{stem}.wasm")),
+                                )
+                            }
+                            std::io::ErrorKind::PermissionDenied => source_error(
+                                format!("cannot read local plugin file {path}: permission denied"),
+                                "make the file readable by the user running atomic-router",
+                                Some(&format!("file:/abs/{example_name}")),
+                            ),
+                            kind => source_error(
+                                format!("cannot read local plugin file {path}: {kind:?}"),
+                                "check the path and permissions",
+                                Some(&format!("file:/abs/{example_name}")),
+                            ),
+                        };
+                        return Err(error);
+                    }
+                };
                 if bytes.len() as u64 > self.max_plugin_bytes {
-                    return Err(invalid_field(
+                    return Err(RouterError::invalid_field_with(
                         "source",
                         format!(
                             "plugin is {} bytes, above max_plugin_bytes {}",
                             bytes.len(),
                             self.max_plugin_bytes
                         ),
-                    ));
+                        "raise [limits] max_plugin_bytes in config.toml (default 67108864) or install a smaller module",
+                        None,
+                    )
+                    .with_details(json!({
+                        "bytes": bytes.len() as u64,
+                        "limit": self.max_plugin_bytes,
+                    }))
+                    .with_docs(RouterError::DOCS_INSTALL));
                 }
                 Ok((bytes, path.clone(), None, PluginSource::Local))
             }
@@ -1204,27 +1774,135 @@ impl Control {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 let response = github_fetch(&url, remaining, self.max_plugin_bytes as usize)
                     .await
-                    .map_err(|error| RouterError::install_failed("fetch", error))?;
+                    .map_err(|error| {
+                        RouterError::install_failed_hint(
+                            "fetch",
+                            format!("could not download {url}: {error}"),
+                            "check the router's network connection to github.com, or raise [timeouts] install_ms",
+                        )
+                        .with_details(json!({ "url": url }))
+                        .with_docs(RouterError::DOCS_INSTALL)
+                    })?;
                 if !(200..300).contains(&response.status) {
-                    return Err(RouterError::install_failed(
-                        "fetch",
-                        github_status_message(&url, response.status),
-                    ));
+                    return Err(self
+                        .github_fetch_status_error(
+                            &url,
+                            response.status,
+                            org,
+                            repo,
+                            tag,
+                            asset,
+                            deadline,
+                        )
+                        .await);
                 }
                 let bytes = response.body;
                 if bytes.len() as u64 > self.max_plugin_bytes {
-                    return Err(RouterError::install_failed(
+                    return Err(RouterError::install_failed_hint(
                         "fetch",
                         format!(
                             "plugin is {} bytes, above max_plugin_bytes {}",
                             bytes.len(),
                             self.max_plugin_bytes
                         ),
-                    ));
+                        "raise [limits] max_plugin_bytes in config.toml (default 67108864) or install a smaller module",
+                    )
+                    .with_details(json!({
+                        "url": url,
+                        "bytes": bytes.len() as u64,
+                        "limit": self.max_plugin_bytes,
+                    }))
+                    .with_docs(RouterError::DOCS_INSTALL));
                 }
                 Ok((bytes, id.clone(), Some(tag.clone()), PluginSource::Github))
             }
+            ParsedSource::GithubLatest { .. } => Err(RouterError::new(
+                ErrorKind::Internal,
+                "latest source must be pinned before fetch",
+            )),
+            ParsedSource::Registry { .. } => Err(RouterError::new(
+                ErrorKind::Internal,
+                "registry source must be resolved before fetch",
+            )),
         }
+    }
+
+    /// Actionable `install_failed {stage:"fetch"}` for a non-2xx GitHub asset response
+    /// (D264): 404 names the tag/asset and hints the latest release + token; 401/403 hints
+    /// the token; other statuses say GitHub may be unavailable.
+    #[allow(clippy::too_many_arguments)]
+    async fn github_fetch_status_error(
+        &self,
+        url: &str,
+        status: u16,
+        org: &str,
+        repo: &str,
+        tag: &str,
+        asset: &str,
+        deadline: Instant,
+    ) -> RouterError {
+        if status == 404 {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let latest = if remaining.is_zero() {
+                None
+            } else {
+                github_latest_tag(org, repo, remaining).await.ok()
+            };
+            let (clause, example) = match latest {
+                Some(latest) if latest != tag => {
+                    let clause = if format!("v{tag}") == latest {
+                        format!(" (the latest release is {latest} — did you mean {latest}?)")
+                    } else {
+                        format!(
+                            " (the latest release is {latest}; tag names are exact — e.g. {latest})"
+                        )
+                    };
+                    let example = format!(
+                        "{}/{org}/{repo}/releases/download/{latest}/{asset}",
+                        github_base_url()
+                    );
+                    (clause, Some(example))
+                }
+                _ => (String::new(), None),
+            };
+            let hint = format!(
+                "check the tag and asset name{clause}; for a private repository set ATOMIC_ROUTER_GITHUB_TOKEN on the router process"
+            );
+            let error = RouterError::install_failed_hint(
+                "fetch",
+                format!(
+                    "GitHub returned 404 for {url}: no release asset at tag \"{tag}\" named \"{asset}\""
+                ),
+                hint,
+            )
+            .with_details(json!({
+                "status": 404,
+                "url": url,
+                "tag": tag,
+                "asset": asset,
+            }))
+            .with_docs(RouterError::DOCS_INSTALL);
+            return match example {
+                Some(example) => error.with_example(example),
+                None => error,
+            };
+        }
+        let hint = if matches!(status, 401 | 403) {
+            if github_token().is_some() {
+                "token rejected or rate-limited — check ATOMIC_ROUTER_GITHUB_TOKEN".to_string()
+            } else {
+                "set ATOMIC_ROUTER_GITHUB_TOKEN for private repositories".to_string()
+            }
+        } else {
+            "GitHub may be unavailable — retry in a moment".to_string()
+        };
+        RouterError::install_failed_hint(
+            "fetch",
+            format!("GitHub returned {status} for {url}"),
+            hint,
+        )
+        .with_details(json!({ "status": status, "url": url }))
+        .with_docs(RouterError::DOCS_INSTALL)
     }
 }
 
@@ -1278,20 +1956,34 @@ impl Control {
     }
 
     #[admin_op(mcp = "admin_plugins_install", method = "POST", path = "/plugins")]
-    /// Installs a plugin from a local .wasm path or a GitHub release asset.
+    /// Installs a plugin from a GitHub release asset URL, `file:/abs/path.wasm`,
+    /// `registry:<plugin-id>`, or the `github:` / absolute-path aliases; optional body
+    /// `replace` migrates an existing install (keeping settings and operator prices).
     async fn plugins_install(&self, args: PluginsInstallArgs) -> Result<Value, RouterError> {
-        self.install_source(&args.source, args.settings).await
+        self.install_source_with_replace(&args.source, args.settings, args.replace)
+            .await
     }
 
-    /// Installs a plugin by source id (`github:org/repo:tag:asset` or `/abs/file.wasm`);
-    /// the shared implementation of `admin_plugins_install` and boot default plugins.
+    /// Installs a plugin by source (see [`Self::install_source_with_replace`]); the shared
+    /// implementation of `admin_plugins_install` and boot/update installs.
     pub async fn install_source(
         &self,
         source: &str,
         settings: Option<BTreeMap<String, String>>,
     ) -> Result<Value, RouterError> {
+        self.install_source_with_replace(source, settings, None)
+            .await
+    }
+
+    /// [`Self::install_source`] with the optional cross-key `replace` target.
+    pub async fn install_source_with_replace(
+        &self,
+        source: &str,
+        settings: Option<BTreeMap<String, String>>,
+        replace: Option<String>,
+    ) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
-        self.install_source_locked(source, settings).await
+        self.install_source_locked(source, settings, replace).await
     }
 
     /// [`Self::install_source`] body for callers that already hold the lifecycle lock.
@@ -1299,11 +1991,156 @@ impl Control {
         &self,
         source: &str,
         settings: Option<BTreeMap<String, String>>,
+        replace: Option<String>,
     ) -> Result<Value, RouterError> {
         let now = now_ms();
+        let deadline = Instant::now() + Duration::from_millis(self.host.config().install_ms);
         let parsed = parse_source(source)?;
-        let key = parsed.key().to_string();
+        let parsed = resolve_latest_source(parsed, deadline).await?;
+        let mut registry_id: Option<String> = None;
+        let mut expected_sha256: HashMap<String, String> = HashMap::new();
+        let mut verify: Option<RegistryVerify> = None;
+        let mut idempotent: Option<PluginRow> = None;
+        let parsed = match parsed {
+            ParsedSource::Registry {
+                registry,
+                plugin_id,
+            } => {
+                let (row, index, entry) =
+                    self.resolve_registry_plugin(registry, &plugin_id).await?;
+                // Gate 1: exact provider contract.
+                let host_contract = crate::registries::host_contract_version();
+                if entry.contract != host_contract {
+                    return Err(RouterError::new(
+                        ErrorKind::Conflict,
+                        format!(
+                            "plugin {} {} targets provider contract {}; this router supports {} — update atomic-router",
+                            entry.id, entry.version, entry.contract, host_contract
+                        ),
+                    )
+                    .with_details(json!({
+                        "reason": "contract_incompatible",
+                        "plugin": entry.id,
+                        "registry": row.id,
+                        "contract": entry.contract,
+                        "host_contract": host_contract,
+                    }))
+                    .with_hint(format!(
+                        "install a plugin release built for contract {host_contract} or update atomic-router"
+                    ))
+                    .with_docs(RouterError::DOCS_INSTALL));
+                }
+                // Gate 2: minimum router version.
+                if let Some(min) = &entry.min_router_version
+                    && let (Ok(required), Ok(current)) = (
+                        semver::Version::parse(min),
+                        semver::Version::parse(env!("CARGO_PKG_VERSION")),
+                    )
+                    && current < required
+                {
+                    return Err(RouterError::new(
+                        ErrorKind::Conflict,
+                        format!(
+                            "plugin {} {} requires atomic-router >= {min} (running {})",
+                            entry.id,
+                            entry.version,
+                            env!("CARGO_PKG_VERSION")
+                        ),
+                    )
+                    .with_details(json!({
+                        "reason": "router_version_too_old",
+                        "plugin": entry.id,
+                        "registry": row.id,
+                        "required": min,
+                        "current": env!("CARGO_PKG_VERSION"),
+                    }))
+                    .with_hint(format!("update atomic-router to {min} or newer and retry"))
+                    .with_docs(RouterError::DOCS_INSTALL));
+                }
+                let (owner, repo) = row
+                    .repo
+                    .split_once('/')
+                    .map(|(owner, repo)| (owner.to_string(), repo.to_string()))
+                    .ok_or_else(|| {
+                        RouterError::new(
+                            ErrorKind::Internal,
+                            format!("registry {} has an invalid repo", row.id),
+                        )
+                    })?;
+                let derived =
+                    github_source(owner, repo, entry.version.clone(), entry.asset.clone());
+                let derived_key = derived.key().unwrap_or_default().to_string();
+                // Same key + same sha256: idempotent, nothing to download (validated
+                // after the `replace` target checks).
+                if let Some(existing) = self.db.get_plugin(&derived_key).map_err(store_internal)?
+                    && existing.sha256 == entry.sha256
+                {
+                    idempotent = Some(existing);
+                }
+                for candidate in &index.plugins {
+                    if candidate.version == entry.version {
+                        expected_sha256.insert(
+                            format!("github:{}:{}", row.repo, candidate.asset),
+                            candidate.sha256.clone(),
+                        );
+                    }
+                }
+                verify = Some(RegistryVerify {
+                    plugin_id: entry.id.clone(),
+                    version: entry.version.clone(),
+                    sha256: entry.sha256.clone(),
+                    size_bytes: entry.size_bytes,
+                });
+                registry_id = Some(row.id.clone());
+                derived
+            }
+            other => other,
+        };
+        let key = parsed
+            .key()
+            .ok_or_else(|| RouterError::new(ErrorKind::Internal, "unresolved plugin source"))?
+            .to_string();
         let slug = naming::slug(&key);
+        let replace_target: Option<PluginRow> = match &replace {
+            Some(reference) => {
+                let target = self.resolve_plugin_ref(reference)?;
+                if target.plugin_key == key {
+                    return Err(RouterError::invalid_field(
+                        "replace",
+                        format!("replace target {} is the plugin being installed", target.id),
+                    )
+                    .with_hint("pass the plugin being replaced, not the one being installed")
+                    .with_docs(RouterError::DOCS_INSTALL));
+                }
+                if naming::short_plugin_name(&target.plugin_key) != naming::short_plugin_name(&key)
+                {
+                    return Err(RouterError::invalid_field(
+                        "replace",
+                        format!(
+                            "replace target {} is incompatible — remove it instead",
+                            target.id
+                        ),
+                    )
+                    .with_hint(
+                        "pass a plugin with the same short name, or remove the target separately",
+                    )
+                    .with_docs(RouterError::DOCS_INSTALL));
+                }
+                Some(target)
+            }
+            None => None,
+        };
+        if let Some(mut existing) = idempotent {
+            if let Some(old) = &replace_target {
+                self.replace_plugin_locked(old, &existing, now)?;
+                existing = self
+                    .db
+                    .get_plugin(&key)
+                    .map_err(store_internal)?
+                    .unwrap_or(existing);
+            }
+            return Ok(plugin_json_single(&self.db, &self.managed_dir, &existing));
+        }
         // M-2: serialize with lazy refresh / background sync for this plugin key.
         let _plugin_guard = catalog::refresh::lock_plugin(&key).await;
         let all = self.db.list_plugins().map_err(store_internal)?;
@@ -1319,7 +2156,6 @@ impl Control {
         } else {
             None
         };
-        let deadline = Instant::now() + Duration::from_millis(self.host.config().install_ms);
         let (bytes, source_ref, version, source) = self
             .fetch_plugin(
                 &parsed,
@@ -1327,6 +2163,34 @@ impl Control {
             )
             .await?;
         let sha256 = naming::sha256_hex(&bytes);
+        if let Some(verify) = &verify {
+            if sha256 != verify.sha256 {
+                return Err(RouterError::install_failed_hint(
+                    "verify",
+                    format!(
+                        "{} {} sha256 mismatch: expected {}, got {} — the release asset changed after registry.json was published",
+                        verify.plugin_id, verify.version, verify.sha256, sha256
+                    ),
+                    "re-sync the registry with admin_registries_sync and reinstall; publish a new version tag if the asset was replaced",
+                )
+                .with_docs(RouterError::DOCS_INSTALL));
+            }
+            if let Some(size) = verify.size_bytes
+                && bytes.len() as u64 != size
+            {
+                return Err(RouterError::install_failed_hint(
+                    "verify",
+                    format!(
+                        "{} {} is {} bytes, registry.json says {size}",
+                        verify.plugin_id,
+                        verify.version,
+                        bytes.len()
+                    ),
+                    "re-sync the registry with admin_registries_sync and retry",
+                )
+                .with_docs(RouterError::DOCS_INSTALL));
+            }
+        }
 
         let plugin_dir = self.managed_dir.join("plugins").join(&slug);
         let data_dir = plugin_dir.join("data");
@@ -1360,10 +2224,11 @@ impl Control {
         match describe {
             Err(error) => {
                 cleanup_new_data(data_existed);
-                if matches!(&parsed, ParsedSource::Local { .. }) {
-                    return Err(invalid_field(
-                        "source",
-                        format!("invalid local plugin: {error}"),
+                if let ParsedSource::Local { path, .. } = &parsed {
+                    return Err(source_error(
+                        format!("local plugin {path} is not a valid wasm component: {error}"),
+                        "make sure it is a wasm32-wasip2 component built for the provider contract (cargo build --release --target wasm32-wasip2)",
+                        Some(SOURCE_EXAMPLE_FILE),
                     ));
                 }
                 let stage = if matches!(error, HostError::NotComponent(_)) {
@@ -1371,7 +2236,19 @@ impl Control {
                 } else {
                     "describe"
                 };
-                Err(RouterError::install_failed(stage, error.to_string()))
+                let contract = crate::registries::host_contract_version();
+                let tag = match &parsed {
+                    ParsedSource::Github { tag, .. } => tag.clone(),
+                    _ => "unknown".to_string(),
+                };
+                Err(RouterError::install_failed_hint(
+                    stage,
+                    format!("describe failed for {key}: {error}"),
+                    format!(
+                        "the asset may not be a wasm32-wasip2 provider component built for contract {contract}; check the release notes of {tag}"
+                    ),
+                )
+                .with_docs(RouterError::DOCS_INSTALL))
             }
             Ok(DescribeResult::Incompatible { contract, message }) => {
                 if let Some(parent) = module_path.parent() {
@@ -1406,11 +2283,19 @@ impl Control {
                 self.db
                     .apply_plugin_incompatible(&plugin)
                     .map_err(store_internal)?;
+                if let Some(registry_id) = &registry_id {
+                    let _ = self.db.set_plugin_registry_id(&key, Some(registry_id));
+                }
                 Ok(plugin_json_single(&self.db, &self.managed_dir, &plugin))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
                 if let Err(error) = self
-                    .ensure_dependencies_locked(&parsed, &descriptor_json, deadline)
+                    .ensure_dependencies_locked(
+                        &parsed,
+                        &descriptor_json,
+                        deadline,
+                        &expected_sha256,
+                    )
                     .await
                 {
                     cleanup_new_data(data_existed);
@@ -1423,19 +2308,37 @@ impl Control {
                         return Err(error);
                     }
                 };
+                let plugin_id = parsed.id();
+                let declared: Vec<String> = prepared
+                    .descriptors
+                    .iter()
+                    .map(|descriptor| descriptor.name.clone())
+                    .collect();
                 let mut values = BTreeMap::new();
                 for (name, value) in settings.unwrap_or_default() {
                     let Some(descriptor) = prepared.descriptors.iter().find(|d| d.name == name)
                     else {
                         cleanup_new_data(data_existed);
-                        return Err(invalid_field(&name, format!("unknown setting `{name}`")));
-                    };
-                    if !validate_setting_value(descriptor.kind, &value) {
-                        cleanup_new_data(data_existed);
-                        return Err(invalid_field(
+                        let hint = if declared.is_empty() {
+                            "this plugin declares no settings".to_string()
+                        } else {
+                            format!("declared settings: {}", declared.join(", "))
+                        };
+                        return Err(RouterError::invalid_field(
                             &name,
-                            format!("invalid value for setting `{name}`"),
-                        ));
+                            format!("plugin {plugin_id} has no setting named \"{name}\""),
+                        )
+                        .with_hint(hint)
+                        .with_docs(RouterError::DOCS_USAGE));
+                    };
+                    if let Err(expectation) = validate_setting_value(descriptor.kind, &value) {
+                        cleanup_new_data(data_existed);
+                        return Err(RouterError::invalid_field(
+                            &name,
+                            format!("setting \"{name}\" expects {expectation}, got {value:?}"),
+                        )
+                        .with_hint(format!("fix the value or omit \"{name}\" from settings"))
+                        .with_docs(RouterError::DOCS_USAGE));
                     }
                     values.insert(name, value);
                 }
@@ -1446,7 +2349,7 @@ impl Control {
                     .unwrap_or("")
                     .to_string();
                 let plugin = PluginRow {
-                    id: parsed.id(),
+                    id: plugin_id,
                     plugin_key: key.clone(),
                     slug: slug.clone(),
                     source,
@@ -1512,6 +2415,9 @@ impl Control {
                 {
                     Ok(()) => {
                         crate::tighten_dir_tree(&data_dir);
+                        if let Some(registry_id) = &registry_id {
+                            let _ = self.db.set_plugin_registry_id(&key, Some(registry_id));
+                        }
                         // M-5: don't block install on `sync()`; mark the dynamic plugin due
                         // (`synced_at = 0`) and wake the background catalog sync loop.
                         if plugin.catalog_ttl_s > 0 {
@@ -1523,6 +2429,18 @@ impl Control {
                             .get_plugin(&key)
                             .map_err(store_internal)?
                             .unwrap_or(plugin);
+                        if let Some(old) = &replace_target {
+                            if let Err(error) = self.replace_plugin_locked(old, &current, now) {
+                                let _ = self.remove_plugin_rows(&current);
+                                return Err(error);
+                            }
+                            let current = self
+                                .db
+                                .get_plugin(&key)
+                                .map_err(store_internal)?
+                                .unwrap_or(current);
+                            return Ok(plugin_json_single(&self.db, &self.managed_dir, &current));
+                        }
                         Ok(plugin_json_single(&self.db, &self.managed_dir, &current))
                     }
                     Err(error) => {
@@ -1543,11 +2461,68 @@ impl Control {
                             cleanup_new_data(data_existed);
                         }
                         self.host.unload(&key);
-                        Err(RouterError::install_failed("install", message))
+                        Err(RouterError::install_failed_hint(
+                            "install",
+                            format!("install hook failed for {key}: {message}"),
+                            "check the plugin's settings/upstream (reinstall with the settings map, e.g. {\"upstream_url\": \"…\"}) and retry",
+                        )
+                        .with_docs(RouterError::DOCS_INSTALL))
                     }
                 }
             }
         }
+    }
+
+    /// Cross-key `replace` (D261): copies operator settings and prices from `old` to `new`,
+    /// moves the `/data` directory and removes the old row and module directory.
+    fn replace_plugin_locked(
+        &self,
+        old: &PluginRow,
+        new: &PluginRow,
+        now: i64,
+    ) -> Result<(), RouterError> {
+        self.db
+            .migrate_plugin_operator_state(&old.plugin_key, &new.plugin_key, now)
+            .map_err(store_internal)?;
+        let old_dir = self.managed_dir.join("plugins").join(&old.slug);
+        let new_dir = self.managed_dir.join("plugins").join(&new.slug);
+        let old_data = old_dir.join("data");
+        let new_data = new_dir.join("data");
+        if old_data.is_dir() {
+            crate::create_private_dir(&new_data).map_err(|error| {
+                RouterError::new(ErrorKind::Internal, format!("create data dir: {error}"))
+            })?;
+            move_dir_contents(&old_data, &new_data).map_err(|error| {
+                RouterError::new(
+                    ErrorKind::Internal,
+                    format!(
+                        "move {} to {}: {error}",
+                        old_data.display(),
+                        new_data.display()
+                    ),
+                )
+            })?;
+        }
+        self.remove_plugin_rows(old)?;
+        Ok(())
+    }
+
+    /// Deletes one plugin row, unloads its host module and removes its directory.
+    fn remove_plugin_rows(&self, plugin: &PluginRow) -> Result<(), RouterError> {
+        self.db
+            .delete_plugin(&plugin.plugin_key)
+            .map_err(store_internal)?;
+        self.host.unload(&plugin.plugin_key);
+        let dir = self.managed_dir.join("plugins").join(&plugin.slug);
+        if let Err(error) = std::fs::remove_dir_all(&dir)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(RouterError::new(
+                ErrorKind::Internal,
+                format!("remove {}: {error}", dir.display()),
+            ));
+        }
+        Ok(())
     }
 
     #[admin_op(
@@ -1585,30 +2560,21 @@ impl Control {
                 .map(|other| other.id)
                 .collect();
             if !dependents.is_empty() {
+                let list = dependents.join(", ");
                 return Err(RouterError::new(
                     ErrorKind::Conflict,
                     format!(
-                        "plugin {} is required by installed dependents: {}",
-                        plugin.id,
-                        dependents.join(", ")
+                        "plugin {} is required by installed dependents: {list}",
+                        plugin.id
                     ),
                 )
-                .with_details(json!({ "dependents": dependents })));
+                .with_details(json!({ "dependents": dependents }))
+                .with_hint(format!(
+                    "remove {list} first, or re-run with force=true (admin_plugins_remove ?force=true, MCP force: true)"
+                )));
             }
         }
-        self.db
-            .delete_plugin(&plugin.plugin_key)
-            .map_err(store_internal)?;
-        self.host.unload(&plugin.plugin_key);
-        let dir = self.managed_dir.join("plugins").join(&plugin.slug);
-        if let Err(error) = std::fs::remove_dir_all(&dir)
-            && error.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(RouterError::new(
-                ErrorKind::Internal,
-                format!("remove {}: {error}", dir.display()),
-            ));
-        }
+        self.remove_plugin_rows(&plugin)?;
         Ok(json!({ "removed": true }))
     }
 
@@ -1801,5 +2767,258 @@ impl Control {
             .apply_plugin_incompatible(&updated)
             .map_err(store_internal)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::*;
+
+    const EXAMPLE: &str = "https://github.com/aimlapi/atomic-router/releases/download/v0.4.0/atomic_router_provider_aimlapi.wasm";
+
+    fn error(source: &str) -> RouterError {
+        parse_source_with_latest(source, &mut |_, _| None).expect_err("source should fail")
+    }
+
+    fn assert_source_error(err: &RouterError, message_contains: &str) {
+        assert_eq!(err.kind, ErrorKind::InvalidRequest, "{err:?}");
+        assert_eq!(err.status, 400);
+        let details = err.details.as_ref().expect("details");
+        assert_eq!(details["field"], "source");
+        assert!(
+            details["hint"]
+                .as_str()
+                .is_some_and(|hint| !hint.is_empty()),
+            "{err:?}"
+        );
+        assert_eq!(details["docs"], RouterError::DOCS_INSTALL);
+        assert!(
+            err.message.contains(message_contains),
+            "message {:?} should contain {message_contains:?}",
+            err.message
+        );
+        assert!(!err.message.contains("source must be github:org/repo"));
+    }
+
+    fn assert_github(parsed: ParsedSource, org: &str, repo: &str, tag: &str, asset: &str) {
+        match parsed {
+            ParsedSource::Github {
+                id,
+                key,
+                org: p_org,
+                repo: p_repo,
+                tag: p_tag,
+                asset: p_asset,
+            } => {
+                assert_eq!(
+                    (
+                        id.as_str(),
+                        key.as_str(),
+                        p_org.as_str(),
+                        p_repo.as_str(),
+                        p_tag.as_str(),
+                        p_asset.as_str()
+                    ),
+                    (
+                        format!("github:{org}/{repo}:{tag}:{asset}").as_str(),
+                        format!("github:{org}/{repo}:{asset}").as_str(),
+                        org,
+                        repo,
+                        tag,
+                        asset
+                    )
+                );
+            }
+            other => panic!("expected Github, got {other:?}"),
+        }
+    }
+
+    fn assert_local(parsed: ParsedSource, path: &str, stem: &str) {
+        match parsed {
+            ParsedSource::Local { key, path: p_path } => {
+                assert_eq!(p_path, path);
+                assert_eq!(key, format!("local:{stem}"));
+            }
+            other => panic!("expected Local, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn github_url_and_alias_canonicalize_to_the_same_fields() {
+        let url = "https://github.com/o/r/releases/download/v1/a.wasm";
+        assert_github(parse_source(url).unwrap(), "o", "r", "v1", "a.wasm");
+        assert_github(
+            parse_source("github:o/r:v1:a.wasm").unwrap(),
+            "o",
+            "r",
+            "v1",
+            "a.wasm",
+        );
+        assert_github(
+            parse_source(&format!("  {url}  ")).unwrap(),
+            "o",
+            "r",
+            "v1",
+            "a.wasm",
+        );
+        // Fragment accepted and ignored.
+        assert_github(
+            parse_source(&format!("{url}#readme")).unwrap(),
+            "o",
+            "r",
+            "v1",
+            "a.wasm",
+        );
+    }
+
+    #[test]
+    fn latest_resolves_and_pins_when_a_tag_resolver_is_available() {
+        let latest = "https://github.com/o/r/releases/latest/download/a.wasm";
+        let unpinned = parse_source(latest).unwrap();
+        assert!(matches!(unpinned, ParsedSource::GithubLatest { .. }));
+        let pinned = parse_source_with_latest(latest, &mut |org, repo| {
+            assert_eq!((org, repo), ("o", "r"));
+            Some("v7".to_string())
+        })
+        .unwrap();
+        assert_github(pinned, "o", "r", "v7", "a.wasm");
+    }
+
+    #[test]
+    fn file_forms_and_absolute_alias_normalize() {
+        for input in [
+            "file:/abs/a.wasm",
+            "file:///abs/a.wasm",
+            "file://localhost/abs/a.wasm",
+            "/abs/a.wasm",
+        ] {
+            assert_local(parse_source(input).unwrap(), "/abs/a.wasm", "a");
+        }
+        // Literal path: spaces stay spaces, % stays literal.
+        assert_local(
+            parse_source("file:/abs/my plugin.wasm").unwrap(),
+            "/abs/my plugin.wasm",
+            "my plugin",
+        );
+        assert_local(
+            parse_source("file:/abs/a%20b.wasm").unwrap(),
+            "/abs/a%20b.wasm",
+            "a%20b",
+        );
+    }
+
+    #[test]
+    fn registry_forms_parse() {
+        match parse_source("registry:openrouter").unwrap() {
+            ParsedSource::Registry {
+                registry,
+                plugin_id,
+            } => {
+                assert_eq!(registry, None);
+                assert_eq!(plugin_id, "openrouter");
+            }
+            other => panic!("{other:?}"),
+        }
+        match parse_source("registry:aimlapi/atomic-router-plugins:jobs").unwrap() {
+            ParsedSource::Registry {
+                registry,
+                plugin_id,
+            } => {
+                assert_eq!(
+                    registry,
+                    Some(("aimlapi".to_string(), "atomic-router-plugins".to_string()))
+                );
+                assert_eq!(plugin_id, "jobs");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn classified_source_errors_carry_hint_example_and_docs() {
+        // E0
+        let e = error("   ");
+        assert_source_error(&e, "source is empty");
+        assert_eq!(e.details.as_ref().unwrap()["example"], EXAMPLE);
+
+        // E-colon (the reported mistake)
+        let s = "github:aimlapi:atomic-router:0.4.0:atomic_router_provider_aimlapi.wasm";
+        let e = error(s);
+        assert_source_error(&e, "use \"/\" between org and repo");
+        assert_eq!(
+            e.details.as_ref().unwrap()["hint"],
+            "replace the \":\" after the org with \"/\": github:aimlapi/atomic-router:0.4.0:atomic_router_provider_aimlapi.wasm — or paste the release asset URL"
+        );
+        assert_eq!(
+            e.details.as_ref().unwrap()["example"],
+            "https://github.com/aimlapi/atomic-router/releases/download/0.4.0/atomic_router_provider_aimlapi.wasm"
+        );
+
+        // E-github-shape
+        assert_source_error(&error("github:o/r"), "missing tag");
+        assert_source_error(&error("github:o/r:v1"), "missing asset");
+        assert_source_error(&error("github:o/r:v1:a.zip"), "does not name a .wasm file");
+
+        // E-http
+        let e = error("http://github.com/o/r/releases/download/v1/a.wasm");
+        assert_source_error(&e, "uses http://; use https://");
+        assert_eq!(
+            e.details.as_ref().unwrap()["example"],
+            "https://github.com/o/r/releases/download/v1/a.wasm"
+        );
+        assert_eq!(
+            e.details.as_ref().unwrap()["hint"],
+            "replace http:// with https://"
+        );
+
+        // E-host / E-repo / E-relpage / E-relpath / E-url-query
+        let e = error("https://example.com/a.wasm");
+        assert_source_error(&e, "is not a GitHub release asset URL");
+        assert_eq!(
+            e.details.as_ref().unwrap()["hint"],
+            "download the file and install it with file:/abs/path.wasm"
+        );
+        assert_source_error(
+            &error("https://github.com/aimlapi/atomic-router"),
+            "is a GitHub repository URL",
+        );
+        assert_source_error(
+            &error("https://github.com/aimlapi/atomic-router/releases/tag/v0.4.0"),
+            "is a GitHub release page",
+        );
+        assert_source_error(
+            &error("https://github.com/o/r/releases/download/v1"),
+            "is not a valid GitHub release asset URL",
+        );
+        let e = error("https://github.com/o/r/releases/download/v1/a.wasm?raw=1");
+        assert_source_error(&e, "has a query string");
+        assert_eq!(
+            e.details.as_ref().unwrap()["example"],
+            "https://github.com/o/r/releases/download/v1/a.wasm"
+        );
+
+        // file: errors
+        assert_source_error(&error("file:rel.wasm"), "is a relative file: path");
+        assert_source_error(&error("file:~/a.wasm"), "uses ~, which is not expanded");
+        assert_source_error(&error("file:/tmp/.wasm"), "has no file name stem");
+        assert_source_error(&error("/tmp/a.zip"), "does not name a .wasm file");
+
+        // E-scheme / E-noscheme
+        let e = error("gh:o/r:a.wasm");
+        assert_source_error(&e, "uses the unsupported scheme \"gh\"");
+        let e = error("git+https://github.com/o/r/a.wasm");
+        assert_source_error(&e, "uses the unsupported scheme \"git+https\"");
+        let e = error("foo.wasm");
+        assert_source_error(&e, "has no scheme");
+        assert_eq!(
+            e.details.as_ref().unwrap()["hint"],
+            "prefix a local path with file: and make it absolute"
+        );
+        assert_source_error(&error("./a.wasm"), "has no scheme");
+
+        // registry: invalid forms
+        assert_source_error(&error("registry:"), "is not a valid registry source");
+        assert_source_error(&error("registry:Bad"), "is not a valid registry source");
+        assert_source_error(&error("registry:a/b"), "is not a valid registry source");
     }
 }

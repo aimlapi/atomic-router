@@ -16,6 +16,7 @@ incompatible = []
 dynamic = []
 dep-caller = []
 dep-failure = []
+registry-dep = []
 install-fail = []
 
 [package.metadata.component]

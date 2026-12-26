@@ -55,16 +55,31 @@ TTL, D229). All jobs `/data` files are 0600 in 0700 dirs.
 
 ## Install, update, remove
 
-- **GitHub id:** `github:<org>/<repo>:<tag>:<asset>` downloads the release asset at
-  `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`. The released
-  tag's assets are what `[plugins] default` names (use the release tag, e.g. `v0.4.0`);
-  the default list holds the aimlapi plugin only (D249).
+- **GitHub release URL (primary):**
+  `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>` (paste the asset
+  link from the release page). `.../releases/latest/download/<asset>` resolves the
+  latest tag at install and pins it in `source_ref`. Tags are exact; a 404 hint
+  suggests the latest tag without rewriting it. `github:<org>/<repo>:<tag>:<asset>`
+  stays accepted as an alias (what `[plugins] default` names); the default list holds
+  the aimlapi plugin only (D249).
+- **Local `.wasm` (primary):** `file:/abs/path.wasm` (also `file:///abs/path.wasm`,
+  `file://localhost/abs/path.wasm`; the path is literal — no `~`, no percent
+  decoding). `/abs/path.wasm` stays accepted as an alias. Relative `file:` paths are
+  rejected with a hint (service mode's working directory is not your shell's).
+- **Registry:** `registry:<plugin-id>` (the default registry,
+  `github:aimlapi/atomic-router-plugins`) or `registry:<owner>/<repo>:<plugin-id>`
+  installs the index entry's pinned asset after verifying its `sha256`; see
+  [docs/registry.md](registry.md). `replace` in the install body migrates an existing
+  install (same short name) keeping settings, operator prices and `/data`.
+- **Errors:** every source/install failure is `invalid_request` / `install_failed`
+  with `details.hint`, `details.example` (when a corrected value exists) and
+  `details.docs`; in the data plane the fix is inline in `message`.
 - **Contract 0.3.0 (v0.4.0):** plugins built against the old `0.2.0` contract are
   incompatible with the v0.4 host — they show `status = incompatible` and must be
   reinstalled or refreshed from the v0.4.0 release assets.
-- **Local `.wasm`** (`/abs/file.wasm`): for developing or testing your own plugin.
 - REST `POST /api/v1/admin/plugins` (bearer token from `<managed_dir>/admin.token`) or MCP
-  `admin_plugins_install`; an optional `settings` map sets values in the same call.
+  `admin_plugins_install`; an optional `settings` map sets values in the same call, an
+  optional `replace` names an installed plugin to replace on success.
 - Reinstalling the same key with a new tag is the update (data dir, settings, operator
   prices survive); reinstall an old tag to roll back. One installed version per key; two
   keys for one provider need two local `.wasm` copies with distinct file names.

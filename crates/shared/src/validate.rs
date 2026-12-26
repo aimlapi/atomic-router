@@ -425,7 +425,7 @@ fn validate_settings(value: Option<&Value>, errors: &mut ValidationErrors) {
         if let Some(default) = setting.get("default").filter(|value| !value.is_null()) {
             match (default.as_str(), kind) {
                 (Some(text), Some(kind)) => {
-                    if !validate_setting_value(kind, text) {
+                    if validate_setting_value(kind, text).is_err() {
                         errors.descriptor.push(format!(
                             "{path}.default: {text:?} is not a valid {kind} value"
                         ));
@@ -792,12 +792,48 @@ pub fn skill_frontmatter_valid(contents: &str) -> bool {
 }
 
 /// Validates an operator value (or setting default) for `kind` (D73).
-pub fn validate_setting_value(kind: SettingKind, value: &str) -> bool {
+pub fn validate_setting_value(kind: SettingKind, value: &str) -> Result<(), &'static str> {
     match kind {
-        SettingKind::String | SettingKind::Secret => true,
-        SettingKind::Bool => value == "true" || value == "false",
-        SettingKind::Number => value.parse::<f64>().is_ok_and(f64::is_finite),
-        SettingKind::Url => is_absolute_url(value),
+        SettingKind::String => Ok(()),
+        SettingKind::Secret => {
+            if value.is_empty() {
+                Err("a non-empty string")
+            } else {
+                Ok(())
+            }
+        }
+        SettingKind::Bool => {
+            if value == "true" || value == "false" {
+                Ok(())
+            } else {
+                Err("true or false")
+            }
+        }
+        SettingKind::Number => {
+            if value.parse::<f64>().is_ok_and(f64::is_finite) {
+                Ok(())
+            } else {
+                Err("a number")
+            }
+        }
+        SettingKind::Url => {
+            if is_absolute_url(value) {
+                Ok(())
+            } else {
+                Err("a URL (http:// or https://)")
+            }
+        }
+    }
+}
+
+/// The human expectation string for a setting kind (D264 error messages).
+pub fn setting_expectation(kind: SettingKind) -> &'static str {
+    match kind {
+        SettingKind::String => "a string",
+        SettingKind::Secret => "a non-empty string",
+        SettingKind::Bool => "true or false",
+        SettingKind::Number => "a number",
+        SettingKind::Url => "a URL (http:// or https://)",
     }
 }
 
@@ -1012,17 +1048,31 @@ mod tests {
 
     #[test]
     fn setting_values_validate_by_kind() {
-        assert!(validate_setting_value(SettingKind::Secret, ""));
-        assert!(validate_setting_value(SettingKind::Bool, "true"));
-        assert!(!validate_setting_value(SettingKind::Bool, "yes"));
-        assert!(validate_setting_value(SettingKind::Number, "1.5"));
-        assert!(!validate_setting_value(SettingKind::Number, "NaN"));
-        assert!(validate_setting_value(
-            SettingKind::Url,
-            "https://example.com"
-        ));
-        assert!(!validate_setting_value(SettingKind::Url, "/relative"));
-        assert!(!validate_setting_value(SettingKind::Url, "not a url"));
+        assert_eq!(
+            validate_setting_value(SettingKind::Secret, ""),
+            Err("a non-empty string")
+        );
+        assert_eq!(validate_setting_value(SettingKind::Secret, "s"), Ok(()));
+        assert_eq!(validate_setting_value(SettingKind::String, ""), Ok(()));
+        assert_eq!(validate_setting_value(SettingKind::Bool, "true"), Ok(()));
+        assert_eq!(
+            validate_setting_value(SettingKind::Bool, "yes"),
+            Err("true or false")
+        );
+        assert_eq!(validate_setting_value(SettingKind::Number, "1.5"), Ok(()));
+        assert_eq!(
+            validate_setting_value(SettingKind::Number, "NaN"),
+            Err("a number")
+        );
+        assert_eq!(
+            validate_setting_value(SettingKind::Url, "https://example.com"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting_value(SettingKind::Url, "/relative"),
+            Err("a URL (http:// or https://)")
+        );
+        assert_eq!(setting_expectation(SettingKind::String), "a string");
     }
 
     #[test]

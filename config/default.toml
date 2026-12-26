@@ -14,6 +14,10 @@ default = [                # plugin ids installed at boot when missing (D43, D77
   "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
 
+[registries]               # plugin registries (D261)
+default = ["github:aimlapi/atomic-router-plugins"]  # boot-seeded registries; [0] is the default for registry:<id>
+sync_interval_s = 21600    # background re-check period, 0 = manual only; 3600..=604800
+
 [timeouts]                 # ms unless suffixed _s; 0 = disabled; max 30 days (D59, D82, D248)
 # --- streaming keepalive (D248) ---
 keepalive_ms    = 15000    # streaming keepalive cadence, 0 = off; 0 or 1000..=300000
@@ -36,6 +40,7 @@ realtime_max_s  = 3600
 describe_ms     = 5000
 install_ms      = 30000
 sync_ms         = 180000   # one sync() call of a dynamic catalog (D147)
+registry_sync_ms = 15000   # plugin registry index fetch, 1000..=120000 (D261)
 # --- upstream connect ---
 connect_ms      = 10000    # host http-fetch connect timeout, 0 = off
 # --- per-request overrides ---

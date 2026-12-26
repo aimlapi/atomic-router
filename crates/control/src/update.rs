@@ -40,11 +40,13 @@ pub fn default_update_info() -> Value {
 }
 
 fn version_error(version: &str) -> RouterError {
-    RouterError::new(
-        ErrorKind::InvalidRequest,
+    RouterError::invalid_field(
+        "version",
         format!("version must be a semver version, got {version:?}"),
     )
-    .with_field("version")
+    .with_hint("use MAJOR.MINOR.PATCH, e.g. 0.5.0 (no leading \"v\")")
+    .with_example("0.5.0")
+    .with_docs(RouterError::DOCS_USAGE)
 }
 
 impl Control {
@@ -157,7 +159,11 @@ impl Control {
     async fn update_apply(&self, _args: UpdateApplyArgs) -> Result<Value, RouterError> {
         let Some(service) = self.update.clone() else {
             return Err(RouterError::new(ErrorKind::Conflict, "no update is staged")
-                .with_details(json!({ "reason": "update_not_staged" })));
+                .with_details(json!({ "reason": "update_not_staged" }))
+                .with_hint(
+                    "run admin_update_check and wait for the download, then retry admin_update_apply",
+                )
+                .with_docs(RouterError::DOCS_USAGE));
         };
         // L4: `[update] enabled = false` disables manual apply too.
         if !service.config().enabled {
@@ -165,7 +171,9 @@ impl Control {
                 ErrorKind::Conflict,
                 "updates are disabled ([update] enabled = false)",
             )
-            .with_details(json!({ "reason": "update_disabled" })));
+            .with_details(json!({ "reason": "update_disabled" }))
+            .with_hint("set [update] enabled = true in config.toml and restart")
+            .with_docs(RouterError::DOCS_USAGE));
         }
         match service.apply().await {
             Ok(ack) => Ok(serde_json::to_value(ack).unwrap_or(Value::Null)),

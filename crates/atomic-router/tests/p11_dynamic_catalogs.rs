@@ -529,11 +529,20 @@ async fn p11_github_token_only_to_base_origin_and_errors_hint_env() {
     assert_eq!(body["error"]["details"]["stage"], "fetch");
     let message = body["error"]["message"].as_str().unwrap();
     assert!(message.contains("404"), "{message}");
-    assert!(message.contains("ATOMIC_ROUTER_GITHUB_TOKEN"), "{message}");
+    assert!(
+        message.contains("no release asset at tag \"v1\""),
+        "{message}"
+    );
     assert!(
         message.contains("/org/private/releases/download/"),
         "{message}"
     );
+    let hint = body["error"]["details"]["hint"].as_str().unwrap();
+    assert!(hint.contains("ATOMIC_ROUTER_GITHUB_TOKEN"), "{hint}");
+    assert!(hint.contains("check the tag and asset name"), "{hint}");
+    assert_eq!(body["error"]["details"]["status"], 404);
+    assert_eq!(body["error"]["details"]["tag"], "v1");
+    assert_eq!(body["error"]["details"]["asset"], "test-plugin.wasm");
     support::set_github_status(0);
 
     // Boot default fetch uses the same token helper.
@@ -734,7 +743,7 @@ async fn p11_migration_0004_migrates_a_0003_database() {
         .unwrap();
     }
     let db = atomic_router_store::Db::open(&path).expect("open 0003 database");
-    assert_eq!(db.user_version().unwrap(), 6);
+    assert_eq!(db.user_version().unwrap(), 7);
     let plugin = db.get_plugin("local:old").unwrap().expect("old plugin");
     assert!(plugin.dependencies.is_empty());
     assert_eq!(plugin.catalog_ttl_s, 0);
@@ -742,7 +751,7 @@ async fn p11_migration_0004_migrates_a_0003_database() {
     assert_eq!(plugin.sync_error, None);
     // Fresh databases also land on 6.
     let fresh = atomic_router_store::Db::open(&dir.path().join("fresh.sqlite3")).unwrap();
-    assert_eq!(fresh.user_version().unwrap(), 6);
+    assert_eq!(fresh.user_version().unwrap(), 7);
 }
 
 #[tokio::test]

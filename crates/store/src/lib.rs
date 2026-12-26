@@ -8,6 +8,7 @@ pub mod catalog;
 pub mod db;
 pub mod plugins;
 pub mod records;
+pub mod registries;
 pub mod rows;
 pub mod settings;
 

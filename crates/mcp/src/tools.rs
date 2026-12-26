@@ -307,10 +307,18 @@ pub fn host_error(
                     RouterError::new(
                         ErrorKind::ConfigurationError,
                         format!(
-                            "missing required setting `{message}` for plugin {plugin_id}; set it in the admin UI (Plugins) or call admin_settings_set (REST: PUT /api/v1/admin/settings/<plugin_id>/<name>)"
+                            "missing required setting `{message}` for plugin {plugin_id}; set it in the admin UI (Plugins) or PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
+                            percent_encode(plugin_id),
+                            percent_encode(&message),
                         ),
                     )
-                    .with_details(json!({ "plugin_id": plugin_id, "setting": message })),
+                    .with_details(json!({ "plugin_id": plugin_id, "setting": message }))
+                    .with_hint("set the key on the Settings page or call admin_settings_set")
+                    .with_example(format!(
+                        "PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
+                        percent_encode(plugin_id),
+                        percent_encode(&message),
+                    )),
                     AttemptStatus::Error,
                     Some(400),
                 )
@@ -356,14 +364,31 @@ pub fn search_tool_args(args: &Value) -> Result<(String, i64), String> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
-        .ok_or_else(|| "search_tool requires a string `query`".to_string())?;
+        .ok_or_else(|| {
+            "search_tool requires a string `query` — call search_tool with {\"query\": \"image\", \"limit\": 10}"
+                .to_string()
+        })?;
     let limit = match args.get("limit") {
         None | Some(Value::Null) => 10,
-        Some(value) => value
-            .as_i64()
-            .ok_or_else(|| "search_tool `limit` must be an integer".to_string())?,
+        Some(value) => value.as_i64().ok_or_else(|| {
+            "search_tool `limit` must be an integer — call search_tool with {\"query\": \"image\", \"limit\": 10}"
+                .to_string()
+        })?,
     };
     Ok((query.to_string(), limit.clamp(1, 50)))
+}
+
+/// Percent-encodes one path segment for admin URLs (`[A-Za-z0-9._~-]` unreserved).
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// The `search_tool` text result:
@@ -503,7 +528,12 @@ mod tests {
         assert_eq!(error.code, "configuration_error");
         assert_eq!(
             error.details,
-            Some(json!({"plugin_id": "local:x", "setting": "api_key"}))
+            Some(json!({
+                "plugin_id": "local:x",
+                "setting": "api_key",
+                "hint": "set the key on the Settings page or call admin_settings_set",
+                "example": "PUT /api/v1/admin/settings/local%3Ax/api_key with {\"value\":\"<your key>\"}",
+            }))
         );
         assert_eq!(http, Some(400));
         let (error, status2, http2) = host_error("local:x", HostError::Timeout, "media_ms");
@@ -613,7 +643,7 @@ mod large_catalog_tests {
                 None => break,
             }
         }
-        assert_eq!(seen.len(), 26 + 5000);
+        assert_eq!(seen.len(), 32 + 5000);
         assert!(seen.contains(&entries[0].mcp_name));
         assert!(seen.contains(&entries[4999].mcp_name));
 

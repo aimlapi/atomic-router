@@ -19,10 +19,6 @@ use std::sync::Arc;
 
 use crate::Control;
 
-fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
-    RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
-}
-
 /// Accepts a comma-separated string OR a JSON array of strings for list-like MCP args
 /// (L5: agents send `["model"]`, curl sends `group_by=model`); null/absent → None.
 fn string_or_list<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
@@ -209,7 +205,7 @@ fn validate_format(args: &AnalyticsArgs) -> Result<(), RouterError> {
     if let Some(format) = args.format.as_deref()
         && !matches!(format, "json" | "csv")
     {
-        return Err(invalid_field(
+        return Err(RouterError::invalid_field(
             "format",
             format!("`format` must be json or csv, got {format:?}"),
         ));
@@ -388,7 +384,7 @@ fn args_from_query(query: &str) -> Result<AnalyticsArgs, RouterError> {
     let map = crate::router::parse_query(query);
     let limit = match map.get("limit") {
         Some(text) => Some(text.parse::<i64>().map_err(|_| {
-            invalid_field("limit", format!("`limit` must be an integer, got {text:?}"))
+            RouterError::invalid_field("limit", format!("`limit` must be an integer, got {text:?}"))
         })?),
         None => None,
     };
@@ -442,7 +438,7 @@ pub(crate) async fn analytics_csv_middleware(
     if let Some(format) = format
         && !matches!(format, "json" | "csv")
     {
-        let error = invalid_field(
+        let error = RouterError::invalid_field(
             "format",
             format!("`format` must be json or csv, got {format:?}"),
         );

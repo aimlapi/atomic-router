@@ -2,7 +2,7 @@
 //! config ships one default plugin (aimlapi), the documented timeout/update/telemetry
 //! defaults surface, 25 admin ops exist (20 + 4 update + 1 analytics; no telemetry ops),
 //! MCP `tools/list` lists exactly those 25 `admin_*` tools, boot installs only the
-//! configured default plugin ids, and the database schema is at user_version 6.
+//! configured default plugin ids, and the database schema is at user_version 7.
 
 mod harness;
 mod support;
@@ -110,8 +110,8 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
     let ops = atomic_router_control::Control::admin_ops();
     assert_eq!(
         ops.len(),
-        25,
-        "25 implemented admin ops (D255: no telemetry)"
+        31,
+        "31 implemented admin ops: 25 + 6 registries (D261; no telemetry)"
     );
     let names: Vec<&str> = ops.iter().map(|meta| meta.mcp).collect();
     for expected in [
@@ -120,6 +120,12 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
         "admin_update_apply",
         "admin_update_ignore",
         "admin_analytics_query",
+        "admin_registries_list",
+        "admin_registries_get",
+        "admin_registries_add",
+        "admin_registries_remove",
+        "admin_registries_sync",
+        "admin_registries_plugins",
     ] {
         assert!(names.contains(&expected), "missing admin op {expected}");
     }
@@ -164,13 +170,13 @@ async fn p25_tools_list_has_25_admin_tools_and_26_tools_on_fresh_boot() {
     let list = mcp_rpc(&h, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().expect("tools array");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 26, "{names:?}");
+    assert_eq!(names.len(), 32, "{names:?}");
     assert_eq!(names[0], "search_tool");
     let admin: Vec<&&str> = names
         .iter()
         .filter(|name| name.starts_with("admin_"))
         .collect();
-    assert_eq!(admin.len(), 25, "{names:?}");
+    assert_eq!(admin.len(), 31, "{names:?}");
     for expected in [
         "admin_update_info",
         "admin_update_check",
@@ -225,9 +231,9 @@ async fn p25_update_info_reflects_config_and_store_schema_is_6() {
     assert!(info["latest"].is_null(), "{info}");
     assert_eq!(info["staged"], false);
 
-    // Schema: user_version 6 (0005 analytics + 0006 timeout_ms) and both new columns exist.
+    // Schema: user_version 7 (0005 analytics + 0006 timeout_ms + 0007 registries).
     let db = harness::open_db(&h);
-    assert_eq!(db.user_version().unwrap(), 6);
+    assert_eq!(db.user_version().unwrap(), 7);
     drop(db);
     let conn = rusqlite::Connection::open(&h.database_path).expect("open db");
     let model_timeout: i64 = conn

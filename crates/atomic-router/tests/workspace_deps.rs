@@ -91,34 +91,6 @@ const ALLOWED: &[(&str, &[&str])] = &[
         &["atomic-router-provider-sdk"],
     ),
     (
-        "atomic-router-provider-openrouter",
-        &["atomic-router-provider-sdk"],
-    ),
-    (
-        "atomic-router-provider-fal",
-        &["atomic-router-provider-sdk"],
-    ),
-    (
-        "atomic-router-provider-monid",
-        &["atomic-router-provider-sdk"],
-    ),
-    (
-        "atomic-router-provider-hirebase",
-        &["atomic-router-provider-sdk"],
-    ),
-    (
-        "atomic-router-provider-atomic-mail",
-        &["atomic-router-provider-sdk"],
-    ),
-    (
-        "atomic-router-provider-jev",
-        &["atomic-router-provider-sdk"],
-    ),
-    (
-        "atomic-router-provider-jobs",
-        &["atomic-router-provider-sdk"],
-    ),
-    (
         "atomic-router-test-dep-plugin",
         &["atomic-router-provider-sdk"],
     ),
@@ -146,8 +118,9 @@ fn p4_workspace_dependency_allowlist() {
         .iter()
         .map(|package| package["name"].as_str().expect("package name").to_string())
         .collect();
-    // The 27 workspace members of the layout table (26 + update, D247; usage telemetry is design-only, D255).
-    assert_eq!(workspace_names.len(), 27, "{workspace_names:?}");
+    // The 20 workspace members after the seven moved providers leave the router repo
+    // (27 - 7, D260).
+    assert_eq!(workspace_names.len(), 20, "{workspace_names:?}");
 
     let allowed: BTreeMap<&str, BTreeSet<&str>> = ALLOWED
         .iter()

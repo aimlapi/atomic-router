@@ -12,16 +12,7 @@ use atomic_router_store::rows::PluginRow;
 use serde::{Deserialize, Serialize};
 
 /// The provider wasm asset names shipped in the atomic-router release.
-pub const DEFAULT_PROVIDER_ASSETS: &[&str] = &[
-    "atomic_router_provider_aimlapi.wasm",
-    "atomic_router_provider_openrouter.wasm",
-    "atomic_router_provider_fal.wasm",
-    "atomic_router_provider_monid.wasm",
-    "atomic_router_provider_hirebase.wasm",
-    "atomic_router_provider_atomic_mail.wasm",
-    "atomic_router_provider_jev.wasm",
-    "atomic_router_provider_jobs.wasm",
-];
+pub const DEFAULT_PROVIDER_ASSETS: &[&str] = &["atomic_router_provider_aimlapi.wasm"];
 
 /// Asset names of the shipped default provider plugins.
 pub fn default_provider_assets() -> &'static [&'static str] {
@@ -124,6 +115,7 @@ mod tests {
                 PluginSource::Github,
                 "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",
             ),
+            // Moved to the plugins registry: no longer refreshed by the binary update.
             row(
                 "github:aimlapi/atomic-router:atomic_router_provider_fal.wasm",
                 PluginSource::Github,
@@ -145,7 +137,7 @@ mod tests {
             row("local:mine", PluginSource::Local, "local:mine"),
         ];
         let candidates = refresh_candidates(&plugins, "aimlapi/atomic-router", "v0.3.1", "v0.4.0");
-        assert_eq!(candidates.len(), 2);
+        assert_eq!(candidates.len(), 1);
         assert_eq!(
             candidates[0].source_ref,
             "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm"
@@ -155,7 +147,6 @@ mod tests {
             "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm"
         );
         assert_eq!(candidates[0].asset, "atomic_router_provider_aimlapi.wasm");
-        assert_eq!(candidates[1].asset, "atomic_router_provider_fal.wasm");
         // New tag already: nothing to do.
         assert!(
             refresh_candidates(&plugins, "aimlapi/atomic-router", "v0.4.0", "v0.5.0").is_empty()
@@ -169,7 +160,7 @@ mod all_assets_tests {
     use atomic_router_shared::surface::{PluginSource, PluginStatus};
 
     #[test]
-    fn refresh_candidates_covers_all_eight_shipped_assets() {
+    fn refresh_candidates_covers_the_aimlapi_asset_only() {
         let plugins: Vec<PluginRow> = DEFAULT_PROVIDER_ASSETS
             .iter()
             .map(|asset| {
@@ -197,7 +188,7 @@ mod all_assets_tests {
             })
             .collect();
         let candidates = refresh_candidates(&plugins, "aimlapi/atomic-router", "v0.3.1", "v0.4.0");
-        assert_eq!(candidates.len(), 8);
+        assert_eq!(candidates.len(), 1);
         for asset in DEFAULT_PROVIDER_ASSETS {
             assert!(
                 candidates.iter().any(|c| c.asset == *asset),
