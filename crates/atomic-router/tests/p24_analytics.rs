@@ -185,6 +185,43 @@ async fn wait_for_analytics(h: &Harness) -> Value {
 }
 
 #[tokio::test]
+async fn p24_analytics_empty_returns_no_synthetic_row() {
+    let h = Harness::start();
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        "/analytics?range=24h&bucket=none",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["totals"]["requests"], 0, "{body}");
+    assert_eq!(body["rows"], json!([]), "{body}");
+    assert_eq!(body["row_count"], 0, "{body}");
+    let (status, attempts) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        "/analytics?source=attempts&range=24h",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{attempts}");
+    assert_eq!(attempts["totals"]["attempts"], 0, "{attempts}");
+    assert_eq!(attempts["rows"], json!([]), "{attempts}");
+    // CSV has the header and no zero row.
+    let response = admin_response(
+        &h,
+        reqwest::Method::GET,
+        "/analytics?range=24h&format=csv",
+        None,
+    )
+    .await;
+    let text = response.text().await.unwrap();
+    assert_eq!(text.lines().count(), 1, "{text:?}");
+    assert!(text.ends_with("\r\n"), "{text:?}");
+}
+
+#[tokio::test]
 async fn p24_analytics_rest_json_mcp_parity_and_csv() {
     let h = Harness::start();
     let plugin = install_plugin(&h, "alpha", "an-alpha").await;
@@ -210,11 +247,29 @@ async fn p24_analytics_rest_json_mcp_parity_and_csv() {
         base["totals"].get("latency_ms_p50").is_none(),
         "percentiles are opt-in: {base}"
     );
+    let (status, grouped_plain) = admin_request(
+        &h,
+        reqwest::Method::GET,
+        "/analytics?range=24h&group_by=model",
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{grouped_plain}");
+    assert!(
+        grouped_plain["rows"][0].get("latency_ms_p50").is_none(),
+        "percentiles absent on rows too: {grouped_plain}"
+    );
 
     // Grouped + bucketed + percentiles query; REST and MCP return the same JSON (fixed
     // from/to so the half-open range does not drift between the two calls).
-    let from = "2020-01-01T00:00:00.000Z";
-    let to = "2100-01-01T00:00:00.000Z";
+    // Percentiles scan a bounded 30-day raw window ending at `to` (M3), so use a window
+    // around the request just made; fixed values keep REST and MCP identical.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let from = (now_ms - 3_600_000).to_string();
+    let to = (now_ms + 3_600_000).to_string();
     let query =
         format!("from={from}&to={to}&bucket=hour&group_by=model&percentiles=p50,p95&limit=10");
     let (status, grouped) = admin_request(
@@ -405,6 +460,69 @@ async fn p24_analytics_auth_and_invalid_args() {
     assert_eq!(via_mcp["result"]["isError"], true, "{via_mcp}");
     let error: Value = serde_json::from_str(
         via_mcp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("mcp error text"),
+    )
+    .unwrap();
+    assert_eq!(error["error"]["code"], "invalid_request", "{error}");
+    assert_eq!(error["error"]["details"]["field"], "group_by", "{error}");
+}
+
+#[tokio::test]
+async fn p24_mcp_accepts_json_arrays_for_list_args_and_errors_field() {
+    let h = Harness::start();
+    let _ = install_plugin(&h, "alpha", "an-arrays").await;
+    let _ = make_chat_request(&h).await;
+    let _ = wait_for_analytics(&h).await;
+
+    let via_mcp = mcp_call(
+        &h,
+        "admin_analytics_query",
+        json!({
+            "source": "requests",
+            "range": "24h",
+            "bucket": "day",
+            "group_by": ["model"],
+            "model": ["test-chat"],
+            "status": ["ok"],
+            "kind": ["chat"],
+            "wire_format": ["openai_chat"],
+            "percentiles": ["p50", "p95"],
+        }),
+    )
+    .await;
+    assert_eq!(via_mcp["result"]["isError"], false, "{via_mcp}");
+    let value: Value = serde_json::from_str(
+        via_mcp["result"]["content"][0]["text"]
+            .as_str()
+            .expect("mcp text"),
+    )
+    .unwrap();
+    assert_eq!(value["group_by"], json!(["model"]), "{value}");
+    assert_eq!(value["totals"]["requests"], 1, "{value}");
+    assert!(value["totals"]["latency_ms_p50"].is_number(), "{value}");
+
+    // Array form on attempts filters too.
+    let attempts = mcp_call(
+        &h,
+        "admin_analytics_query",
+        json!({
+            "source": "attempts",
+            "range": "24h",
+            "group_by": ["plugin_id", "entry"],
+            "plugin_id": ["local:alpha"],
+            "entry": [],
+            "request_kind": ["chat"],
+        }),
+    )
+    .await;
+    assert_eq!(attempts["result"]["isError"], false, "{attempts}");
+
+    // Invalid list type → invalid_request with details.field.
+    let bad = mcp_call(&h, "admin_analytics_query", json!({ "group_by": 123 })).await;
+    assert_eq!(bad["result"]["isError"], true, "{bad}");
+    let error: Value = serde_json::from_str(
+        bad["result"]["content"][0]["text"]
             .as_str()
             .expect("mcp error text"),
     )

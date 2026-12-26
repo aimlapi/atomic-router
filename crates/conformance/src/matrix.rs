@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 /// The exact contract string (D84).
-pub const CONTRACT: &str = "atomic-router:provider@0.2.0";
+pub const CONTRACT: &str = "atomic-router:provider@0.3.0";
 const PLUGIN_KEY: &str = "local:conformance";
 
 const DESCRIBE_MS: u64 = 5_000;

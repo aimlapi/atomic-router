@@ -226,9 +226,29 @@ pub fn admin_op(attr: TokenStream, item: TokenStream) -> TokenStream {
             ctl: &crate::Control,
             args: serde_json::Value,
         ) -> Result<serde_json::Value, atomic_router_shared::error::RouterError> {
-            let args: #args_type = match serde_json::from_value(args) {
+            let args: #args_type = match serde_json::to_string(&args)
+                .map_err(|error| (String::new(), error.to_string()))
+                .and_then(|text| {
+                    let mut de = serde_json::Deserializer::from_str(&text);
+                    serde_path_to_error::deserialize(&mut de).map_err(|error| {
+                        let path = error.path().to_string();
+                        let field = if !path.is_empty() && path != "." {
+                            path.split('.').next().unwrap_or_default().to_string()
+                        } else {
+                            // Missing-field errors have no path; extract `field`.
+                            let message = error.inner().to_string();
+                            message
+                                .split('`')
+                                .nth(1)
+                                .unwrap_or_default()
+                                .to_string()
+                        };
+                        (field, error.inner().to_string())
+                    })
+                })
+            {
                 Ok(args) => args,
-                Err(error) => {
+                Err((field, message)) => {
                     tracing::info!(
                         op = #mcp,
                         surface = "mcp",
@@ -236,10 +256,12 @@ pub fn admin_op(attr: TokenStream, item: TokenStream) -> TokenStream {
                         error_code = "invalid_request",
                         "admin op"
                     );
-                    return Err(atomic_router_shared::error::RouterError::new(
+                    let error = atomic_router_shared::error::RouterError::new(
                         atomic_router_shared::error::ErrorKind::InvalidRequest,
-                        error.to_string(),
-                    ));
+                        message,
+                    );
+                    let error = if field.is_empty() { error } else { error.with_field(field.as_str()) };
+                    return Err(error);
                 }
             };
             let result = ctl.#fn_name(args).await;

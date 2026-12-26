@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.3.0";
 const DEFAULT_BASE_URL: &str = "https://api.aimlapi.com/v1";
 const DEFAULT_TOOLS_BASE_URL: &str = "https://tools.aimlapi.com";
 const CHAT_REQUEST_SCHEMA: &str = "atomic-router.chat.request/v1";
@@ -1985,7 +1985,7 @@ mod tests {
     #[test]
     fn descriptor_validates_against_contract_limits() {
         let descriptor = descriptor();
-        assert_eq!(descriptor.contract, "atomic-router:provider@0.2.0");
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.3.0");
         assert!(descriptor.models.len() <= 8192);
         assert!(descriptor.entries.len() <= 8192);
         assert!(descriptor.settings.len() <= 64);

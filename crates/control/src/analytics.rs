@@ -13,6 +13,7 @@ use axum::http::{StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
+use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -20,6 +21,49 @@ use crate::Control;
 
 fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
     RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
+}
+
+/// Accepts a comma-separated string OR a JSON array of strings for list-like MCP args
+/// (L5: agents send `["model"]`, curl sends `group_by=model`); null/absent → None.
+fn string_or_list<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct StringOrList;
+    impl<'de> Visitor<'de> for StringOrList {
+        type Value = Option<String>;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a string or an array of strings")
+        }
+        fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+        fn visit_some<D2: Deserializer<'de>>(
+            self,
+            deserializer: D2,
+        ) -> Result<Self::Value, D2::Error> {
+            deserializer.deserialize_any(self)
+        }
+        fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+            Ok(Some(value.to_string()))
+        }
+        fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+            Ok(Some(value))
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+            let mut items: Vec<String> = Vec::new();
+            while let Some(value) = seq.next_element::<Option<String>>()? {
+                if let Some(value) = value {
+                    items.push(value);
+                }
+            }
+            Ok(Some(items.join(",")))
+        }
+    }
+    deserializer.deserialize_any(StringOrList)
 }
 
 fn analytics_error(error: AnalyticsError) -> RouterError {
@@ -66,6 +110,7 @@ pub struct AnalyticsArgs {
     /// Comma-separated dimensions (0–2). requests: model,kind,status,wire_format,error_code;
     /// attempts: plugin_id,provider_model,entry,kind,status,error_code,request_kind.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub group_by: Option<String>,
     /// Order key: bucket_start, requests, errors, error_rate, tokens_in, tokens_out,
     /// cached_tokens_in, cost_usd, latency_ms_avg or latency_ms_max.
@@ -85,36 +130,47 @@ pub struct AnalyticsArgs {
     pub limit: Option<i64>,
     /// Comma list from `p50,p95,p99`; opt-in raw percentiles (source=requests only).
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub percentiles: Option<String>,
     /// Requests source: comma-separated exact `requests.model` values.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub model: Option<String>,
     /// Comma list: `requests.kind` for source=requests, attempt kind (model|tool|media) for attempts.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub kind: Option<String>,
     /// Attempts source only: owning `requests.kind` filter.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub request_kind: Option<String>,
     /// Comma list: ok, error, cancelled (attempts also timeout).
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub status: Option<String>,
     /// Requests source only: wire format filter.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub wire_format: Option<String>,
     /// Comma list of exact error codes.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub error_code: Option<String>,
     /// Attempts source: provider plugin id (alias `provider` also accepted).
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub plugin_id: Option<String>,
     /// Alias of `plugin_id` (attempts source).
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub provider: Option<String>,
     /// Attempts source: resolved provider model.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub provider_model: Option<String>,
     /// Attempts source: tool/media entry name.
     #[arg(query)]
+    #[serde(default, deserialize_with = "string_or_list")]
     pub entry: Option<String>,
     /// REST response format: `json` or `csv` (MCP always returns JSON).
     #[arg(query)]
@@ -229,9 +285,13 @@ fn report_json(report: &AnalyticsReport) -> Value {
 }
 
 /// RFC 4180 field escaping plus a leading apostrophe for spreadsheet formula sigils
-/// (`=`, `+`, `-`, `@`).
+/// (`=`, `+`, `-`, `@`), also when preceded by leading whitespace/tab/CR (L7), plus
+/// fields starting with tab or CR themselves.
 fn csv_escape(value: &str) -> String {
-    let guarded = if value.starts_with(['=', '+', '-', '@']) {
+    let trimmed = value.trim_start_matches([' ', '\t', '\r', '\n']);
+    let guarded = if trimmed.starts_with(['=', '+', '-', '@', '\t', '\r'])
+        || value.starts_with(['\t', '\r'])
+    {
         format!("'{value}")
     } else {
         value.to_string()
@@ -403,22 +463,28 @@ pub(crate) async fn analytics_csv_middleware(
     if !csv {
         return next.run(request).await;
     }
-    let result = args_from_query(&query)
-        .and_then(|args| control.analytics_csv(&args))
-        .map(|body| {
-            (
-                StatusCode::OK,
-                [
-                    (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
-                    (
-                        header::CONTENT_DISPOSITION,
-                        "attachment; filename=\"analytics.csv\"".to_string(),
-                    ),
-                ],
-                body,
-            )
-                .into_response()
-        });
+    let result = match args_from_query(&query) {
+        Ok(args) => control.analytics_csv(&args).await,
+        Err(error) => Err(error),
+    }
+    .map(|body| {
+        (
+            StatusCode::OK,
+            [
+                (header::CONTENT_TYPE, "text/csv; charset=utf-8".to_string()),
+                (
+                    header::CONTENT_DISPOSITION,
+                    "attachment; filename=\"analytics.csv\"".to_string(),
+                ),
+                (
+                    header::HeaderName::from_static("x-content-type-options"),
+                    "nosniff".to_string(),
+                ),
+            ],
+            body,
+        )
+            .into_response()
+    });
     match &result {
         Ok(_) => tracing::info!(
             op = "admin_analytics_query",
@@ -438,7 +504,9 @@ pub(crate) async fn analytics_csv_middleware(
 }
 
 impl Control {
-    fn analytics_report(
+    /// Parses the args and runs the blocking SQLite analytics query on the blocking pool
+    /// (M3: a 3 s query must not stall a Tokio worker thread).
+    async fn analytics_report(
         &self,
         args: &AnalyticsArgs,
         now_ms: i64,
@@ -450,13 +518,30 @@ impl Control {
         if let Some(limit) = limit_override {
             query.limit = limit;
         }
-        self.db.analytics_query(&query).map_err(analytics_error)
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || db.analytics_query(&query))
+            .await
+            .map_err(|error| {
+                RouterError::new(ErrorKind::Internal, format!("analytics task: {error}"))
+            })?
+            .map_err(analytics_error)
     }
 
     /// RFC 4180 CSV (CRLF) of the analytics query, capped at 50,000 rows (D251); REST only.
-    pub(crate) fn analytics_csv(&self, args: &AnalyticsArgs) -> Result<String, RouterError> {
-        let report =
-            self.analytics_report(args, crate::plugins::now_ms(), Some(ANALYTICS_CSV_MAX_ROWS))?;
+    pub(crate) async fn analytics_csv(&self, args: &AnalyticsArgs) -> Result<String, RouterError> {
+        self.analytics_csv_with_limit(args, ANALYTICS_CSV_MAX_ROWS)
+            .await
+    }
+
+    /// [`analytics_csv`] with an explicit row cap (tests exercise truncation cheaply).
+    pub(crate) async fn analytics_csv_with_limit(
+        &self,
+        args: &AnalyticsArgs,
+        limit: i64,
+    ) -> Result<String, RouterError> {
+        let report = self
+            .analytics_report(args, crate::plugins::now_ms(), Some(limit))
+            .await?;
         Ok(report_csv(&report))
     }
 
@@ -465,7 +550,9 @@ impl Control {
     /// grouped by up to two dimensions and optionally bucketed by hour/day/week/month;
     /// returns flat rows plus filter-wide totals.
     async fn analytics_query(&self, args: AnalyticsArgs) -> Result<Value, RouterError> {
-        let report = self.analytics_report(&args, crate::plugins::now_ms(), None)?;
+        let report = self
+            .analytics_report(&args, crate::plugins::now_ms(), None)
+            .await?;
         Ok(report_json(&report))
     }
 }
@@ -716,15 +803,15 @@ mod tests {
     async fn analytics_csv_has_crlf_header_and_formula_safety() {
         let (_dir, control) = control();
         let ts = 1_800_000_000_000i64;
-        let request = request("req-x", ts, "=evil", 0.5);
-        let attempt = attempt("att-x", "req-x", ts, 0.5);
-        control.db.insert_request(&request, &[attempt]).unwrap();
+        let req_x = request("req-x", ts, "=evil", 0.5);
+        let att_x = attempt("att-x", "req-x", ts, 0.5);
+        control.db.insert_request(&req_x, &[att_x]).unwrap();
         let mut args = base_args("requests");
         args.from = Some((ts - 1000).to_string());
         args.to = Some((ts + 1000).to_string());
         args.bucket = Some("none".to_string());
         args.group_by = Some("model".to_string());
-        let csv = control.analytics_csv(&args).expect("csv");
+        let csv = control.analytics_csv(&args).await.expect("csv");
         assert!(csv.ends_with("\r\n"));
         let mut lines = csv.split("\r\n");
         assert_eq!(
@@ -734,6 +821,22 @@ mod tests {
         let row = lines.next().unwrap();
         assert!(row.contains(",'=evil,"), "{row}");
         assert!(row.contains(",0.5,"), "{row}");
+
+        // Leading whitespace/tab/CR before a sigil is guarded too (L7).
+        for (index, model) in [" =evil", "\t=evil", "\r=evil"].iter().enumerate() {
+            let id = format!("req-ws-{index}");
+            let att_id = format!("att-ws-{index}");
+            let req_ws = request(&id, ts + 1 + index as i64, model, 0.1);
+            let att_ws = attempt(&att_id, &id, ts + 1 + index as i64, 0.1);
+            control.db.insert_request(&req_ws, &[att_ws]).unwrap();
+            let mut args = base_args("requests");
+            args.from = Some((ts - 1000).to_string());
+            args.to = Some((ts + 1000).to_string());
+            args.bucket = Some("none".to_string());
+            args.group_by = Some("model".to_string());
+            let csv = control.analytics_csv(&args).await.expect("csv");
+            assert!(csv.contains("'="), "escaped {model:?}: {csv:?}");
+        }
     }
 
     #[tokio::test]
@@ -809,6 +912,10 @@ mod tests {
         assert_eq!(
             response.headers().get(header::CONTENT_DISPOSITION).unwrap(),
             "attachment; filename=\"analytics.csv\""
+        );
+        assert_eq!(
+            response.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
         );
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -917,5 +1024,69 @@ mod tests {
     #[test]
     fn bucket_enum_is_public() {
         assert_eq!(AnalyticsBucket::Hour.as_str(), "hour");
+    }
+
+    #[test]
+    fn csv_escape_guards_leading_whitespace_tab_and_cr() {
+        assert_eq!(csv_escape("=evil"), "'=evil");
+        assert_eq!(csv_escape(" =evil"), "' =evil");
+        assert_eq!(csv_escape("\t=evil"), "'\t=evil");
+        assert_eq!(csv_escape("\r=evil"), "\"'\r=evil\"");
+        assert_eq!(csv_escape("\tplain"), "'\tplain");
+        assert_eq!(csv_escape("plain"), "plain");
+    }
+
+    #[test]
+    fn analytics_timeout_error_carries_production_deadline_envelope() {
+        let error = analytics_error(AnalyticsError::Timeout);
+        assert_eq!(error.kind, ErrorKind::Timeout);
+        assert_eq!(error.status, 504);
+        assert_eq!(
+            error.details.as_ref().unwrap()["deadline"],
+            "analytics_query_ms"
+        );
+    }
+
+    #[tokio::test]
+    async fn analytics_csv_limits_rows_with_explicit_cap() {
+        let (_dir, control) = control();
+        let ts = 1_800_000_000_000i64;
+        for (index, model) in ["m1", "m2", "m3"].iter().enumerate() {
+            let request = request(&format!("req-{index}"), ts + index as i64, model, 0.1);
+            let attempt = attempt(&format!("att-{index}"), &format!("req-{index}"), ts, 0.1);
+            control.db.insert_request(&request, &[attempt]).unwrap();
+        }
+        let mut args = base_args("requests");
+        args.from = Some((ts - 1000).to_string());
+        args.to = Some((ts + 1000).to_string());
+        args.bucket = Some("none".to_string());
+        args.group_by = Some("model".to_string());
+        let csv = control
+            .analytics_csv_with_limit(&args, 2)
+            .await
+            .expect("csv");
+        assert_eq!(csv.lines().count(), 3, "header + 2 rows: {csv}");
+        assert!(csv.ends_with("\r\n"));
+    }
+
+    #[tokio::test]
+    async fn analytics_queries_can_run_concurrently() {
+        let (_dir, control) = control();
+        let ts = 1_800_000_000_000i64;
+        let request = request("req-c", ts, "m1", 0.1);
+        let attempt = attempt("att-c", "req-c", ts, 0.1);
+        control.db.insert_request(&request, &[attempt]).unwrap();
+        let mut args = base_args("requests");
+        args.from = Some((ts - 1000).to_string());
+        args.to = Some((ts + 1000).to_string());
+        let mut attempts = base_args("attempts");
+        attempts.group_by = Some("plugin_id".to_string());
+        attempts.order_by = Some("bucket_start".to_string());
+        let (a, b) = tokio::join!(
+            control.analytics_query(args),
+            control.analytics_query(attempts)
+        );
+        assert!(a.is_ok(), "{a:?}");
+        assert!(b.is_ok(), "{b:?}");
     }
 }

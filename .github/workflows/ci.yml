@@ -105,6 +105,11 @@ jobs:
       - name: cargo machete (unused dependencies)
         run: cargo machete --skip-target-dir
 
+      - uses: taiki-e/install-action@cargo-deny
+
+      - name: cargo deny check bans (D254)
+        run: cargo deny --offline check bans
+
       - name: Workspace tests
         run: cargo test --workspace $EXCLUDES
 

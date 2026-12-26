@@ -54,39 +54,42 @@ fn header_u64(headers: &axum::http::HeaderMap, name: &str) -> Option<u64> {
 }
 
 /// Resolves the streaming timeout keys from config plus the opt-in request headers
-/// (D248): `0` disables, values clamp to 30 days (keepalive `1000..=300000`), a
-/// malformed value is ignored.
+/// (D248, L1): a `0` header disables that deadline for this request (all four headers);
+/// a nonzero header is clamped to 30 days and to the config value when it is > 0 (the
+/// config max). Malformed headers are ignored. Keepalive clamps to 1000..=300000 ms.
 fn request_timeouts(
     config: &crate::IngressConfig,
     headers: &axum::http::HeaderMap,
 ) -> RequestTimeouts {
     let max = atomic_router_shared::validate::MAX_TIMEOUT_MS;
-    let override_ms = |name: &str| -> Option<Option<Duration>> {
+    let clamp_override = |name: &str, config_ms: u64, max_ms: u64| -> Option<Option<Duration>> {
         if !config.allow_request_override {
             return None;
         }
         header_u64(headers, name).map(|value| match value {
             0 => None,
-            value => Some(Duration::from_millis(value.min(max))),
+            value => {
+                let mut ms = value.min(max).min(max_ms);
+                if config_ms > 0 {
+                    ms = ms.min(config_ms);
+                }
+                Some(Duration::from_millis(ms))
+            }
         })
     };
-    let first_event = match override_ms(HEADER_FIRST_EVENT_MS) {
+    let first_event = match clamp_override(HEADER_FIRST_EVENT_MS, config.first_event_ms, max) {
         Some(value) => value,
         None => opt_ms(config.first_event_ms),
     };
-    let idle = match override_ms(HEADER_IDLE_MS) {
+    let idle = match clamp_override(HEADER_IDLE_MS, config.idle_ms, max) {
         Some(value) => value,
         None => opt_ms(config.idle_ms),
     };
-    let keepalive = if config.allow_request_override
-        && let Some(value) = header_u64(headers, HEADER_KEEPALIVE_MS)
-    {
-        match value {
-            0 => None,
-            value => Some(Duration::from_millis(value.clamp(1000, 300_000))),
-        }
-    } else {
-        opt_ms(config.keepalive_ms)
+    let keepalive = match clamp_override(HEADER_KEEPALIVE_MS, config.keepalive_ms, 300_000) {
+        Some(value) => value.map(|duration| {
+            Duration::from_millis((duration.as_millis() as u64).clamp(1000, 300_000))
+        }),
+        None => opt_ms(config.keepalive_ms),
     };
     RequestTimeouts {
         first_event,
@@ -96,7 +99,8 @@ fn request_timeouts(
 }
 
 /// Resolves the request-level `total_ms` deadline (config plus the opt-in
-/// `x-atomic-router-timeout-ms` cap, D248).
+/// `x-atomic-router-timeout-ms` cap, D248; L1: `0` disables for this request and a
+/// nonzero header is clamped to 30 days and to the config `total_ms` when > 0).
 fn total_deadline(
     config: &crate::IngressConfig,
     headers: &axum::http::HeaderMap,
@@ -108,11 +112,11 @@ fn total_deadline(
         match value {
             0 => None,
             value => {
-                let value = Duration::from_millis(value.min(max));
-                Some(match opt_ms(config.total_ms) {
-                    Some(config) => config.min(value),
-                    None => value,
-                })
+                let mut ms = value.min(max);
+                if config.total_ms > 0 {
+                    ms = ms.min(config.total_ms);
+                }
+                Some(Duration::from_millis(ms))
             }
         }
     } else {
@@ -2056,4 +2060,101 @@ async fn run_stream(
         .body(Body::from_stream(body_stream))
         .map_err(|error| internal(format!("build stream response: {error}")))?;
     Ok(errors::with_request_id(response, &request_id))
+}
+
+#[cfg(test)]
+mod timeout_header_tests {
+    use super::*;
+    use axum::http::HeaderMap;
+
+    fn config() -> crate::IngressConfig {
+        crate::IngressConfig {
+            body_limit_bytes: 1024,
+            first_event_ms: 500,
+            idle_ms: 1000,
+            nonstream_ms: 0,
+            total_ms: 2000,
+            keepalive_ms: 15000,
+            tool_run_ms: 0,
+            media_ms: 0,
+            decision_ms: 0,
+            audio_ms: 0,
+            embedding_ms: 0,
+            realtime_idle_s: 0,
+            realtime_max_s: 0,
+            allow_request_override: true,
+            max_realtime_sessions: 1,
+            tool_rounds: 0,
+            refresh_min_interval_ms: 0,
+            system_prompt: None,
+            tools_merge: atomic_router_translation::CatalogToolMode::Off,
+            tools_merge_max: 0,
+            budget_usd: 0.0,
+            budget_period: String::new(),
+            data_tokens: Vec::new(),
+            allowed_origins: Vec::new(),
+            rate_limit_rpm: 0,
+        }
+    }
+
+    fn headers(pairs: &[(&str, &str)]) -> HeaderMap {
+        let mut map = HeaderMap::new();
+        for (name, value) in pairs {
+            map.insert(
+                axum::http::HeaderName::from_bytes(name.as_bytes()).unwrap(),
+                value.parse().unwrap(),
+            );
+        }
+        map
+    }
+
+    #[test]
+    fn headers_clamp_to_config_and_zero_disables() {
+        let cfg = config();
+        let t = request_timeouts(
+            &cfg,
+            &headers(&[
+                ("x-atomic-router-first-event-ms", "999999999999"),
+                ("x-atomic-router-idle-ms", "50"),
+                ("x-atomic-router-keepalive-ms", "10"),
+            ]),
+        );
+        assert_eq!(t.first_event, Some(Duration::from_millis(500)));
+        assert_eq!(t.idle, Some(Duration::from_millis(50)));
+        assert_eq!(t.keepalive, Some(Duration::from_millis(1000)));
+        let deadline = total_deadline(
+            &cfg,
+            &headers(&[("x-atomic-router-timeout-ms", "999999999999")]),
+        );
+        let now = tokio::time::Instant::now();
+        assert!(deadline.unwrap() <= now + Duration::from_millis(2000));
+
+        // 0 disables for the request for all four headers.
+        let t = request_timeouts(
+            &cfg,
+            &headers(&[
+                ("x-atomic-router-first-event-ms", "0"),
+                ("x-atomic-router-idle-ms", "0"),
+                ("x-atomic-router-keepalive-ms", "0"),
+            ]),
+        );
+        assert!(t.first_event.is_none());
+        assert!(t.idle.is_none());
+        assert!(t.keepalive.is_none());
+        assert!(total_deadline(&cfg, &headers(&[("x-atomic-router-timeout-ms", "0")])).is_none());
+    }
+
+    #[test]
+    fn header_can_lower_but_not_raise_the_config_maximum() {
+        let cfg = config();
+        let t = request_timeouts(
+            &cfg,
+            &headers(&[
+                ("x-atomic-router-first-event-ms", "10"),
+                ("x-atomic-router-idle-ms", "10"),
+            ]),
+        );
+        assert_eq!(t.first_event, Some(Duration::from_millis(10)));
+        assert_eq!(t.idle, Some(Duration::from_millis(10)));
+    }
 }

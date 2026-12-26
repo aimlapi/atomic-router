@@ -171,6 +171,16 @@ fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `(scheme, host, port)` of a URL; `None` for an unparseable URL.
+fn url_origin(url: &str) -> Option<(String, String, Option<u16>)> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    Some((
+        parsed.scheme().to_string(),
+        parsed.host_str().unwrap_or_default().to_string(),
+        parsed.port_or_known_default(),
+    ))
+}
+
 impl Host for HostState {
     fn get_setting(&mut self, name: String) -> impl Future<Output = Option<String>> + Send {
         let value = self.settings.get(&name).map(str::to_string);
@@ -189,10 +199,12 @@ impl Host for HostState {
                 .map_err(|error| format!("invalid method: {error}"))?;
             let mut body = request.body;
             let mut current = request.url;
+            let mut headers = request.headers;
+            let mut origin = url_origin(&current);
             let mut redirects = 0usize;
             loop {
                 let mut builder = client.request(method.clone(), &current);
-                for (name, value) in &request.headers {
+                for (name, value) in &headers {
                     builder = builder.header(name.as_str(), value.as_str());
                 }
                 if let Some(body) = &body {
@@ -214,6 +226,16 @@ impl Host for HostState {
                     url_allowed(next.as_str(), &hosts).map_err(|error| {
                         format!("redirect target is not in the plugin's allowlist: {error}")
                     })?;
+                    // L12: strip credential headers when the redirect changes origin
+                    // (scheme/host/port); same-origin redirects keep them.
+                    let next_origin = url_origin(next.as_str());
+                    if next_origin != origin {
+                        headers.retain(|(name, _)| {
+                            !name.eq_ignore_ascii_case("authorization")
+                                && !name.eq_ignore_ascii_case("x-api-key")
+                        });
+                        origin = next_origin;
+                    }
                     if matches!(status.as_u16(), 301..=303) && method != reqwest::Method::HEAD {
                         method = reqwest::Method::GET;
                         body = None;

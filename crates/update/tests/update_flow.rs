@@ -27,6 +27,9 @@ use atomic_router_update::{
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
+/// Serializes tests that mutate process env / call detect_mode while applying.
+static ENV_SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 const TEST_PUBKEY: &str = "untrusted comment: minisign public key 7DCD249CEBF0FF6C\nRWRs//DrnCTNffNX8hNlE4LRmsOVV18yjy5B6+NoFNo1+jGarQAaIEDb\n";
 
 fn fixture_dir() -> PathBuf {
@@ -328,7 +331,7 @@ async fn stable_check_stages_verifies_and_persists() {
     assert_eq!(persisted.status, UpdateStatus::Staged);
     assert_eq!(persisted.latest.as_ref().unwrap().version, "9.9.9");
     let staged = persisted.staged.clone().unwrap();
-    assert_eq!(staged.sha256, fixture_sha());
+    assert_eq!(staged.sha256, sha256_hex(&fs::read(&staged.path).unwrap()));
     assert_eq!(staged.size, asset_bytes().len() as u64);
     assert!(staged.signature_verified);
     assert!(Path::new(&staged.path).is_file());
@@ -1031,7 +1034,8 @@ fn write_staged_state(managed: &Path, script_version_line: &str) -> StagedBinary
     fs::create_dir_all(&staged_dir).unwrap();
     let binary = staged_dir.join("atomic-router");
     let script = format!("#!/bin/sh\nprintf 'atomic-router {script_version_line}\\n'\n");
-    fs::write(&binary, script).unwrap();
+    fs::write(&binary, script.as_bytes()).unwrap();
+    let staged_sha = sha256_hex(script.as_bytes());
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1041,8 +1045,8 @@ fn write_staged_state(managed: &Path, script_version_line: &str) -> StagedBinary
         version: "9.9.9".into(),
         tag: "v9.9.9".into(),
         path: binary.to_string_lossy().into_owned(),
-        sha256: "ab".repeat(32),
-        size: 10,
+        sha256: staged_sha.clone(),
+        size: script.len() as u64,
         signature_verified: true,
         verified_at: now_rfc3339(),
     };
@@ -1053,8 +1057,8 @@ fn write_staged_state(managed: &Path, script_version_line: &str) -> StagedBinary
         tag: "v9.9.9".into(),
         release_url: "u".into(),
         asset: asset(),
-        size: Some(10),
-        sha256: Some("ab".repeat(32)),
+        size: Some(script.len() as u64),
+        sha256: Some(staged_sha.clone()),
         signature_verified: true,
     });
     state.staged = Some(staged.clone());
@@ -1064,6 +1068,7 @@ fn write_staged_state(managed: &Path, script_version_line: &str) -> StagedBinary
 
 #[tokio::test]
 async fn apply_backs_up_writes_pending_renames_and_signals_restart() {
+    let _serial = ENV_SERIAL.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let managed = dir.path().join("managed");
     fs::create_dir_all(managed.join("bin")).unwrap();
@@ -1464,8 +1469,9 @@ async fn mark_ready_clears_pending_and_refreshes_plugins() {
 // Restart mode detection via real env vars
 // ---------------------------------------------------------------------------------------------
 
-#[test]
-fn restart_mode_detects_service_supervisor_env_vars() {
+#[tokio::test]
+async fn restart_mode_detects_service_supervisor_env_vars() {
+    let _serial = ENV_SERIAL.lock().await;
     use atomic_router_update::apply::SERVICE_ENV_VARS;
     fn clear() {
         for name in SERVICE_ENV_VARS {
@@ -1482,6 +1488,10 @@ fn restart_mode_detects_service_supervisor_env_vars() {
         assert_eq!(detect_mode(), RestartMode::Service, "{name}");
         clear();
     }
+    // XPC_SERVICE_NAME=0 is the macOS non-XPC sentinel: foreground (M1).
+    unsafe { std::env::set_var("XPC_SERVICE_NAME", "0") };
+    assert_eq!(detect_mode(), RestartMode::Foreground);
+    clear();
     unsafe { std::env::set_var("JOURNAL_STREAM", "8:12345") };
     assert_eq!(detect_mode(), RestartMode::Service);
     clear();
@@ -1494,8 +1504,11 @@ fn restart_mode_detects_service_supervisor_env_vars() {
 
 #[tokio::test]
 async fn check_now_is_single_flight() {
-    let server = MockServer::start(|req| {
+    let arrived = Arc::new(tokio::sync::Notify::new());
+    let arrived_handler = Arc::clone(&arrived);
+    let server = MockServer::start(move |req| {
         if req.path == "/aimlapi/atomic-router/releases/latest" {
+            arrived_handler.notify_one();
             std::thread::sleep(Duration::from_millis(300));
         }
         stable_ok(req)
@@ -1507,10 +1520,233 @@ async fn check_now_is_single_flight() {
         let service = Arc::clone(&service);
         tokio::spawn(async move { service.check_now().await })
     };
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("first check reached the server");
     let second = service.check_now().await;
     assert_eq!(second.status, UpdateStatus::Checking);
     let first_info = first.await.unwrap();
     assert_eq!(first_info.status, UpdateStatus::Staged, "{first_info:?}");
     assert_eq!(server.count("/aimlapi/atomic-router/releases/latest"), 1);
+}
+
+#[tokio::test]
+async fn apply_reverifies_staged_binary_hash_signature_and_semver() {
+    let _serial = ENV_SERIAL.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let load = |managed: &Path, install_path: &Path| {
+        UpdateService::load_with_endpoints(
+            config(),
+            managed.to_path_buf(),
+            install_path.to_path_buf(),
+            "http://127.0.0.1:1".into(),
+            "http://127.0.0.1:1".into(),
+            None,
+        )
+    };
+
+    // Tampered staged file (hash mismatch) is rejected before the install path changes.
+    let managed = dir.path().join("managed-hash");
+    fs::create_dir_all(managed.join("bin")).unwrap();
+    let install = managed.join("bin/atomic-router");
+    fs::write(&install, b"old").unwrap();
+    let staged = write_staged_state(&managed, "9.9.9");
+    fs::write(
+        &staged.path,
+        b"#!/bin/sh\nprintf 'atomic-router 9.9.9\\n'\n#tampered\n",
+    )
+    .unwrap();
+    let service = load(&managed, &install);
+    let err = service.apply().await.unwrap_err();
+    assert!(matches!(err, ApplyError::Verify(_)), "{err:?}");
+    assert_eq!(err.reason(), "staged_verification_failed");
+    assert_eq!(fs::read(&install).unwrap(), b"old");
+
+    // signature_verified = false is rejected.
+    let managed = dir.path().join("managed-sig");
+    fs::create_dir_all(managed.join("bin")).unwrap();
+    let install = managed.join("bin/atomic-router");
+    fs::write(&install, b"old").unwrap();
+    write_staged_state(&managed, "9.9.9");
+    let state_dir = managed.join("updates");
+    let mut state = load_state(&state_dir);
+    state.staged.as_mut().unwrap().signature_verified = false;
+    save_state(&state_dir, &state).unwrap();
+    let service = load(&managed, &install);
+    let err = service.apply().await.unwrap_err();
+    assert!(matches!(err, ApplyError::Verify(_)), "{err:?}");
+    assert_eq!(fs::read(&install).unwrap(), b"old");
+
+    // Non-semver staged version is rejected (before any path join / rename).
+    let managed = dir.path().join("managed-semver");
+    fs::create_dir_all(managed.join("bin")).unwrap();
+    let install = managed.join("bin/atomic-router");
+    fs::write(&install, b"old").unwrap();
+    write_staged_state(&managed, "9.9.9");
+    let state_dir = managed.join("updates");
+    let mut state = load_state(&state_dir);
+    state.staged.as_mut().unwrap().version = "../evil".into();
+    save_state(&state_dir, &state).unwrap();
+    let service = load(&managed, &install);
+    let err = service.apply().await.unwrap_err();
+    assert!(matches!(err, ApplyError::Verify(_)), "{err:?}");
+    assert_eq!(fs::read(&install).unwrap(), b"old");
+}
+
+#[tokio::test]
+async fn mark_ready_ignores_non_semver_pending_version_for_path_join() {
+    let dir = tempfile::tempdir().unwrap();
+    let managed = dir.path().join("managed");
+    let state_dir = managed.join("updates");
+    let sentinel = dir.path().join("evil");
+    fs::create_dir_all(&sentinel).unwrap();
+    fs::write(sentinel.join("keep"), b"keep").unwrap();
+    let mut state = UpdateState::default();
+    state.status = UpdateStatus::Applying;
+    state.pending = Some(atomic_router_update::Pending {
+        from_version: "0.3.0".into(),
+        to_version: "../evil".into(),
+        boots: 0,
+        backup_path: "/tmp/backup".into(),
+        started_at: now_rfc3339(),
+    });
+    save_state(&state_dir, &state).unwrap();
+    let service = UpdateService::load_with_endpoints(
+        config(),
+        managed.clone(),
+        managed.join("bin/atomic-router"),
+        "http://127.0.0.1:1".into(),
+        "http://127.0.0.1:1".into(),
+        None,
+    );
+    service.mark_ready();
+    // A pending whose to_version is not this running version is not cleared by mark_ready
+    // (and its non-semver value is never joined with `../evil` for remove_dir_all).
+    assert!(service.state_snapshot().pending.is_some());
+    assert!(
+        sentinel.join("keep").exists(),
+        "a non-semver to_version must not be joined into a remove_dir_all path"
+    );
+}
+
+#[tokio::test]
+async fn prerelease_non_https_release_url_falls_back_to_constructed_url() {
+    let server = MockServer::start(|req| {
+        if req.path.starts_with("/repos/aimlapi/atomic-router/releases") {
+            let assets = format!(
+                "[{{\"name\":\"{}\",\"size\":{},\"browser_download_url\":\"{}\",\"digest\":null}}]",
+                asset(),
+                asset_bytes().len(),
+                asset()
+            );
+            let body = format!(
+                "[{{\"tag_name\":\"v9.9.9\",\"html_url\":\"javascript:alert(1)\",\"draft\":false,\"prerelease\":true,\"assets\":{assets}}}]"
+            );
+            return Response::ok(body).header("ETag", "\"e\"");
+        }
+        stable_ok(req)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let service = service_at(dir.path(), server.base(), server.base(), "prerelease", None);
+    let info = service.check_now().await;
+    assert_eq!(info.status, UpdateStatus::Staged, "{info:?}");
+    assert_eq!(
+        info.latest.as_ref().unwrap().release_url,
+        format!(
+            "{}/aimlapi/atomic-router/releases/tag/v9.9.9",
+            server.base()
+        )
+    );
+}
+
+#[tokio::test]
+async fn background_loop_checks_after_initial_delay_and_backs_off() {
+    // M6: run_loop is disabled/no-op when enabled=false or interval=0.
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config();
+    cfg.enabled = false;
+    let service = UpdateService::load_with_endpoints(
+        cfg,
+        dir.path().join("managed"),
+        dir.path().join("bin/atomic-router"),
+        "http://127.0.0.1:1".into(),
+        "http://127.0.0.1:1".into(),
+        None,
+    );
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(atomic_router_update::r#loop::run_loop(service, rx));
+    tx.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("disabled loop exits on shutdown")
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn background_loop_runs_check_then_backs_off_after_failure() {
+    let server = MockServer::start(|req| {
+        if req.path == "/aimlapi/atomic-router/releases/latest" {
+            return Response::status(500);
+        }
+        stable_ok(req)
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cfg = config();
+    cfg.check_interval_s = 3600;
+    let service = UpdateService::load_with_endpoints(
+        cfg,
+        dir.path().join("managed"),
+        dir.path().join("bin/atomic-router"),
+        server.base().to_string(),
+        server.base().to_string(),
+        None,
+    );
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    let handle = tokio::spawn(atomic_router_update::r#loop::run_loop(
+        Arc::clone(&service),
+        rx,
+    ));
+    // Let run_loop register its initial sleep, then advance past 90..180 s.
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(200)).await;
+    for _ in 0..200 {
+        if server.count("/aimlapi/atomic-router/releases/latest") >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let first_count = server.count("/aimlapi/atomic-router/releases/latest");
+    assert_eq!(
+        first_count, 1,
+        "one background check after the initial delay"
+    );
+    let state = service.state_snapshot();
+    assert!(state.backoff.failures >= 1);
+    // Failure backoff is ~1 h: well before that no second check, after it one fires.
+    tokio::time::advance(Duration::from_secs(600)).await;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        server.count("/aimlapi/atomic-router/releases/latest"),
+        1,
+        "backoff suppresses the next check"
+    );
+    tokio::time::advance(Duration::from_secs(4000)).await;
+    for _ in 0..200 {
+        if server.count("/aimlapi/atomic-router/releases/latest") >= 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        server.count("/aimlapi/atomic-router/releases/latest") >= 2,
+        "a check runs after the backoff"
+    );
+    tx.send(true).unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
 }

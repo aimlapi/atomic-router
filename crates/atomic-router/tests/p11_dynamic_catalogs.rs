@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use harness::Harness;
 use serde_json::{Value, json};
 
-const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.3.0";
 
 fn dynamic_wasm_bytes() -> Vec<u8> {
     static BUILT: OnceLock<Vec<u8>> = OnceLock::new();

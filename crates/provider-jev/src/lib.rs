@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.3.0";
 const DEFAULT_BASE_URL: &str = "https://api.typesafe.ai";
 const CATALOG_TTL_S: u32 = 86_400;
 const FORWARDED_ERROR_MAX_CHARS: usize = 500;
@@ -453,7 +453,7 @@ mod tests {
     #[test]
     fn descriptor_matches_d150() {
         let descriptor = descriptor_from_snapshot(None);
-        assert_eq!(descriptor.contract, "atomic-router:provider@0.2.0");
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.3.0");
         assert_eq!(descriptor.catalog_ttl_s, 86_400);
         assert!(descriptor.entries.is_empty());
         assert!(descriptor.skills.is_empty());

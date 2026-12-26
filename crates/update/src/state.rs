@@ -299,7 +299,7 @@ impl UpdateInfo {
             ignored_version: state.ignored_version.clone(),
             applying,
             rolled_back: state.rolled_back,
-            restart_required: staged && !applying,
+            restart_required: enabled && staged && !applying,
             last_error: state.last_error.clone(),
             plugin_error: state.plugin_error.clone(),
         }

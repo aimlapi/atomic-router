@@ -330,10 +330,10 @@ async fn p22_keepalive_does_not_reset_idle_deadline() {
     // idle_ms 1500, keepalive 1000, gap 2000: a keepalive at 1 s must not push idle to
     // 2.5 s (which would let the stream complete).
     let h = Harness::start_with(
-        "[timeouts]\nkeepalive_ms = 1000\nidle_ms = 1500\nfirst_event_ms = 5000\n",
+        "[timeouts]\nkeepalive_ms = 1000\nidle_ms = 1800\nfirst_event_ms = 5000\n",
     );
     let plugin = install_plugin(&h, "idleka", "idleka1").await;
-    configure_plugin(&h, &plugin, "stream_gap_2000").await;
+    configure_plugin(&h, &plugin, "stream_gap_2400").await;
     let (status, response) = post_stream(&h, "/v1/chat/completions", &[]).await;
     assert_eq!(status, 200);
     let text = response.text().await.unwrap();
@@ -420,6 +420,24 @@ async fn p22_keepalive_is_not_a_content_commit_failover_still_works() {
 
 #[tokio::test]
 async fn p22_keepalive_zero_disables_and_total_zero_unlimited() {
+    // A positive total_ms cap fires at 500 ms with a 1200 ms upstream.
+    let h = Harness::start_with(
+        "[timeouts]\nkeepalive_ms = 0\ntotal_ms = 500\nfirst_event_ms = 5000\n",
+    );
+    let plugin = install_plugin(&h, "katotal", "katotal1").await;
+    configure_plugin(&h, &plugin, "ok").await;
+    support::set_surface_delay("katotal1", "chat", Duration::from_millis(1200));
+    let (status, response) = post_stream(&h, "/v1/chat/completions", &[]).await;
+    assert_eq!(status, 200);
+    let text = response.text().await.unwrap();
+    let error = first_error(&text);
+    assert!(
+        error["message"].as_str().unwrap().contains("total_ms"),
+        "{error}"
+    );
+    assert!(!text.contains("data: [DONE]"), "{text:?}");
+
+    // total_ms = 0: the same 1200 ms delay completes with no total cap.
     let h =
         Harness::start_with("[timeouts]\nkeepalive_ms = 0\ntotal_ms = 0\nfirst_event_ms = 5000\n");
     let plugin = install_plugin(&h, "kazero", "kazero1").await;
@@ -646,6 +664,234 @@ async fn p22_per_request_header_overrides() {
     let text = response.text().await.unwrap();
     let error = first_error(&text);
     assert!(error["message"].as_str().unwrap().contains("total_ms"));
+
+    // timeout-ms caps first-event-ms when both are sent (L1: clamped to min).
+    let plugin = install_plugin(&h, "hdr7", "hdr7").await;
+    configure_plugin(&h, &plugin, "start_gap_1200").await;
+    let (status, response) = post_stream(
+        &h,
+        "/v1/chat/completions",
+        &[
+            ("x-atomic-router-timeout-ms", "150"),
+            ("x-atomic-router-first-event-ms", "30000"),
+        ],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let text = response.text().await.unwrap();
+    let error = first_error(&text);
+    assert!(
+        error["message"].as_str().unwrap().contains("total_ms"),
+        "{error}"
+    );
+
+    // idle-ms applies after content; 0 disables it for that request.
+    let h = Harness::start_with(
+        "[timeouts]\nkeepalive_ms = 0\nfirst_event_ms = 30000\nidle_ms = 30000\nallow_request_override = true\n",
+    );
+    let plugin = install_plugin(&h, "hdr8", "hdr8").await;
+    configure_plugin(&h, &plugin, "stream_gap_1200").await;
+    let (status, response) = post_stream(
+        &h,
+        "/v1/chat/completions",
+        &[("x-atomic-router-idle-ms", "150")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let text = response.text().await.unwrap();
+    let error = first_error(&text);
+    assert!(
+        error["message"].as_str().unwrap().contains("idle_ms"),
+        "{error}"
+    );
+    let plugin = install_plugin(&h, "hdr9", "hdr9").await;
+    configure_plugin(&h, &plugin, "stream_gap_1200").await;
+    let (status, response) = post_stream(
+        &h,
+        "/v1/chat/completions",
+        &[("x-atomic-router-idle-ms", "0")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let text = response.text().await.unwrap();
+    assert!(text.contains("[DONE]"), "{text:?}");
+
+    // Header cannot raise past the config maximum: config first_event_ms = 400,
+    // header 999999999999 clamps to 400 and the 800 ms start gap times out.
+    let h = Harness::start_with(
+        "[timeouts]\nkeepalive_ms = 0\nfirst_event_ms = 400\nallow_request_override = true\n",
+    );
+    let plugin = install_plugin(&h, "hdr10", "hdr10").await;
+    configure_plugin(&h, &plugin, "start_gap_800").await;
+    let (status, response) = post_stream(
+        &h,
+        "/v1/chat/completions",
+        &[("x-atomic-router-first-event-ms", "999999999999")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    let text = response.text().await.unwrap();
+    let error = first_error(&text);
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("first_event_ms"),
+        "{error}"
+    );
+
+    // keepalive-ms is clamped to 1000..=300000: a tiny header still yields a 1 s keepalive.
+    let h =
+        Harness::start_with("[timeouts]\nkeepalive_ms = 15000\nallow_request_override = true\n");
+    let plugin = install_plugin(&h, "hdr11", "hdr11").await;
+    configure_plugin(&h, &plugin, "ok").await;
+    support::set_surface_delay("hdr11", "chat", Duration::from_millis(1600));
+    let (status, response) = post_stream(
+        &h,
+        "/v1/chat/completions",
+        &[("x-atomic-router-keepalive-ms", "10")],
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert!(response.text().await.unwrap().contains(": keepalive\n\n"));
+}
+
+#[tokio::test]
+async fn p22_keepalive_during_tool_round_silence() {
+    // D248: keepalives are emitted between the tool-call frame and the tool result while
+    // the tool entry is running.
+    let h = Harness::start_with(
+        "[timeouts]\nkeepalive_ms = 1000\nfirst_event_ms = 10000\nidle_ms = 10000\n[tools]\nmerge = \"all\"\n",
+    );
+    let plugin = install_plugin(&h, "toolka", "toolka1").await;
+    configure_plugin(&h, &plugin, "ok").await;
+    let echo = "local_toolka__echo".to_string();
+    let script = [
+        json!({"schema":"atomic-router.chat.event/v1","type":"tool_call_start","index":0,"id":"call_1","name":echo}),
+        json!({"schema":"atomic-router.chat.event/v1","type":"tool_call_delta","index":0,"arguments_delta":"{}"}),
+        json!({"schema":"atomic-router.chat.event/v1","type":"finish","reason":"tool_calls"}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    support::script_surface("toolka1", "chat", script);
+    support::set_surface_delay("toolka1", "tool", Duration::from_millis(2500));
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/chat/completions"))
+        .json(&json!({
+            "model": "test-chat",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [],
+            "stream": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let text = response.text().await.unwrap();
+    assert!(text.contains(": keepalive\n\n"), "{text:?}");
+    assert!(text.contains("[DONE]"), "{text:?}");
+    let keepalive_at = text.find(": keepalive\n\n").unwrap();
+    let done_at = text.rfind("[DONE]").unwrap();
+    assert!(keepalive_at < done_at, "{text:?}");
+}
+
+#[tokio::test]
+async fn p22_per_entry_timeout_ms_tool_entry_zero_and_override() {
+    // Tool entry `timeout_ms = 0` = no deadline even with tool_run_ms = 100.
+    let h = Harness::start_with(
+        "[timeouts]\nkeepalive_ms = 0\ntool_run_ms = 100\n[tools]\nmerge = \"all\"\n",
+    );
+    let plugin = install_plugin(&h, "entrytool", "entrytool1").await;
+    configure_plugin(&h, &plugin, "ok").await;
+    let echo = "local_entrytool__echo";
+    let script = [
+        json!({"schema":"atomic-router.chat.event/v1","type":"tool_call_start","index":0,"id":"call_1","name":echo}),
+        json!({"schema":"atomic-router.chat.event/v1","type":"tool_call_delta","index":0,"arguments_delta":"{}"}),
+        json!({"schema":"atomic-router.chat.event/v1","type":"finish","reason":"tool_calls"}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    support::script_surface("entrytool1", "chat", script);
+    support::set_surface_delay("entrytool1", "tool", Duration::from_millis(400));
+    let conn = rusqlite::Connection::open(&h.database_path).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn.execute(
+        "UPDATE entries SET timeout_ms = 0 WHERE plugin_key = 'local:entrytool'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/chat/completions"))
+        .json(&json!({
+            "model": "test-chat",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [],
+            "stream": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let text = response.text().await.unwrap();
+    assert_eq!(
+        status, 200,
+        "zero entry timeout survives 400 ms tool: {text}"
+    );
+    assert!(text.contains("hello") && text.contains("[DONE]"), "{text}");
+
+    // Positive tool entry timeout overrides tool_run_ms (50 ms beats 30 s).
+    let h = Harness::start_with(
+        "[timeouts]\nkeepalive_ms = 0\ntool_run_ms = 30000\n[tools]\nmerge = \"all\"\n",
+    );
+    let plugin = install_plugin(&h, "entrytool2", "entrytool2-1").await;
+    configure_plugin(&h, &plugin, "ok").await;
+    let echo = "local_entrytool2__echo";
+    let script = [
+        json!({"schema":"atomic-router.chat.event/v1","type":"tool_call_start","index":0,"id":"call_1","name":echo}),
+        json!({"schema":"atomic-router.chat.event/v1","type":"tool_call_delta","index":0,"arguments_delta":"{}"}),
+        json!({"schema":"atomic-router.chat.event/v1","type":"finish","reason":"tool_calls"}),
+    ]
+    .iter()
+    .map(Value::to_string)
+    .collect::<Vec<_>>()
+    .join("\n");
+    support::script_surface("entrytool2-1", "chat", script);
+    support::set_surface_delay("entrytool2-1", "tool", Duration::from_millis(400));
+    let conn = rusqlite::Connection::open(&h.database_path).unwrap();
+    conn.busy_timeout(Duration::from_secs(5)).unwrap();
+    conn.execute(
+        "UPDATE entries SET timeout_ms = 50 WHERE plugin_key = 'local:entrytool2'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/chat/completions"))
+        .json(&json!({
+            "model": "test-chat",
+            "messages": [{"role": "user", "content": "hi"}],
+            "tools": [],
+            "stream": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let request_id = header_str(&response, "x-request-id").unwrap();
+    let body = response.text().await.unwrap();
+    assert!(body.contains("hello"), "{body}");
+    let (_request, attempts) = wait_for_request(&h, &request_id).await;
+    assert!(
+        attempts
+            .iter()
+            .any(|a| a["kind"] == "tool" && a["status"] == "timeout"),
+        "50 ms tool entry override must time out the tool attempt: {attempts:?}"
+    );
 }
 
 #[tokio::test]
