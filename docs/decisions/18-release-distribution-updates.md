@@ -585,3 +585,70 @@ secret; telemetry ships later (D255).
 
 **Tests.** `p13_release_version_consistency`; `p23_update` (10); `update_flow` (25);
 `cargo test --workspace` 531; conformance 10; UI 39; full v0.4.0 gate sequence above.
+
+---
+
+### D260. v0.5.0 release train: contract 0.4.0, router/plugins repo boundary, versions
+
+*2026-12-27*
+
+**Decision.** Release target is router **v0.5.0** with provider contract
+**`atomic-router:provider@0.4.0`** (the contract bump is OAuth-only, D270). The router
+repository keeps exactly `crates/provider-aimlapi`, `crates/test-plugin`,
+`crates/test-dep-plugin`, `crates/provider-sdk`, `wit/` and `crates/conformance`; the seven
+other provider crates move to the new public repository `aimlapi/atomic-router-plugins`
+(D262). `[plugins] default` stays the single aimlapi GitHub id at the release tag
+(`github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm`);
+`DEFAULT_PROVIDER_ASSETS` is trimmed to that one asset; the router release workflow builds
+and uploads only the aimlapi wasm (test fixtures build in CI only). The plugins repository
+carries workspace version `0.1.0`, tag `v0.1.0`, `contract = "0.4.0"`,
+`min_router_version = "0.5.0"`. Old `github:aimlapi/atomic-router:v0.4.0:<asset>` ids remain
+installable forever but stop receiving fixes after v0.5.0. Verification commands drop to 4
+workspace excludes (sdk, test-plugin, test-dep-plugin, provider-aimlapi), 3 guest clippy/wasm
+entries and 1 provider `--lib` line.
+
+**Why.** One release tag per repo keeps `[plugins] default` simple and makes the router
+release independent of plugin publishing; the plugins repo versions on its own cadence
+(contract-gated), and the router repo stops building seven wasms it no longer owns.
+
+**Cost.** Existing users of the seven moved plugins must reinstall from the registry
+(old ids frozen); AGENTS.md/spec/CI command lists change; a contract bump touches both
+repos (D262 drift check).
+
+**Refs.** `Cargo.toml`, `config/default.toml`, `crates/update/src/plugins.rs`,
+`.github/workflows/{ci,release}.yml`, `spec/implementation-plan.md`, `AGENTS.md`, D259.
+
+**Tests.** `p13_release_version_consistency`; `workspace_deps`; full v0.5.0 gate.
+
+---
+
+### D274. CI e2e smoke: script + loopback stub + empty network namespace
+
+*2026-12-27*
+
+**Decision.** Add `scripts/e2e-smoke.sh` (bash 3.2-safe; flags `--binary`, `--plugin-wasm`,
+`--profile full|boot`, `--with-realtime`, `--require-loopback-only`, `--summary`, `--out-dir`,
+`--expect-version`) and `scripts/e2e_smoke_stub.py` (Python stdlib loopback upstream with
+hit counters and a minimal WebSocket for realtime). The 39-probe matrix (P0–P39) boots the
+real binary from an empty temp HOME with `[plugins] default = []`, `[update] enabled =
+false`, no keys and loopback hosts, installs the local test-plugin wasm with `file:<abs>`,
+and exercises health/readiness/metrics, UI and admin REST fail-closed, MCP 2026-07-28,
+every data-plane surface through the sandboxed wasm, records/analytics, offline update
+(`enabled=false, idle`; apply 409 `update_disabled`) and graceful SIGTERM. Zero provider
+traffic is structural and proven with `sudo unshare -n` (lo only) on Linux plus stub hit
+counts. `ci.yml` gets a parallel `smoke` job (release binary + test-plugin wasm, full
+matrix with realtime, shellcheck); `release.yml` adds a `smoke` matrix after `binary`
+(Linux tarball full, macOS tarballs `boot`) and `release.needs += smoke`. No harden-runner,
+no new router endpoint.
+
+**Why.** The shipped artifact and release tarball are the only things the existing suites
+never touch; a shell + stdlib stub stays out of the cargo graph and is operator-runnable.
+
+**Cost.** ~3–6 runner-minutes per PR; stub bodies mirror `tests/support/mod.rs` (drift is a
+smoke failure); `unshare` depends on runner privileges (falls back to structural proof).
+
+**Refs.** `scripts/e2e-smoke.sh`, `scripts/e2e_smoke_stub.py`, `.github/workflows/ci.yml`,
+`.github/workflows/release.yml`, `spec/implementation-plan.md`, `docs/self-hosting.md`.
+
+**Tests.** smoke self-check (bad wasm fails at install; `--ready-timeout 0` fails fast);
+CI `smoke` job; `--profile boot` on macOS.

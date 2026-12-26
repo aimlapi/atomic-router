@@ -667,3 +667,189 @@ still ships all eight assets.
 embedded TOML and `PluginsConfig::default()` equal the one-entry list);
 `p13_release_version_consistency` asserts one default id and that it uses the release
 tag; boot-default tests install from explicit id lists and are unaffected.
+
+---
+
+### D261. Plugin registries: GitHub-repo `registry.json` schema 1, default registry, trust model
+
+*2026-12-27*
+
+**Decision.** A plugin registry is a GitHub repository with a `registry.json` (schema 1) at
+the root of its default branch. Registry identity is canonical `github:<owner>/<repo>`
+(`owner`/`repo` bounded; `owner/repo`, `github:owner/repo` and
+`https://github.com/owner/repo` are accepted and canonicalised); the index URL is derived as
+`{github_base_url()}/<owner>/<repo>/raw/HEAD/registry.json` (never a configured URL). The
+default registry is `github:aimlapi/atomic-router-plugins`, seeded as a SQLite row at boot
+(`[registries] default = ["github:aimlapi/atomic-router-plugins"]`,
+`sync_interval_s = 21600`); custom registries are added at runtime. Index entries carry
+`id` (= `short_plugin_name` of the asset), `name`, `description`, `author`, optional
+`homepage`/`category`/`tags`, `version` (release tag `vX.Y.Z`), `contract`,
+`min_router_version`, `asset`, `sha256`, optional `size_bytes`, optional `dependencies`
+(≤ 16, present in the index); no `versions[]` history and no `icon` in schema 1; unknown
+fields ignored; `registry.schema.json` (JSON Schema 2020-12) committed in the plugins repo,
+validated in Rust (≤ 256 plugins, ≤ 1 MiB). Trust v1: sha256 in the index verified against
+the downloaded bytes plus GitHub owner trust — no minisign signature on the index. Sync uses
+`If-None-Match`/ETag and keeps the last good index offline (`sync_error` visible); six
+`admin_registries_*` ops (list/get/add/remove/sync/plugins, D266-adjacent numbering 30–35);
+`registry:` install sources (D263) with `replace` migrating an old-key install while keeping
+settings and operator prices; `installed_elsewhere` marks the duplicate on the Discover
+panel. `ATOMIC_ROUTER_GITHUB_TOKEN` rides on both `github.com` and
+`raw.githubusercontent.com` origins (private registries).
+
+**Why.** One CDN conditional GET replaces N `api.github.com` calls (no 60/h quota);
+GitHub releases + raw are the registry patterns Obsidian/Homebrew/VS Code converged on;
+owner pin is the trust anchor the GitHub-id installs already use.
+
+**Cost.** Unsigned index means a compromised registry repo can point at a different asset
+(sha256 binds only index↔asset); custom registries are trusted like a tap; no rollback
+metadata beyond `index_sha256`/`synced_at`.
+
+**Refs.** `crates/control/src/registries.rs`, `crates/store/migrations/0007_registries.sql`,
+`crates/shared/src/naming.rs`, `crates/config/src/schema.rs`, `docs/registry.md`,
+`spec/data-shapes.md`.
+
+**Tests.** `p27_registries` (sync/304/failure keeps cache, gates, sha/size mismatch, jobs
+deps, replace, offline, registry boot default); index validation unit.
+
+---
+
+### D262. Plugin repository split: `aimlapi/atomic-router-plugins`, vendored SDK + WIT, drift check
+
+*2026-12-27*
+
+**Decision.** Create the public repository `aimlapi/atomic-router-plugins` (Apache-2.0,
+`main` protected with PR + `verify`, topics set) holding the seven moved provider crates
+(openrouter, fal, monid, hirebase, atomic-mail, jev, jobs) plus `atomic-mail-agentic`
+(D273) = 8 crates, `crates/registry-gen`, `registry.json`, `registry.schema.json`,
+`.github/workflows/{ci,release}.yml`, README/AGENTS. The provider SDK and WIT are a
+**vendored copy** at the same relative layout (`sdk/` + `wit/`, `../../wit`), not a Cargo
+git dependency: CI fetches `wit/provider.wit` from `aimlapi/atomic-router` at a pinned tag
+and fails on diff, and a documented contract-bump procedure bumps the vendored copy, the
+pinned tag, `workspace.metadata.atomic-router.contract` and `min_router_version` together.
+One repo-wide SemVer tag `vX.Y.Z` per release (every entry `version` = that tag; same-repo
+dependency ids resolve to the dependent's tag); release publishes assets + SHA256SUMS
+first, then commits `registry.json` to `main`; per-plugin `[package.metadata.atomic-router]`
+feeds `registry-gen`; `registry-gen --check` guards drift.
+
+**Why.** Offline builds and decoupled release ordering beat a git dependency; the SDK is a
+thin wit-bindgen re-export, so vendoring is small; cross-plugin dependencies stay same-tag.
+
+**Cost.** Two places hold the WIT/SDK (guarded by drift CI); a router contract bump needs a
+plugins-repo commit and release; first release waits for router v0.5.0 for conformance pin.
+
+**Refs.** `aimlapi/atomic-router-plugins` (`Cargo.toml`, `crates/registry-gen`,
+`.github/workflows/ci.yml`, `AGENTS.md`), D260, D261.
+
+**Tests.** plugins CI: fmt, clippy, workspace tests, 8 wasm builds, schema validation,
+`registry-gen --check`, conformance per wasm, WIT drift diff.
+
+---
+
+### D263. Plugin install source grammar: release asset URL and `file:` primary; `github:`/absolute-path aliases
+
+*2026-12-27*
+
+**Decision.** One source parser (`parse_source`) accepts four input spellings and one
+reserved prefix: primary `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`
+and `file:/abs/path.wasm` (also `file:///…`, `file://localhost/…`); aliases
+`github:<org>/<repo>:<tag>:<asset>` and `/abs/path.wasm`; `registry:<plugin-id>` and
+`registry:<owner>/<repo>:<plugin-id>` (D261). `/releases/latest/download/<asset>` is
+accepted and pinned to the resolved tag at install. Tags are exact (no auto-rewrite; a 404
+hint may say `did you mean vX?` after one latest-tag lookup). Relative `file:` paths and
+`~` are rejected with a hint (service cwd is not the shell's); `file:` paths are literal
+(no percent-decoding); `.wasm` and a file stem are required; non-GitHub HTTPS URLs are
+rejected (download + `file:`). Canonical stored `id`/`source_ref` are unchanged
+(`github:<org>/<repo>:<tag>:<asset>`, local absolute path; `plugin_key` unchanged; local
+source_ref stays the absolute path), so refresh/update/boot-heal/dependency-repair and
+historical `plugin_id` rows need no migration. `registry:` resolves to a derived `github:`
+install id. `[plugins] default` accepts `registry:` ids, expanded before the parallel boot
+fetch. `replace: Option<String>` on `admin_plugins_install` migrates an old-key install
+(settings + operator prices + data moved, old row removed, atomic on success).
+
+**Why.** Pasting the release asset link is what users do; the URL is an input spelling only
+so the upgrade path and stored ids stay stable.
+
+**Cost.** One more parser surface (with 20+ classified failures, D264); `latest` installs do
+not auto-update until a tag is pinned; old-key duplicates need Replace.
+
+**Refs.** `crates/control/src/plugins.rs`, `crates/shared/src/naming.rs`,
+`docs/plugins.md` `#install-update-remove`, `spec/provider-contract.md`, D264.
+
+**Tests.** table-driven `parse_source` unit (all accepted forms + every E-code); `p1_install`
+URL/`file:` cases; `p27_registries` `replace`/`installed_elsewhere`.
+
+---
+
+### D265. Plugin auto-updates: registry-first candidates, compatibility gate, manual apply, SQLite state
+
+*2026-12-27*
+
+**Decision.** The registry index is the primary version source (one ETag/304 conditional
+GET per registry per check, zero REST quota); plugins with no registry candidate fall back
+to one `GET /releases/latest` per distinct `(org, repo)` per check (cached in
+`plugin_source_tags`); `local:` plugins never update. A candidate is offered only when its
+SemVer is greater than the installed version (strip at most one leading `v`; never
+downgrade), `contract == CONTRACT` exactly, and `min_router_version <= CARGO_PKG_VERSION`;
+a newer incompatible candidate is stored and shown with `compatible=false` and
+`incompatibility = contract_mismatch|router_too_old`. Apply is **manual only** (no silent
+auto-install): `[update] plugin_check_interval_s = 21600` (0 = manual only), first check
+90 s + jitter, 0–30 min period jitter, 1 h→24 h ±10 % failure backoff (Retry-After wins).
+`[update] enabled = false` is the master off switch: loop idle, check returns cached
+`enabled:false` with zero network, apply/update-all → 409 `update_disabled`. State lives
+in SQLite migration `0008_plugin_updates.sql` (`plugin_updates`, `plugin_update_meta`,
+`plugin_source_tags`, cascade on plugin removal). Update execution fetches once, verifies
+the index sha256, runs a pre-flight `describe` (incompatible → 409, old kept; never
+`apply_plugin_incompatible`), then `install_bytes` on the same key (preserves settings,
+operator prices, `data/`; snapshot/restore on hook failure) and clears rows for every key
+whose version/source changed. Update-all is dependency-first with per-plugin outcomes and
+continues past failures. Cross-key move (old repo → registry key) is a fresh registry
+install with `replace` (D263), not an update.
+
+**Why.** Plugins ship more often than the router and the check is one CDN GET; manual
+apply matches Grafana/n8n/Homebrew and avoids changing settings schemas unattended; SQLite
+rows cascade with plugin rows.
+
+**Cost.** A small background loop and three tables; incompatible newer versions are visible
+but not actionable until the router updates; GitHub-fallback imports rely on post-download
+contract validation.
+
+**Refs.** `crates/control/src/plugin_updates.rs`, `crates/store/migrations/0008_plugin_updates.sql`,
+`crates/config/src/schema.rs`, `docs/usage.md` `#plugin-updates`, `spec/data-shapes.md`.
+
+**Tests.** `p28_plugin_updates` (304, contract/router gates, no_update, update keeps
+settings/price/data, bad contract at download, checksum mismatch, hook failure rollback,
+update-all order/partial failure, concurrency, disabled, interval 0, loop jitter/backoff,
+GitHub fallback dedupe, local no row); unit version/compat/topo/matching.
+
+---
+
+### D273. `atomic-mail-agentic` plugin and the contract 0.4.0 rebuild of all plugins
+
+*2026-12-27*
+
+**Decision.** Add `atomic-mail-agentic` to the plugins repository
+(`crates/provider-atomic-mail-agentic`, asset
+`atomic_router_provider_atomic_mail_agentic.wasm`, key `atomic-mail-agentic`): it uses the
+official remote MCP `https://mcp.atomicmail.ai/mcp` with host-managed OAuth (AS
+`https://auth.atomicmail.ai`, resource `https://mcp.atomicmail.ai/mcp`, scopes
+`mail.read mail.send`, flow `authorization_code`), setting `oauth` of kind `oauth`
+(required, value always null) and `base_url` (url, default `https://mcp.atomicmail.ai/mcp`),
+host `mcp.atomicmail.ai`, `catalog_ttl_s = 86400`, skill `atomic-mail-agentic`; the guest
+reads `get_setting("oauth")` and sends `Authorization: Bearer <token>` to the MCP; missing
+token → `provider_error(400, "missing_setting", "oauth")`. It ships alongside the API-key
+`atomic-mail` (kept for headless/CI). All 8 plugins-repo crates and the router-repo
+`provider-aimlapi`, `test-plugin`, `test-dep-plugin` are rebuilt against contract 0.4.0;
+v0.3.0 wasms remain installable but report `incompatible` until refreshed/reinstalled.
+
+**Why.** The hosted MCP's OAuth path is the first-party sign-in UX and removes key
+handling; the API-key plugin still covers CI and single-inbox setups.
+
+**Cost.** A bigger plugins repo (8 crates) and an 11th guest wasm build in the plugins CI;
+`[plugins] default` stays aimlapi-only so new users still configure a key first (D260).
+
+**Refs.** `aimlapi/atomic-router-plugins/crates/provider-atomic-mail-agentic`,
+`docs/plugins.md` `#oauth-settings`, `docs/keys-needed.md`, D270, D271.
+
+**Tests.** plugin unit (descriptor carries oauth block + kind-oauth setting + base_url;
+bearer from `get_setting("oauth")`; missing → `missing_setting`; mock transport sync/invoke);
+`p29_oauth` integration; conformance per wasm.

@@ -575,3 +575,76 @@ catalog write path calls the incremental helper in its transaction.
 `spec/data-shapes.md` §1.
 
 **Tests.** `store::catalog::tests::fts_incremental_replace_and_delete_keep_other_plugins`.
+
+---
+
+### D267. Bounded plugin caches: LRU wasm/component caches, single-flight `compile_async`, Wasmtime disk cache
+
+*2026-12-27*
+
+**Decision.** Replace the unbounded wasm/component maps in `provider-host` with bounded LRU
+caches (count + bytes): `WasmCache` (byte cap `[limits] wasm_bytes_cache_mib`) and
+`ComponentCache` (caps `component_cache_max` + `component_cache_bytes_mib`) storing
+`Arc<Compiled>` (component, `InstancePre`, `type_error`, `size_bytes`, `compiled_at_ms`,
+sha256). Eviction is safe without pinning because in-flight calls hold the `Arc`/cloned
+`InstancePre`. `unload` removes both entries and lookups also check sha256.
+`ProviderHost::compile_async(plugin_key, sha256, wasm: Arc<[u8]>)` is single-flight per
+`(plugin_key, sha256)` and compiles on `spawn_blocking`; describe/install/sync/invoke use
+it. Wasmtime's own on-disk cache is enabled under `<managed_dir>/cache/wasmtime` with a
+soft limit (`[limits] precompiled_cache`, `precompiled_cache_mib`), keyed/versioned by
+Wasmtime (no manual invalidation). `ProviderHost::cache_stats()` returns `CacheStats`;
+`/metrics` exposes cache/compile/precompiled/pool gauges (no new admin op). No new
+workspace dependency; `Lru` is a small `HashMap` + `BTreeMap` seq map. Keep current
+`max_instances` admission semantics; pooling allocator only behind `wasm_pooling=false`
+until the N=1000 benchmark (D269).
+
+**Why.** At 1000 plugins the O(N) costs are compile/instantiate, descriptor describe and
+global catalog writes; bounded caches + content-addressed disk cache + single-flight
+compile bound host memory and remove duplicate cold compiles.
+
+**Cost.** Cache misses recompile (disk cache makes it milliseconds); `size_bytes` is an
+estimate when the precompiled cache is off; the cache directory is trusted serialized data
+(0600 managed dir, produced only from verified modules).
+
+**Refs.** `crates/provider-host/src/{pool,engine,lib}.rs`, `spec/data-shapes.md` §12,
+`docs/self-hosting.md`, D268, D269.
+
+**Tests.** `pool.rs` LRU unit; 32 concurrent cold compiles compile once; `p30_plugin_scale`
+eviction/re-mount; `/metrics` gauges; benchmark.
+
+---
+
+### D268. Lazy boot: persisted descriptor snapshot, background sweep, due-time catalog sync, generation caches
+
+*2026-12-27*
+
+**Decision.** Add `plugins.descriptor_hash` + `plugins.descriptor_json` (migration
+`0010_descriptor_snapshot.sql`) written by `apply_descriptor` (which takes the already-known
+sha256 and skips `prepare`/`write_catalog` when the hash matches and the TTL is unchanged).
+Boot trusts the snapshot for an active plugin whose `module.wasm` exists, stored contract
+equals `CONTRACT` and sha matches (fast stat/size+mtime path): it keeps the plugin active
+without calling `describe_plugin`; catalog rows rebuild from `descriptor_json` without
+compiling wasm. Missing/changed snapshots are described by a background sweep with bounded
+concurrency (reusing `catalog_sync_concurrency`) every `[limits] descriptor_sweep_interval_s`
+(0 = off), never serial O(N). Catalog sync becomes due-time SQL
+(`WHERE status='active' AND catalog_ttl_s>0 AND synced_at+catalog_ttl_s*1000<=?1 ORDER BY
+synced_at LIMIT ?2` with an index) guarded by a semaphore and per-plugin locks — no global
+`lifecycle` mutex across sync/describe — with ±10 % jitter; install still marks due.
+Request paths: `lazy_refresh` queries `described_at` instead of listing plugins; chat tool
+merge borrows `&[EntryMeta]`; `Catalog` caches `chains`, `aliases` and `public_models` by
+catalog generation; `descriptor_json` queries filter by `plugin_key`; per-plugin JSON
+counts use `COUNT(*)`/`GROUP BY`. A contract constant change forces one describe on boot.
+
+**Why.** Boot with 1000 plugins was O(N) compiles and O(N²) writes; a persisted validated
+descriptor is enough to serve until the sweep re-verifies; due-time sync makes an idle tick
+O(1) SQL.
+
+**Cost.** A contract bump re-describes once on boot after an upgrade; the snapshot is
+trusted only for the exact contract and sha; one more migration column pair.
+
+**Refs.** `crates/store/migrations/0010_descriptor_snapshot.sql`,
+`crates/catalog/src/{refresh,snapshot,ingest}.rs`, `crates/atomic-router/src/lib.rs`,
+`crates/control/src/plugins.rs`, D267.
+
+**Tests.** `p30_plugin_scale` (64 seeded plugins boot with zero compiles from snapshot;
+changed snapshot swept; due-sync bounded concurrency); new `describe` on contract change.

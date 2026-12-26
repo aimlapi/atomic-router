@@ -522,3 +522,213 @@ admin tools, Analytics page); visual parity checked manually against aimlapi-fro
 `crates/control-macros/src/lib.rs`; `crates/atomic-router/src/{lib.rs,main.rs}`;
 `crates/mcp/src/{server.rs,tools.rs,lib.rs}`; `crates/admin-ui/src/lib.rs`;
 `crates/atomic-router/tests/p23_update.rs`…`p26_mcp_update_surface.rs`.
+
+---
+
+### D264. Actionable admin/MCP error envelope: `details.hint`, `details.example`, `details.docs`
+
+*2026-12-27*
+
+**Decision.** Admin REST and MCP tool-error JSON (`admin_envelope`) gain three optional
+string keys inside the existing `details` object: `details.hint` (one imperative fix
+sentence), `details.example` (one copy-pasteable corrected value when one exists),
+`details.docs` (absolute `https://github.com/aimlapi/atomic-router/blob/main/docs/...`
+anchor). Data-plane envelopes (OpenAI/Anthropic/Decisions) are untouched and fold the fix
+into `message`. `RouterError` gains merging builder helpers (`with_hint`, `with_example`,
+`with_docs`, `invalid_field`, `invalid_field_with`, `install_failed_hint`, `DOCS_INSTALL`,
+`DOCS_USAGE`); `with_field`/`with_details` merge rather than replace. `hint` is required for
+every `invalid_request` with `field = "source"` and every `install_failed {stage:"fetch"}`
+(test-enforced), advisory elsewhere. The 24-row sweep of the worst user-facing messages
+(source parse, local read, `max_plugin_bytes`, GitHub status/fetch, remove dependents,
+slug/MCP-name conflicts, ambiguous refs, not-found candidates, settings value expectation,
+data-plane missing setting, invalid admin arguments, invalid JSON, alias target, router
+update, version_error, media missing fields, config stderr `fix: edit <path>`) is applied
+with cause + fix wording. UI `ErrorState` renders hint + example (copy) with raw details
+behind a disclosure; toasts append the hint.
+
+**Why.** “What went wrong and how to fix it” in one envelope, matching AIP-193/Stripe
+`doc_url`/rustc `help`; MCP agents read the same `details` automatically.
+
+**Cost.** Every `field=source`/fetch error must carry hint/example/docs; some existing
+message-substring tests change; `details` stays out of data-plane clients.
+
+**Refs.** `crates/shared/src/error.rs`, `crates/control/src/{plugins,settings,aliases,models,tools,records,analytics,router,update}.rs`,
+`crates/ingress/src/attempts.rs`, `ui/src/uikit/components/ErrorState.tsx`,
+`spec/data-shapes.md` §4, `docs/plugins.md`.
+
+**Tests.** error builder merge unit; `parse_source` failure table asserts hint/example/docs;
+`p1_install`, `p19_admin_rest_errors`, `p6_lifecycle`, `p17_ops` updated; UI helper test.
+
+---
+
+### D266. Plugin update wire + admin ops 26–29: `Plugin.update`, `PluginUpdates`, update-all outcomes
+
+*2026-12-27*
+
+**Decision.** Append to `spec/data-shapes.md` §6: `PluginUpdate`, `PluginsUpdates`,
+`PluginUpdateOutcome`, `PluginUpdateAllResult`; the `Plugin` JSON gains
+`update: PluginUpdate | null` (list/get/install/refresh). Four ops (REST + MCP):
+**26** `admin_plugins_updates` `GET /plugins/updates` (cached DB, no network),
+**27** `admin_plugins_updates_check` `POST /plugins/updates/check` (single-flight;
+`enabled=false` returns cached `enabled:false` with zero network),
+**28** `admin_plugins_update` `POST /plugins/{plugin_id}/update`
+(409 `details.reason ∈ no_update|incompatible|update_in_progress|update_disabled` with
+`requires_contract`/`requires_router`; 502 `install_failed` with stage),
+**29** `admin_plugins_update_all` `POST /plugins/update-all` (`PluginUpdateAllResult`,
+409 `update_all_in_progress|update_disabled`, incompatible skipped). Static routes
+`/plugins/updates` and `/plugins/update-all` take priority over `/plugins/{plugin_id}`.
+`items` ordered by `plugin_key`; `available_count`/`incompatible_count` counts.
+
+**Why.** The UI and agents need one batch read plus explicit apply; per-plugin outcomes
+make a partial update-all honest; reasons as `details.reason` match existing admin error
+conventions.
+
+**Cost.** Op table 25 → 29 before the registry/OAuth ops (final 39); `plugin_json` callers
+pass the update row; UI `Plugin` type changes.
+
+**Refs.** `crates/control/src/{plugin_updates,router}.rs`,
+`crates/mcp/src/server.rs`, `spec/data-shapes.md` §6/§7, D265.
+
+**Tests.** `p28_plugin_updates` MCP parity for ops 26–29; route-priority test; op-count
+assertions updated.
+
+---
+
+### D272. OAuth admin surface: ops 36–39, `OauthStatus`, callback route, kind-`oauth` settings
+
+*2026-12-27*
+
+**Decision.** Four ops (REST + MCP): **36** `admin_plugin_oauth_start`
+`POST /plugins/{plugin_id}/oauth/start` (`OauthStartRequest` → `OauthStartResult`);
+**37** `admin_plugin_oauth_status` `GET /plugins/{plugin_id}/oauth` → `OauthStatus` (lazy
+device poll when pending; 404 unknown plugin, `configured:false` when no `oauth` block);
+**38** `admin_plugin_oauth_complete` `POST /plugins/{plugin_id}/oauth/complete`
+(`{redirect_url}` → `OauthStatus`; `details.reason ∈ state|iss|expired|denied|exchange_failed`);
+**39** `admin_plugin_oauth_disconnect` `DELETE /plugins/{plugin_id}/oauth` →
+`{removed: bool}` idempotent. Tokens never appear in any op result, log, record or
+`admin_settings_list` (`kind: "oauth"` setting `value` is always `null`;
+`admin_settings_set` non-null → 400 `invalid_request` `details.field="value"`). The callback
+is `GET /oauth/callback` on the admin listener (no bearer, 200/400/404 HTML, never the
+SPA, never token material). Optional `atomic-router auth <plugin>` CLI (`--flow`,
+`--no-browser`, `--complete`, `--status`, `--disconnect`, `--timeout`) calls the same REST
+ops. UI: `OauthSettingControl` on the plugin Settings tab (status badge, Connect, URL,
+paste-redirect input, device code, Disconnect, 1.5 s status poll).
+
+**Why.** One status/start/complete/disconnect quartet covers browser, SSH paste, device and
+client-credentials flows without new error kinds; the settings snapshot stays the only
+credential channel into a guest (D270).
+
+**Cost.** 4 more ops (39 total); MCP callers of `start` can trigger a browser pop
+(`open_browser` is explicit); step-up re-auth stays a manual Reconnect in v0.5 (Q90).
+
+**Refs.** `crates/control/src/oauth.rs`, `crates/admin-ui/src/lib.rs`,
+`crates/atomic-router/src/main.rs`, `ui/src/components/OauthSettingControl.tsx`,
+`docs/usage.md` `#17-oauth-connections`, D270, D271.
+
+**Tests.** `p29_oauth` op flows; UI `OauthSettingControl` pending → connected; CLI help/
+status smoke.
+
+---
+
+### D275. Admin UI information architecture: grouped sidebar, instance-only Settings, Connect tabs
+
+*2026-12-27*
+
+**Decision.** Sidebar becomes Overview (top) · **SET UP** (Connect, Plugins, Models,
+Tools & media, Aliases) · **OBSERVE** (Records, Analytics) · **ROUTER** (Settings,
+Docs ↗ external to `https://github.com/aimlapi/atomic-router/tree/main/docs`). Routes stay
+unchanged. `/settings` is **instance-only**: Update card (`UpdateAboutCard`), read-only
+Access & auth from `admin_connect_info` (data-key mode, token count, `[mcp] require_token`,
+admin token path + copy + `cat <path>` + `atomic-router rotate-admin-token`), Docs & help;
+the duplicated plugin-settings table, filter, reveal toggle, edit dialog and “how to set a
+key” card are removed. Plugin settings (keys + Reveal secrets toggle) live only on
+`/plugins/:id?tab=settings`; PluginDetail defaults to `settings` when `missing_settings` is
+non-empty and no `?tab=` is given, mirrors the tab in `?tab=`, and collapses the plugin
+record into `<details>` “Technical details”. `/connect` becomes tabs per client in order
+Claude Code, Codex, Cursor, OpenCode, Hermes, Pi, Freehand, OpenAI SDK, MCP client, synced
+to `?client=` via search params, proposals built in `ui/src/lib/connect.ts`
+(`dataKeyValue`/`mcpKeyValue` honour key modes; `<chat-model>` placeholder); the three stat
+cards are dropped; “no chat model” hints link to `/plugins` (or the single plugin with
+`missing_settings`). Overview’s first-run key step links to the same target. Settings/Plugins/
+PluginDetail gain the registry Discover tab (default) + From source tab, update badges and
+Update/Update all/Check buttons, and OAuth connect/disconnect controls; About shows a
+compact “Plugin updates” line. `UpdateBanner` stays router-only. `connect_snippets()` parity
+for the new clients is optional/additive.
+
+**Why.** Set-up before observe, raw before aggregate; a single home for plugin settings
+removes the contradiction where the Settings page told users to edit keys on Plugins while
+editing them itself; per-client tabs replace a 457-line scroll and put Freehand last as asked.
+
+**Cost.** Users with `/settings?plugin=` bookmarks lose the query (canonical is
+`/plugins/:id?tab=settings`); copy changes across Connect/Overview/PluginHelpCard/Login;
+existing UI tests for the settings table are rewritten.
+
+**Refs.** `ui/src/components/Layout.tsx`, `ui/src/pages/{Settings,PluginDetail,Connect,Plugins,Overview,Login}.tsx`,
+`ui/src/components/{UpdateAbout,PluginHelpCard}.tsx`, `ui/src/lib/connect.ts`,
+`spec/L3-flows/admin-ui.md`, D276, D277.
+
+**Tests.** UI vitest (`connect.test.ts`, page helpers), `npm run typecheck`, `arch`, `knip`,
+`dup`, manual Settings/Plugins/Connect checks.
+
+---
+
+### D276. Floating primitives portal to `document.body` with fixed positioning and one layer scale
+
+*2026-12-27*
+
+**Decision.** Every popover/menu/select/tooltip renders through `Portal` to
+`document.body`, positions with `@floating-ui/dom` `strategy: 'fixed'` and middleware
+`offset` + `flip` + `shift` + `size` (via `uikit/lib/floating.ts`, `autoUpdate` only while
+open), and uses one layer scale: tooltip `z-[9000]`, modal/dialog `z-[10000]` (both `Dialog`
+variants), popover/menu/select `z-[10100]` (DropdownMenu panel, Kobalte `Select` content),
+toast `z-[11000]`; the mobile sidebar overlay stays at `z-[1200]/[1250]`. `DropdownMenu`
+keeps its markup/API, moves the panel into `Portal` with `fixed top-0 left-0`, sets
+`aria-controls`/`id`, closes on outside `pointerdown` tested against trigger **and** panel,
+returns focus on Escape/selection, opens ArrowDown-first/ArrowUp-last. The dead
+`Tooltip.tsx` primitive is deleted (`FloatingTooltip` is the single tooltip). The rule is
+documented in `ui/README.md`. This fixes the clipped Plugins row `⋯` menu (single-plugin
+table) and the `PriceEditor` select rendering behind its dialog.
+
+**Why.** Absolute panels inside `overflow-hidden` table/scroll containers cannot escape;
+portaling + fixed + flip/shift is the standard Floating UI answer; popover above dialog is
+deliberate for selects inside dialogs.
+
+**Cost.** jsdom devDependency and a `.tsx` test setup; Kobalte and custom floating code
+must share the scale; tokens.css stays byte-identical (arbitrary z classes).
+
+**Refs.** `ui/src/uikit/components/{DropdownMenu,Select,Dialog,Toast,FloatingTooltip}.tsx`,
+`ui/src/uikit/lib/floating.ts`, `ui/src/uikit/components/DropdownMenu.test.tsx`,
+`ui/README.md`, `spec/L3-flows/admin-ui.md`.
+
+**Tests.** `DropdownMenu.test.tsx` (menu parent is `document.body`, fixed, 3 items inside a
+1-row clipped table, Escape/outside/select/aria/arrow keys); manual repro at 100 %/150 %
+zoom and the measure-Select-above-dialog check.
+
+---
+
+### D277. UI docs links: `DocsLink`/`HelpHint`, one anchor map in `ui/src/lib/docs.ts`, anchor guard test
+
+*2026-12-27*
+
+**Decision.** The UI links to docs only through `ui/src/lib/docs.ts`
+(`DOCS_BASE = "https://github.com/aimlapi/atomic-router/blob/main/docs/"`,
+`docsUrl(file, anchor)`, `DOCS_LINKS`) rendered by `DocsLink` (external, new tab,
+`rel="noreferrer noopener"`, outbound icon + sr-only note) and `HelpHint` (one-sentence
+tooltip, never the only help). Links point at verified anchors listed in the v0.5 plan
+§2.10 (usage §1–§17 with per-client `###` subheads under §2; plugins `#the-plugins`,
+`#install-update-remove`, `#settings-and-keys`, `#registries`, `#oauth-settings`, …;
+self-hosting anchors; new `docs/registry.md` anchors). `ui/src/lib/docs.test.ts` computes
+GitHub slugs from the local `docs/*.md` and fails `npm run test` when any mapped anchor is
+missing, so a heading rename cannot ship a 404. The docs owner (integration) must add every
+listed anchor.
+
+**Why.** Docs help lives next to the control that needs it without writing prose in the
+SPA; a generated anchor test keeps the map honest.
+
+**Cost.** Docs heading changes become a UI test failure; the UI carries a static anchor
+map that must be updated when sections move.
+
+**Refs.** `ui/src/lib/{docs.ts,docs.test.ts}`, `ui/src/components/{DocsLink,HelpHint}.tsx`,
+`docs/usage.md`, `docs/plugins.md`, `docs/registry.md`, `docs/self-hosting.md`, D275.
+
+**Tests.** `docs.test.ts` vs `docs/*.md`; `npm run test`.
