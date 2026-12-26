@@ -442,7 +442,8 @@ http://127.0.0.1:8789/api/v1/admin/update/check`. To hold updates:
 `[update] enabled = false` disables background checks, downloads and manual apply, and
 `check_interval_s = 0` keeps manual checks only. Skip one exact version from the banner or
 `POST /update/ignore {"version":"0.4.0"}` — it sets `ignored_version` and clears that
-version's stage (`ignored_version` is `null` until then; a newer version is offered again).
+version's stage; `POST /update/ignore {"version": null}` clears `ignored_version` again
+(`ignored_version` is `null` until a version is skipped; a newer version is offered again).
 
 ## Usage telemetry (planned, D255)
 

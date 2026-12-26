@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D257). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D258). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -328,7 +328,7 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub ids
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
+  "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
 
 [timeouts]                 # ms unless suffixed _s; 0 = disabled; max 30 days (D59, D82, D248) — scope table below
@@ -550,7 +550,7 @@ neutral document per install per 24 h (the source of truth for every serializer)
   "event": "atomic_router.daily",
   "snapshot_at": "2026-12-27T09:15:00Z",
   "install_id": "<uuid v4>",
-  "app_version": "0.3.1",
+  "app_version": "0.4.0",
   "os": "macos", "os_major": "26", "arch": "aarch64",
   "run_mode": "service",            // service | foreground | cli
   "ci": false,
@@ -1224,9 +1224,14 @@ the foreground (`restart` = `"service"` or `"foreground"`); a second apply while
 `applying` returns the same 202 body; no staged update → 409 `conflict` with
 `details.reason = "update_not_staged"`; unwritable/foreign install dir → 409 `conflict`
 with `details.reason = "install_dir_not_writable"` / `"managed_externally"` and
-`details.path`; with `[update] enabled = false` apply is 409 `conflict` with
+`details.path`; a staged binary that fails re-verification (hash, `--version` or signature)
+is 409 `conflict` with `details.reason = "staged_verification_failed"`; with
+`[update] enabled = false` apply is 409 `conflict` with
 `details.reason = "update_disabled"`; `details.reason` is also `details.field`-free (the
-reason lives in `details.reason`, the path in `details.path`). `POST /update/ignore
+reason lives in `details.reason`, the path in `details.path`). `latest.sha256` is the
+release asset archive's SHA-256; the staged binary's `sha256` in `state.json`
+(`StagedBinary.sha256`) is the extracted `atomic-router` executable's SHA-256, which apply
+re-verifies against the staged file before replacing the installed binary. `POST /update/ignore
 {version}` sets `ignored_version`, clears `latest`/stage when they are that version and
 answers the resulting `UpdateInfo` (`status: "idle"`); `{"version": null}` clears
 `ignored_version`; a newer version is offered again; a missing or malformed `version` is
@@ -1277,7 +1282,8 @@ zeroed `totals`). `percentiles`
 adds `latency_ms_p50` / `latency_ms_p95` / `latency_ms_p99` to `totals` and every row,
 computed on the raw `requests` table (`status = 'ok'` rows) with the Rust aggregate
 `r_percentile(value, P)` (nearest-rank, registered on the read-only reader connection,
-no SQLite compile flag, D256) and limited to the raw retention window; with
+no SQLite compile flag, D256) and limited to the last 30 days of the requested range and
+at most 1,000,000 `ok` request values per aggregate (more → `null`); with
 `source = attempts` it is 400 `invalid_request` (`details.field = "percentiles"`). Attribution: `source = requests`
 reads the request-level rows (one per client operation: `cost_usd` is the sum of its
 attempts; `model` is the requested name, aliases stay as sent), `source = attempts`
@@ -1293,7 +1299,8 @@ attachment; filename="analytics.csv"`). Errors: unknown dimension/filter, bad ti
 bad `range`/`bucket`/`order_by`/`order`, `limit` out of range or non-integer, more than
 two dims, bad `percentiles`, bad `format`, `percentiles` with `attempts` → 400
 `invalid_request` with `details.field`; a query exceeding the 3 s reader deadline →
-`timeout` (504, `details.deadline = "analytics_query_ms"`); `internal` for a SQLite
+`timeout` (504, message `analytics query exceeded the 3000 ms deadline`,
+`details.deadline = "analytics_query_ms"`); `internal` for a SQLite
 failure; 401 without the admin bearer (REST).
 
 **Admin UI serving (D131, D132).** The same listener serves the embedded SolidJS SPA
@@ -1357,7 +1364,7 @@ the previous page), exclusive under that order (D105).
 | 20 | `admin_connect_info` | GET `/connect` | — → `ConnectInfo` (bound listener URLs, client key mode/sample/count, per-surface model counts, plugin/tool counts, skill URI and client snippets; never secret values, D190) |
 | 21 | `admin_update_info` | GET `/update` | — → `UpdateInfo` (reads state + in-memory job only, no network, D247) |
 | 22 | `admin_update_check` | POST `/update/check` | empty body → `UpdateInfo` (immediate single-flight check; a running check returns the current state; `enabled = false` returns `enabled: false`, `status: "idle"`, D247) |
-| 23 | `admin_update_apply` | POST `/update/apply` | empty body → 202 `{status: "applying", from_version, to_version, restart: "service"|"foreground", restart_in_ms: 300}`; idempotent while applying; 409 `conflict` (`details.reason = "update_disabled" | "update_not_staged" | "install_dir_not_writable" | "managed_externally"`, D247, D257) |
+| 23 | `admin_update_apply` | POST `/update/apply` | empty body → 202 `{status: "applying", from_version, to_version, restart: "service"|"foreground", restart_in_ms: 300}`; idempotent while applying; 409 `conflict` (`details.reason = "update_disabled" | "update_not_staged" | "install_dir_not_writable" | "managed_externally" | "staged_verification_failed"`, D247, D257) |
 | 24 | `admin_update_ignore` | POST `/update/ignore` | body `{"version": "0.4.0"}` → `UpdateInfo` (`ignored_version` set, stage removed, `status: "idle"`; `{"version": null}` clears `ignored_version`; a newer version is offered again; bad/empty version → 400 `invalid_request` `details.field = "version"`, D247, D257) |
 | 25 | `admin_analytics_query` | GET `/analytics` | query args = `AnalyticsArgs` below → `AnalyticsResponse`; REST `format=csv` or `Accept: text/csv` → CSV (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="analytics.csv"`, RFC 4180 CRLF, capped 50,000 rows); MCP always JSON (D251) |
 
