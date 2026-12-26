@@ -102,7 +102,7 @@ D45, D71, D82).
 | Database | `rusqlite` 0.44.0 (`bundled`), WAL | decided (D24, D75) |
 | Wasm host | `wasmtime` 52.0.0 + `wasmtime-wasi` 52.0.0 (WASI 0.3 async) | decided (D3, D75) |
 | Wasm tooling | `wit-bindgen` 0.64.1; guest builds with `cargo build --release --target wasm32-wasip2` (rustc's `wasm-component-ld`); `cargo-component` 0.21.1 pinned but cannot decode `wit-bindgen` 0.64.1's world | decided (D3, D75, D112) |
-| Wasm boundary | WIT `atomic-router:provider@0.3.0` (`sync`, `dependencies`, `catalog-ttl-s`, `call-plugin`, `timeout-ms`); JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58, D84, D85, D90, D95, D100, D105, D147, D148, D248, D257) |
+| Wasm boundary | WIT `atomic-router:provider@0.4.0` (`sync`, `dependencies`, `catalog-ttl-s`, `call-plugin`, `timeout-ms`); JSON payload envelopes; realtime OpenAI Realtime JSON exception | decided (D57, D58, D84, D85, D90, D95, D100, D105, D147, D148, D248, D257) |
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 | decided (D75, D106) |
@@ -114,3 +114,19 @@ D45, D71, D82).
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
 deliberately. Sources: research [spec-closeout-references](../docs/research/2026-12-23-spec-closeout-references.md) and [spec-closeout-additions](../docs/research/2026-12-23-spec-closeout-additions.md).
+
+## OAuth (contract 0.4.0, D270–D272)
+
+- **Provider contract `atomic-router:provider@0.4.0`**: WIT `setting-kind oauth`,
+  `oauth-flow`, `oauth-client-auth`, `oauth-config`, `descriptor.oauth` (appended last);
+  `descriptor_to_json` carries `oauth` (null when absent); 0.3.0 wasms are `incompatible`;
+  guest builds `atomic-router-test-plugin`, `atomic-router-test-dep-plugin`,
+  `atomic-router-provider-aimlapi` (3 wasm builds); host clippy/check/test exclude 4 crates
+  (`provider-sdk` + the 3 wasm crates); provider `--lib` test list is 1 (aimlapi).
+- **OAuth manager**: `crates/oauth` (`atomic-router-oauth`) + migration 0009 + 4 ops
+  (36–39) + admin-listener callback + `atomic-router auth` CLI + `[oauth]` config; tokens
+  injected into settings snapshots via `OauthTokens`/`ProviderHost::set_oauth`; tokens only
+  in SQLite 0600 (`oauth_grants`), never returned/logged.
+- **3D**: no new surface — `provider-aimlapi` `mesh_generate` media entry + `shared::media::scan_json`
+  mesh fields (model_glb/model_mesh/model_urls/pbr_model/thumbnail); `/v1/3d/generations`
+  deferred (Q88).

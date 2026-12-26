@@ -26,7 +26,7 @@ use serde_json::{Map, Value};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.3.0";
+const CONTRACT: &str = "atomic-router:provider@0.4.0";
 const DEFAULT_BASE_URL: &str = "https://api.hirebase.org";
 const OPAQUE_REQUEST_SCHEMA: &str = "atomic-router.opaque.request/v1";
 const OPAQUE_RESPONSE_SCHEMA: &str = "atomic-router.opaque.response/v1";
@@ -105,6 +105,7 @@ fn descriptor() -> Descriptor {
         hosts: vec!["api.hirebase.org".to_string()],
         dependencies: vec![],
         catalog_ttl_s: 0,
+        oauth: None,
     }
 }
 

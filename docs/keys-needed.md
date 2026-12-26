@@ -78,3 +78,11 @@ backups:
 | SMTP / Gmail credentials (`SMTP_HOST`, `SMTP_USER`, `SMTP_PASS`, or Google OAuth) | Alternative email-send channel when Resend is unavailable | Gmail app password <https://myaccount.google.com/apppasswords>, or your SMTP provider |
 | Job-board apply API key — Indeed Apply partner, LinkedIn Apply, or an ATS candidate API (Lever, SmartRecruiters, Workable, Breezy, Recruitee, Ashby) | Submit the application form directly to the posting's ATS (most postings are Greenhouse/Lever/Ashby/Workable) | Respective partner/developer portal (Indeed Apply partner program; LinkedIn Talent Solutions; each ATS's API docs) |
 | none — browser automation | Open the job's `application_link` and fill the form with the agent's browser tool | — |
+
+## OAuth-capable plugins
+
+Atomic Mail OAuth (`atomic-mail-agentic`, contract 0.4.0) needs **no API key**: connect it
+with the browser sign-in (`admin_plugin_oauth_start`, admin UI → Plugins → Settings →
+Connect, or `atomic-router auth <plugin>`); the router stores and refreshes the token. The
+authorization server is `https://auth.atomicmail.ai`, resource `https://mcp.atomicmail.ai/mcp`,
+scopes `mail.read mail.send`.

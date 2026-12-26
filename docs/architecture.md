@@ -143,7 +143,7 @@ Full contract: [`spec/provider-contract.md`](../spec/provider-contract.md) (D57,
 ### 5.1 The boundary
 
 A module is a WebAssembly component typed by the WIT world `provider-world` in package
-`atomic-router:provider@0.3.0` (`wit/provider.wit`, D111, D147, D148, D257). It exports
+`atomic-router:provider@0.4.0` (`wit/provider.wit`, D111, D147, D148, D257). It exports
 **`describe()`**, **`install()`**, **`sync()`** and **`invoke(call)`** (an `async func`) and
 imports `host-api` (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`,
 `now-ms`) plus WASI clocks, random and filesystem (D85). `invocation` is `{surface, model?, entry?, payload, inbound?}`: `payload`
@@ -156,8 +156,8 @@ is a UTF-8 JSON envelope and `inbound` is the optional host-created client→mod
 is none; for an opaque entry `surface = entry.kind` (`tool` | `media`), `entry =
 manifest.name` (plugin-local, never the `mcp_name`), `model` is none, and the payload is the
 full `atomic-router.opaque.request/v1` envelope including `schema`. The host accepts only
-components typed by `atomic-router:provider@0.3.0` exactly whose `describe().contract`
-equals `"atomic-router:provider@0.3.0"` (D84, D147, D257); another version is persisted as
+components typed by `atomic-router:provider@0.4.0` exactly whose `describe().contract`
+equals `"atomic-router:provider@0.4.0"` (D84, D147, D257); another version is persisted as
 a plugin record `status = 'incompatible'` with an actionable `status_error` and skipped
 (a 0.2.0 wasm cannot type-check the positional `timeout-ms` record change, D248, D257).
 

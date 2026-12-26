@@ -21,6 +21,7 @@ members = [
   "crates/provider-aimlapi",
   "crates/test-dep-plugin",
   "crates/admin-ui",
+  "crates/oauth",
 ]
 
 [workspace.package]
@@ -78,6 +79,9 @@ flate2 = "=1.1.11"
 tar = "=0.4.46"
 minisign-verify = "=0.2.4"
 semver = "=1.0.28"
+# OAuth (D271)
+open = "=5.4.5"
+url = "=2.5.9"
 
 [workspace.lints.cargo]
 unused_workspace_dependencies = "warn"

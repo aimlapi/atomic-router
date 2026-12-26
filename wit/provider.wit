@@ -1,4 +1,4 @@
-package atomic-router:provider@0.3.0;
+package atomic-router:provider@0.4.0;
 
 interface host-api {
   use types.{surface, provider-error, call-result};
@@ -45,7 +45,28 @@ interface host-api {
 interface types {
   enum surface { chat, realtime, decision, audio-tts, audio-stt, embedding, tool, media }
   enum entry-kind { tool, media }
-  enum setting-kind { %string, secret, %bool, number, url }
+  enum setting-kind { %string, secret, %bool, number, url, oauth }
+
+  enum oauth-flow { authorization-code, device-code, client-credentials }
+  enum oauth-client-auth { none, client-secret-post, client-secret-basic }
+
+  record oauth-config {
+    name: string,
+    flow: oauth-flow,
+    scopes: list<string>,
+    %resource: option<string>,
+    issuer: option<string>,
+    authorization-endpoint: option<string>,
+    token-endpoint: option<string>,
+    device-authorization-endpoint: option<string>,
+    revocation-endpoint: option<string>,
+    registration-endpoint: option<string>,
+    client-id: option<string>,
+    client-auth: oauth-client-auth,
+    client-secret-setting: option<string>,
+    redirect-uri: option<string>,
+    extra-authorize-params: list<tuple<string, string>>,
+  }
 
   record setting {
     name: string,
@@ -89,6 +110,7 @@ interface types {
     hosts: list<string>,
     dependencies: list<string>,
     catalog-ttl-s: u32,
+    oauth: option<oauth-config>,        // appended last
   }
 
   record install-report { message: option<string> }

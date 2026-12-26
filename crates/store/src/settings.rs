@@ -145,7 +145,7 @@ impl SettingsSource for Db {
         let conn = self.lock();
         let result = (|| -> rusqlite::Result<Vec<(String, Option<String>)>> {
             let mut stmt = conn.prepare(
-                "SELECT name, COALESCE(value, default_value) FROM settings WHERE plugin_key = ?1",
+                "SELECT name, CASE WHEN kind = 'oauth' THEN NULL ELSE COALESCE(value, default_value) END FROM settings WHERE plugin_key = ?1",
             )?;
             let rows = stmt.query_map(params![plugin_key], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))

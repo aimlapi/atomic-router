@@ -757,7 +757,7 @@ async fn p18_mcp_get_405_order_and_protocol_negotiation() {
     let body = parse_jsonrpc(&response.text().await.unwrap());
     assert!(body["result"]["tools"].is_array(), "{body}");
 
-    // tools/list order: search_tool first, 31 admin tools (incl. registries), then catalog
+    // tools/list order: search_tool first, 35 admin tools (25 + 6 registries + 4 oauth), then catalog
     let (status, list) = mcp_rpc(&h, "tools/list", json!({})).await;
     assert_eq!(status, 200, "{list}");
     let names: Vec<&str> = list["result"]["tools"]
@@ -766,15 +766,19 @@ async fn p18_mcp_get_405_order_and_protocol_negotiation() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 34, "{names:?}");
+    assert_eq!(names.len(), 38, "{names:?}");
     assert_eq!(names[0], "search_tool");
     assert_eq!(names[1], "admin_aliases_list");
     assert_eq!(names[20], "admin_registries_remove");
     assert_eq!(names[25], "admin_tools_reset_price");
     assert_eq!(names[28], "admin_update_apply");
-    assert_eq!(names[31], "admin_update_info");
-    assert_eq!(names[32], "local_alpha__echo");
-    assert_eq!(names[33], "local_alpha__image");
+    assert_eq!(names[29], "admin_plugin_oauth_start");
+    assert_eq!(names[32], "admin_plugin_oauth_disconnect");
+    assert_eq!(names[33], "admin_update_info");
+    assert_eq!(names[34], "local_alpha__echo");
+    assert_eq!(names[35], "local_alpha__image");
+    assert_eq!(names[36], "local_alpha__search");
+    assert_eq!(names[37], "local_alpha__tool");
 
     // initialize negotiation (rmcp 3.17, SEP-2567): 2025-11-25 is echoed; offering
     // 2026-07-28 (which has no initialize handshake) answers 2025-11-25.

@@ -16,7 +16,7 @@ use harness::Harness;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
-const ADMIN_TOOLS: [&str; 31] = [
+const ADMIN_TOOLS: [&str; 35] = [
     "admin_plugins_list",
     "admin_plugins_get",
     "admin_plugins_install",
@@ -48,6 +48,10 @@ const ADMIN_TOOLS: [&str; 31] = [
     "admin_registries_remove",
     "admin_registries_sync",
     "admin_registries_plugins",
+    "admin_plugin_oauth_start",
+    "admin_plugin_oauth_status",
+    "admin_plugin_oauth_complete",
+    "admin_plugin_oauth_disconnect",
 ];
 
 fn pid(id: &str) -> String {
@@ -491,7 +495,7 @@ async fn p4_admin_all_ops_parity() {
     assert!(names.contains(&"search_tool"));
     assert!(names.contains(&naming::mcp_name("local:parity", "echo").as_str()));
     assert!(names.contains(&naming::mcp_name("local:parity", "image").as_str()));
-    assert_eq!(names.len(), 34);
+    assert_eq!(names.len(), 36);
     // tools/list order (D204): search_tool first, then admin tools sorted, then catalog.
     assert_eq!(names[0], "search_tool");
     assert_eq!(
@@ -499,7 +503,7 @@ async fn p4_admin_all_ops_parity() {
             .iter()
             .filter(|name| name.starts_with("admin_"))
             .count(),
-        31
+        35
     );
     let rest = &names[1..];
     let mut sorted = rest.to_vec();
@@ -1689,7 +1693,7 @@ async fn p4_admin_errors() {
         })
     };
     let descriptor = json!({
-        "contract": "atomic-router:provider@0.3.0",
+        "contract": "atomic-router:provider@0.4.0",
         "models": [],
         "entries": [entry("Echo"), entry("echo")],
         "skills": [],

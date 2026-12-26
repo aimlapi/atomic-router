@@ -1,7 +1,7 @@
 # Plugins
 
 Every provider is served by one sandboxed WebAssembly plugin (provider module) typed by
-the WIT contract `atomic-router:provider@0.3.0`
+the WIT contract `atomic-router:provider@0.4.0`
 ([`wit/provider.wit`](../wit/provider.wit)). A plugin carries its connector, models, tools, media entries, skills, prices, settings, declared
 dependencies and outbound host allowlist. **Catalogs are dynamic by default** (D147): a
 plugin's `sync()` pulls the provider's live list into a `/data` snapshot and `describe()`
@@ -113,6 +113,28 @@ plaintext only over REST with the bearer, or over MCP with the admin bearer on t
 request or `[mcp] reveal_secrets = true`. A setting change hot-swaps for the next
 invocation. Setting a required key on a dynamic plugin resets its sync state and wakes
 the background sync loop immediately (D185) — no `admin_plugins_refresh` needed.
+
+Setting kinds: `string`, `secret`, `bool`, `number`, `url` and `oauth`. An `oauth` setting
+holds no operator value (`admin_settings_list` shows `"value": null`;
+`admin_settings_set` with a non-null value → 400 `invalid_request`); its value is the
+host-injected current access token (`get_setting("oauth")`). Connect/disconnect it via the
+OAuth ops (36–39) or the admin UI; see `usage.md` §17.
+
+## OAuth settings
+
+A plugin that wants host-managed OAuth declares a setting of kind `oauth` (`required:
+true`, `default: null`) and a matching `descriptor.oauth` block (`oauth-config` in WIT
+0.4.0): `name`, `flow` (`authorization_code` | `device_code` | `client_credentials`),
+`scopes`, `resource` (RFC 8707, discovery base), optional static `issuer` /
+`authorization_endpoint` / `token_endpoint` / `device_authorization_endpoint` /
+`revocation_endpoint` / `registration_endpoint`, `client_id` (pre-registered; absent =
+DCR), `client_auth` (`none` | `client_secret_post` | `client_secret_basic`),
+`client_secret_setting` (name of a declared `secret` setting), `redirect_uri` override and
+`extra_authorize_params`. The guest reads the access token with
+`get_setting("oauth")` and returns `provider_error(400, "missing_setting", "oauth")` when
+it is absent. The host fills the token before every `describe`/`install`/`sync`/`invoke`
+and refreshes single-flight when due (D270–D272). Full flow, security and ops:
+`usage.md` §17, `spec/provider-contract.md` "OAuth settings", `spec/security.md` "OAuth".
 
 ## Dynamic catalogs and sync
 

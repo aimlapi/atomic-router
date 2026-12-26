@@ -25,6 +25,7 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
 /// (data-shapes §6).
 fn setting_json(row: &SettingRow, reveal: bool) -> Value {
     let value = match (row.kind, reveal) {
+        (SettingKind::Oauth, _) => None,
         (SettingKind::Secret, false) => row.value.as_ref().map(|_| SECRET_MASK.to_string()),
         _ => row.value.clone(),
     };
@@ -117,6 +118,13 @@ impl Control {
                 );
             }
         };
+        if existing.kind == SettingKind::Oauth && value.is_some() {
+            return Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                "oauth settings are set by connecting an account",
+            )
+            .with_field("value"));
+        }
         if let Some(text) = &value
             && let Err(expectation) = validate_setting_value(existing.kind, text)
         {

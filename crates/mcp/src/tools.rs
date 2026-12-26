@@ -564,7 +564,7 @@ mod large_catalog_tests {
             sha256: "00".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.3.0".to_string(),
+            contract: "atomic-router:provider@0.4.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -644,6 +644,7 @@ mod large_catalog_tests {
             }
         }
         assert_eq!(seen.len(), 32 + 5000);
+        assert_eq!(seen.len(), 30 + 5000);
         assert!(seen.contains(&entries[0].mcp_name));
         assert!(seen.contains(&entries[4999].mcp_name));
 

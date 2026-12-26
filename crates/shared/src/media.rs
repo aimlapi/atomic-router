@@ -108,6 +108,29 @@ fn scan_json(value: &Value, out: &mut Vec<MediaOutput>, seen: &mut Vec<String>) 
                     push_object(out, seen, item, "file");
                 }
             }
+            // 3D generation outputs (D278, mesh_generate): GLB/mesh/PBR/thumbnail files.
+            for key in ["model_glb", "model_mesh", "pbr_model", "thumbnail"] {
+                if let Some(item) = object.get(key)
+                    && item.is_object()
+                {
+                    push_object(out, seen, item, "file");
+                }
+            }
+            if let Some(urls) = object.get("model_urls").and_then(Value::as_object) {
+                // Prefer the GLB output; other formats follow in a stable order.
+                let mut keys: Vec<&String> = urls.keys().collect();
+                keys.sort_by(|a, b| {
+                    let rank = |key: &str| if key == "glb" { 0 } else { 1 };
+                    rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
+                });
+                for key in keys {
+                    if let Some(item) = urls.get(key)
+                        && item.is_object()
+                    {
+                        push_object(out, seen, item, "file");
+                    }
+                }
+            }
             for child in object.values() {
                 scan_json(child, out, seen);
             }
@@ -237,6 +260,65 @@ mod tests {
         assert_eq!(items[1].kind, "video");
         assert_eq!(items[2].kind, "audio");
         assert_eq!(items[3].kind, "image");
+    }
+
+    #[test]
+    fn extracts_mesh_generation_outputs() {
+        // Meshy (aimlapi) shape: `model_glb` + thumbnails.
+        let meshy = json!({
+            "type": "text",
+            "text": json!({
+                "id": "job-1",
+                "model_glb": {"url": "https://cdn/model.glb"},
+                "thumbnail": {"url": "https://cdn/thumb.png"},
+                "model_urls": {
+                    "fbx": {"url": "https://cdn/model.fbx"},
+                    "glb": {"url": "https://cdn/preferred.glb"}
+                },
+                "pbr_model": {"url": "https://cdn/pbr.glb"}
+            }).to_string()
+        });
+        let items = extract_media_outputs(&[meshy]);
+        let urls: Vec<&str> = items.iter().map(|item| item.url.as_str()).collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://cdn/model.glb",
+                "https://cdn/pbr.glb",
+                "https://cdn/thumb.png",
+                "https://cdn/preferred.glb",
+                "https://cdn/model.fbx",
+            ]
+        );
+        assert!(items.iter().all(|item| item.kind == "file"));
+
+        // Magic shape: `model_mesh` only; `data[0].url` still works as a fallback.
+        let magic = json!({"type": "text", "text": json!({
+            "model_mesh": {"url": "https://cdn/magic.obj"}
+        }).to_string()});
+        let items = extract_media_outputs(&[magic]);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].url, "https://cdn/magic.obj");
+        assert_eq!(items[0].kind, "file");
+
+        let generic = json!({"type": "text", "text": json!({
+            "data": [{"url": "https://cdn/fallback.glb"}]
+        }).to_string()});
+        assert_eq!(
+            extract_media_outputs(&[generic])[0].url,
+            "https://cdn/fallback.glb"
+        );
+
+        // model_urls prefers glb over other formats regardless of JSON order.
+        let ordered = json!({"type": "text", "text": json!({
+            "model_urls": {
+                "gltf": {"url": "https://cdn/model.gltf"},
+                "glb": {"url": "https://cdn/glb.glb"},
+                "usdz": {"url": "https://cdn/model.usdz"}
+            }
+        }).to_string()});
+        let items = extract_media_outputs(&[ordered]);
+        assert_eq!(items[0].url, "https://cdn/glb.glb");
     }
 
     #[test]

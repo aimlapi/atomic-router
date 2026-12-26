@@ -6,6 +6,7 @@ pub mod analytics;
 pub mod auth;
 pub mod connect;
 pub mod models;
+pub mod oauth;
 pub mod ops;
 pub mod plugins;
 pub mod records;
@@ -194,6 +195,8 @@ pub struct Control {
     /// Single-flight locks per registry id (D261).
     registry_locks:
         std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Host-managed OAuth manager (D271); `None` in tests / when not wired.
+    pub oauth: Option<Arc<atomic_router_oauth::OauthManager>>,
 }
 
 impl Control {
@@ -231,6 +234,7 @@ impl Control {
             registry_sync_interval_s: 21600,
             registry_sync_ms: 15000,
             registry_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
+            oauth: None,
         }
     }
 
@@ -250,6 +254,12 @@ impl Control {
     /// Attaches the self-update service (D247); called once at boot by the composition root.
     pub fn with_update(mut self, update: Arc<atomic_router_update::UpdateService>) -> Self {
         self.update = Some(update);
+        self
+    }
+
+    /// Attaches the host-managed OAuth manager (D271); called once at boot.
+    pub fn with_oauth(mut self, oauth: Arc<atomic_router_oauth::OauthManager>) -> Self {
+        self.oauth = Some(oauth);
         self
     }
 
@@ -698,6 +708,10 @@ impl Control {
         let router = Self::__admin_op_registries_remove_route(router);
         let router = Self::__admin_op_registries_sync_route(router);
         Self::__admin_op_registries_plugins_route(router)
+        let router = Self::__admin_op_plugin_oauth_start_route(router);
+        let router = Self::__admin_op_plugin_oauth_status_route(router);
+        let router = Self::__admin_op_plugin_oauth_complete_route(router);
+        Self::__admin_op_plugin_oauth_disconnect_route(router)
     }
 
     /// Metadata of all 25 admin operations (data-shapes §6), in table order: the MCP
@@ -735,6 +749,10 @@ impl Control {
             Self::__admin_op_registries_remove_meta(),
             Self::__admin_op_registries_sync_meta(),
             Self::__admin_op_registries_plugins_meta(),
+            Self::__admin_op_plugin_oauth_start_meta(),
+            Self::__admin_op_plugin_oauth_status_meta(),
+            Self::__admin_op_plugin_oauth_complete_meta(),
+            Self::__admin_op_plugin_oauth_disconnect_meta(),
         ]
     }
 
@@ -798,6 +816,17 @@ impl Control {
             }
             "admin_registries_plugins" => {
                 Some(Self::__admin_op_registries_plugins_call(self, args).await)
+            "admin_plugin_oauth_start" => {
+                Some(Self::__admin_op_plugin_oauth_start_call(self, args).await)
+            }
+            "admin_plugin_oauth_status" => {
+                Some(Self::__admin_op_plugin_oauth_status_call(self, args).await)
+            }
+            "admin_plugin_oauth_complete" => {
+                Some(Self::__admin_op_plugin_oauth_complete_call(self, args).await)
+            }
+            "admin_plugin_oauth_disconnect" => {
+                Some(Self::__admin_op_plugin_oauth_disconnect_call(self, args).await)
             }
             _ => None,
         }

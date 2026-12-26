@@ -82,6 +82,16 @@ flowchart LR
 
 ## Components
 
+- **`crates/oauth` (`atomic-router-oauth`)** (D271): host-managed OAuth manager —
+  `discovery` (PRM RFC 9728 → AS metadata RFC 8414/OIDC, issuer + S256 checks), `register`
+  (DCR RFC 7591), `pkce` (S256, state, flow id), `flow` (callback parser, authorize URL,
+  client auth, token/device responses), `manager` (`OauthManager`: `status`, `start`,
+  `complete_callback`/`complete_redirect_url`, `disconnect`, `startup_prune`,
+  `OauthTokens::resolve` with single-flight refresh + rotation), `opener`
+  (`BrowserOpener` via `open`, `ATOMIC_ROUTER_NO_BROWSER=1`), `config` (descriptor `oauth`
+  block). Host ops live in `crates/control/src/oauth.rs` (ops 36–39) and the callback
+  route `GET /oauth/callback` in `crates/admin-ui/src/lib.rs`.
+
 | Component | Owns | Never does |
 | --- | --- | --- |
 | `ingress` | data-plane listeners and the route table (D76), wire-format detection, request id, system-prompt injection (D129), the attempt loop and wire/content commit points with keepalive (D56, D248), the tool-resolution loop (D61) and configurable catalog tool merge (D88, D140, D205, `X-Atomic-Router-Merged-Tools` header), spend-budget enforcement (model validated first, D203) and `/v1/models` pricing/aliases/`surface` filter (D141, D142, D202), error encoding with provider attribution (D67, D203), `/healthz`/`/readyz`, opt-in tokens/rate limit (`rate_limited` + `Retry-After`, D136, D203)/CORS | provider calls directly, policy, business logic |

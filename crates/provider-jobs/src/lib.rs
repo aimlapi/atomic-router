@@ -31,7 +31,7 @@ use crate::tools::{
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.3.0";
+const CONTRACT: &str = "atomic-router:provider@0.4.0";
 const DATA_DIR: &str = "/data";
 
 fn provider_error(status: u16, code: &str, message: impl Into<String>) -> ProviderError {
@@ -76,6 +76,7 @@ fn descriptor() -> Descriptor {
             JEV_DEP.to_string(),
         ],
         catalog_ttl_s: 0,
+        oauth: None,
     }
 }
 
@@ -237,7 +238,7 @@ mod tests {
     #[test]
     fn descriptor_matches_d151() {
         let descriptor = descriptor();
-        assert_eq!(descriptor.contract, "atomic-router:provider@0.3.0");
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.4.0");
         assert_eq!(descriptor.catalog_ttl_s, 0);
         assert!(descriptor.models.is_empty());
         assert!(descriptor.settings.is_empty());

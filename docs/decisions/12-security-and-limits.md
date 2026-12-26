@@ -726,3 +726,26 @@ loss ends in reconnect; the callback is a public loopback route bound to state.
 **Tests.** `crates/oauth` unit (PKCE RFC 7636 vector, state/verifier lengths, authorize URL
 encoding, discovery order, issuer/resource mismatch, DCR, callback parser, `slow_down`,
 refresh single-flight rotation); `p29_oauth` integration.
+
+### D288. OAuth implementation notes: remembered `oauth_configs` block, `%resource` WIT escape, client-auth from the remembered block
+
+*2026-12-27*
+
+**Decision.** While implementing D271 before S4's descriptor-snapshot column exists,
+`crates/oauth` remembers the plugin's descriptor `oauth` JSON in a small `oauth_configs`
+table added to migration `0009_oauth.sql` (written by `admin_plugin_oauth_start` after a
+live `describe()` of the installed wasm), and `OauthManager` reads client auth / registration
+endpoint from that block. The WIT field `resource` is written `%resource` (the keyword) and
+serializes as `resource`, matching the D270 JSON view. `oauth_grants.client_secret` holds
+the plain secret; the auth style comes from the remembered block (falls back to post).
+
+**Why.** No descriptor JSON column exists before 0010, S1 owns `control/src/plugins.rs`,
+and the oauth manager's public signature (`new`, `status`, `start`, …) is fixed by D271.
+
+**Cost.** One extra table in 0009 and one `describe()` per `admin_plugin_oauth_start`;
+integration may drop `oauth_configs` when 0010's descriptor snapshot is merged.
+
+**Refs.** `crates/oauth/src/manager.rs`, `crates/control/src/oauth.rs`,
+`crates/store/migrations/0009_oauth.sql`, `wit/provider.wit`.
+
+**Tests.** `crates/oauth/tests/flows.rs`, `crates/atomic-router/tests/p29_oauth.rs`.

@@ -100,6 +100,10 @@ const ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/admin/registries/{registry_id}"),
     ("POST", "/api/v1/admin/registries/{registry_id}/sync"),
     ("GET", "/api/v1/admin/registries/{registry_id}/plugins"),
+    ("POST", "/api/v1/admin/plugins/{plugin_id}/oauth/start"),
+    ("GET", "/api/v1/admin/plugins/{plugin_id}/oauth"),
+    ("POST", "/api/v1/admin/plugins/{plugin_id}/oauth/complete"),
+    ("DELETE", "/api/v1/admin/plugins/{plugin_id}/oauth"),
 ];
 
 /// Builds the admin listener router: the 25 ops, the admin 404/405 envelopes, the CSV

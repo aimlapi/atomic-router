@@ -1,8 +1,8 @@
 //! Opaque `tool` / `media` entries (D66, D90, D121).
 //!
-//! Eight entries: `image_generate`, `image_edit`, `video_generate`, `video_get`,
-//! `audio_generate`, `ocr` (surface `media`) and `tools_search`, `tools_run` (surface
-//! `tool`, `tools.aimlapi.com`). Each maps
+//! Nine entries: `image_generate`, `image_edit`, `video_generate`, `video_get`,
+//! `audio_generate`, `ocr`, `mesh_generate` (surface `media`) and `tools_search`,
+//! `tools_run` (surface `tool`, `tools.aimlapi.com`). Each maps
 //! `atomic-router.opaque.request/v1` `arguments` to the aimlapi wire, polls async jobs
 //! within a bounded budget, and answers `atomic-router.opaque.response/v1` with JSON
 //! text content (+ `image` blocks where a base64 image is present), `measures.calls = 1`
@@ -34,6 +34,7 @@ const ENTRY_NAMES: &[&str] = &[
     "video_get",
     "audio_generate",
     "ocr",
+    "mesh_generate",
     "tools_search",
     "tools_run",
 ];
@@ -66,6 +67,7 @@ pub(super) async fn opaque(
         "video_get" => video_get(&args, api_key, base_url)?,
         "audio_generate" => audio_generate(&args, api_key, base_url).await?,
         "ocr" => ocr(&args, api_key, base_url)?,
+        "mesh_generate" => mesh_generate(&args, api_key, base_url)?,
         "tools_search" => tools_search(&args, api_key, tools_base_url)?,
         "tools_run" => tools_run(&args, api_key, tools_base_url, None).await?,
         other if other.starts_with(crate::catalog::TOOL_ENTRY_PREFIX) => {
@@ -308,6 +310,115 @@ fn image_outcome(body: &[u8]) -> Result<Outcome, ProviderError> {
         is_error: false,
         usd: usd_of(&value),
     })
+}
+
+// ---------------------------------------------------------------------------------------
+// 3D mesh generation (D278)
+// ---------------------------------------------------------------------------------------
+
+const MESH_DEFAULT_MODEL: &str = "meshy/meshy-6-image-to-3d";
+
+fn has_text(args: &Map<String, Value>, key: &str) -> bool {
+    args.get(key)
+        .and_then(Value::as_str)
+        .is_some_and(|value| !value.is_empty())
+}
+
+fn mesh_generate_request(args: &Map<String, Value>) -> Result<(String, Value), ProviderError> {
+    let model = default_model(args, MESH_DEFAULT_MODEL)?;
+    if !(has_text(args, "prompt")
+        || has_text(args, "image_url")
+        || has_text(args, "front_image_url"))
+    {
+        return Err(provider_error(
+            400,
+            "invalid_request",
+            "mesh_generate requires one of `prompt`, `image_url` or `front_image_url`",
+        ));
+    }
+    if let Some(format) = args.get("output_format").filter(|value| !value.is_null())
+        && format.as_str() != Some("glb")
+    {
+        return Err(provider_error(
+            400,
+            "invalid_request",
+            "mesh_generate supports only output_format \"glb\"",
+        ));
+    }
+    let mut body = args.clone();
+    body.retain(|_, value| !value.is_null());
+    body.insert("model".to_string(), json!(model));
+    if let Some(face_count) = body.remove("face_count")
+        && !body.contains_key("target_polycount")
+    {
+        body.insert("target_polycount".to_string(), face_count);
+    }
+    if model == "magic/image-to-3d"
+        && let Some(image_url) = body.remove("image_url")
+        && !body.contains_key("front_image_url")
+    {
+        body.insert("front_image_url".to_string(), image_url);
+    }
+    Ok((model, Value::Object(body)))
+}
+
+/// The GLB URL of a mesh response: `model_glb.url` → `model_urls.glb.url` →
+/// `model_mesh.url` → `data[0].url`.
+fn mesh_glb_url(value: &Value) -> Option<&str> {
+    value
+        .pointer("/model_glb/url")
+        .or_else(|| value.pointer("/model_urls/glb/url"))
+        .or_else(|| value.pointer("/model_mesh/url"))
+        .or_else(|| value.pointer("/data/0/url"))
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+}
+
+/// Static per-model fallback when upstream reports only `credits_used` (D278).
+fn mesh_static_usd(model: &str) -> Option<f64> {
+    if model.starts_with("meshy/") {
+        Some(0.80)
+    } else if model == "magic/image-to-3d" {
+        Some(0.50)
+    } else {
+        None
+    }
+}
+
+fn mesh_outcome(body: &[u8], model: &str) -> Result<Outcome, ProviderError> {
+    let value = parse_json_body(body)?;
+    if let Some(error) = json_error(&value) {
+        return Err(error);
+    }
+    let glb = mesh_glb_url(&value);
+    let mut content = vec![text_block(&value)];
+    if let Some(url) = glb {
+        content.push(json!({
+            "type": "resource",
+            "resource": {"uri": url, "mimeType": "model/gltf-binary"}
+        }));
+    }
+    Ok(Outcome {
+        content,
+        is_error: false,
+        usd: usd_of(&value).or_else(|| mesh_static_usd(model)),
+    })
+}
+
+fn mesh_generate(
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let (model, body) = mesh_generate_request(args)?;
+    let response = http_post_json_accept(
+        &format!("{base_url}/images/generations"),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    mesh_outcome(&response.body, &model)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1180,6 +1291,101 @@ mod tests {
                 br#"{"schema":"atomic-router.opaque.request/v1","arguments":{"input":{}}}"#
             ))
             .is_ok()
+        );
+    }
+
+    #[test]
+    fn builds_mesh_requests_and_translates_openrouter_fields() {
+        let (model, body) =
+            mesh_generate_request(&args(json!({"prompt": "a cube", "seed": null}))).expect("ok");
+        assert_eq!(model, MESH_DEFAULT_MODEL);
+        assert_eq!(body["model"], MESH_DEFAULT_MODEL);
+        assert_eq!(body["prompt"], "a cube");
+        assert!(body.get("seed").is_none());
+
+        let (_, body) = mesh_generate_request(&args(json!({
+            "model": "meshy/meshy-6-image-to-3d",
+            "image_url": "https://x/a.png",
+            "face_count": 5000,
+            "output_format": "glb",
+            "enable_pbr": true
+        })))
+        .expect("ok");
+        assert_eq!(body["target_polycount"], 5000);
+        assert!(body.get("face_count").is_none());
+        assert_eq!(body["output_format"], "glb");
+        assert_eq!(body["enable_pbr"], true);
+
+        let (model, body) = mesh_generate_request(&args(json!({
+            "model": "magic/image-to-3d",
+            "image_url": "https://x/front.png"
+        })))
+        .expect("ok");
+        assert_eq!(model, "magic/image-to-3d");
+        assert_eq!(body["front_image_url"], "https://x/front.png");
+        assert!(body.get("image_url").is_none());
+
+        // Explicit target_polycount wins over face_count.
+        let (_, body) = mesh_generate_request(&args(json!({
+            "prompt": "x", "face_count": 100, "target_polycount": 200
+        })))
+        .expect("ok");
+        assert_eq!(body["target_polycount"], 200);
+
+        for bad in [
+            json!({}),
+            json!({"model": "meshy/meshy-6-image-to-3d"}),
+            json!({"prompt": "x", "output_format": "usdz"}),
+        ] {
+            let error = mesh_generate_request(&args(bad)).expect_err("rejected");
+            assert_eq!(error.code, "invalid_request");
+        }
+    }
+
+    #[test]
+    fn mesh_outcome_extracts_glb_and_reports_cost() {
+        let meshy = json!({
+            "id": "m1",
+            "model_glb": {"url": "https://cdn/model.glb"},
+            "meta": {"usage": {"usd_spent": 0.8}}
+        });
+        let outcome = mesh_outcome(&serde_json::to_vec(&meshy).unwrap(), MESH_DEFAULT_MODEL)
+            .expect("outcome");
+        assert_eq!(outcome.usd, Some(0.8));
+        assert_eq!(outcome.content[0]["type"], "text");
+        assert_eq!(
+            outcome.content[1]["resource"]["uri"],
+            "https://cdn/model.glb"
+        );
+
+        // Magic returns only credits_used: static fallback $0.50.
+        let magic = json!({"id": "m2", "model_mesh": {"url": "https://cdn/mesh.obj"}});
+        let outcome = mesh_outcome(&serde_json::to_vec(&magic).unwrap(), "magic/image-to-3d")
+            .expect("outcome");
+        assert_eq!(outcome.usd, Some(0.50));
+        assert_eq!(
+            outcome.content[1]["resource"]["uri"],
+            "https://cdn/mesh.obj"
+        );
+
+        // model_urls.glb and data[0].url fallbacks; unknown model with no usd → None.
+        let magic_urls = json!({"model_urls": {"glb": {"url": "https://cdn/glb.glb"}}});
+        assert_eq!(
+            mesh_outcome(
+                &serde_json::to_vec(&magic_urls).unwrap(),
+                MESH_DEFAULT_MODEL
+            )
+            .unwrap()
+            .usd,
+            Some(0.80)
+        );
+        let data = json!({"data": [{"url": "https://cdn/data.glb"}]});
+        let outcome =
+            mesh_outcome(&serde_json::to_vec(&data).unwrap(), "other/model").expect("outcome");
+        assert_eq!(outcome.usd, None);
+        assert_eq!(
+            outcome.content[1]["resource"]["uri"],
+            "https://cdn/data.glb"
         );
     }
 }

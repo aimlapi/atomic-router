@@ -314,7 +314,7 @@ from rules unless the plugin reports `measures.usd`; `sort_price` sentinel 1e30.
 ## 7. Plugins and keys
 
 Every provider is served by one sandboxed WebAssembly plugin (provider module)
-(`atomic-router:provider@0.3.0`) carrying its connector, models, tools, media, skills,
+(`atomic-router:provider@0.4.0`) carrying its connector, models, tools, media, skills,
 prices, settings, dependencies and host allowlist; the aimlapi plugin installs from the GitHub id in `[plugins] default` (the
 other seven shipped providers are installed on demand).
 Set provider keys with `admin_settings_set` (or the admin UI Settings page / the install
@@ -633,7 +633,7 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8789/api/v1/
   whose source is this repo's previous release tag
   (`github:aimlapi/atomic-router:v<old>:<asset>`) is reinstalled from the new tag right
   after the binary comes back (a v0.3.1 plugin is incompatible with the 0.4.0 host's
-  `atomic-router:provider@0.3.0` contract and is refreshed this way); a failure is
+  `atomic-router:provider@0.4.0` contract and is refreshed this way); a failure is
   recorded as `plugin_error` and never rolls the binary back.
 - `[update] enabled = false` disables checks and downloads, and `POST /update/apply`
   answers 409 `conflict` `details.reason = "update_disabled"`;
@@ -706,3 +706,48 @@ beyond the public GitHub release download counts (no client code, no personal da
 planned payload, what is never sent, retention and erasure:
 [`privacy.md`](./privacy.md).
 
+## 17. OAuth connections
+
+A plugin can declare an OAuth setting (contract 0.4.0, `kind: "oauth"`): the router — not
+the plugin — runs discovery (RFC 9728 protected resource metadata → RFC 8414/OIDC
+authorization server metadata), dynamic client registration (RFC 7591), PKCE S256,
+`state` and `iss` validation (RFC 9207), opens the browser, receives the loopback callback
+`GET /oauth/callback` on the admin listener, refreshes access tokens single-flight with
+rotation, and revokes best-effort on disconnect. The guest simply calls
+`get_setting("oauth")` and receives the current access token (the host injects it into the
+settings snapshot); with no grant or after `needs_reauth` the setting is absent and the
+guest returns `missing_setting` `oauth`.
+
+- **Connect**: admin UI (plugin → Settings → OAuth control → Connect) or
+  `admin_plugin_oauth_start` (`POST /api/v1/admin/plugins/{id}/oauth/start`, MCP
+  `admin_plugin_oauth_start`) with `{"flow": "authorization_code"|"device_code"|"client_credentials",
+  "open_browser": true, "scopes": [...]}`. The authorization URL is always returned;
+  `browser_opened` says whether the router launched the default browser.
+- **No browser / SSH**: set `ATOMIC_ROUTER_NO_BROWSER=1` (or `[oauth] open_browser = false`
+  or pass `"open_browser": false`); open the URL anywhere and paste the full redirect URL
+  into `admin_plugin_oauth_complete` (`POST …/oauth/complete {"redirect_url": "…"}`) or
+  `atomic-router auth <plugin> --no-browser --complete '<url>'`.
+- **Device code** (when the authorization server advertises
+  `device_authorization_endpoint`): `start {"flow": "device_code"}` returns `user_code`,
+  `verification_uri(_complete)` and `interval_s`; `admin_plugin_oauth_status` polls lazily
+  (`slow_down` adds 5 s).
+- **Client credentials**: `start {"flow": "client_credentials"}` completes synchronously;
+  expiry repeats the grant.
+- **Status**: `admin_plugin_oauth_status` (`GET /plugins/{id}/oauth`) →
+  `{configured, connected, status, scope?, token_type?, expires_at?, connected_at?, issuer?,
+  client_id?, redirect_uri?, last_error?, flow?}` — never tokens.
+- **Refresh / reconnect**: before every guest call the host refreshes when
+  `expires_at - now <= refresh_skew_s` (default 60 s) and persists the rotated refresh
+  token immediately; `invalid_grant`/`invalid_client` marks `needs_reauth` and the UI/next
+  call asks to Connect again (the stored client registration is reused). Step-up
+  (`insufficient_scope`) surfaces as an error with a Reconnect action.
+- **Disconnect**: `admin_plugin_oauth_disconnect` (`DELETE /plugins/{id}/oauth`, idempotent
+  `{removed: bool}`) revokes at `revocation_endpoint` (best effort) and deletes the grant
+  and pending flows.
+- **Tokens are never shown**: not in settings (`kind: "oauth"` value is `null`), not in
+  any op response, not in records or logs; they live in `router.sqlite3` (0600).
+- **Config** `[oauth]`: `open_browser = true`, `flow_timeout_s = 600` (60..=3600),
+  `refresh_skew_s = 60` (0..=600), `redirect_uri = ""` (`""` =
+  `http://127.0.0.1:<admin port>/oauth/callback`; an override must be https or loopback
+  http). CLI: `atomic-router auth <plugin> [--flow …] [--no-browser] [--complete <url>]
+  [--status] [--disconnect] [--timeout <s>]`.

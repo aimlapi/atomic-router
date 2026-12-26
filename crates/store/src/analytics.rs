@@ -2447,6 +2447,7 @@ mod tests {
 
         let db = Db::open(&path).expect("open migrated");
         // 0005 analytics + 0006 timeout_ms + 0007 registries (D248, D251, D261).
+        // 0005 analytics + 0006 timeout_ms (D248, D251).
         assert_eq!(db.user_version().unwrap(), 7);
         let base = 1_798_243_200_000i64;
 

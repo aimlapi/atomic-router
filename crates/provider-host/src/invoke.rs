@@ -1015,15 +1015,15 @@ fn build_linker(
 }
 
 impl ProviderHost {
-    /// Actionable `status_error` for a module built against a pre-0.3.0 provider contract
+    /// Actionable `status_error` for a module built against a pre-0.4.0 provider contract
     /// (the D248 record-shape change): the type check or instantiation fails before
     /// `describe()` can run.
     pub const fn old_contract_message() -> &'static str {
-        "built for an older provider contract (expected atomic-router:provider@0.3.0); reinstall the plugin from a v0.4.0 release asset"
+        "built for an older provider contract (expected atomic-router:provider@0.4.0); reinstall the plugin from a v0.5.0 release asset"
     }
 
     /// Compiles the component (or reuses the cached one for the same sha256) and performs
-    /// the authoritative component-type check against `atomic-router:provider@0.3.0`.
+    /// the authoritative component-type check against `atomic-router:provider@0.4.0`.
     pub(crate) fn compile(
         &self,
         plugin_key: &str,
@@ -1127,7 +1127,7 @@ impl ProviderHost {
             });
         };
         // D102: one settings snapshot per call, taken before queueing.
-        let snapshot = self.settings.snapshot(plugin_key);
+        let snapshot = self.snapshot_with_oauth(plugin_key).await;
         let _permit = self.pool.acquire().await;
         let mut store = self.make_store(
             plugin_key,
@@ -1168,7 +1168,7 @@ impl ProviderHost {
                     } else {
                         Ok(DescribeResult::Incompatible {
                             message: format!(
-                                "contract mismatch: expected {CONTRACT}, got {}; built for an older provider contract (expected {CONTRACT}); reinstall the plugin from a v0.4.0 release asset",
+                                "contract mismatch: expected {CONTRACT}, got {}; built for an older provider contract (expected {CONTRACT}); reinstall the plugin from a v0.5.0 release asset",
                                 descriptor.contract
                             ),
                             contract: descriptor.contract.clone(),
@@ -1198,7 +1198,7 @@ impl ProviderHost {
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
-        let snapshot = self.settings.snapshot(plugin_key);
+        let snapshot = self.snapshot_with_oauth(plugin_key).await;
         let _permit = self.pool.acquire().await;
         let mut store = self.make_store(
             plugin_key,
@@ -1242,7 +1242,7 @@ impl ProviderHost {
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
-        let snapshot = self.settings.snapshot(plugin_key);
+        let snapshot = self.snapshot_with_oauth(plugin_key).await;
         let _permit = self.pool.acquire().await;
         let mut store = self.make_store(
             plugin_key,
@@ -1316,7 +1316,7 @@ impl ProviderHost {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
         // D102: the settings snapshot is taken when the invocation starts, before queueing.
-        let snapshot = self.settings.snapshot(plugin_key);
+        let snapshot = self.snapshot_with_oauth(plugin_key).await;
         // H-1: a nested `call-plugin` invocation (depth > 0) runs under the outer
         // invocation's pool permit instead of acquiring a second one, so a nested call
         // can never double-hold the pool or starve it by queueing behind callers that

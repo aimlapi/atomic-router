@@ -93,3 +93,9 @@ data_tokens = []           # [] = any key or none (D15); non-empty = Authorizati
 
 [cors]                     # opt-in data-plane CORS (D136)
 allowed_origins = []       # [] = no CORS headers (OPTIONS stays 405); entries: "*" or scheme://host[:port]
+
+[oauth]                    # host-managed OAuth for plugins (D271)
+open_browser  = true       # false or env ATOMIC_ROUTER_NO_BROWSER=1: never launch a browser
+flow_timeout_s = 600       # pending authorization-code flow lifetime, 60..=3600
+refresh_skew_s = 60        # refresh when expires_at - now <= skew, 0..=600
+redirect_uri  = ""         # "" = http://127.0.0.1:<bound admin port>/oauth/callback

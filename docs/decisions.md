@@ -234,6 +234,7 @@ Rules:
 - [D248](decisions/12-security-and-limits.md#d248-streaming-keepalive-and-the-timeout-model-per-format-keepalive-frames-content-vs-wire-commit-new-defaults-per-entry-timeout_ms-opt-in-per-request-headers) — Streaming keepalive and the timeout model: per-format keepalive frames, content vs wire commit, new defaults, per-entry `timeout_ms`, opt-in per-request headers
 - [D269](decisions/12-security-and-limits.md#d269-scale-limits-config-metrics-and-the-pooling-allocator-decision-gated-on-the-n1000-benchmark) — Scale limits config, metrics and the pooling-allocator decision gated on the N=1000 benchmark
 - [D271](decisions/12-security-and-limits.md#d271-oauth-manager-discovery-dcr-pkce-grantsflows-storage-refresh-rotation-callback-security) — OAuth manager: discovery, DCR, PKCE, grants/flows storage, refresh rotation, callback security
+- [D288](decisions/12-security-and-limits.md#d288-oauth-implementation-notes-remembered-oauth_configs-block-resource-wit-escape-client-auth-from-the-remembered-block) — OAuth implementation notes: remembered `oauth_configs` block, `%resource` WIT escape, client-auth from the remembered block
 
 ## Storage, request records, usage analytics, and telemetry
 

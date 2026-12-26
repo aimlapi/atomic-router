@@ -1,4 +1,4 @@
-//! WIT bindings for `atomic-router:provider@0.3.0` and the descriptor JSON view
+//! WIT bindings for `atomic-router:provider@0.4.0` and the descriptor JSON view
 //! (provider-contract.md "Descriptor JSON view").
 
 use wasmtime::component::bindgen;
@@ -17,7 +17,7 @@ bindgen!({
     world: "provider-world",
     with: {
         "wasi": wasmtime_wasi::p3::bindings,
-        "atomic-router:provider/host-api@0.3.0.ws-handle": WsHandle,
+        "atomic-router:provider/host-api@0.4.0.ws-handle": WsHandle,
     },
     imports: { default: async },
     exports: { default: async | store },
@@ -27,7 +27,7 @@ bindgen!({
 use crate::bindings::atomic_router::provider::types as wit;
 
 /// The contract string every compatible plugin must report (D84).
-pub const CONTRACT: &str = "atomic-router:provider@0.3.0";
+pub const CONTRACT: &str = "atomic-router:provider@0.4.0";
 
 fn surface_token(surface: &wit::Surface) -> &'static str {
     match surface {
@@ -56,6 +56,50 @@ fn setting_kind_token(kind: &wit::SettingKind) -> &'static str {
         wit::SettingKind::Bool => "bool",
         wit::SettingKind::Number => "number",
         wit::SettingKind::Url => "url",
+        wit::SettingKind::Oauth => "oauth",
+    }
+}
+
+fn oauth_flow_token(flow: &wit::OauthFlow) -> &'static str {
+    match flow {
+        wit::OauthFlow::AuthorizationCode => "authorization_code",
+        wit::OauthFlow::DeviceCode => "device_code",
+        wit::OauthFlow::ClientCredentials => "client_credentials",
+    }
+}
+
+fn oauth_client_auth_token(auth: &wit::OauthClientAuth) -> &'static str {
+    match auth {
+        wit::OauthClientAuth::None => "none",
+        wit::OauthClientAuth::ClientSecretPost => "client_secret_post",
+        wit::OauthClientAuth::ClientSecretBasic => "client_secret_basic",
+    }
+}
+
+fn oauth_json(oauth: &Option<wit::OauthConfig>) -> serde_json::Value {
+    match oauth {
+        None => serde_json::Value::Null,
+        Some(config) => serde_json::json!({
+            "name": config.name,
+            "flow": oauth_flow_token(&config.flow),
+            "scopes": config.scopes,
+            "resource": config.resource,
+            "issuer": config.issuer,
+            "authorization_endpoint": config.authorization_endpoint,
+            "token_endpoint": config.token_endpoint,
+            "device_authorization_endpoint": config.device_authorization_endpoint,
+            "revocation_endpoint": config.revocation_endpoint,
+            "registration_endpoint": config.registration_endpoint,
+            "client_id": config.client_id,
+            "client_auth": oauth_client_auth_token(&config.client_auth),
+            "client_secret_setting": config.client_secret_setting,
+            "redirect_uri": config.redirect_uri,
+            "extra_authorize_params": config
+                .extra_authorize_params
+                .iter()
+                .map(|(name, value)| serde_json::json!([name, value]))
+                .collect::<Vec<_>>(),
+        }),
     }
 }
 
@@ -155,6 +199,7 @@ pub fn descriptor_to_json(descriptor: &wit::Descriptor) -> serde_json::Value {
         "hosts": descriptor.hosts,
         "dependencies": descriptor.dependencies,
         "catalog_ttl_s": descriptor.catalog_ttl_s,
+        "oauth": oauth_json(&descriptor.oauth),
     })
 }
 
@@ -173,9 +218,10 @@ mod tests {
             hosts: vec!["api.example.com".to_string()],
             dependencies: vec!["github:org/repo:dep.wasm".to_string()],
             catalog_ttl_s: 86400,
+            oauth: None,
         };
         let json = descriptor_to_json(&descriptor);
-        assert_eq!(json["contract"], "atomic-router:provider@0.3.0");
+        assert_eq!(json["contract"], "atomic-router:provider@0.4.0");
         assert_eq!(
             json["dependencies"],
             serde_json::json!(["github:org/repo:dep.wasm"])
@@ -218,6 +264,7 @@ mod tests {
             hosts: vec![],
             dependencies: vec![],
             catalog_ttl_s: 0,
+            oauth: None,
         };
         let json = descriptor_to_json(&descriptor);
         assert_eq!(json["models"][0]["timeout_ms"], 604_800_000u64);

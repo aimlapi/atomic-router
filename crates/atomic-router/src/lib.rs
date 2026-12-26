@@ -97,6 +97,27 @@ pub async fn serve(
     let data_addr = data_listener.local_addr().context("data local_addr")?;
     let mcp_addr = mcp_listener.local_addr().context("mcp local_addr")?;
     let admin_addr = admin_listener.local_addr().context("admin local_addr")?;
+    // D271: host-managed OAuth manager (discovery, DCR, PKCE, callback on the admin
+    // listener, token injection into provider settings snapshots, ops 36–39).
+    let oauth_config = atomic_router_config::schema::OauthConfig {
+        redirect_uri: if resolved.config.oauth.redirect_uri.is_empty() {
+            format!("http://127.0.0.1:{}/oauth/callback", admin_addr.port())
+        } else {
+            resolved.config.oauth.redirect_uri.clone()
+        },
+        ..resolved.config.oauth.clone()
+    };
+    let oauth_http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let oauth = std::sync::Arc::new(atomic_router_oauth::OauthManager::new(
+        db.clone(),
+        oauth_http,
+        oauth_config,
+        std::sync::Arc::new(atomic_router_oauth::OpenBrowser),
+    ));
+    oauth.startup_prune();
     // D135: the MCP Host allowlist is derived from the bound listener (`listen.mcp`) plus
     // `[mcp] allowed_hosts`: loopback always, the literal bind IP when specific, any IP
     // literal on a wildcard bind, and a non-IP `listen.mcp` hostname.
@@ -168,12 +189,12 @@ pub async fn serve(
             resolved.managed_dir.clone(),
         ),
     );
-    let host = Arc::new(
-        ProviderHost::new(host_config, settings_source)
-            .map_err(|error| anyhow::anyhow!(error))?
-            .with_connect_ms(timeouts.connect_ms.max(0) as u64)
-            .with_dependencies(dependencies.clone()),
-    );
+    let mut host = ProviderHost::new(host_config, settings_source)
+        .map_err(|error| anyhow::anyhow!(error))?
+        .with_connect_ms(timeouts.connect_ms.max(0) as u64)
+        .with_dependencies(dependencies.clone());
+    host.set_oauth(oauth.clone());
+    let host = Arc::new(host);
     dependencies.set_host(Arc::downgrade(&host));
     let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
         db.clone(),
@@ -212,6 +233,7 @@ pub async fn serve(
             resolved.config.registries.sync_interval_s,
             timeouts.registry_sync_ms,
         ),
+        .with_oauth(oauth.clone()),
     );
     // D247: the plugin refresher reinstalls untouched default provider plugins from the
     // new release tag after a binary update (same GitHub fetch + install path as boot).
@@ -1006,6 +1028,188 @@ pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> 
     }
     let (_path, token) = write_admin_token(managed_dir)?;
     Ok(token)
+}
+
+/// Options of `atomic-router auth <plugin>` (D272, D271).
+#[derive(Debug, Clone, Default)]
+pub struct AuthOptions {
+    pub flow: Option<String>,
+    pub no_browser: bool,
+    pub complete: Option<String>,
+    pub status: bool,
+    pub disconnect: bool,
+    pub timeout: Option<u64>,
+}
+
+fn path_segment(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// `atomic-router auth <plugin>`: drives the admin OAuth ops (`admin_plugin_oauth_*`) from
+/// the CLI — start (optionally opening the browser), paste-redirect completion, status
+/// polling and disconnect. Same REST ops as the admin UI.
+pub async fn auth(
+    cli_config: Option<PathBuf>,
+    overrides: ListenOverrides,
+    plugin: String,
+    options: AuthOptions,
+) -> anyhow::Result<()> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let token_path = resolved.managed_dir.join("admin.token");
+    let token = std::fs::read_to_string(&token_path)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("admin token missing at {}", token_path.display()))?;
+    let admin_addr = match runinfo::inspect(&resolved.managed_dir) {
+        runinfo::RunState::Live(live) => live.admin,
+        _ => overrides
+            .admin
+            .clone()
+            .unwrap_or_else(|| resolved.config.listen.admin.clone()),
+    };
+    if admin_addr.ends_with(":0") {
+        anyhow::bail!(
+            "admin listener address {admin_addr} is not bound; pass --admin-addr or start the router"
+        );
+    }
+    let base = format!(
+        "{}/api/v1/admin/plugins/{}",
+        atomic_router_control::connect::http_base_from_str(&admin_addr),
+        path_segment(&plugin)
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let call = |method: reqwest::Method, url: String, body: Option<serde_json::Value>| {
+        let client = client.clone();
+        let token = token.clone();
+        async move {
+            let mut request = client.request(method, &url).bearer_auth(&token);
+            if let Some(body) = body {
+                request = request.json(&body);
+            }
+            let response = request.send().await?;
+            let status = response.status();
+            let value: serde_json::Value = response
+                .json()
+                .await
+                .unwrap_or_else(|_| serde_json::json!({"error": {"message": "invalid response"}}));
+            if !status.is_success() {
+                anyhow::bail!(
+                    "{}: {}",
+                    status.as_u16(),
+                    value
+                        .pointer("/error/message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("request failed")
+                );
+            }
+            Ok::<_, anyhow::Error>(value)
+        }
+    };
+    if options.status {
+        let status = call(reqwest::Method::GET, format!("{base}/oauth"), None).await?;
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    if options.disconnect {
+        let removed = call(reqwest::Method::DELETE, format!("{base}/oauth"), None).await?;
+        println!("{}", serde_json::to_string(&removed)?);
+        return Ok(());
+    }
+    if let Some(redirect_url) = options.complete {
+        let status = call(
+            reqwest::Method::POST,
+            format!("{base}/oauth/complete"),
+            Some(serde_json::json!({"redirect_url": redirect_url})),
+        )
+        .await?;
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    let started = call(
+        reqwest::Method::POST,
+        format!("{base}/oauth/start"),
+        Some(serde_json::json!({
+            "flow": options.flow,
+            "open_browser": !options.no_browser,
+        })),
+    )
+    .await?;
+    if let Some(url) = started
+        .get("authorization_url")
+        .and_then(|value| value.as_str())
+    {
+        println!("authorization_url: {url}");
+    }
+    if let Some(uri) = started
+        .get("verification_uri")
+        .and_then(|value| value.as_str())
+    {
+        println!("verification_uri: {uri}");
+    }
+    if let Some(code) = started.get("user_code").and_then(|value| value.as_str()) {
+        println!("user_code: {code}");
+    }
+    if started.get("status").and_then(|value| value.as_str()) == Some("connected") {
+        println!("connected");
+        return Ok(());
+    }
+    let flow_id = started
+        .get("flow_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    use std::io::IsTerminal as _;
+    let interactive = std::io::stdin().is_terminal() && !options.no_browser;
+    if !interactive {
+        println!(
+            "flow_id: {flow_id}\ncomplete with: atomic-router auth {plugin} --complete '<redirect url>' (or poll --status)"
+        );
+        return Ok(());
+    }
+    let timeout_s = options
+        .timeout
+        .unwrap_or(resolved.config.oauth.flow_timeout_s.max(1) as u64);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_s);
+    loop {
+        let status = call(reqwest::Method::GET, format!("{base}/oauth"), None).await?;
+        match status.get("status").and_then(|value| value.as_str()) {
+            Some("connected") => {
+                println!("connected");
+                return Ok(());
+            }
+            Some("failed") | Some("expired") | Some("needs_reauth") => {
+                println!(
+                    "{}: {}",
+                    status["status"],
+                    status
+                        .get("last_error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                );
+                anyhow::bail!("oauth flow did not complete");
+            }
+            _ => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("timed out waiting for authorization after {timeout_s}s");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
 /// `atomic-router connect`: prints a copy-pasteable connection summary (data/MCP/admin

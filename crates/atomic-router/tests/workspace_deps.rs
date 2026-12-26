@@ -43,6 +43,16 @@ const ALLOWED: &[(&str, &[&str])] = &[
             "atomic-router-provider-host",
             "atomic-router-control-macros",
             "atomic-router-update",
+            "atomic-router-oauth",
+        ],
+    ),
+    (
+        "atomic-router-oauth",
+        &[
+            "atomic-router-config",
+            "atomic-router-shared",
+            "atomic-router-store",
+            "atomic-router-provider-host",
         ],
     ),
     (
@@ -118,9 +128,9 @@ fn p4_workspace_dependency_allowlist() {
         .iter()
         .map(|package| package["name"].as_str().expect("package name").to_string())
         .collect();
-    // The 20 workspace members after the seven moved providers leave the router repo
-    // (27 - 7, D260).
-    assert_eq!(workspace_names.len(), 20, "{workspace_names:?}");
+    // The 21 workspace members after the seven moved providers leave the router repo
+    // and crates/oauth joins (27 - 7 + 1, D260/D271).
+    assert_eq!(workspace_names.len(), 21, "{workspace_names:?}");
 
     let allowed: BTreeMap<&str, BTreeSet<&str>> = ALLOWED
         .iter()

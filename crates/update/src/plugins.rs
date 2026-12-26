@@ -175,7 +175,7 @@ mod all_assets_tests {
                     sha256: String::new(),
                     status: PluginStatus::Active,
                     status_error: None,
-                    contract: "atomic-router:provider@0.3.0".into(),
+                    contract: "atomic-router:provider@0.4.0".into(),
                     hosts: Vec::new(),
                     installed_at: 0,
                     updated_at: 0,

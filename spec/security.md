@@ -200,6 +200,43 @@ client, no endpoint, no state file, no admin ops. The planned design:
   `otlp-json` (SigNoz), `posthog-v1` / `posthog-legacy` (PostHog) as future serializers;
   config-only switch. Full promise and payload: `docs/privacy.md`.
 
+
+## OAuth (D271, D272)
+
+- **PKCE S256 only**: verifier `base64url(64 random bytes)`, challenge
+  `base64url(SHA256(ASCII(verifier)))`; `state` `base64url(32 random bytes)`, single-use,
+  per-flow, looked up by exact match (`oauth_flows_state` unique index); a callback whose
+  state is unknown/expired/not pending/for another plugin is rejected without touching any
+  code; a new start deletes prior pending flows.
+- **`iss` validation** (RFC 9207): the issuer from validated AS metadata is recorded on the
+  flow; a present `iss` must equal it exactly (error responses included); when metadata
+  advertises `authorization_response_iss_parameter_supported`, a missing `iss` is rejected
+  with no token request.
+- **Redirect URI**: loopback admin-listener route `http://127.0.0.1:<admin-port>/oauth/callback`
+  (or `[oauth] redirect_uri`, must be https or loopback http); registration is exact-match
+  friendly (DCR per redirect URI; a changed bound port re-registers on the next start).
+- **Discovery / SSRF guards**: PRM/AS/endpoint URLs must be `https` (loopback `http` allowed
+  for tests/dev), no redirects followed, 15 s timeout, 256 KiB body cap, PRM `resource`
+  must match the requested resource, AS metadata `issuer` exact match,
+  `code_challenge_methods_supported` must contain `S256`.
+- **Tokens at rest**: `oauth_grants` in `router.sqlite3` (0600, dir 0700); never returned
+  by any op or `admin_settings_list` (`kind oauth` row value is null), never in `connect`
+  info, records, error messages or logs; `last_error` sanitized (≤ 512 chars, no newline).
+  Same at-rest posture as API keys (no encryption).
+- **Refresh safety**: per-`(plugin, name)` async mutex (single flight); rotated refresh
+  token + new access token + `expires_at` persisted before return; `invalid_grant` /
+  `invalid_client` → `status = needs_reauth` + `last_error`; network error keeps the grant
+  and returns the existing token when still unexpired.
+- **Per-plugin isolation**: `resolve(plugin_key)` selects grants by `plugin_key`; a guest
+  only receives its own access token through its settings snapshot.
+- **Callback**: unauthenticated (browsers cannot send a bearer) and state-bound; only
+  accepts a pending, unexpired flow; returns HTML only, never token material. MCP-plane
+  `admin_plugin_oauth_start` may open a browser on the operator's machine (`open_browser`).
+- **Revocation**: best-effort RFC 7009 `POST revocation_endpoint` (`token`, `client_id`,
+  `token_type_hint=refresh_token`) on disconnect, then grant + flow deletion. Step-up
+  (`insufficient_scope`) is surfaced as an error with a Reconnect action (no auto step-up;
+  Q90).
+
 ## Accepted risks
 
 - Any local process (or web page able to send a simple request) can spend provider keys via

@@ -18,6 +18,7 @@ dep-caller = []
 dep-failure = []
 registry-dep = []
 install-fail = []
+oauth = []
 
 [package.metadata.component]
 [package.metadata.component.target]

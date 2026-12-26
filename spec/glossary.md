@@ -37,7 +37,7 @@ early ADRs (which are append-only).
 | **Admin operation** | One of the 25 annotated Rust functions that generate an `/api/v1/admin` route and an `admin_*` MCP tool (D37, D63): 20 configuration/records ops, 4 update ops and 1 analytics op (D247, D251); three telemetry ops are planned (D255). |
 | **Admin UI** | The embedded SolidJS + Tailwind SPA (`ui/dist`, crate `atomic-router-admin-ui`) served on the admin listener outside `/api/v1/admin`; covers all 25 admin operations (D131, D132, D190), a Connect page with copy-paste Freehand commands, the MCP-is-admin warning and the required-mode `<your data_token>` placeholder (D191, D209), a static help map for the eight shipped plugins, records entry names, a first-run checklist and login token guidance (D210), and shows plugin dependencies/missing state and sync status (D147, D148). |
 | **Router error** | The closed `RouterError` kinds (`code` = kind, provider errors excepted) and per-listener envelopes (D67, D81). |
-| **WIT** | WebAssembly Interface Types — the component-model interface definition language the provider contract is written in (D57); package `atomic-router:provider@0.3.0` since D257 (0.2.0 in D147–D256). |
+| **WIT** | WebAssembly Interface Types — the component-model interface definition language the provider contract is written in (D57); package `atomic-router:provider@0.4.0` since D257 (0.2.0 in D147–D256). |
 | **WASI** | WebAssembly System Interface — capability-based host APIs; default-deny, one filesystem preopen (`/data`), outbound HTTP only via the host `http-fetch` call (D31, D57, D85). |
 | **FTS5 / BM25** | SQLite's full-text virtual table and its ranking function; the whole of v1 `search_tool` (D70). |
 | **SEP-2640** | The MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read` on `skill://…` URIs (D41). |
@@ -66,3 +66,19 @@ early ADRs (which are append-only).
 | **Telemetry snapshot** | Planned anonymous `atomic_router.daily` event (schema `atomic_router.usage/1`): allowlist payload <= 2 KiB, one per install per 24 h, first-party collector with `json` default; design-only in v0.4.0 (nothing is sent; D250, D255; `docs/privacy.md`). |
 | **Usage rollup** | One of the two hourly aggregate tables (`analytics_requests_hourly`, `analytics_attempts_hourly`, migration 0005) upserted in the request-insert transaction and read by the analytics op (D251). |
 | **Analytics op** | `admin_analytics_query` / `GET /api/v1/admin/analytics`: the structured (whitelisted dimensions/metrics/filters, no raw SQL) usage query over the rollups, with CSV export and opt-in percentiles (D251). |
+
+- **OAuth setting** — a plugin setting of kind `oauth`; its operator value is always
+  `null`, and the host injects the current access token into the settings snapshot
+  (`get_setting("oauth")`). D270, D272.
+- **oauth-config** — the descriptor `oauth` record (contract 0.4.0): setting name, flow,
+  scopes, resource, endpoints, client id/auth, redirect override, extra authorize params.
+  D270.
+- **OAuth flow** — one pending authorization (authorization-code, device-code or
+  client-credentials) recorded in `oauth_flows` with its `state`, PKCE verifier, endpoints
+  and expiry. D271.
+- **Grant** — one stored connection in `oauth_grants`: client registration, tokens,
+  expiry, scope, status (`connected` | `needs_reauth`). D271.
+- **Device code** — RFC 8628 flow: `user_code` + verification URI, lazy token-endpoint
+  polling from `status`. D271.
+- **Paste redirect** — completing an authorization-code flow by pasting the full redirect
+  URL into `admin_plugin_oauth_complete` (SSH / another machine). D271, D272.

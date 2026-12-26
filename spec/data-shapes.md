@@ -271,6 +271,23 @@ uses the surface's global timeout key, `> 0` is the entry's attempt deadline (ca
 `total_ms` and 30 days), `0` = no deadline (D248). No backfill. The schema version
 (`PRAGMA user_version`) is **6**.
 
+**Migration 0009 (D271).** `0009_oauth.sql` adds the host-managed OAuth tables:
+`oauth_grants` (one row per `(plugin_key, name)`; `issuer`, `token_endpoint`,
+`revocation_endpoint`, `registration_endpoint`, `client_id`, `client_secret`,
+`redirect_uri`, `resource`, `scope`, `token_type` default `'Bearer'`, `access_token`,
+`refresh_token`, `expires_at` unix ms, `status` `connected|needs_reauth`, `connected_at`,
+`updated_at`, `last_error`), `oauth_flows` (`flow_id`; `plugin_key`, `name`, `flow`,
+`state` unique partial index `oauth_flows_state`, `code_verifier`, `redirect_uri`,
+`authorization_url` (device flows store `verification_uri_complete` there), `issuer`,
+`token_endpoint`, `revocation_endpoint`, `client_id`, `client_secret`, `resource`,
+`scope`, `device_code`, `user_code`, `verification_uri`, `interval_s`, `created_at`,
+`expires_at`, `status` `pending|connected|failed|expired`, `next_poll_at`, `error`), and
+`oauth_configs` (the plugin's descriptor `oauth` JSON remembered from `describe()`,
+`plugin_key` PK, `oauth_json`, `updated_at`). Grants and flows cascade on plugin removal;
+flows older than 1 h are pruned at boot and on start; a new start deletes prior pending
+flows for `(plugin_key, name)`. Schema version (`PRAGMA user_version`) becomes **7** on
+this branch (v0.5 final: **10** after 0007/0008/0010).
+
 ## 2. Boot config (`config.toml`)
 
 TOML, read once at start: `~/.atomic-router/config.toml`, overridable with the global
@@ -842,6 +859,21 @@ commands and log path.
 `<slug>`: `github_<org>_<repo>__<asset>` or `local_<stem>`, lowercased, chars outside
 `[a-z0-9._-]` → `_` (D77).
 
+```toml
+[oauth]                    # host-managed OAuth for plugins (D271, D272)
+open_browser   = true      # false or env ATOMIC_ROUTER_NO_BROWSER=1: never launch a browser
+flow_timeout_s = 600       # pending authorization-code flow lifetime, 60..=3600
+refresh_skew_s = 60        # refresh when expires_at - now <= skew, 0..=600
+redirect_uri   = ""        # "" = http://127.0.0.1:<bound admin port>/oauth/callback
+```
+
+`[oauth] redirect_uri`, when set, must be `https://` or loopback `http://`. The admin
+listener also serves `GET /oauth/callback` (no bearer): 200 `text/html` success
+("connected — you can close this tab"), 400 `text/html` failure, 404 `text/html` unknown
+state; never token material, before the SPA fallback. `atomic-router auth <plugin>`
+(`--flow`, `--no-browser`, `--complete <url>`, `--status`, `--disconnect`, `--timeout`)
+drives the same admin REST ops from the CLI.
+
 ## 3. Pricing, usage and cost (D62, D85, D86)
 
 - **Price descriptor** (stored as JSON in `models.price` / `entries.price`):
@@ -1368,6 +1400,10 @@ the previous page), exclusive under that order (D105).
 | 23 | `admin_update_apply` | POST `/update/apply` | empty body → 202 `{status: "applying", from_version, to_version, restart: "service"|"foreground", restart_in_ms: 300}`; idempotent while applying; 409 `conflict` (`details.reason = "update_disabled" | "update_not_staged" | "install_dir_not_writable" | "managed_externally" | "staged_verification_failed"`, D247, D257) |
 | 24 | `admin_update_ignore` | POST `/update/ignore` | body `{"version": "0.4.0"}` → `UpdateInfo` (`ignored_version` set, stage removed, `status: "idle"`; `{"version": null}` clears `ignored_version`; a newer version is offered again; bad/empty version → 400 `invalid_request` `details.field = "version"`, D247, D257) |
 | 25 | `admin_analytics_query` | GET `/analytics` | query args = `AnalyticsArgs` below → `AnalyticsResponse`; REST `format=csv` or `Accept: text/csv` → CSV (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="analytics.csv"`, RFC 4180 CRLF, capped 50,000 rows); MCP always JSON (D251) |
+| 36 | `admin_plugin_oauth_start` | POST `/plugins/{plugin_id}/oauth/start` | `OauthStartRequest` → `OauthStartResult`; 400 `invalid_request` (no `oauth` block, unsupported flow/client-auth/scopes), 502 `provider_error` (discovery/DCR/token) |
+| 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lazy device poll when pending) |
+| 38 | `admin_plugin_oauth_complete` | POST `/plugins/{plugin_id}/oauth/complete` | `{redirect_url: string}` → `OauthStatus`; 400 `invalid_request` `details.reason ∈ state\|iss\|expired\|denied\|exchange_failed`, 502 `provider_error` |
+| 39 | `admin_plugin_oauth_disconnect` | DELETE `/plugins/{plugin_id}/oauth` | — → `{removed: bool}` idempotent |
 
 `Record.entry` (D208) is the first non-null `request_attempts.entry` (the plugin-local tool
 entry name, e.g. `jobs_send_resume`, never the hashed `mcp_name`) for `kind = "mcp_tool"`
@@ -1431,6 +1467,30 @@ id is 400 `invalid_descriptor` (`details.errors`). Removing a plugin with instal
 dependents is 409 `conflict` with `details.dependents` unless `force = true` (D148). An alias whose target model disappears (remove/refresh) stays
 stored and resolves to `unknown_model` 404 until removed or re-pointed; setting a new alias
 still requires an existing canonical target (D105).
+
+**OAuth shapes (D272).** Never any token in any op/JSON/log.
+
+```
+OauthStatus {
+  configured: bool, connected: bool,
+  status: "disconnected" | "pending" | "connected" | "needs_reauth" | "failed" | "expired",
+  scope?: string, token_type?: "Bearer", expires_at?: int, connected_at?: int,
+  issuer?: string, client_id?: string, redirect_uri?: string, last_error?: string,
+  flow?: { flow_id, flow, authorization_url?, user_code?, verification_uri?,
+           verification_uri_complete?, expires_at, interval_s? }
+}
+OauthStartRequest { flow?: "authorization_code"|"device_code"|"client_credentials",
+                    open_browser?: bool, scopes?: [string] }
+OauthStartResult { flow_id, flow, status: "pending"|"connected", authorization_url?,
+                   redirect_uri?, browser_opened?, user_code?, verification_uri?,
+                   verification_uri_complete?, interval_s?, expires_at: int }
+```
+
+A `Setting` of kind `oauth` always shows `"value": null`; `admin_settings_set` with a
+non-null value returns 400 `invalid_request` `details.field = "value"`, message
+`oauth settings are set by connecting an account`. The host settings snapshot returns the
+plugin's current access token under the `oauth` setting name (refresh single-flight when
+`expires_at - now <= refresh_skew_s`); no grant/`needs_reauth`/failed refresh → absent.
 
 **`#[admin_op]` macro contract** (D37, D63, D93; `crates/control-macros`):
 `#[admin_op(mcp = "admin_plugins_get", method = "GET", path = "/plugins/{plugin_id}")]`
@@ -1633,7 +1693,7 @@ start; D55, D89, D109).
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 64 KiB total | D65, D153, D212, D238 |
-| admin ops | 25 (20 + 4 update + 1 analytics); telemetry ops are planned (D255) | D63, D190, D247, D251, D255 |
+| admin ops | 29 (20 + 4 update + 1 analytics + 4 oauth); telemetry ops are planned (D255) | D63, D190, D247, D251, D255, D272 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | MCP spend budget | `[limits] budget_usd`/`budget_period` applies to priced catalog `tools/call` entries too; zero-price entries bypass the cap | D215, D245 |
@@ -1641,7 +1701,8 @@ start; D55, D89, D109).
 | data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers); rate limit and CORS also apply to `/mcp` | D136, D226 |
 | admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation; re-read fails closed on missing/empty/invalid file (401 + WARN) | D69, D136, D222 |
 | descriptor `hosts` | `host[:port]` (any scheme) or `http://`/`https://`/`ws://`/`wss://` + `host[:port]` (that scheme required) | D225 |
-| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `updates/state.json` + update downloads + `module.wasm` + `/data` files + logs mode 0600 (staged/previous update binaries 0755); `telemetry.json` is planned (D255); state/plugin/data/log/updates directories mode 0700; process `umask(0o077)` | D135, D199, D247 |
+| oauth | `[oauth] open_browser = true`, `flow_timeout_s = 600` (60..=3600), `refresh_skew_s = 60` (0..=600), `redirect_uri = ""` (bound admin port `/oauth/callback`); callback route `GET /oauth/callback` on the admin listener (no bearer) | D271, D272 |
+| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `updates/state.json` + update downloads + `oauth_grants`/`oauth_flows`/`oauth_configs` rows + `module.wasm` + `/data` files + logs mode 0600 (staged/previous update binaries 0755); `telemetry.json` is planned (D255); state/plugin/data/log/updates directories mode 0700; process `umask(0o077)` | D135, D199, D247 |
 | runtime address file | `<managed_dir>/run.json` `{pid, started_at, data, mcp, admin, version}` (actual bound addresses), removed on clean shutdown | D196 |
 | service unit | launchd label `com.aimlapi.atomic-router.<8 hex of canonical config path>`; `EnvironmentVariables` HOME/PATH; `Umask 0077`; status from `run.json` + `/healthz` | D182, D197 |
 | ops endpoints | `/healthz`, `/readyz` all listeners; `/metrics` admin listener; no auth | D136 |

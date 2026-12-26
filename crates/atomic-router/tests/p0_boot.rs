@@ -64,7 +64,7 @@ async fn p0_boot_first_run() {
     assert_eq!(resolved.config_path, absent);
 
     // The database exists at the configured path with user_version 7 (0005 analytics,
-    // 0006 timeout_ms, 0007 registries; D147/D148/D248/D251/D261).
+    // 0006 timeout_ms, 0007 registries, 0009 oauth; D147/D148/D248/D251/D261/D271).
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn
@@ -344,7 +344,7 @@ fn p0_store_migrations_cascade() {
         sha256: "ab".to_string(),
         status: PluginStatus::Active,
         status_error: None,
-        contract: "atomic-router:provider@0.3.0".to_string(),
+        contract: "atomic-router:provider@0.4.0".to_string(),
         hosts: vec!["127.0.0.1".to_string()],
         installed_at: 1,
         updated_at: 1,

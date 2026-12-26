@@ -113,6 +113,7 @@ string_enum! {
         Bool => "bool",
         Number => "number",
         Url => "url",
+        Oauth => "oauth",
     }
 }
 

@@ -317,7 +317,7 @@ consistent):
 `["127.0.0.1"]`; settings: `upstream_url` (url, default `http://127.0.0.1:18080`),
 `api_key` (secret, required, no default), `behavior` (string, default `ok`), `tool_name`
 (string, default `""`). A cargo feature `incompatible` (default off) makes `describe()`
-return `contract = "atomic-router:provider@0.3.0"` while the module is still compiled
+return `contract = "atomic-router:provider@0.4.0"` while the module is still compiled
 against the 0.1.0 WIT package (the `incompatible.wasm` fixture, D107). `describe()` needs
 no settings and no network. `install()` calls `GET {upstream_url}/install` via
 `http-fetch` and fails on a non-200. `invoke` first checks the required `api_key`:
@@ -380,7 +380,7 @@ document per case; `<wire_format>` ∈ `openai_chat`, `openai_responses`,
 `request_<case>.json`, `response_<case>.json`, `stream_<case>.json` (cases above).
 `fixtures/wasm/incompatible.wasm` is the test-plugin source built with the cargo feature
 `incompatible` against the 0.1.0 WIT package (descriptor `contract =
-"atomic-router:provider@0.3.0"`) — the describe-string mismatch branch of D84 (the stored
+"atomic-router:provider@0.4.0"`) — the describe-string mismatch branch of D84 (the stored
 `contract` is that string; the type-check branch stores `""`). P1 creates and commits it:
 `cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin --features incompatible &&
 cp target/wasm32-wasip2/release/atomic_router_test_plugin.wasm

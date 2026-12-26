@@ -42,6 +42,7 @@ pub fn admin_listener(control: Arc<Control>, started: Instant) -> Router {
         .route("/healthz", axum::routing::get(healthz))
         .route("/readyz", axum::routing::get(readyz))
         .route("/metrics", axum::routing::get(metrics))
+        .route("/oauth/callback", axum::routing::get(oauth_callback))
         .fallback(dispatch)
         .with_state(state)
 }
@@ -112,6 +113,21 @@ async fn metrics(State(listener): State<Listener>) -> Response {
         )
             .into_response(),
     }
+}
+
+/// `GET /oauth/callback` (no bearer, D271): the loopback OAuth redirect target on the
+/// admin listener. Renders a small HTML page (200 success, 400 failure, 404 unknown state);
+/// never token material and never the SPA.
+async fn oauth_callback(State(listener): State<Listener>, request: Request) -> Response {
+    let query = request.uri().query().unwrap_or("").to_string();
+    let outcome = listener.control.oauth_callback(&query).await;
+    let status = StatusCode::from_u16(outcome.status).unwrap_or(StatusCode::BAD_REQUEST);
+    (
+        status,
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+        outcome.html,
+    )
+        .into_response()
 }
 
 /// `/api/v1/admin` (exact or prefix) is `control`'s REST surface; any other `/api/...` path

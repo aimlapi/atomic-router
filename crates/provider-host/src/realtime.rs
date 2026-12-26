@@ -154,7 +154,7 @@ impl ProviderHost {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
         // D102: the settings snapshot is taken when the invocation starts, before queueing.
-        let snapshot = self.settings.snapshot(plugin_key);
+        let snapshot = self.snapshot_with_oauth(plugin_key).await;
         let permit = match open_deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline, self.pool.acquire()).await {
                 Ok(permit) => permit,

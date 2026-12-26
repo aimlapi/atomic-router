@@ -59,6 +59,7 @@ pub struct Config {
     pub mcp: McpConfig,
     pub auth: AuthConfig,
     pub cors: CorsConfig,
+    pub oauth: OauthConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -376,6 +377,29 @@ impl Default for TelemetryConfig {
     }
 }
 
+/// Host-managed OAuth settings (D271): browser launch, authorization-code flow lifetime,
+/// refresh skew, and the loopback callback override (`""` = the admin listener's
+/// `/oauth/callback` on its bound port).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OauthConfig {
+    pub open_browser: bool,
+    pub flow_timeout_s: i64,
+    pub refresh_skew_s: i64,
+    pub redirect_uri: String,
+}
+
+impl Default for OauthConfig {
+    fn default() -> Self {
+        Self {
+            open_browser: true,
+            flow_timeout_s: 600,
+            refresh_skew_s: 60,
+            redirect_uri: String::new(),
+        }
+    }
+}
+
 /// System-prompt injection settings (D129): `ingress` prepends the effective instruction
 /// as the first system message of every chat request when `enabled`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -504,6 +528,15 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("telemetry", &["retention_days", "analytics_retention_days"]),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
     ("mcp", &["reveal_secrets", "allowed_hosts", "require_token"]),
+    (
+        "oauth",
+        &[
+            "open_browser",
+            "flow_timeout_s",
+            "refresh_skew_s",
+            "redirect_uri",
+        ],
+    ),
     ("auth", &["data_tokens"]),
     ("cors", &["allowed_origins"]),
 ];
@@ -584,13 +617,14 @@ fn expected_type(key: &str) -> Expected {
     match key {
         "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" | "merge"
         | "budget_period" | "channel" | "repo" | "minisign_pubkey" | "endpoint" | "key"
-        | "format" => Expected::String,
+        | "format" | "redirect_uri" => Expected::String,
         "budget_usd" => Expected::Number,
         "enabled"
         | "reveal_secrets"
         | "require_token"
         | "update_plugins"
-        | "allow_request_override" => Expected::Bool,
+        | "allow_request_override"
+        | "open_browser" => Expected::Bool,
         "default" | "allowed_hosts" | "data_tokens" | "allowed_origins" => Expected::StringArray,
         _ => Expected::Integer,
     }
@@ -622,6 +656,29 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 format!("must be in 1000..=120000, got {value}"),
             ));
         }
+    }
+
+    let oauth = &config.oauth;
+    if !(60..=3600).contains(&oauth.flow_timeout_s) {
+        return Err(ConfigError::new(
+            "oauth.flow_timeout_s",
+            format!("must be in 60..=3600, got {}", oauth.flow_timeout_s),
+        ));
+    }
+    if !(0..=600).contains(&oauth.refresh_skew_s) {
+        return Err(ConfigError::new(
+            "oauth.refresh_skew_s",
+            format!("must be in 0..=600, got {}", oauth.refresh_skew_s),
+        ));
+    }
+    if !oauth.redirect_uri.is_empty() && !valid_oauth_redirect_uri(&oauth.redirect_uri) {
+        return Err(ConfigError::new(
+            "oauth.redirect_uri",
+            format!(
+                "must be empty, https://, or http://127.0.0.1:<port>/…, got {:?}",
+                oauth.redirect_uri
+            ),
+        ));
     }
 
     let update = &config.update;
@@ -1096,6 +1153,32 @@ fn valid_plugin_id(id: &str) -> bool {
     }
 }
 
+/// `[oauth] redirect_uri`: empty, an `https://` URL, or a loopback `http://` URL
+/// (`127.0.0.1`, `localhost`, `[::1]`) with a path.
+fn valid_oauth_redirect_uri(value: &str) -> bool {
+    if value.chars().any(char::is_whitespace) || value.contains('#') {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix("https://") {
+        return !rest.is_empty() && rest.contains('/');
+    }
+    let Some(rest) = value
+        .strip_prefix("http://127.0.0.1")
+        .or_else(|| value.strip_prefix("http://localhost"))
+        .or_else(|| value.strip_prefix("http://[::1]"))
+    else {
+        return false;
+    };
+    let Some((port, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let port = port.strip_prefix(':').unwrap_or("");
+    if !port.is_empty() && port.parse::<u16>().is_err() {
+        return false;
+    }
+    !path.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1444,6 +1527,31 @@ mod tests {
         let expected = ["github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm"];
         assert_eq!(config.plugins.default, expected);
         assert_eq!(config.plugins.default, PluginsConfig::default().default);
+    }
+
+    #[test]
+    fn oauth_config_defaults_and_validation() {
+        let config = Config::default();
+        assert!(config.oauth.open_browser);
+        assert_eq!(config.oauth.flow_timeout_s, 600);
+        assert_eq!(config.oauth.refresh_skew_s, 60);
+        assert_eq!(config.oauth.redirect_uri, "");
+        let parsed = parse_toml(
+            "[oauth]\nopen_browser = false\nflow_timeout_s = 120\nrefresh_skew_s = 0\nredirect_uri = \"https://example.com/cb\"\n",
+        )
+        .unwrap();
+        assert!(!parsed.oauth.open_browser);
+        assert_eq!(parsed.oauth.flow_timeout_s, 120);
+        assert_eq!(parsed.oauth.redirect_uri, "https://example.com/cb");
+        assert!(parse_toml("[oauth]\nflow_timeout_s = 59\n").is_err());
+        assert!(parse_toml("[oauth]\nflow_timeout_s = 3601\n").is_err());
+        assert!(parse_toml("[oauth]\nrefresh_skew_s = 601\n").is_err());
+        assert!(parse_toml("[oauth]\nredirect_uri = \"http://example.com/cb\"\n").is_err());
+        assert!(
+            parse_toml("[oauth]\nredirect_uri = \"http://127.0.0.1:8789/oauth/callback\"\n")
+                .is_ok()
+        );
+        assert!(parse_toml("[oauth]\nbogus = 1\n").is_err());
     }
 
     #[test]

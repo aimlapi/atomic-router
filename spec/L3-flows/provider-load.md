@@ -36,7 +36,7 @@ sequenceDiagram
 
     Ad->>Ctl: plugins_install(source)
     Ctl->>Ctl: fetch GitHub asset (≤64 MiB) or copy local .wasm · sha256
-    Ctl->>H: instantiate (component type atomic-router:provider@0.3.0 exact) · describe() (describe_ms)
+    Ctl->>H: instantiate (component type atomic-router:provider@0.4.0 exact) · describe() (describe_ms)
     H->>P: describe()
     P-->>H: descriptor
     alt wrong contract / type
@@ -66,7 +66,7 @@ sequenceDiagram
 ## Failure paths
 
 - **Wrong contract (package version or `describe().contract` not exactly
-  `atomic-router:provider@0.3.0`, D84, D147, D257)**: install copies the module, persists a
+  `atomic-router:provider@0.4.0`, D84, D147, D257)**: install copies the module, persists a
   plugin record with `status = 'incompatible'`, an actionable `status_error` (a pre-0.3.0
   wasm must be rebuilt/refreshed — v0.3.1 plugins are refreshed by `[update]
   update_plugins` from this repo's old tag), `hosts = '[]'`, `described_at = 0`, no catalog

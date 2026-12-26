@@ -110,8 +110,8 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
     let ops = atomic_router_control::Control::admin_ops();
     assert_eq!(
         ops.len(),
-        31,
-        "31 implemented admin ops: 25 + 6 registries (D261; no telemetry)"
+        35,
+        "35 implemented admin ops: 25 + 6 registries + 4 oauth (D261/D272; no telemetry)"
     );
     let names: Vec<&str> = ops.iter().map(|meta| meta.mcp).collect();
     for expected in [
@@ -126,6 +126,10 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
         "admin_registries_remove",
         "admin_registries_sync",
         "admin_registries_plugins",
+        "admin_plugin_oauth_start",
+        "admin_plugin_oauth_status",
+        "admin_plugin_oauth_complete",
+        "admin_plugin_oauth_disconnect",
     ] {
         assert!(names.contains(&expected), "missing admin op {expected}");
     }
@@ -170,13 +174,13 @@ async fn p25_tools_list_has_25_admin_tools_and_26_tools_on_fresh_boot() {
     let list = mcp_rpc(&h, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().expect("tools array");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 32, "{names:?}");
+    assert_eq!(names.len(), 36, "{names:?}");
     assert_eq!(names[0], "search_tool");
     let admin: Vec<&&str> = names
         .iter()
         .filter(|name| name.starts_with("admin_"))
         .collect();
-    assert_eq!(admin.len(), 31, "{names:?}");
+    assert_eq!(admin.len(), 35, "{names:?}");
     for expected in [
         "admin_update_info",
         "admin_update_check",

@@ -291,9 +291,12 @@ mod tests {
             assert!(schema.is_object());
         }
         let help = &entries[0].manifest;
+        let help_schema: Value =
+            serde_json::from_str(help.output_schema.as_deref().expect("help output schema"))
+                .expect("schema JSON");
         assert_eq!(
-            help.output_schema.as_deref(),
-            Some(r#"{"properties":{"text":{"type":"string"}},"type":"object"}"#)
+            help_schema,
+            serde_json::json!({"type": "object", "properties": {"text": {"type": "string"}}})
         );
         let read = &entries[1].manifest;
         assert_eq!(read.output_schema.as_deref(), Some(r#"{"type":"object"}"#));

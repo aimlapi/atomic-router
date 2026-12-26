@@ -27,7 +27,7 @@ use serde_json::{Map, Value, json};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.3.0";
+const CONTRACT: &str = "atomic-router:provider@0.4.0";
 const DEFAULT_BASE_URL: &str = "https://api.aimlapi.com/v1";
 const DEFAULT_TOOLS_BASE_URL: &str = "https://tools.aimlapi.com";
 const CHAT_REQUEST_SCHEMA: &str = "atomic-router.chat.request/v1";
@@ -236,6 +236,47 @@ fn entries() -> Vec<Entry> {
             }),
             &["ocr", "media"],
         ),
+        {
+            let mut mesh = entry(
+                EntryKind::Media,
+                "mesh_generate",
+                "Generate a 3D mesh (GLB) from a prompt or image (aimlapi POST /v1/images/generations; default model meshy/meshy-6-image-to-3d; meshy/* $0.80, magic/image-to-3d $0.50).",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "model": {"type": "string", "default": "meshy/meshy-6-image-to-3d", "description": "aimlapi 3D model id (default meshy/meshy-6-image-to-3d; also magic/image-to-3d)."},
+                        "prompt": {"type": "string", "description": "Text prompt describing the mesh (text-to-3D)."},
+                        "image_url": {"type": "string", "description": "Input image URL (mapped to front_image_url for magic/image-to-3d)."},
+                        "front_image_url": {"type": "string", "description": "Front view image URL."},
+                        "left_image_url": {"type": "string"},
+                        "back_image_url": {"type": "string"},
+                        "right_image_url": {"type": "string"},
+                        "model_type": {"type": "string", "description": "e.g. standard, lowpoly, sculpture."},
+                        "topology": {"type": "string", "description": "e.g. quad, triangle."},
+                        "target_polycount": {"type": "integer"},
+                        "symmetry_mode": {"type": "string"},
+                        "should_remesh": {"type": "boolean"},
+                        "should_texture": {"type": "boolean"},
+                        "enable_pbr": {"type": "boolean"},
+                        "pose_mode": {"type": "string"},
+                        "texture_prompt": {"type": "string"},
+                        "output_format": {"type": "string", "enum": ["glb"], "description": "Only glb is supported by mesh_generate."},
+                        "face_count": {"type": "integer", "description": "Translated to target_polycount."},
+                        "seed": {"type": "integer"}
+                    },
+                    "required": ["model"],
+                    "anyOf": [
+                        {"required": ["prompt"]},
+                        {"required": ["image_url"]},
+                        {"required": ["front_image_url"]}
+                    ],
+                    "additionalProperties": true
+                }),
+                &["3d", "media"],
+            );
+            mesh.manifest.timeout_ms = Some(1_800_000);
+            mesh
+        },
         entry(
             EntryKind::Tool,
             "tools_search",
@@ -435,6 +476,7 @@ fn descriptor() -> Descriptor {
         ],
         dependencies: vec![],
         catalog_ttl_s: catalog::CATALOG_TTL_S,
+        oauth: None,
     }
 }
 
@@ -1985,7 +2027,7 @@ mod tests {
     #[test]
     fn descriptor_validates_against_contract_limits() {
         let descriptor = descriptor();
-        assert_eq!(descriptor.contract, "atomic-router:provider@0.3.0");
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.4.0");
         assert!(descriptor.models.len() <= 8192);
         assert!(descriptor.entries.len() <= 8192);
         assert!(descriptor.settings.len() <= 64);
@@ -2064,6 +2106,7 @@ mod tests {
                 "video_get",
                 "audio_generate",
                 "ocr",
+                "mesh_generate",
                 "tools_search",
                 "tools_run"
             ]
@@ -2074,7 +2117,7 @@ mod tests {
                 .iter()
                 .filter(|entry| entry.kind == EntryKind::Media)
                 .count(),
-            6
+            7
         );
         assert_eq!(
             descriptor

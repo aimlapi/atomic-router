@@ -10,7 +10,10 @@ pub mod pool;
 pub use pool::WasmModule;
 pub mod realtime;
 
+use std::collections::BTreeMap;
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,9 +26,21 @@ pub use invoke::{
 pub use pool::WasmModule as LoadedWasmModule;
 pub use realtime::{RealtimePoll, RealtimeSession};
 
-use atomic_router_shared::settings::SettingsSource;
+use atomic_router_shared::settings::{SettingsSnapshot, SettingsSource};
 use atomic_router_shared::surface::Surface;
 use wasmtime::Engine;
+
+/// Host-side OAuth token source injected into the settings snapshot before every guest
+/// call (D270, D271): for a plugin, returns `{setting_name: access_token}` for each
+/// kind-`oauth` setting whose grant is currently usable (refreshing first when due).
+/// `resolve` never errors: a missing/re-auth grant or a failed refresh simply omits the
+/// token so the guest sees `get_setting(name) == None`.
+pub trait OauthTokens: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        plugin_key: &'a str,
+    ) -> Pin<Box<dyn Future<Output = BTreeMap<String, String>> + Send + 'a>>;
+}
 
 /// Host-wide budgets and limits (data-shapes §2).
 #[derive(Debug, Clone)]
@@ -116,6 +131,8 @@ pub struct ProviderHost {
     pub(crate) connect_ms: u64,
     /// Shared `http-fetch` client built with `connect_ms`.
     pub(crate) http_client: reqwest::Client,
+    /// Host-managed OAuth token source (D270, D271); `None` in tests / when not wired.
+    pub(crate) oauth: Option<Arc<dyn OauthTokens>>,
 }
 
 /// Default host `http-fetch` connect timeout when no config is wired (10 s, D248).
@@ -143,6 +160,7 @@ impl ProviderHost {
             dependencies: Arc::new(NoDependencies),
             connect_ms: DEFAULT_CONNECT_MS,
             http_client: build_http_client(DEFAULT_CONNECT_MS),
+            oauth: None,
         })
     }
 
@@ -156,6 +174,24 @@ impl ProviderHost {
     /// The shared `http-fetch` client (connect timeout `connect_ms`).
     pub fn http_client(&self) -> &reqwest::Client {
         &self.http_client
+    }
+
+    /// Attaches the host-managed OAuth token source (D270, D271): kind-`oauth` settings
+    /// receive the current access token in every settings snapshot.
+    pub fn set_oauth(&mut self, oauth: Arc<dyn OauthTokens>) {
+        self.oauth = Some(oauth);
+    }
+
+    /// The plugin's settings snapshot plus host-injected OAuth access tokens: each
+    /// kind-`oauth` setting whose grant is usable is inserted under its setting name.
+    pub(crate) async fn snapshot_with_oauth(&self, plugin_key: &str) -> SettingsSnapshot {
+        let mut snapshot = self.settings.snapshot(plugin_key);
+        if let Some(oauth) = &self.oauth {
+            for (name, token) in oauth.resolve(plugin_key).await {
+                snapshot.insert(name, token);
+            }
+        }
+        snapshot
     }
 
     /// Attaches the installed-plugin/catalog lookup used by `call-plugin` (D148).
