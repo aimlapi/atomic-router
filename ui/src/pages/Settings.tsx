@@ -5,7 +5,8 @@ import { SettingEditorDialog } from '../components/SettingEditor';
 import { UpdateAboutCard } from '../components/UpdateAbout';
 import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, Select, Spinner, Toggle, type Column } from '../uikit';
 import { adminApi } from '../lib/api';
-import { formatRelative } from '../lib/format';
+import { formatLocalTimestamp, formatUtcTimestamp } from '../lib/time';
+import { isKeySetting } from '../lib/settings';
 import { pluginHelp, pluginLabel } from '../lib/pluginHelp';
 import { toast } from '../lib/toast';
 import type { Plugin, Setting } from '../lib/types';
@@ -16,6 +17,7 @@ export function Settings() {
   const [editing, setEditing] = createSignal<Setting | null>(null);
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false);
+  const [fetchedAt, setFetchedAt] = createSignal<number | null>(null);
 
   const [plugins, { refetch: refetchPlugins }] = createResource(
     async () => (await adminApi.plugins.list()).items as Plugin[],
@@ -23,7 +25,11 @@ export function Settings() {
 
   const [settings, { refetch, mutate }] = createResource(
     () => ({ plugin: pluginFilter(), reveal: reveal() }),
-    async (key) => (await adminApi.settings.list(key.plugin || undefined, key.reveal)).items,
+    async (key) => {
+      const items = (await adminApi.settings.list(key.plugin || undefined, key.reveal)).items;
+      setFetchedAt(Date.now());
+      return items;
+    },
   );
 
   const refresh = async () => {
@@ -121,7 +127,7 @@ export function Settings() {
       render: (setting) => (
         <div class="max-w-[280px] text-xs whitespace-normal text-muted-foreground">
           {setting.description ?? '—'}
-          <Show when={pluginFor(setting) && pluginHelp(pluginFor(setting)!)}>
+          <Show when={isKeySetting(setting) && pluginFor(setting) && pluginHelp(pluginFor(setting)!)}>
             {(help) => (
               <div class="mt-1">
                 <Show when={help().keyUrl} fallback={<span>Get the key: {help().keyHelp}</span>}>
@@ -301,7 +307,14 @@ export function Settings() {
         <UpdateAboutCard />
       </div>
       <p class="mt-3 text-xs text-muted-foreground">
-        Last fetched {formatRelative(Date.now())} · admin REST <code>/api/v1/admin/settings</code>
+        <Show when={fetchedAt()} fallback={<>Not loaded yet</>}>
+          {(at) => (
+            <>
+              Last loaded {formatLocalTimestamp(at())} · UTC {formatUtcTimestamp(at())}
+            </>
+          )}
+        </Show>{' '}
+        · admin REST <code>/api/v1/admin/settings</code>
       </p>
     </div>
   );

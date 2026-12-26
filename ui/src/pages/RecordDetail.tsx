@@ -1,9 +1,10 @@
 import { A, useParams } from '@solidjs/router';
 import { For, Show, createResource } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Copy, DataTable, EmptyState, ErrorState, Icon, Spinner, type Column } from '../uikit';
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Copy, DataTable, EmptyState, ErrorState, Icon, Spinner, type Column } from '../uikit';
 import { adminApi } from '../lib/api';
-import { formatMs, formatTimestamp, formatTokens, formatUsd, prettyJson } from '../lib/format';
+import { formatMs, formatTokens, formatUsd, prettyJson } from '../lib/format';
+import { formatLocalTimestamp, localZoneLabel } from '../lib/time';
 import { recordStatusColor } from '../lib/status';
 import type { Attempt } from '../lib/types';
 
@@ -168,6 +169,10 @@ export function RecordDetail() {
               <Card class="mb-6">
                 <CardHeader>
                   <CardTitle>Request</CardTitle>
+                  <CardDescription>
+                    Started / finished timestamps are shown in local time ({localZoneLabel()}); Analytics and the
+                    API report UTC.
+                  </CardDescription>
                 </CardHeader>
                 <CardContent>
                   <div class="grid grid-cols-2 gap-x-8 gap-y-4 sm:grid-cols-3 lg:grid-cols-4">
@@ -177,16 +182,10 @@ export function RecordDetail() {
                     <Field label="Wire format">{record().wire_format}</Field>
                     <Field label="Model" mono>{record().model ?? '—'}</Field>
                     <Field label="Latency">{formatMs(record().latency_ms)}</Field>
-                    <Field label="Started">{formatTimestamp(record().started_at)}</Field>
-                    <Field label="Finished">{formatTimestamp(record().finished_at)}</Field>
-                    <Field label="Tokens in">
-                      {formatTokens(record().tokens_in)}{' '}
-                      <span class="text-xs text-muted-foreground">({record().tokens_in})</span>
-                    </Field>
-                    <Field label="Tokens out">
-                      {formatTokens(record().tokens_out)}{' '}
-                      <span class="text-xs text-muted-foreground">({record().tokens_out})</span>
-                    </Field>
+                    <Field label="Started (local)">{formatLocalTimestamp(record().started_at)}</Field>
+                    <Field label="Finished (local)">{formatLocalTimestamp(record().finished_at)}</Field>
+                    <Field label="Tokens in">{formatTokens(record().tokens_in)}</Field>
+                    <Field label="Tokens out">{formatTokens(record().tokens_out)}</Field>
                     <Field label="Cached tokens in">{formatTokens(record().cached_tokens_in)}</Field>
                     <Field label="Cost">{formatUsd(record().cost_usd)}</Field>
                     <Field label="Attempts">{record().attempts}</Field>

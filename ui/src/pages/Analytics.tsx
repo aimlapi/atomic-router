@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
+import { For, Show, batch, createMemo, createResource, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
 import {
   Badge,
@@ -20,6 +20,25 @@ import {
 } from '../uikit';
 import { adminApi, errorMessage } from '../lib/api';
 import { formatMs, formatTokens, formatUsd, formatUsdFixed } from '../lib/format';
+import {
+  ANALYTICS_KINDS,
+  ANALYTICS_STATUSES,
+  GROUP_OPTIONS,
+  ORDER_OPTIONS,
+  bucketLabel,
+  buildAnalyticsChart,
+  buildAnalyticsQuery,
+  clampGroupBy,
+  costHint,
+  dimLabel,
+  errorRateHint,
+  formatMetricValue,
+  latencyHint,
+  requestsHint,
+  switchAnalyticsSource,
+  type ChartMetric,
+} from '../lib/analytics';
+import { formatUtcRange, formatUtcTimestamp } from '../lib/time';
 import { toast } from '../lib/toast';
 import type {
   AnalyticsBucket,
@@ -30,88 +49,6 @@ import type {
   AnalyticsRow,
   AnalyticsSource,
 } from '../lib/types';
-
-const KINDS = ['chat', 'realtime', 'decision', 'audio_tts', 'audio_stt', 'embedding', 'image', 'mcp_tool'];
-const STATUSES = ['ok', 'error', 'cancelled'];
-
-const GROUP_OPTIONS: Record<AnalyticsSource, { group: string; label: string }[]> = {
-  requests: [
-    { group: 'model', label: 'Model' },
-    { group: 'kind', label: 'Kind' },
-    { group: 'status', label: 'Status' },
-    { group: 'wire_format', label: 'Wire format' },
-    { group: 'error_code', label: 'Error code' },
-  ],
-  attempts: [
-    { group: 'plugin_id', label: 'Plugin' },
-    { group: 'provider_model', label: 'Provider model' },
-    { group: 'entry', label: 'Entry' },
-    { group: 'kind', label: 'Kind' },
-    { group: 'status', label: 'Status' },
-    { group: 'error_code', label: 'Error code' },
-    { group: 'request_kind', label: 'Request kind' },
-  ],
-};
-
-const ORDER_OPTIONS: { value: AnalyticsOrderBy; label: string }[] = [
-  { value: 'bucket_start', label: 'Bucket start' },
-  { value: 'requests', label: 'Requests' },
-  { value: 'errors', label: 'Errors' },
-  { value: 'error_rate', label: 'Error rate' },
-  { value: 'tokens_in', label: 'Tokens in' },
-  { value: 'tokens_out', label: 'Tokens out' },
-  { value: 'cached_tokens_in', label: 'Cached tokens in' },
-  { value: 'cost_usd', label: 'Cost' },
-  { value: 'latency_ms_avg', label: 'Latency avg' },
-  { value: 'latency_ms_max', label: 'Latency max' },
-];
-
-type ChartMetric = 'requests' | 'errors' | 'cost_usd' | 'tokens' | 'latency_ms_avg';
-
-const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-
-function bucketLabel(iso: string | undefined, bucket: AnalyticsBucket): string {
-  if (!iso) return '';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return iso;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  if (bucket === 'hour') return `${MONTHS[date.getMonth()]} ${date.getDate()} ${pad(date.getHours())}:00`;
-  if (bucket === 'month') return `${MONTHS[date.getMonth()]} ${date.getFullYear()}`;
-  return `${MONTHS[date.getMonth()]} ${date.getDate()}`;
-}
-
-function dimLabel(dim: string): string {
-  const map: Record<string, string> = {
-    model: 'Model',
-    kind: 'Kind',
-    status: 'Status',
-    wire_format: 'Wire format',
-    error_code: 'Error code',
-    plugin_id: 'Plugin',
-    provider_model: 'Provider model',
-    entry: 'Entry',
-    request_kind: 'Request kind',
-  };
-  return map[dim] ?? dim;
-}
-
-function metricValue(row: AnalyticsRow, metric: ChartMetric): number {
-  switch (metric) {
-    case 'tokens':
-      return (row.tokens_in ?? 0) + (row.tokens_out ?? 0);
-    case 'latency_ms_avg':
-      return row.latency_ms_avg ?? 0;
-    default:
-      return Number(row[metric] ?? 0) || 0;
-  }
-}
-
-function formatMetricValue(value: number, metric: ChartMetric): string {
-  if (metric === 'cost_usd') return formatUsd(value);
-  if (metric === 'latency_ms_avg') return formatMs(value);
-  if (metric === 'tokens') return formatTokens(value);
-  return formatTokens(value);
-}
 
 export function Analytics() {
   const [source, setSource] = createSignal<AnalyticsSource>('requests');
@@ -131,27 +68,24 @@ export function Analytics() {
   const [refreshing, setRefreshing] = createSignal(false);
   const [exporting, setExporting] = createSignal(false);
 
-  const query = (): AnalyticsQuery => {
-    const src = source();
-    const b = bucket();
-    const q: AnalyticsQuery = {
-      source: src,
+  // Effective group_by is clamped to the source as a derived signal, so the resource can
+  // never observe a stale source/group_by pair during a switch.
+  const effectiveGroupBy = createMemo(() => clampGroupBy(source(), groupBy()));
+
+  const query = (): AnalyticsQuery =>
+    buildAnalyticsQuery({
+      source: source(),
       range: range(),
-      bucket: b,
+      bucket: bucket(),
+      groupBy: effectiveGroupBy(),
+      orderBy: orderBy(),
+      order: order(),
       limit: limit(),
-    };
-    if (groupBy()) q.group_by = groupBy();
-    if (b !== 'none' || orderBy() !== 'bucket_start') {
-      q.order_by = orderBy();
-      q.order = order();
-    }
-    if (src === 'requests' && appliedModel().trim()) q.model = appliedModel().trim();
-    if (src === 'attempts' && appliedPlugin().trim()) q.plugin_id = appliedPlugin().trim();
-    if (kind()) q.kind = kind();
-    if (status()) q.status = status();
-    if (src === 'requests') q.percentiles = 'p50,p95';
-    return q;
-  };
+      kind: kind(),
+      status: status(),
+      model: appliedModel(),
+      pluginId: appliedPlugin(),
+    });
 
   const [data, { refetch }] = createResource(query, async (args) => await adminApi.analytics.query(args));
 
@@ -166,13 +100,18 @@ export function Analytics() {
 
   const changeSource = (next: string) => {
     const value = next as AnalyticsSource;
-    setSource(value);
-    const valid = GROUP_OPTIONS[value].some((option) => option.group === groupBy());
-    if (!valid && groupBy()) setGroupBy(GROUP_OPTIONS[value][0]!.group);
-    setAppliedModel('');
-    setAppliedPlugin('');
-    setModelDraft('');
-    setPluginDraft('');
+    const switched = switchAnalyticsSource(
+      { source: source(), groupBy: groupBy(), model: appliedModel(), pluginId: appliedPlugin() },
+      value,
+    );
+    batch(() => {
+      setSource(switched.source);
+      setGroupBy(switched.groupBy);
+      setAppliedModel(switched.model);
+      setAppliedPlugin(switched.pluginId);
+      setModelDraft('');
+      setPluginDraft('');
+    });
   };
 
   const applyFilters = () => {
@@ -220,72 +159,7 @@ export function Analytics() {
   const totals = (): AnalyticsMetrics | null => data()?.totals ?? null;
   const rows = () => data()?.rows ?? [];
 
-  const chart = createMemo(() => {
-    const response = data();
-    const metric = chartMetric();
-    const responseBucket = response?.bucket ?? bucket();
-    if (!response) return { labels: [] as string[], series: [] as { key: string; label?: string; values: number[] }[] };
-    const dims = response.group_by ?? [];
-    const allRows = response.rows ?? [];
-    if (responseBucket === 'none') {
-      if (dims.length === 0) {
-        const value = metric === 'tokens' ? response.totals.tokens_in + response.totals.tokens_out : metricValue({ ...response.totals } as AnalyticsRow, metric);
-        return { labels: ['Total'], series: [{ key: metric, label: metric, values: [value] }] };
-      }
-      // Group totals as bars when no time bucket is selected.
-      const sums = new Map<string, number>();
-      for (const row of allRows) {
-        const key = dims.map((dim) => String(row[dim] ?? '(none)')).join(' / ');
-        sums.set(key, (sums.get(key) ?? 0) + metricValue(row, metric));
-      }
-      const top = [...sums.entries()].sort((a, b) => b[1] - a[1]).slice(0, 8);
-      return {
-        labels: top.map(([key]) => key),
-        series: [{ key: metric, label: metric, values: top.map(([, value]) => value) }],
-      };
-    }
-    const bucketStarts = [...new Set(allRows.map((row) => String(row.bucket_start ?? '')))].filter(Boolean).sort();
-    const labels = bucketStarts.map((iso) => bucketLabel(iso, responseBucket));
-    if (dims.length === 0) {
-      const byBucket = new Map<string, number>();
-      for (const row of allRows) {
-        const key = String(row.bucket_start ?? '');
-        byBucket.set(key, (byBucket.get(key) ?? 0) + metricValue(row, metric));
-      }
-      return {
-        labels,
-        series: [{ key: metric, label: metric, values: bucketStarts.map((iso) => byBucket.get(iso) ?? 0) }],
-      };
-    }
-    // Top 5 groups by metric, the rest folded into Others.
-    const groupSums = new Map<string, number>();
-    for (const row of allRows) {
-      const key = dims.map((dim) => String(row[dim] ?? '(none)')).join(' / ');
-      groupSums.set(key, (groupSums.get(key) ?? 0) + metricValue(row, metric));
-    }
-    const ranked = [...groupSums.entries()].sort((a, b) => b[1] - a[1]).map(([key]) => key);
-    const same = [...new Set(ranked.slice(0, 5))];
-    const hasOthers = ranked.length > 5;
-    const keys = hasOthers ? [...same, '__others__'] : same;
-    const byKey = new Map<string, Map<string, number>>();
-    for (const key of keys) byKey.set(key, new Map());
-    for (const row of allRows) {
-      const groupKey = dims.map((dim) => String(row[dim] ?? '(none)')).join(' / ');
-      const target = same.includes(groupKey) ? groupKey : '__others__';
-      if (!byKey.has(target)) continue;
-      const bucketKey = String(row.bucket_start ?? '');
-      const map = byKey.get(target)!;
-      map.set(bucketKey, (map.get(bucketKey) ?? 0) + metricValue(row, metric));
-    }
-    return {
-      labels,
-      series: keys.map((key) => ({
-        key,
-        label: key === '__others__' ? 'Others' : key,
-        values: bucketStarts.map((iso) => byKey.get(key)?.get(iso) ?? 0),
-      })),
-    };
-  });
+  const chart = createMemo(() => buildAnalyticsChart(data(), chartMetric(), bucket()));
 
   const metricColumns = createMemo<Column<AnalyticsRow>[]>(() => {
     const response = data();
@@ -315,7 +189,11 @@ export function Analytics() {
           if (dim === 'status' || dim === 'kind' || dim === 'request_kind' || dim === 'wire_format') {
             return <Badge color={dim === 'status' ? (value === 'ok' ? 'green' : value === 'error' ? 'red' : 'amber') : 'gray'}>{String(value)}</Badge>;
           }
-          return <span class="font-mono text-xs">{String(value)}</span>;
+          return (
+            <span class="block max-w-[170px] truncate font-mono text-xs" title={String(value)}>
+              {String(value)}
+            </span>
+          );
         },
       });
     }
@@ -404,11 +282,11 @@ export function Analytics() {
   const orderItems = () => ORDER_OPTIONS.map((option) => ({ label: option.label, value: option.value }));
   const kindItems = () => [
     { label: 'All kinds', value: '' },
-    ...KINDS.map((item) => ({ label: item, value: item })),
+    ...ANALYTICS_KINDS.map((item) => ({ label: item, value: item })),
   ];
   const statusItems = () => [
     { label: 'All statuses', value: '' },
-    ...STATUSES.map((item) => ({ label: item, value: item })),
+    ...ANALYTICS_STATUSES.map((item) => ({ label: item, value: item })),
   ];
   const limitItems = () => [50, 100, 200, 500].map((item) => ({ label: String(item), value: String(item) }));
   const chartMetricItems = [
@@ -488,7 +366,7 @@ export function Analytics() {
               <span class="text-xs font-medium text-muted-foreground">Group by</span>
               <Select
                 items={groupItems()}
-                value={groupBy()}
+                value={effectiveGroupBy()}
                 onValueChange={setGroupBy}
                 class="w-52"
                 ariaLabel="Group by"
@@ -518,7 +396,7 @@ export function Analytics() {
                 <span class="text-xs font-medium text-muted-foreground">Model</span>
                 <Input
                   class="h-9 text-sm"
-                  placeholder="exact model as requested"
+                  placeholder="full model id (exact match)"
                   value={modelDraft()}
                   onInput={(event) => setModelDraft(event.currentTarget.value)}
                   onKeyDown={(event) => {
@@ -575,6 +453,11 @@ export function Analytics() {
               />
             </div>
           </div>
+          <p class="text-[11px] leading-snug text-muted-foreground">
+            Analytics defaults to the last <span class="font-medium text-foreground">{range()}</span> (the raw
+            API/MCP default is 30d). Model and plugin filters match exactly — use the full model or plugin id
+            (no substring match). All API timestamps are UTC; relative ranges end now.
+          </p>
         </div>
       </Card>
 
@@ -591,18 +474,14 @@ export function Analytics() {
           <MetricCard
             label="Requests"
             value={String(t()?.requests ?? 0)}
-            hint={
-              source() === 'attempts'
-                ? `${t()?.attempts ?? 0} attempts · distinct requests`
-                : `${t()?.errors ?? 0} errors`
-            }
+            hint={requestsHint(source(), t())}
             loading={data.loading && !t()}
             tooltip="Total requests matching the current filters over the whole range (independent of limit)."
           />
           <MetricCard
             label="Error rate"
             value={`${((t()?.error_rate ?? 0) * 100).toFixed(2)}%`}
-            hint={`${t()?.errors ?? 0} errors`}
+            hint={errorRateHint(t())}
             loading={data.loading && !t()}
             tooltip="errors / requests over the whole filtered range."
           />
@@ -615,15 +494,13 @@ export function Analytics() {
           <MetricCard
             label="Cost"
             value={formatUsdFixed(t()?.cost_usd ?? 0)}
-            hint="USD · sum of attempts cost over the filtered range"
+            hint={costHint(source())}
             loading={data.loading && !t()}
           />
           <MetricCard
             label="Latency"
-            value={t()?.latency_ms_avg != null ? formatMs(t()!.latency_ms_avg) : '—'}
-            hint={`max ${t()?.latency_ms_max != null ? formatMs(t()!.latency_ms_max) : '—'}${
-              t()?.latency_ms_p50 !== undefined ? ` · p50 ${formatMs(t()!.latency_ms_p50)}` : ''
-            }${t()?.latency_ms_p95 !== undefined ? ` · p95 ${formatMs(t()!.latency_ms_p95)}` : ''}`}
+            value={t() && t()!.requests > 0 && t()!.latency_ms_avg != null ? formatMs(t()!.latency_ms_avg) : '—'}
+            hint={latencyHint(t())}
             loading={data.loading && !t()}
             tooltip="Average latency across timed rows; percentiles p50/p95 are computed on raw ok requests when available."
           />
@@ -656,6 +533,7 @@ export function Analytics() {
             <Chart
               labels={chart().labels}
               series={chart().series}
+              integer={chartMetric() === 'requests' || chartMetric() === 'errors' || chartMetric() === 'tokens'}
               valueFormat={(value) => formatMetricValue(value, chartMetric())}
               emptyText="No rows for this selection — widen the range or clear filters."
             />
@@ -669,10 +547,11 @@ export function Analytics() {
               {' '}
               · truncated at limit {limit()} — narrow the filters or raise the limit
             </Show>
-            {' '}· range {data()!.from} → {data()!.to}
+            {' '}· effective range <span class="font-medium text-foreground">{range()}</span> (default 7d) ·{' '}
+            <span title="API timestamps are UTC">{formatUtcRange(data()!.from, data()!.to)}</span>
           </span>
           <span class="font-mono text-[11px]">
-            source {data()!.source} · bucket {data()!.bucket} · generated {data()!.generated_at}
+            source {data()!.source} · bucket {data()!.bucket} · generated {formatUtcTimestamp(data()!.generated_at)}
           </span>
         </div>
 
@@ -689,6 +568,7 @@ export function Analytics() {
           }
         >
           <DataTable
+            dense
             columns={metricColumns()}
             data={rows()}
             rowKey={(row, index) => `${row.bucket_start ?? ''}:${index}`}

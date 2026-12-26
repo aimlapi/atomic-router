@@ -1,21 +1,16 @@
 import { Show, createResource, createSignal } from 'solid-js';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorState, Icon } from '../uikit';
 import { adminApi, errorMessage } from '../lib/api';
-import { formatRelative, formatTimestamp } from '../lib/format';
+import { formatRelative } from '../lib/format';
+import { formatLocalTimestamp } from '../lib/time';
+import { safeReleaseUrl, updateStatusColor } from '../lib/update';
 import { toast } from '../lib/toast';
-import type { UpdateInfo } from '../lib/types';
-
-function statusColor(info: UpdateInfo) {
-  if (info.rolled_back || info.status === 'error') return 'red' as const;
-  if (info.staged || info.restart_required) return 'green' as const;
-  if (info.status === 'available' || info.status === 'downloading' || info.status === 'applying') return 'blue' as const;
-  return 'gray' as const;
-}
 
 /** Settings / About area: router version, last check, and manual `POST /update/check`. */
 export function UpdateAboutCard() {
   const [info, { mutate, refetch }] = createResource(async () => await adminApi.update.info());
   const [checking, setChecking] = createSignal(false);
+  const [restoring, setRestoring] = createSignal(false);
 
   const check = async () => {
     setChecking(true);
@@ -31,6 +26,24 @@ export function UpdateAboutCard() {
       void refetch();
     } finally {
       setChecking(false);
+    }
+  };
+
+  const restoreIgnored = async () => {
+    setRestoring(true);
+    try {
+      const next = await adminApi.update.ignore(null);
+      mutate(next);
+      toast.success(
+        next.ignored_version
+          ? `Skipped version ${next.ignored_version}`
+          : 'Skipped version cleared — this version is offered again',
+      );
+    } catch (err) {
+      toast.error(errorMessage(err));
+      void refetch();
+    } finally {
+      setRestoring(false);
     }
   };
 
@@ -66,7 +79,7 @@ export function UpdateAboutCard() {
               <div class="flex flex-col gap-1">
                 <span class="text-xs font-medium tracking-wide text-muted-foreground uppercase">Status</span>
                 <div class="flex flex-wrap items-center gap-1.5">
-                  <Badge color={statusColor(value())}>{value().rolled_back ? 'rolled back' : value().status}</Badge>
+                  <Badge color={updateStatusColor(value())}>{value().rolled_back ? 'rolled back' : value().status}</Badge>
                   <Badge color={value().enabled ? 'green' : 'gray'}>
                     {value().enabled ? 'auto checks on' : 'auto checks off'}
                   </Badge>
@@ -79,7 +92,7 @@ export function UpdateAboutCard() {
                 </span>
                 <span class="text-xs text-muted-foreground">
                   {value().last_success_at
-                    ? `Last success ${formatTimestamp(Date.parse(value().last_success_at!))}`
+                    ? `Last success ${formatLocalTimestamp(Date.parse(value().last_success_at!))} (local)`
                     : 'No successful check yet'}
                 </span>
               </div>
@@ -97,24 +110,39 @@ export function UpdateAboutCard() {
                           <span class="text-xs text-success">staged</span>
                         </Show>
                       </div>
-                      <a
-                        href={latest().release_url}
-                        target="_blank"
-                        rel="noreferrer noopener"
-                        class="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
+                      <Show
+                        when={safeReleaseUrl(latest().release_url)}
+                        fallback={<span class="text-xs text-muted-foreground">Release notes (link unavailable)</span>}
                       >
-                        Release notes
-                        <Icon name="ph:arrow-square-out" class="size-3" />
-                      </a>
+                        {(url) => (
+                          <a
+                            href={url()}
+                            target="_blank"
+                            rel="noreferrer noopener"
+                            class="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline"
+                          >
+                            Release notes
+                            <Icon name="ph:arrow-square-out" class="size-3" />
+                          </a>
+                        )}
+                      </Show>
                     </div>
                   )}
                 </Show>
               </div>
               <Show when={value().ignored_version}>
-                <div class="text-xs text-muted-foreground sm:col-span-2">
-                  Skipped version: <span class="font-mono text-foreground">{value().ignored_version}</span> (a newer
-                  version is offered again)
-                </div>
+                {(ignored) => (
+                  <div class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground sm:col-span-2 lg:col-span-4">
+                    <span>
+                      Skipped version: <span class="font-mono text-foreground">{ignored()}</span> — not offered
+                      until a newer release appears.
+                    </span>
+                    <Button variant="outline" size="xs" loading={restoring()} onClick={() => void restoreIgnored()}>
+                      <Icon name="ph:arrow-counter-clockwise" />
+                      Offer this version again
+                    </Button>
+                  </div>
+                )}
               </Show>
               <Show when={value().last_error}>
                 <div class="rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive sm:col-span-2 lg:col-span-4">

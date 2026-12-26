@@ -23,9 +23,9 @@ export function CardHeader(props: JSX.HTMLAttributes<HTMLDivElement>) {
 export function CardTitle(props: JSX.HTMLAttributes<HTMLHeadingElement>) {
   const [local, rest] = splitProps(props, ['class', 'children']);
   return (
-    <h3 class={cn('text-base leading-none font-semibold tracking-tight', local.class)} {...rest}>
+    <h2 class={cn('text-base leading-none font-semibold tracking-tight', local.class)} {...rest}>
       {local.children}
-    </h3>
+    </h2>
   );
 }
 
