@@ -336,3 +336,145 @@ export interface ConnectInfo {
     mcp: ConnectMcpSnippet;
   };
 }
+
+// --- v0.4: UpdateInfo (spec/data-shapes.md §6, admin_update_info) ---
+
+export type UpdateStatus = 'idle' | 'checking' | 'available' | 'downloading' | 'staged' | 'applying' | 'error';
+
+export interface UpdateLatest {
+  version: string;
+  tag: string;
+  release_url: string;
+  asset: string;
+  size: number;
+  sha256: string;
+  signature_verified: boolean;
+}
+
+export interface UpdateDownload {
+  bytes: number;
+  total: number | null;
+  started_at: string;
+}
+
+export type UpdateErrorKind =
+  | 'network'
+  | 'rate_limited'
+  | 'not_found_or_private'
+  | 'unsupported_platform'
+  | 'checksum'
+  | 'signature'
+  | 'version_mismatch'
+  | 'disk_full'
+  | 'permission'
+  | 'managed_externally'
+  | 'other';
+
+export interface UpdateError {
+  at: string;
+  kind: UpdateErrorKind;
+  message: string;
+  retry_at: string | null;
+}
+
+export interface UpdateInfo {
+  current_version: string;
+  enabled: boolean;
+  channel: 'stable' | 'prerelease';
+  status: UpdateStatus;
+  checked_at: string | null;
+  last_success_at: string | null;
+  latest: UpdateLatest | null;
+  staged: boolean;
+  download: UpdateDownload | null;
+  ignored_version: string | null;
+  applying: boolean;
+  rolled_back: boolean;
+  restart_required: boolean;
+  last_error: UpdateError | null;
+  plugin_error: { at: string; message: string } | null;
+}
+
+export interface UpdateApplyResponse {
+  status: 'applying';
+  from_version: string;
+  to_version: string;
+  restart: 'service' | 'foreground';
+  restart_in_ms: number;
+}
+
+// --- v0.4: Analytics (spec/data-shapes.md §6, admin_analytics_query) ---
+
+export type AnalyticsSource = 'requests' | 'attempts';
+export type AnalyticsRange = '24h' | '7d' | '30d' | '90d' | 'all';
+export type AnalyticsBucket = 'none' | 'hour' | 'day' | 'week' | 'month';
+export type AnalyticsOrderBy =
+  | 'bucket_start'
+  | 'requests'
+  | 'errors'
+  | 'error_rate'
+  | 'tokens_in'
+  | 'tokens_out'
+  | 'cached_tokens_in'
+  | 'cost_usd'
+  | 'latency_ms_avg'
+  | 'latency_ms_max';
+
+export interface AnalyticsQuery {
+  source?: AnalyticsSource;
+  range?: AnalyticsRange;
+  from?: string | number;
+  to?: string | number;
+  bucket?: AnalyticsBucket;
+  group_by?: string;
+  order_by?: AnalyticsOrderBy;
+  order?: 'asc' | 'desc';
+  limit?: number;
+  percentiles?: string;
+  model?: string;
+  kind?: string;
+  request_kind?: string;
+  status?: string;
+  wire_format?: string;
+  error_code?: string;
+  plugin_id?: string;
+  provider_model?: string;
+  entry?: string;
+}
+
+export interface AnalyticsMetrics {
+  requests: number;
+  errors: number;
+  error_rate: number;
+  tokens_in: number;
+  tokens_out: number;
+  cached_tokens_in: number;
+  cost_usd: number;
+  latency_ms_avg: number | null;
+  latency_ms_max: number | null;
+  attempts?: number;
+  latency_ms_p50?: number;
+  latency_ms_p95?: number;
+  latency_ms_p99?: number;
+}
+
+export type AnalyticsRow = AnalyticsMetrics & {
+  bucket_start?: string;
+  [key: string]: unknown;
+};
+
+export interface AnalyticsResponse {
+  source: AnalyticsSource;
+  from: string;
+  to: string;
+  from_ms: number;
+  to_ms: number;
+  bucket: AnalyticsBucket;
+  group_by: string[];
+  currency: 'USD';
+  totals: AnalyticsMetrics;
+  rows: AnalyticsRow[];
+  row_count: number;
+  truncated: boolean;
+  generated_at: string;
+}

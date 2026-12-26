@@ -1,4 +1,4 @@
-import type { BadgeColor } from '../components/ui/Badge';
+import type { BadgeColor } from '../uikit/components/Badge';
 import { formatTtl } from './format';
 import type { Plugin, PluginStatus, RequestStatus } from './types';
 

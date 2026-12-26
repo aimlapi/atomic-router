@@ -1,14 +1,7 @@
 import { A, useParams } from '@solidjs/router';
 import { For, Show, createResource } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
-import { CopyButton } from '../components/ui/CopyButton';
-import { Icon } from '../components/ui/Icon';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Copy, DataTable, EmptyState, ErrorState, Icon, Spinner, type Column } from '../uikit';
 import { adminApi } from '../lib/api';
 import { formatMs, formatTimestamp, formatTokens, formatUsd, prettyJson } from '../lib/format';
 import { recordStatusColor } from '../lib/status';
@@ -33,15 +26,109 @@ function attemptStatusColor(status: string) {
 export function RecordDetail() {
   const params = useParams();
   const recordId = () => decodeURIComponent(params.id ?? '');
-  const [data, { refetch }] = createResource(
-    recordId,
-    async (id) => await adminApi.records.get(id),
-  );
+  const [data, { refetch }] = createResource(recordId, async (id) => await adminApi.records.get(id));
+
+  const columns: Column<Attempt>[] = [
+    {
+      name: 'attempt_index',
+      label: '#',
+      render: (attempt) => <span class="tabular-nums">{attempt.attempt_index}</span>,
+    },
+    {
+      name: 'kind',
+      label: 'Kind',
+      render: (attempt) => <Badge color="gray">{attempt.kind}</Badge>,
+    },
+    {
+      name: 'status',
+      label: 'Status',
+      render: (attempt) => <Badge color={attemptStatusColor(attempt.status)}>{attempt.status}</Badge>,
+    },
+    {
+      name: 'plugin_id',
+      label: 'Plugin',
+      render: (attempt) => (
+        <span class="block max-w-[160px] truncate text-xs text-muted-foreground" title={attempt.plugin_id ?? ''}>
+          {attempt.plugin_id ?? '—'}
+        </span>
+      ),
+    },
+    {
+      name: 'target',
+      label: 'Target',
+      render: (attempt) => (
+        <div class="max-w-[180px]">
+          <div class="truncate font-mono text-xs">{attempt.provider_model ?? attempt.entry ?? '—'}</div>
+          <Show when={attempt.provider_model && attempt.entry}>
+            <div class="truncate font-mono text-[11px] text-muted-foreground">{attempt.entry}</div>
+          </Show>
+        </div>
+      ),
+    },
+    {
+      name: 'http_status',
+      label: 'HTTP',
+      align: 'right',
+      render: (attempt) => <span class="tabular-nums">{attempt.http_status ?? '—'}</span>,
+    },
+    {
+      name: 'latency_ms',
+      label: 'Latency',
+      align: 'right',
+      render: (attempt) => <span class="tabular-nums">{formatMs(attempt.latency_ms)}</span>,
+    },
+    {
+      name: 'tokens',
+      label: 'Tokens in / out',
+      align: 'right',
+      render: (attempt) => (
+        <span class="tabular-nums">
+          {formatTokens(attempt.tokens_in)} / {formatTokens(attempt.tokens_out)}
+        </span>
+      ),
+    },
+    {
+      name: 'cost_usd',
+      label: 'Cost',
+      align: 'right',
+      render: (attempt) => <span class="tabular-nums">{formatUsd(attempt.cost_usd)}</span>,
+    },
+    {
+      name: 'error',
+      label: 'Error',
+      render: (attempt) => (
+        <div class="max-w-[200px]">
+          <Show when={attempt.error_code || attempt.error_message}>
+            <div class="truncate font-mono text-[11px] text-destructive" title={attempt.error_message ?? ''}>
+              {attempt.error_code ?? ''}
+            </div>
+            <div class="truncate text-[11px] text-muted-foreground" title={attempt.error_message ?? ''}>
+              {attempt.error_message}
+            </div>
+          </Show>
+        </div>
+      ),
+    },
+    {
+      name: 'usage',
+      label: 'Usage',
+      render: (attempt) => (
+        <Show when={attempt.usage} fallback={<span class="text-xs text-muted-foreground">—</span>}>
+          <details class="text-xs">
+            <summary class="cursor-pointer text-muted-foreground hover:text-foreground">JSON</summary>
+            <pre class="custom-scrollbar mt-1 max-h-48 max-w-[260px] overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[11px]">
+              {prettyJson(attempt.usage)}
+            </pre>
+          </details>
+        </Show>
+      ),
+    },
+  ];
 
   return (
     <div>
       <A href="/records" class="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
-        <Icon name="arrow-left" class="size-4" />
+        <Icon name="ph:arrow-left" class="size-4" />
         Records
       </A>
 
@@ -49,7 +136,7 @@ export function RecordDetail() {
         <ErrorState error={data.error} onRetry={() => void refetch()} class="mb-4" />
       </Show>
       <Show when={data.loading && !data()}>
-        <Spinner label="Loading record…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading record…" />
       </Show>
 
       <Show when={data()}>
@@ -66,13 +153,13 @@ export function RecordDetail() {
                     <Badge color="gray">{record().kind}</Badge>
                     <Badge color="gray">{record().wire_format}</Badge>
                     <span class="font-mono text-xs text-muted-foreground">{record().id}</span>
-                    <CopyButton value={record().id} label="Copy request id" />
+                    <Copy value={record().id} label="Copy request id" />
                   </div>
                 }
                 description={record().model ?? undefined}
                 actions={
                   <Button variant="outline" size="sm" onClick={() => void refetch()}>
-                    <Icon name="refresh" />
+                    <Icon name="ph:arrow-clockwise" />
                     Refresh
                   </Button>
                 }
@@ -92,8 +179,14 @@ export function RecordDetail() {
                     <Field label="Latency">{formatMs(record().latency_ms)}</Field>
                     <Field label="Started">{formatTimestamp(record().started_at)}</Field>
                     <Field label="Finished">{formatTimestamp(record().finished_at)}</Field>
-                    <Field label="Tokens in">{formatTokens(record().tokens_in)} <span class="text-xs text-muted-foreground">({record().tokens_in})</span></Field>
-                    <Field label="Tokens out">{formatTokens(record().tokens_out)} <span class="text-xs text-muted-foreground">({record().tokens_out})</span></Field>
+                    <Field label="Tokens in">
+                      {formatTokens(record().tokens_in)}{' '}
+                      <span class="text-xs text-muted-foreground">({record().tokens_in})</span>
+                    </Field>
+                    <Field label="Tokens out">
+                      {formatTokens(record().tokens_out)}{' '}
+                      <span class="text-xs text-muted-foreground">({record().tokens_out})</span>
+                    </Field>
                     <Field label="Cached tokens in">{formatTokens(record().cached_tokens_in)}</Field>
                     <Field label="Cost">{formatUsd(record().cost_usd)}</Field>
                     <Field label="Attempts">{record().attempts}</Field>
@@ -187,94 +280,24 @@ export function RecordDetail() {
                 </CardContent>
               </Card>
 
-              <Card>
-                <CardHeader class="flex-row items-center justify-between">
-                  <CardTitle>Attempts</CardTitle>
-                  <span class="text-xs text-muted-foreground">{attempts().length} rows · ordered by attempt_index</span>
-                </CardHeader>
-                <CardContent>
-                  <Show
-                    when={attempts().length > 0}
-                    fallback={
-                      <EmptyState
-                        icon="history"
-                        title="No attempts recorded"
-                        description="This request has no request_attempts rows (for example a record written without a provider call)."
-                      />
-                    }
-                  >
-                    <Table class="border-0 shadow-none">
-                      <THead>
-                        <TR class="border-0">
-                          <TH>#</TH>
-                          <TH>Kind</TH>
-                          <TH>Status</TH>
-                          <TH>Plugin</TH>
-                          <TH>Target</TH>
-                          <TH class="text-right">HTTP</TH>
-                          <TH class="text-right">Latency</TH>
-                          <TH class="text-right">Tokens in / out</TH>
-                          <TH class="text-right">Cost</TH>
-                          <TH>Error</TH>
-                          <TH>Usage</TH>
-                        </TR>
-                      </THead>
-                      <TBody>
-                        <For each={attempts()}>
-                          {(attempt: Attempt) => (
-                            <TR>
-                              <TD class="tabular-nums">{attempt.attempt_index}</TD>
-                              <TD>
-                                <Badge color="gray">{attempt.kind}</Badge>
-                              </TD>
-                              <TD>
-                                <Badge color={attemptStatusColor(attempt.status)}>{attempt.status}</Badge>
-                              </TD>
-                              <TD class="max-w-[160px] truncate text-xs text-muted-foreground" title={attempt.plugin_id ?? ''}>
-                                {attempt.plugin_id ?? '—'}
-                              </TD>
-                              <TD class="max-w-[180px]">
-                                <div class="truncate font-mono text-xs">
-                                  {attempt.provider_model ?? attempt.entry ?? '—'}
-                                </div>
-                                <Show when={attempt.provider_model && attempt.entry}>
-                                  <div class="truncate font-mono text-[11px] text-muted-foreground">{attempt.entry}</div>
-                                </Show>
-                              </TD>
-                              <TD class="text-right tabular-nums">{attempt.http_status ?? '—'}</TD>
-                              <TD class="text-right whitespace-nowrap tabular-nums">{formatMs(attempt.latency_ms)}</TD>
-                              <TD class="text-right whitespace-nowrap tabular-nums">
-                                {formatTokens(attempt.tokens_in)} / {formatTokens(attempt.tokens_out)}
-                              </TD>
-                              <TD class="text-right whitespace-nowrap tabular-nums">{formatUsd(attempt.cost_usd)}</TD>
-                              <TD class="max-w-[200px]">
-                                <Show when={attempt.error_code || attempt.error_message}>
-                                  <div class="truncate font-mono text-[11px] text-destructive" title={attempt.error_message ?? ''}>
-                                    {attempt.error_code ?? ''}
-                                  </div>
-                                  <div class="truncate text-[11px] text-muted-foreground" title={attempt.error_message ?? ''}>
-                                    {attempt.error_message}
-                                  </div>
-                                </Show>
-                              </TD>
-                              <TD>
-                                <Show when={attempt.usage} fallback={<span class="text-xs text-muted-foreground">—</span>}>
-                                  <details class="text-xs">
-                                    <summary class="cursor-pointer text-muted-foreground hover:text-foreground">JSON</summary>
-                                    <pre class="custom-scrollbar mt-1 max-h-48 max-w-[260px] overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[11px]">
-                                      {prettyJson(attempt.usage)}
-                                    </pre>
-                                  </details>
-                                </Show>
-                              </TD>
-                            </TR>
-                          )}
-                        </For>
-                      </TBody>
-                    </Table>
-                  </Show>
-                </CardContent>
-              </Card>
+              <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <h2 class="text-base font-semibold">Attempts</h2>
+                <span class="text-xs text-muted-foreground">
+                  {attempts().length} rows · ordered by attempt_index
+                </span>
+              </div>
+              <Show
+                when={attempts().length > 0}
+                fallback={
+                  <EmptyState
+                    icon="ph:clock-counter-clockwise"
+                    title="No attempts recorded"
+                    description="This request has no request_attempts rows (for example a record written without a provider call)."
+                  />
+                }
+              >
+                <DataTable columns={columns} data={attempts()} rowKey={(attempt) => attempt.id} />
+              </Show>
             </>
           );
         }}

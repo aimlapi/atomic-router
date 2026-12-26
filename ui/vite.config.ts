@@ -1,4 +1,5 @@
 import tailwindcss from '@tailwindcss/vite';
+import Icons from 'unplugin-icons/vite';
 import { defineConfig } from 'vite';
 import solid from 'vite-plugin-solid';
 
@@ -6,7 +7,7 @@ import solid from 'vite-plugin-solid';
 // Dev: `npm run dev` proxies `/api` to the local admin listener (127.0.0.1:8789),
 // which needs no CORS since the SPA fetches same-origin paths.
 export default defineConfig({
-  plugins: [solid(), tailwindcss()],
+  plugins: [solid(), tailwindcss(), Icons({ compiler: 'solid', autoInstall: false })],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

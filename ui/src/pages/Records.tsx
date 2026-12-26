@@ -1,14 +1,7 @@
 import { A } from '@solidjs/router';
-import { For, Show, createEffect, createSignal } from 'solid-js';
+import { Show, createEffect, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Icon } from '../components/ui/Icon';
-import { Input } from '../components/ui/Input';
-import { Select } from '../components/ui/Select';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
+import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
 import { adminApi, type RecordFilter } from '../lib/api';
 import { formatMs, formatRelative, formatTimestamp, formatTokens, formatUsd } from '../lib/format';
 import { recordStatusColor } from '../lib/status';
@@ -135,6 +128,112 @@ export function Records() {
     }
   };
 
+  const kindItems = () => [
+    { label: 'All kinds', value: '' },
+    ...KINDS.map((item) => ({ label: item, value: item })),
+  ];
+  const statusItems = () => [
+    { label: 'All statuses', value: '' },
+    ...STATUSES.map((item) => ({ label: item, value: item })),
+  ];
+  const limitItems = () => LIMITS.map((item) => ({ label: String(item), value: String(item) }));
+
+  const columns: Column<RecordRow>[] = [
+    {
+      name: 'started_at',
+      label: 'Started',
+      render: (record) => (
+        <span class="text-xs text-muted-foreground" title={formatTimestamp(record.started_at)}>
+          {formatRelative(record.started_at)}
+        </span>
+      ),
+    },
+    {
+      name: 'id',
+      label: 'Id',
+      render: (record) => (
+        <A
+          href={`/records/${encodeURIComponent(record.id)}`}
+          class="font-mono text-[11px] text-brand hover:underline"
+          title={record.id}
+        >
+          {record.id.slice(0, 8)}…{record.id.slice(-4)}
+        </A>
+      ),
+    },
+    {
+      name: 'kind',
+      label: 'Kind',
+      render: (record) => <Badge color="gray">{record.kind}</Badge>,
+    },
+    {
+      name: 'model',
+      label: 'Model / entry',
+      render: (record) => (
+        <div class="max-w-[200px]">
+          <div class="truncate font-mono text-xs" title={record.model ?? record.entry ?? undefined}>
+            {record.model ?? record.entry ?? '—'}
+          </div>
+          <Show when={record.model && record.entry}>
+            <div class="truncate font-mono text-[11px] text-muted-foreground">{record.entry}</div>
+          </Show>
+        </div>
+      ),
+    },
+    {
+      name: 'status',
+      label: 'Status',
+      render: (record) => <Badge color={recordStatusColor(record.status)}>{record.status}</Badge>,
+    },
+    {
+      name: 'http_status',
+      label: 'HTTP',
+      align: 'right',
+      render: (record) => <span class="tabular-nums">{record.http_status ?? '—'}</span>,
+    },
+    {
+      name: 'latency_ms',
+      label: 'Latency',
+      align: 'right',
+      render: (record) => <span class="tabular-nums">{formatMs(record.latency_ms)}</span>,
+    },
+    {
+      name: 'tokens',
+      label: 'Tokens in / out',
+      align: 'right',
+      render: (record) => (
+        <span class="tabular-nums">
+          {formatTokens(record.tokens_in)} / {formatTokens(record.tokens_out)}
+        </span>
+      ),
+    },
+    {
+      name: 'cost_usd',
+      label: 'Cost',
+      align: 'right',
+      render: (record) => <span class="tabular-nums">{formatUsd(record.cost_usd)}</span>,
+    },
+    {
+      name: 'attempts',
+      label: 'Attempts',
+      align: 'right',
+      render: (record) => <span class="tabular-nums">{record.attempts}</span>,
+    },
+    {
+      name: 'error',
+      label: 'Error',
+      render: (record) => (
+        <div class="max-w-[180px]">
+          <Show when={record.error_code || record.error_message}>
+            <span class="font-mono text-[11px] text-destructive" title={record.error_message ?? ''}>
+              {record.error_code ?? record.error_message}
+            </span>
+          </Show>
+        </div>
+      ),
+    },
+  ];
+
   return (
     <div>
       <PageHeader
@@ -143,11 +242,11 @@ export function Records() {
         actions={
           <div class="flex gap-2">
             <Button variant="outline" size="sm" loading={exporting()} onClick={() => void exportCsv()}>
-              <Icon name="download" />
+              <Icon name="ph:download-simple" />
               Export CSV
             </Button>
             <Button variant="outline" size="sm" loading={loading()} onClick={() => void load(true)}>
-              <Icon name="refresh" />
+              <Icon name="ph:arrow-clockwise" />
               Refresh
             </Button>
           </div>
@@ -165,29 +264,25 @@ export function Records() {
           <span class="text-xs font-medium text-muted-foreground">Kind</span>
           <Select
             value={kind()}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
+            items={kindItems()}
+            onValueChange={(value) => {
               setKind(value);
               apply({ kind: value });
             }}
-          >
-            <option value="">All kinds</option>
-            <For each={KINDS}>{(item) => <option value={item}>{item}</option>}</For>
-          </Select>
+            ariaLabel="Kind"
+          />
         </div>
         <div class="flex flex-col gap-1 sm:w-36">
           <span class="text-xs font-medium text-muted-foreground">Status</span>
           <Select
             value={status()}
-            onChange={(event) => {
-              const value = event.currentTarget.value;
+            items={statusItems()}
+            onValueChange={(value) => {
               setStatus(value);
               apply({ status: value });
             }}
-          >
-            <option value="">All statuses</option>
-            <For each={STATUSES}>{(item) => <option value={item}>{item}</option>}</For>
-          </Select>
+            ariaLabel="Status"
+          />
         </div>
         <div class="flex flex-1 flex-col gap-1 sm:min-w-40">
           <span class="text-xs font-medium text-muted-foreground">Model</span>
@@ -220,18 +315,18 @@ export function Records() {
           <span class="text-xs font-medium text-muted-foreground">Limit</span>
           <Select
             value={String(limit())}
-            onChange={(event) => {
-              const value = Number(event.currentTarget.value);
-              setLimit(value);
-              apply({ limit: value });
+            items={limitItems()}
+            onValueChange={(value) => {
+              const next = Number(value);
+              setLimit(next);
+              apply({ limit: next });
             }}
-          >
-            <For each={LIMITS}>{(item) => <option value={String(item)}>{item}</option>}</For>
-          </Select>
+            ariaLabel="Limit"
+          />
         </div>
         <div class="flex gap-2">
           <Button type="submit" size="sm" class="h-9">
-            <Icon name="filter" />
+            <Icon name="ph:funnel" />
             Apply
           </Button>
           <Button
@@ -258,7 +353,7 @@ export function Records() {
       </Show>
 
       <Show when={loading() && items().length === 0}>
-        <Spinner label="Loading records…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading records…" />
       </Show>
 
       <Show when={!loading() || items().length > 0}>
@@ -267,7 +362,7 @@ export function Records() {
           fallback={
             <Show when={!loading() && !error()}>
               <EmptyState
-                icon="history"
+                icon="ph:clock-counter-clockwise"
                 title="No records"
                 description={
                   applied().kind || applied().status || applied().model || applied().alias || applied().plugin
@@ -281,18 +376,20 @@ export function Records() {
           <div class="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
               Showing <span class="font-semibold text-foreground">{items().length}</span> of{' '}
-              <span class="font-semibold text-foreground">{counts()?.requests ?? '—'}</span> matching records · cost sum{' '}
-              <span class="font-semibold text-foreground">{formatUsd(totalCost())}</span>
+              <span class="font-semibold text-foreground">{counts()?.requests ?? '—'}</span> matching records · cost
+              sum <span class="font-semibold text-foreground">{formatUsd(totalCost())}</span>
               <Show when={counts()}>
                 {(c) => (
                   <span>
-                    {' '}· filtered total <span class="font-semibold text-foreground">{formatUsd(c().cost_usd)}</span>
+                    {' '}
+                    · filtered total <span class="font-semibold text-foreground">{formatUsd(c().cost_usd)}</span>
                   </span>
                 )}
               </Show>
               <Show when={budget()?.budget_usd && budget()!.budget_usd > 0}>
                 <span>
-                  {' '}· budget <span class="font-semibold text-foreground">{formatUsd(budget()!.spent_usd)}</span> /{' '}
+                  {' '}
+                  · budget <span class="font-semibold text-foreground">{formatUsd(budget()!.spent_usd)}</span> /{' '}
                   {formatUsd(budget()!.budget_usd)} {budget()!.period} · remaining{' '}
                   <span class="font-semibold text-foreground">{formatUsd(budget()!.remaining_usd ?? 0)}</span>
                 </span>
@@ -304,78 +401,14 @@ export function Records() {
               {hasMore() ? ' · more available' : ' · end reached'}
             </span>
           </div>
-          <Table>
-            <THead>
-              <TR class="border-0">
-                <TH>Started</TH>
-                <TH>Id</TH>
-                <TH>Kind</TH>
-                <TH>Model / entry</TH>
-                <TH>Status</TH>
-                <TH class="text-right">HTTP</TH>
-                <TH class="text-right">Latency</TH>
-                <TH class="text-right">Tokens in / out</TH>
-                <TH class="text-right">Cost</TH>
-                <TH class="text-right">Attempts</TH>
-                <TH>Error</TH>
-              </TR>
-            </THead>
-            <TBody>
-              <For each={items()}>
-                {(record) => (
-                  <TR>
-                    <TD class="whitespace-nowrap text-xs text-muted-foreground" title={formatTimestamp(record.started_at)}>
-                      {formatRelative(record.started_at)}
-                    </TD>
-                    <TD>
-                      <A
-                        href={`/records/${encodeURIComponent(record.id)}`}
-                        class="font-mono text-[11px] text-brand hover:underline"
-                        title={record.id}
-                      >
-                        {record.id.slice(0, 8)}…{record.id.slice(-4)}
-                      </A>
-                    </TD>
-                    <TD>
-                      <Badge color="gray">{record.kind}</Badge>
-                    </TD>
-                    <TD class="max-w-[200px]">
-                      <div class="truncate font-mono text-xs" title={record.model ?? record.entry ?? undefined}>
-                        {record.model ?? record.entry ?? '—'}
-                      </div>
-                      <Show when={record.model && record.entry}>
-                        <div class="truncate font-mono text-[11px] text-muted-foreground">{record.entry}</div>
-                      </Show>
-                    </TD>
-                    <TD>
-                      <Badge color={recordStatusColor(record.status)}>{record.status}</Badge>
-                    </TD>
-                    <TD class="text-right tabular-nums">{record.http_status ?? '—'}</TD>
-                    <TD class="text-right whitespace-nowrap tabular-nums">{formatMs(record.latency_ms)}</TD>
-                    <TD class="text-right whitespace-nowrap tabular-nums">
-                      {formatTokens(record.tokens_in)} / {formatTokens(record.tokens_out)}
-                    </TD>
-                    <TD class="text-right whitespace-nowrap tabular-nums">{formatUsd(record.cost_usd)}</TD>
-                    <TD class="text-right tabular-nums">{record.attempts}</TD>
-                    <TD class="max-w-[180px]">
-                      <Show when={record.error_code || record.error_message}>
-                        <span class="font-mono text-[11px] text-destructive" title={record.error_message ?? ''}>
-                          {record.error_code ?? record.error_message}
-                        </span>
-                      </Show>
-                    </TD>
-                  </TR>
-                )}
-              </For>
-            </TBody>
-          </Table>
+          <DataTable columns={columns} data={items()} rowKey={(record) => record.id} />
           <div class="mt-4 flex items-center justify-center gap-3">
             <Show
               when={hasMore()}
               fallback={<span class="text-xs text-muted-foreground">End of results — {items().length} loaded.</span>}
             >
               <Button variant="outline" size="sm" loading={loadingMore()} onClick={() => void load(false)}>
-                <Icon name="chevron-down" />
+                <Icon name="ph:caret-down" />
                 Load more ({applied().limit})
               </Button>
             </Show>

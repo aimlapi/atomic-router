@@ -1,0 +1,35 @@
+@import 'tailwindcss' source(none);
+@import '../uikit/tokens.css';
+@import '../uikit/main.css';
+
+/* Scan only UI sources — not the committed ui/dist (keeps the build reproducible). */
+@source '../';
+@source '../../index.html';
+
+/* atomic-router app-level extras (kit styles live in src/uikit). */
+html {
+  font-family: Inter, ui-sans-serif, system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+}
+
+::selection {
+  background: hsl(var(--brand) / 0.2);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 160ms ease-out;
+}

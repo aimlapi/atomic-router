@@ -1,21 +1,9 @@
 import { A } from '@solidjs/router';
 import { For, Show, createResource, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
-import { Icon } from '../components/ui/Icon';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
+import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, DataTable, EmptyState, ErrorState, Icon, MetricCard, Spinner, type Column } from '../uikit';
 import { adminApi } from '../lib/api';
-import {
-  formatMs,
-  formatRelative,
-  formatTokens,
-  formatUsd,
-  formatUsdFixed,
-} from '../lib/format';
+import { formatMs, formatRelative, formatTokens, formatUsd, formatUsdFixed } from '../lib/format';
 import type { Plugin, RecordRow } from '../lib/types';
 import { pluginLabel } from '../lib/pluginHelp';
 import { pluginStatusColor, recordStatusColor } from '../lib/status';
@@ -41,36 +29,14 @@ async function loadOverview() {
   };
 }
 
-function StatCard(props: {
-  label: string;
-  value: string;
-  sub?: string;
-  icon: string;
-  href?: string;
-  accent?: string;
-}) {
-  const body = (
-    <Card class="h-full transition-colors hover:border-brand/40">
-      <CardContent class="flex items-start justify-between gap-3 p-5">
-        <div class="min-w-0">
-          <div class="text-xs font-medium tracking-wide text-muted-foreground uppercase">{props.label}</div>
-          <div class="mt-1.5 text-2xl font-bold tracking-tight tabular-nums">{props.value}</div>
-          <Show when={props.sub}>
-            <div class="mt-1 truncate text-xs text-muted-foreground">{props.sub}</div>
-          </Show>
-        </div>
-        <div class={`flex size-10 shrink-0 items-center justify-center rounded-xl ${props.accent ?? 'bg-muted text-muted-foreground'}`}>
-          <Icon name={props.icon} class="size-5" />
-        </div>
-      </CardContent>
-    </Card>
-  );
+function Kpi(props: { label: string; value: string; hint?: string; href?: string }) {
+  const card = () => <MetricCard label={props.label} value={props.value} hint={props.hint} />;
   return props.href ? (
     <A href={props.href} class="block">
-      {body}
+      {card()}
     </A>
   ) : (
-    body
+    card()
   );
 }
 
@@ -129,6 +95,55 @@ export function Overview() {
     };
   };
 
+  const recentColumns: Column<RecordRow>[] = [
+    {
+      name: 'started_at',
+      label: 'Time',
+      render: (record) => (
+        <A
+          href={`/records/${encodeURIComponent(record.id)}`}
+          class="text-muted-foreground hover:text-foreground hover:underline"
+        >
+          {formatRelative(record.started_at)}
+        </A>
+      ),
+    },
+    {
+      name: 'kind',
+      label: 'Kind',
+      render: (record) => <Badge color="gray">{record.kind}</Badge>,
+    },
+    {
+      name: 'model',
+      label: 'Model / entry',
+      render: (record) => (
+        <div class="max-w-[220px]">
+          <div class="truncate font-mono text-xs">{record.model ?? record.entry ?? '—'}</div>
+          <Show when={record.model && record.entry}>
+            <div class="truncate font-mono text-[11px] text-muted-foreground">{record.entry}</div>
+          </Show>
+        </div>
+      ),
+    },
+    {
+      name: 'status',
+      label: 'Status',
+      render: (record) => <Badge color={recordStatusColor(record.status)}>{record.status}</Badge>,
+    },
+    {
+      name: 'latency_ms',
+      label: 'Latency',
+      align: 'right',
+      render: (record) => <span class="tabular-nums">{formatMs(record.latency_ms)}</span>,
+    },
+    {
+      name: 'cost_usd',
+      label: 'Cost',
+      align: 'right',
+      render: (record) => <span class="tabular-nums">{formatUsd(record.cost_usd)}</span>,
+    },
+  ];
+
   return (
     <div>
       <PageHeader
@@ -136,14 +151,12 @@ export function Overview() {
         description="Router status and quick stats from the live admin API."
         actions={
           <>
-            <A href="/connect">
-              <Button size="sm">
-                <Icon name="key" />
-                Connect a client
-              </Button>
-            </A>
+            <Button to="/connect" size="sm">
+              <Icon name="ph:key" />
+              Connect a client
+            </Button>
             <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
-              <Icon name="refresh" />
+              <Icon name="ph:arrow-clockwise" />
               Refresh
             </Button>
           </>
@@ -155,7 +168,7 @@ export function Overview() {
       </Show>
 
       <Show when={data.loading && !data()}>
-        <Spinner label="Loading router state…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading router state…" />
       </Show>
 
       <Show when={data()}>
@@ -187,7 +200,7 @@ export function Overview() {
                       >
                         <div class="flex items-center gap-2 text-sm font-medium">
                           <span class={stepDone(true)}>
-                            <Icon name="check" class="size-3" />
+                            <Icon name="ph:check" class="size-3" />
                           </span>
                           1. Start &amp; connect an agent
                         </div>
@@ -204,14 +217,14 @@ export function Overview() {
                         <div class="flex items-center gap-2 text-sm font-medium">
                           <span class={stepDone(hasKey())}>
                             <Show when={hasKey()} fallback={<>2</>}>
-                              <Icon name="check" class="size-3" />
+                              <Icon name="ph:check" class="size-3" />
                             </Show>
                           </span>
                           {value().plugins.length === 0 ? '2. Add a provider plugin' : '2. Set a provider key'}
                         </div>
                         <span class="text-xs text-muted-foreground">
                           {value().plugins.length === 0
-                            ? 'Install a provider plugin to add chat models, tools and media entries. The default install ships eight plugins.'
+                            ? 'Install a provider plugin to add chat models, tools and media entries. The default install ships the AI/ML API plugin; install more providers from Plugins.'
                             : s().unsavedSettings > 0
                               ? `${s().unsavedSettings} required setting${s().unsavedSettings === 1 ? '' : 's'} still unset. Each plugin page says what it does, what it costs and where to get its key.`
                               : 'All required plugin keys are set.'}
@@ -224,7 +237,7 @@ export function Overview() {
                         <div class="flex items-center gap-2 text-sm font-medium">
                           <span class={stepDone(connected())}>
                             <Show when={connected()} fallback={<>3</>}>
-                              <Icon name="check" class="size-3" />
+                              <Icon name="ph:check" class="size-3" />
                             </Show>
                           </span>
                           3. Try a tool or model
@@ -241,67 +254,49 @@ export function Overview() {
               </Show>
 
               <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-                <StatCard
+                <Kpi
                   label="Plugins"
                   value={`${s().activePlugins} / ${value().plugins.length}`}
-                  sub={
+                  hint={
                     s().failedPlugins > 0
                       ? `${s().failedPlugins} need attention`
                       : `${s().activePlugins} active · all healthy`
                   }
-                  icon="plug"
                   href="/plugins"
-                  accent={s().failedPlugins > 0 ? 'bg-warning/15 text-warning' : 'bg-success/15 text-success'}
                 />
-                <StatCard
+                <Kpi
                   label="Models"
                   value={String(s().canonicalModels)}
-                  sub={`${value().models.length} rows · ${s().operatorModels} operator prices`}
-                  icon="cpu"
+                  hint={`${value().models.length} rows · ${s().operatorModels} operator prices`}
                   href="/models"
-                  accent="bg-brand/10 text-brand"
                 />
-                <StatCard
+                <Kpi
                   label="Tools & media"
                   value={String(value().tools.length)}
-                  sub={`${s().operatorTools} operator prices`}
-                  icon="wrench"
+                  hint={`${s().operatorTools} operator prices`}
                   href="/tools"
-                  accent="bg-brand/10 text-brand"
                 />
-                <StatCard
-                  label="Aliases"
-                  value={String(value().aliases.length)}
-                  sub="single-step renames"
-                  icon="link"
-                  href="/aliases"
-                />
-                <StatCard
+                <Kpi label="Aliases" value={String(value().aliases.length)} hint="single-step renames" href="/aliases" />
+                <Kpi
                   label="Requests (latest 500)"
                   value={String(value().records.length)}
-                  sub={`${s().ok} ok · ${s().errors} error · ${s().cancelled} cancelled`}
-                  icon="history"
+                  hint={`${s().ok} ok · ${s().errors} error · ${s().cancelled} cancelled`}
                   href="/records"
-                  accent={s().errors > 0 ? 'bg-destructive/10 text-destructive' : 'bg-muted text-muted-foreground'}
                 />
-                <StatCard
+                <Kpi
                   label="Spend (latest 500)"
                   value={formatUsdFixed(s().totalCost)}
-                  sub="sum of cost_usd in loaded records"
-                  icon="dollar"
-                  accent="bg-success/15 text-success"
+                  hint="sum of cost_usd in loaded records"
                 />
-                <StatCard
+                <Kpi
                   label="Tokens (latest 500)"
                   value={`${formatTokens(s().totalTokensIn)} in`}
-                  sub={`${formatTokens(s().totalTokensOut)} out`}
-                  icon="zap"
+                  hint={`${formatTokens(s().totalTokensOut)} out`}
                 />
-                <StatCard
+                <Kpi
                   label="Avg latency (latest 500)"
                   value={formatMs(s().avgLatency)}
-                  sub={`${value().settings.length} settings · ${s().unsavedSettings} required unset`}
-                  icon="clock"
+                  hint={`${value().settings.length} settings · ${s().unsavedSettings} required unset`}
                 />
               </div>
 
@@ -318,55 +313,17 @@ export function Overview() {
                       when={value().records.length > 0}
                       fallback={
                         <EmptyState
-                          icon="history"
+                          icon="ph:clock-counter-clockwise"
                           title="No requests yet"
                           description="Records appear here after the router serves a chat, embedding, audio, realtime or MCP tool call."
                         />
                       }
                     >
-                      <Table class="border-0 shadow-none">
-                        <THead>
-                          <TR class="border-0">
-                            <TH>Time</TH>
-                            <TH>Kind</TH>
-                            <TH>Model / entry</TH>
-                            <TH>Status</TH>
-                            <TH class="text-right">Latency</TH>
-                            <TH class="text-right">Cost</TH>
-                          </TR>
-                        </THead>
-                        <TBody>
-                          <For each={value().records.slice(0, 8)}>
-                            {(record: RecordRow) => (
-                              <TR>
-                                <TD class="whitespace-nowrap text-muted-foreground">
-                                  <A href={`/records/${encodeURIComponent(record.id)}`} class="hover:text-foreground hover:underline">
-                                    {formatRelative(record.started_at)}
-                                  </A>
-                                </TD>
-                                <TD>
-                                  <Badge color="gray">{record.kind}</Badge>
-                                </TD>
-                                <TD class="max-w-[220px]">
-                                  <div class="truncate font-mono text-xs">
-                                    {record.model ?? record.entry ?? '—'}
-                                  </div>
-                                  <Show when={record.model && record.entry}>
-                                    <div class="truncate font-mono text-[11px] text-muted-foreground">
-                                      {record.entry}
-                                    </div>
-                                  </Show>
-                                </TD>
-                                <TD>
-                                  <Badge color={recordStatusColor(record.status)}>{record.status}</Badge>
-                                </TD>
-                                <TD class="text-right whitespace-nowrap tabular-nums">{formatMs(record.latency_ms)}</TD>
-                                <TD class="text-right whitespace-nowrap tabular-nums">{formatUsd(record.cost_usd)}</TD>
-                              </TR>
-                            )}
-                          </For>
-                        </TBody>
-                      </Table>
+                      <DataTable
+                        columns={recentColumns}
+                        data={value().records.slice(0, 8)}
+                        rowKey={(record) => record.id}
+                      />
                     </Show>
                   </CardContent>
                 </Card>
@@ -384,13 +341,13 @@ export function Overview() {
                         when={value().plugins.length > 0}
                         fallback={
                           <EmptyState
-                            icon="plug"
+                            icon="ph:plug"
                             title="No plugins installed"
                             description="Install a provider module from the Plugins page to add models and tools."
                             action={
-                              <A href="/plugins">
-                                <Button size="sm">Install a plugin</Button>
-                              </A>
+                              <Button to="/plugins" size="sm">
+                                Install a plugin
+                              </Button>
                             }
                           />
                         }

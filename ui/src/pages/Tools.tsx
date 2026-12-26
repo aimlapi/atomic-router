@@ -1,15 +1,7 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
 import { PriceEditorDialog } from '../components/PriceEditor';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Dialog } from '../components/ui/Dialog';
-import { Icon } from '../components/ui/Icon';
-import { Input } from '../components/ui/Input';
-import { Select } from '../components/ui/Select';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
+import { Badge, Button, DataTable, Dialog, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
 import { adminApi, errorMessage } from '../lib/api';
 import { formatPrice, formatRelative, formatSortPrice, prettyJson } from '../lib/format';
 import { toast } from '../lib/toast';
@@ -102,19 +94,88 @@ export function Tools() {
 
   const operatorCount = () => (tools() ?? []).filter((t) => t.price_source === 'operator').length;
 
+  const columns: Column<ToolEntry>[] = [
+    {
+      name: 'mcp_name',
+      label: 'MCP name',
+      render: (tool) => (
+        <>
+          <button
+            type="button"
+            class="text-left font-mono text-xs font-medium hover:text-brand hover:underline"
+            onClick={() => setDetailTarget(tool)}
+          >
+            {tool.mcp_name}
+          </button>
+          <Show when={tool.tags.length > 0}>
+            <div class="mt-1 flex flex-wrap gap-1">
+              <For each={tool.tags.slice(0, 4)}>{(tag) => <Badge color="gray">{tag}</Badge>}</For>
+            </div>
+          </Show>
+        </>
+      ),
+    },
+    {
+      name: 'kind',
+      label: 'Kind',
+      render: (tool) => <Badge color={tool.kind === 'media' ? 'amber' : 'brand'}>{tool.kind}</Badge>,
+    },
+    {
+      name: 'plugin_key',
+      label: 'Plugin',
+      render: (tool) => (
+        <div class="max-w-[170px] truncate text-xs text-muted-foreground" title={tool.plugin_key}>
+          {tool.plugin_key}
+        </div>
+      ),
+    },
+    {
+      name: 'description',
+      label: 'Description',
+      render: (tool) => <p class="line-clamp-2 max-w-[360px] text-xs text-muted-foreground">{tool.description}</p>,
+    },
+    {
+      name: 'price',
+      label: 'Price',
+      render: (tool) => (
+        <div class="max-w-[280px]">
+          <div class="text-xs">{formatPrice(tool.price)}</div>
+          <div class="mt-1 flex items-center gap-1.5">
+            <Badge color={tool.price_source === 'operator' ? 'amber' : 'gray'}>{tool.price_source}</Badge>
+            <Show when={tool.price_source === 'operator'}>
+              <span class="text-[11px] text-muted-foreground">plugin: {formatPrice(tool.plugin_price)}</span>
+            </Show>
+          </div>
+        </div>
+      ),
+    },
+    {
+      name: 'sort_price',
+      label: 'Sort price',
+      align: 'right',
+      render: (tool) => <span class="tabular-nums">{formatSortPrice(tool.sort_price)}</span>,
+    },
+    {
+      name: 'refreshed_at',
+      label: 'Refreshed',
+      render: (tool) => <span class="text-xs text-muted-foreground">{formatRelative(tool.refreshed_at)}</span>,
+    },
+  ];
+
   return (
     <div>
       <PageHeader
         title="Tools & media"
         description={
           <>
-            Opaque tool and media entries registered by plugins (MCP tools). <span class="font-medium text-foreground">{operatorCount()}</span>{' '}
-            of {(tools() ?? []).length} entries carry an operator price override.
+            Opaque tool and media entries registered by plugins (MCP tools).{' '}
+            <span class="font-medium text-foreground">{operatorCount()}</span> of {(tools() ?? []).length} entries
+            carry an operator price override.
           </>
         }
         actions={
           <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
-            <Icon name="refresh" />
+            <Icon name="ph:arrow-clockwise" />
             Refresh
           </Button>
         }
@@ -129,7 +190,7 @@ export function Tools() {
           }}
         >
           <div class="relative flex-1">
-            <Icon name="search" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+            <Icon name="ph:magnifying-glass" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               class="pl-9"
               placeholder="Search the catalog with FTS5 (GET /tools/search?q=…)"
@@ -139,18 +200,17 @@ export function Tools() {
           </div>
           <Select
             value={String(searchLimit())}
-            onChange={(event) => {
-              // Changing the resource source re-runs the search (when a query is set).
-              setSearchLimit(Number(event.currentTarget.value));
-            }}
-            wrapperClass="sm:w-32"
-          >
-            <option value="10">limit 10</option>
-            <option value="25">limit 25</option>
-            <option value="50">limit 50</option>
-          </Select>
+            items={[
+              { label: 'limit 10', value: '10' },
+              { label: 'limit 25', value: '25' },
+              { label: 'limit 50', value: '50' },
+            ]}
+            onValueChange={(value) => setSearchLimit(Number(value))}
+            class="sm:w-32"
+            ariaLabel="Search limit"
+          />
           <Button type="submit">
-            <Icon name="search" />
+            <Icon name="ph:magnifying-glass" />
             Search
           </Button>
           <Show when={searchQuery().trim()}>
@@ -169,14 +229,17 @@ export function Tools() {
         <Show when={searchQuery().trim()}>
           <div class="mt-4 border-t border-border pt-4">
             <div class="mb-2 flex items-center gap-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              <Icon name="search" class="size-3.5" />
-              Ranked results for “{searchQuery()}” <span class="font-normal normal-case">(bm25 score, lower is better)</span>
+              <Icon name="ph:magnifying-glass" class="size-3.5" />
+              Ranked results for “{searchQuery()}”{' '}
+              <span class="font-normal normal-case">(bm25 score, lower is better)</span>
             </div>
             <Show when={search.error}>
               <ErrorState error={search.error} onRetry={() => void rerunSearch()} />
             </Show>
             <Show when={search.loading}>
-              <Spinner label="Searching…" class="py-4" />
+              <div class="flex justify-center py-4 text-muted-foreground">
+                <Spinner class="size-5" text="Searching…" />
+              </div>
             </Show>
             <Show when={search() && !search.loading}>
               <Show
@@ -218,7 +281,7 @@ export function Tools() {
 
       <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
         <div class="relative flex-1">
-          <Icon name="search" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Icon name="ph:magnifying-glass" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Filter catalog rows…"
             class="pl-9"
@@ -226,18 +289,24 @@ export function Tools() {
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
         </div>
-        <Select value={kind()} onChange={(event) => setKind(event.currentTarget.value)} wrapperClass="sm:w-40">
-          <option value="">All kinds</option>
-          <option value="tool">tool</option>
-          <option value="media">media</option>
-        </Select>
+        <Select
+          value={kind()}
+          items={[
+            { label: 'All kinds', value: '' },
+            { label: 'tool', value: 'tool' },
+            { label: 'media', value: 'media' },
+          ]}
+          onValueChange={setKind}
+          class="sm:w-40"
+          ariaLabel="Kind"
+        />
       </div>
 
       <Show when={tools.error}>
         <ErrorState error={tools.error} onRetry={() => void refetch()} class="mb-4" />
       </Show>
       <Show when={tools.loading && !tools()}>
-        <Spinner label="Loading tools…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading tools…" />
       </Show>
 
       <Show when={tools()}>
@@ -245,7 +314,7 @@ export function Tools() {
           when={filtered().length > 0}
           fallback={
             <EmptyState
-              icon="wrench"
+              icon="ph:wrench"
               title={(tools() ?? []).length === 0 ? 'No tools or media entries' : 'No entries match the filter'}
               description={
                 (tools() ?? []).length === 0
@@ -269,84 +338,31 @@ export function Tools() {
             />
           }
         >
-          <Table>
-            <THead>
-              <TR class="border-0">
-                <TH>MCP name</TH>
-                <TH>Kind</TH>
-                <TH>Plugin</TH>
-                <TH>Description</TH>
-                <TH>Price</TH>
-                <TH class="text-right">Sort price</TH>
-                <TH>Refreshed</TH>
-                <TH class="text-right">Actions</TH>
-              </TR>
-            </THead>
-            <TBody>
-              <For each={filtered()}>
-                {(tool) => (
-                  <TR>
-                    <TD>
-                      <button
-                        type="button"
-                        class="text-left font-mono text-xs font-medium hover:text-brand hover:underline"
-                        onClick={() => setDetailTarget(tool)}
-                      >
-                        {tool.mcp_name}
-                      </button>
-                      <Show when={tool.tags.length > 0}>
-                        <div class="mt-1 flex flex-wrap gap-1">
-                          <For each={tool.tags.slice(0, 4)}>{(tag) => <Badge color="gray">{tag}</Badge>}</For>
-                        </div>
-                      </Show>
-                    </TD>
-                    <TD>
-                      <Badge color={tool.kind === 'media' ? 'amber' : 'brand'}>{tool.kind}</Badge>
-                    </TD>
-                    <TD class="max-w-[170px]">
-                      <div class="truncate text-xs text-muted-foreground" title={tool.plugin_key}>
-                        {tool.plugin_key}
-                      </div>
-                    </TD>
-                    <TD class="max-w-[360px]">
-                      <p class="line-clamp-2 text-xs text-muted-foreground">{tool.description}</p>
-                    </TD>
-                    <TD class="max-w-[280px]">
-                      <div class="text-xs">{formatPrice(tool.price)}</div>
-                      <div class="mt-1 flex items-center gap-1.5">
-                        <Badge color={tool.price_source === 'operator' ? 'amber' : 'gray'}>{tool.price_source}</Badge>
-                        <Show when={tool.price_source === 'operator'}>
-                          <span class="text-[11px] text-muted-foreground">plugin: {formatPrice(tool.plugin_price)}</span>
-                        </Show>
-                      </div>
-                    </TD>
-                    <TD class="text-right whitespace-nowrap tabular-nums">{formatSortPrice(tool.sort_price)}</TD>
-                    <TD class="whitespace-nowrap text-xs text-muted-foreground">{formatRelative(tool.refreshed_at)}</TD>
-                    <TD class="text-right">
-                      <div class="flex items-center justify-end gap-1">
-                        <Button variant="outline" size="xs" onClick={() => setPriceTarget(tool)}>
-                          <Icon name="dollar" />
-                          Price
-                        </Button>
-                        <Show when={tool.price_source === 'operator'}>
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            loading={busyKey() === keyOf(tool)}
-                            onClick={() => void resetPrice(tool)}
-                            title="Reset to plugin price"
-                          >
-                            <Icon name="refresh" />
-                            Reset
-                          </Button>
-                        </Show>
-                      </div>
-                    </TD>
-                  </TR>
-                )}
-              </For>
-            </TBody>
-          </Table>
+          <DataTable
+            columns={columns}
+            data={filtered()}
+            rowKey={(tool) => keyOf(tool)}
+            actions={(tool) => (
+              <>
+                <Button variant="outline" size="xs" onClick={() => setPriceTarget(tool)}>
+                  <Icon name="ph:currency-dollar" />
+                  Price
+                </Button>
+                <Show when={tool.price_source === 'operator'}>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    loading={busyKey() === keyOf(tool)}
+                    onClick={() => void resetPrice(tool)}
+                    title="Reset to plugin price"
+                  >
+                    <Icon name="ph:arrow-clockwise" />
+                    Reset
+                  </Button>
+                </Show>
+              </>
+            )}
+          />
         </Show>
       </Show>
 
@@ -397,14 +413,18 @@ export function Tools() {
                 </div>
               </div>
               <div>
-                <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Input schema</div>
+                <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  Input schema
+                </div>
                 <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
                   {prettyJson(tool().input_schema)}
                 </pre>
               </div>
               <Show when={tool().output_schema}>
                 <div>
-                  <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">Output schema</div>
+                  <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                    Output schema
+                  </div>
                   <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
                     {prettyJson(tool().output_schema)}
                   </pre>

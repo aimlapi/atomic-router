@@ -1,12 +1,7 @@
 import { A } from '@solidjs/router';
 import { For, Show, createResource } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
-import { Badge } from '../components/ui/Badge';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../components/ui/Card';
-import { CopyButton } from '../components/ui/CopyButton';
-import { Icon } from '../components/ui/Icon';
-import { Spinner } from '../components/ui/Spinner';
-import { ErrorState } from '../components/ui/States';
+import { Badge, Card, CardContent, CardDescription, CardHeader, CardTitle, Copy, ErrorState, Icon, Spinner } from '../uikit';
 import { adminApi } from '../lib/api';
 import {
   ANY_KEY_SAMPLE,
@@ -30,7 +25,7 @@ function CopyField(props: { label: string; value: string; hint?: string }) {
           <div class="mt-1 text-xs text-muted-foreground">{props.hint}</div>
         </Show>
       </div>
-      <CopyButton value={props.value} label={`Copy ${props.label}`} />
+      <Copy value={props.value} label={`Copy ${props.label}`} />
     </div>
   );
 }
@@ -43,7 +38,7 @@ function SnippetCard(props: { title: string; description: string; code: string }
           <CardTitle>{props.title}</CardTitle>
           <CardDescription class="mt-1.5">{props.description}</CardDescription>
         </div>
-        <CopyButton value={props.code} label={`Copy ${props.title} snippet`} />
+        <Copy value={props.code} label={`Copy ${props.title} snippet`} />
       </CardHeader>
       <CardContent>
         <pre class="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre">
@@ -189,8 +184,8 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
       <Card class="border-warning/50 bg-warning/10">
         <CardHeader>
           <div class="flex items-center gap-2">
-            <Icon name="shield" class="size-4 text-warning" />
-            <CardTitle>MCP is admin: the MCP endpoint exposes all 20 admin_* tools</CardTitle>
+            <Icon name="ph:shield-check" class="size-4 text-warning" />
+            <CardTitle>MCP is admin: the MCP endpoint exposes all admin_* tools</CardTitle>
           </div>
           <CardDescription>
             Any agent connected to the MCP endpoint can call <code class="text-foreground">admin_settings_set</code>{' '}
@@ -303,7 +298,7 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
                   environment Freehand starts from.
                 </CardDescription>
               </div>
-              <CopyButton value={freehandCommands(info(), props.chatModel)} label="Copy Freehand commands" />
+              <Copy value={freehandCommands(info(), props.chatModel)} label="Copy Freehand commands" />
             </CardHeader>
             <CardContent class="flex flex-col gap-4">
               <Show when={props.chatModel === CHAT_MODEL_PLACEHOLDER}>
@@ -325,7 +320,7 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
                     Or save it permanently in <code class="text-foreground">~/.freehand/config.json</code>{' '}
                     (merge these keys into the existing file):
                   </div>
-                  <CopyButton value={freehandConfig(info(), props.chatModel)} label="Copy Freehand config JSON" />
+                  <Copy value={freehandConfig(info(), props.chatModel)} label="Copy Freehand config JSON" />
                 </div>
                 <pre class="overflow-x-auto rounded-lg border border-border bg-muted/40 p-3 font-mono text-xs leading-relaxed whitespace-pre">
                   {freehandConfig(info(), props.chatModel)}
@@ -359,7 +354,7 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
               mcpTokenRequired()
                 ? '[mcp] require_token is on: Authorization must carry one of your configured [auth] data_tokens.'
                 : '[mcp] require_token is off: any key (or none) is accepted and Authorization is ignored.'
-            } Remember: this endpoint exposes all 20 admin_* tools without the admin token.`}
+            } Remember: this endpoint exposes all admin_* tools without the admin token.`}
             code={adaptSnippet(info().snippets.mcp.json, info())}
           />
         </div>
@@ -368,7 +363,7 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
       <Card>
         <CardHeader>
           <div class="flex items-center gap-2">
-            <Icon name="key" class="size-4 text-brand" />
+            <Icon name="ph:key" class="size-4 text-brand" />
             <CardTitle>Admin token</CardTitle>
           </div>
           <CardDescription>
@@ -391,7 +386,7 @@ function ConnectBody(props: { info: ConnectInfo; chatModel: string }) {
       <Card>
         <CardHeader>
           <div class="flex items-center gap-2">
-            <Icon name="book" class="size-4 text-brand" />
+            <Icon name="ph:book-open" class="size-4 text-brand" />
             <CardTitle>Bundled skills</CardTitle>
           </div>
           <CardDescription>
@@ -454,7 +449,7 @@ export function Connect() {
         <ErrorState error={info.error} onRetry={() => void refetch()} class="mb-6" />
       </Show>
       <Show when={info.loading && !info()}>
-        <Spinner label="Loading connection details…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading connection details…" />
       </Show>
       <Show when={info()}>{(value) => <ConnectBody info={value()} chatModel={chatModel()} />}</Show>
     </div>
