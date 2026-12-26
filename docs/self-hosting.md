@@ -148,11 +148,11 @@ readiness line and the Connect page).
 - Three loopback listeners: data plane `127.0.0.1:8787`, MCP `127.0.0.1:8788/mcp`, admin
   `127.0.0.1:8789` (REST `/api/v1/admin/*`, admin UI, `/healthz`, `/readyz`, `/metrics`).
 - The data plane and MCP plane accept any key or none (D15); **anything that can reach
-  `/mcp` can call all 20 `admin_*` tools**, including `admin_settings_list` with
+  `/mcp` can call all 25 `admin_*` tools**, including `admin_settings_list` with
   `reveal=true` when the request carries the admin bearer token or `[mcp]
   reveal_secrets = true`. `[mcp] require_token = true` (with a non-empty
   `[auth] data_tokens`) puts the data tokens in front of every `/mcp` request (401
-  otherwise; `initialize` included), while one of those tokens still grants all 20 admin
+  otherwise; `initialize` included), while one of those tokens still grants all 25 admin
   tools. Admin REST requires `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (mode 0600).
 - File permissions (D199): the process runs with `umask(0o077)`; `managed_dir`,
@@ -269,7 +269,7 @@ headers work out of the box; add hostnames to `[mcp] allowed_hosts`.
 ```toml
 [listen]
 data  = "0.0.0.0:8787"
-mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 20 admin_* tools with any key
+mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 25 admin_* tools with any key
 admin = "127.0.0.1:8789"    # keep admin on loopback or behind the proxy
 
 [mcp]
@@ -297,7 +297,8 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
 ```
 
 - **MCP on the LAN is admin access.** By default `/mcp` accepts any key and exposes all
-  20 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records).
+  25 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
+  updates, analytics).
   The sample above binds MCP on `0.0.0.0` and sets `[mcp] require_token = true` with a
   configured `[auth] data_tokens`: replace `<long-random-token>` with a long random value
   and give clients that token as `Authorization: Bearer <token>` (or `x-api-key`). Anyone
@@ -403,3 +404,89 @@ scrape_configs:
     static_configs:
       - targets: ["127.0.0.1:8789"]
 ```
+
+## Releases and update signing
+
+Self-update (D247, [`usage.md#14-updates`](./usage.md#14-updates)) trusts a GitHub release
+only after verifying it:
+
+1. The release workflow builds the binaries and wasms, writes `SHA256SUMS`, then signs it
+   with the repo's Ed25519 minisign key:
+   `minisign -S -s <key_file> -m SHA256SUMS -t "atomic-router ${TAG}" -x SHA256SUMS.minisig`
+   (`<key_file>` is a 0600 temp copy of the GitHub secret `MINISIGN_SECRET_KEY`; minisign
+   2.x rejects `-E` together with `-s` because the secret key file itself carries the
+   Ed25519 algorithm). The workflow verifies the signature with the built-in public key
+   before uploading `SHA256SUMS.minisig` next to `SHA256SUMS` and the assets. A CI run
+   without the secret fails the signing step, so no release ships unsigned.
+2. The router verifies the signature over `SHA256SUMS` with its **built-in public key**
+   (`crates/update/src/pubkey.rs`), requires the trusted comment to be exactly
+   `atomic-router <tag>`, then checks the asset's SHA-256 from `SHA256SUMS`, the GitHub
+   asset `digest` when the API path carries one, and finally runs the staged binary
+   `--version` (5 s) expecting `atomic-router <version>`. Any mismatch fails closed
+   (`last_error.kind = "signature" | "checksum" | "version_mismatch"`) and the running
+   binary is untouched.
+
+Forks: set `[update] repo = "<owner>/<name>"` and `minisign_pubkey` to your own Ed25519
+minisign public key (the `untrusted comment:` line + `RW…` base64 line, or just the
+`RW…` line); set `ATOMIC_ROUTER_GITHUB_TOKEN` for a private fork (sent only to GitHub
+origins, never logged). `ATOMIC_ROUTER_GITHUB_BASE_URL` and
+`ATOMIC_ROUTER_GITHUB_API_BASE_URL` are test seams for a mock GitHub.
+`ATOMIC_ROUTER_TARGET` (compile-time target triple) decides the asset name; the shipped
+targets are `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin`.
+
+State lives in `<managed_dir>/updates/` (0700): `state.json` (0600), `<version>/` with
+the asset, `SHA256SUMS`, `SHA256SUMS.minisig` and the extracted `atomic-router` (0755),
+and `previous/atomic-router-<old>`. To re-run a check by hand:
+`curl -sS -X POST -H "Authorization: Bearer $(cat ~/.atomic-router/admin.token)"
+http://127.0.0.1:8789/api/v1/admin/update/check`. To hold updates:
+`[update] enabled = false` disables background checks, downloads and manual apply, and
+`check_interval_s = 0` keeps manual checks only. Skip one exact version from the banner or
+`POST /update/ignore {"version":"0.4.0"}` — it sets `ignored_version` and clears that
+version's stage; `POST /update/ignore {"version": null}` clears `ignored_version` again
+(`ignored_version` is `null` until a version is skipped; a newer version is offered again).
+
+## Usage telemetry (planned, D255)
+
+**v0.4.0 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
+no endpoint, no token, no `[telemetry]` usage keys, no admin ops and no `telemetry` CLI
+subcommand. When it ships it will be opt-out, one snapshot per install per 24 h, to a
+first-party collector
+(`https://api.aimlapi.com/v1/oss/telemetry`, fallback
+`https://telemetry.aimlapi.com/v1/ping`) with a public write-only token; the payload
+(`atomic_router.usage/1`, ≤ 2 KiB) and the full promise are in
+[`privacy.md`](./privacy.md). Reserved keys for the future implementation:
+`[telemetry] enabled = true`, `endpoint`, `key`, `format = "json"` (`json` | `otlp-json` |
+`posthog-v1` | `posthog-legacy`), `interval_s = 86400`, `timeout_s = 10`; env overrides
+`ATOMIC_ROUTER_TELEMETRY_ENDPOINT|KEY|FORMAT`; kill switches `DO_NOT_TRACK=1` and
+`ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600); planned CLI
+`atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset` (no
+`telemetry` subcommand exists in v0.4.0; the CLI has only `rotate-admin-token`, `connect`
+and `service`). The planned GitHub-native baseline — release asset download counts and a
+periodic snapshot of the GitHub 14-day traffic API — is also not yet shipped (no client
+code, no personal data).
+
+## Usage analytics retention
+
+The Analytics op and page read the hourly rollups (`analytics_requests_hourly`,
+`analytics_attempts_hourly`) and, for percentiles and sub-hour detail, the raw records
+(D251). Two independent retention settings under `[telemetry]`:
+
+```toml
+retention_days = 30             # raw requests / request_attempts (0 = keep forever)
+analytics_retention_days = 400  # hourly rollups (0 = keep forever)
+```
+
+Raw prunes never touch the rollups, so a year of spend history survives the 30-day raw
+window. The rollup prune runs daily and at boot; `percentiles` are limited to the raw
+window. Back up `router.sqlite3` as usual — rollups live in the same database.
+
+## Default plugins
+
+First boot installs only the aimlapi provider
+(`github:aimlapi/atomic-router:<tag>:atomic_router_provider_aimlapi.wasm`, D249). The
+other seven shipped providers (openrouter, fal, monid, hirebase, atomic-mail, jev, jobs)
+are still release assets; add them to `[plugins] default` in `config.toml` (or install
+them through the admin UI / `admin_plugins_install`). A `config.toml` written by an older
+version keeps its own list; the updater only rewrites `[plugins] default` for fresh
+installs and reinstalls default plugins from the new tag when they are pinned to the old
+one (`[update] update_plugins = true`).

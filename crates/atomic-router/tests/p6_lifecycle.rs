@@ -372,7 +372,7 @@ async fn p6_bundled_skills() {
     assert_eq!(status, 200, "{read}");
     let add_text = read["result"]["contents"][0]["text"].as_str().unwrap();
     for needle in [
-        "atomic-router:provider@0.2.0",
+        "atomic-router:provider@",
         "admin_plugins_install",
         "wasm32-wasip2",
     ] {
@@ -547,7 +547,7 @@ async fn p6_boot_default_plugin() {
         .find(|plugin| plugin.plugin_key == incompatible_key)
         .expect("incompatible record");
     assert_eq!(incompatible_row.status, PluginStatus::Incompatible);
-    assert_eq!(incompatible_row.contract, "");
+    assert_eq!(incompatible_row.contract, "atomic-router:provider@0.1.0");
     assert_eq!(incompatible_row.described_at, 0);
     assert!(incompatible_row.hosts.is_empty());
     let incompatible_data = dir

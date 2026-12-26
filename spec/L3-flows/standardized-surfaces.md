@@ -43,7 +43,8 @@ sequenceDiagram
 - No tool-resolution loop and no streaming tool calls on these surfaces (D61).
 - Deadlines: `decision_ms`, `audio_ms`, `embedding_ms` bound the whole attempt (`first_event_ms`
   and `idle_ms` do not apply to these complete-only surfaces; D82); failover before commit is
-  the same as chat (D56), and chain exhaustion follows last-failure-wins (D81).
+  the same as chat (D56) — these complete-only surfaces have no wire/content commit split
+  (D248) — and chain exhaustion follows last-failure-wins (D81).
 - `/v1/decisions` wire request carries `model` in the body:
   `{"model","state","questions","assets"?}` — a question is a choice (`options`, `type`
   omitted or `"choice"`) or typed `"noul"` (optional `criteria {true?, false?}`),

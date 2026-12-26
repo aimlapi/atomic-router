@@ -98,6 +98,22 @@ fn chat_body(model: &str, stream: bool) -> Value {
     })
 }
 
+/// Extracts the `error` object from an in-protocol SSE error frame (D248): streaming
+/// requests send headers immediately, so pre-content failures are HTTP 200 SSE errors.
+fn sse_error(text: &str) -> Value {
+    for line in text.lines() {
+        if let Some(data) = line.strip_prefix("data: ") {
+            let Ok(value) = serde_json::from_str::<Value>(data) else {
+                continue;
+            };
+            if let Some(error) = value.get("error") {
+                return error.clone();
+            }
+        }
+    }
+    panic!("no in-protocol error frame in {text:?}");
+}
+
 fn db(h: &Harness) -> rusqlite::Connection {
     rusqlite::Connection::open(&h.database_path).expect("open db")
 }
@@ -394,21 +410,20 @@ async fn p2_attempt_timeout() {
         elapsed < harness::ready_timeout(),
         "first_event_ms must preempt a spinning guest, took {elapsed:?}"
     );
-    assert_eq!(response.status(), 504);
+    assert_eq!(response.status(), 200);
     let request_id = header_str(&response, "x-request-id").unwrap();
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "timeout");
-    assert_eq!(body["error"]["type"], "timeout");
+    let text = response.text().await.unwrap();
+    let body = sse_error(&text);
+    assert_eq!(body["code"], "timeout");
+    assert_eq!(body["type"], "timeout");
     assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("first_event_ms"),
+        body["message"].as_str().unwrap().contains("first_event_ms"),
         "{body}"
     );
+    assert!(!text.contains("[DONE]"), "{text:?}");
     let (request, attempts) = wait_for_request(&h, &request_id).await;
     assert_eq!(request["status"], "error");
-    assert_eq!(request["http_status"], 504);
+    assert_eq!(request["http_status"], 200);
     assert_eq!(request["error_code"], "timeout");
     assert_eq!(request["attempts"], 1);
     assert_eq!(attempts[0]["status"], "timeout");
@@ -456,18 +471,19 @@ async fn p2_missing_setting() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 400);
+    assert_eq!(response.status(), 200);
     let request_id = header_str(&response, "x-request-id").unwrap();
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "configuration_error");
-    assert_eq!(body["error"]["type"], "configuration_error");
-    let message = body["error"]["message"].as_str().unwrap();
+    let text = response.text().await.unwrap();
+    let body = sse_error(&text);
+    assert_eq!(body["code"], "configuration_error");
+    assert_eq!(body["type"], "configuration_error");
+    let message = body["message"].as_str().unwrap();
     assert!(message.contains("api_key"), "{body}");
     assert!(message.contains(&plugin), "{body}");
 
     let (request, attempts) = wait_for_request(&h, &request_id).await;
     assert_eq!(request["status"], "error");
-    assert_eq!(request["http_status"], 400);
+    assert_eq!(request["http_status"], 200);
     assert_eq!(request["error_code"], "configuration_error");
     let request_message = request["error_message"].as_str().unwrap();
     assert!(request_message.contains("api_key"));
@@ -549,21 +565,20 @@ async fn p2_total_deadline() {
         elapsed < harness::ready_timeout(),
         "total_ms must preempt a spinning guest, took {elapsed:?}"
     );
-    assert_eq!(response.status(), 504);
+    assert_eq!(response.status(), 200);
     let request_id = header_str(&response, "x-request-id").unwrap();
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "timeout");
-    assert_eq!(body["error"]["type"], "timeout");
+    let text = response.text().await.unwrap();
+    let body = sse_error(&text);
+    assert_eq!(body["code"], "timeout");
+    assert_eq!(body["type"], "timeout");
     assert!(
-        body["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("total_ms"),
+        body["message"].as_str().unwrap().contains("total_ms"),
         "{body}"
     );
+    assert!(!text.contains("[DONE]"), "{text:?}");
     let (request, attempts) = wait_for_request(&h, &request_id).await;
     assert_eq!(request["status"], "error");
-    assert_eq!(request["http_status"], 504);
+    assert_eq!(request["http_status"], 200);
     assert_eq!(request["error_code"], "timeout");
     assert_eq!(request["attempts"], 1);
     assert!(
@@ -836,14 +851,15 @@ async fn p2_bad_payload_chain_exhausted() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 502);
+    assert_eq!(response.status(), 200);
     let request_id = header_str(&response, "x-request-id").unwrap();
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "chain_exhausted");
-    assert_eq!(body["error"]["type"], "chain_exhausted");
+    let text = response.text().await.unwrap();
+    let body = sse_error(&text);
+    assert_eq!(body["code"], "chain_exhausted");
+    assert_eq!(body["type"], "chain_exhausted");
     let (request, attempts) = wait_for_request(&h, &request_id).await;
     assert_eq!(request["status"], "error");
-    assert_eq!(request["http_status"], 502);
+    assert_eq!(request["http_status"], 200);
     assert_eq!(request["error_code"], "chain_exhausted");
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0]["status"], "error");
@@ -888,14 +904,15 @@ async fn p2_trap_is_wasm_trap() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 502);
+    assert_eq!(response.status(), 200);
     let request_id = header_str(&response, "x-request-id").unwrap();
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "wasm_trap");
-    assert_eq!(body["error"]["type"], "wasm_trap");
+    let text = response.text().await.unwrap();
+    let body = sse_error(&text);
+    assert_eq!(body["code"], "wasm_trap");
+    assert_eq!(body["type"], "wasm_trap");
     let (request, attempts) = wait_for_request(&h, &request_id).await;
     assert_eq!(request["status"], "error");
-    assert_eq!(request["http_status"], 502);
+    assert_eq!(request["http_status"], 200);
     assert_eq!(request["error_code"], "wasm_trap");
     assert_eq!(attempts.len(), 1);
     assert_eq!(attempts[0]["status"], "error");

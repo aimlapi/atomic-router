@@ -125,6 +125,8 @@ impl Db {
             ],
         )?;
         insert_attempt_rows(&tx, attempts)?;
+        crate::analytics::upsert_request_rollup(&tx, request)?;
+        crate::analytics::upsert_attempts_rollup(&tx, request.kind.as_str(), attempts)?;
         tx.commit()?;
         Ok(())
     }
@@ -136,6 +138,7 @@ impl Db {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         insert_attempt_rows(&tx, attempts)?;
+        add_attempt_rollups(&tx, attempts)?;
         tx.commit()?;
         Ok(())
     }
@@ -281,7 +284,7 @@ impl Db {
     }
 
     /// Deletes requests with `started_at < cutoff_ms`; attempts cascade. Returns the number
-    /// of requests removed (D68 retention).
+    /// of requests removed (D68 retention). Analytics rollups are not cascaded (D251).
     pub fn prune_records_before(&self, cutoff_ms: i64) -> Result<usize> {
         let conn = self.lock();
         Ok(conn.execute(
@@ -290,11 +293,47 @@ impl Db {
         )?)
     }
 
+    /// Deletes hourly rollup rows whose hour key is before `cutoff_hour`
+    /// (`YYYY-MM-DDTHH:00Z`); returns the total rows removed from both rollup tables
+    /// (D251 analytics retention).
+    pub fn prune_rollups_before(&self, cutoff_hour: &str) -> Result<usize> {
+        let conn = self.lock();
+        let requests = conn.execute(
+            "DELETE FROM analytics_requests_hourly WHERE hour < ?1",
+            params![cutoff_hour],
+        )?;
+        let attempts = conn.execute(
+            "DELETE FROM analytics_attempts_hourly WHERE hour < ?1",
+            params![cutoff_hour],
+        )?;
+        Ok(requests + attempts)
+    }
+
     /// Deletes one request; attempts cascade.
     pub fn delete_request(&self, id: &str) -> Result<bool> {
         let conn = self.lock();
         Ok(conn.execute("DELETE FROM requests WHERE id = ?1", params![id])? > 0)
     }
+}
+
+fn add_attempt_rollups(conn: &rusqlite::Connection, attempts: &[AttemptRow]) -> Result<()> {
+    let mut grouped: std::collections::BTreeMap<String, Vec<AttemptRow>> =
+        std::collections::BTreeMap::new();
+    for attempt in attempts {
+        grouped
+            .entry(attempt.request_id.clone())
+            .or_default()
+            .push(attempt.clone());
+    }
+    for (request_id, rows) in grouped {
+        let request_kind: String = conn.query_row(
+            "SELECT kind FROM requests WHERE id = ?1",
+            params![request_id],
+            |row| row.get(0),
+        )?;
+        crate::analytics::upsert_attempts_rollup(conn, &request_kind, &rows)?;
+    }
+    Ok(())
 }
 
 fn insert_attempt_rows(conn: &rusqlite::Connection, attempts: &[AttemptRow]) -> Result<()> {

@@ -74,6 +74,7 @@ pub(crate) fn decision_model(name: &str) -> Model {
             vec![]
         },
         price: decision_price(),
+        timeout_ms: None,
     }
 }
 

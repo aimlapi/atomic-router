@@ -1,4 +1,4 @@
-//! WIT bindings for `atomic-router:provider@0.2.0` and the descriptor JSON view
+//! WIT bindings for `atomic-router:provider@0.3.0` and the descriptor JSON view
 //! (provider-contract.md "Descriptor JSON view").
 
 use wasmtime::component::bindgen;
@@ -17,7 +17,7 @@ bindgen!({
     world: "provider-world",
     with: {
         "wasi": wasmtime_wasi::p3::bindings,
-        "atomic-router:provider/host-api@0.2.0.ws-handle": WsHandle,
+        "atomic-router:provider/host-api@0.3.0.ws-handle": WsHandle,
     },
     imports: { default: async },
     exports: { default: async | store },
@@ -27,7 +27,7 @@ bindgen!({
 use crate::bindings::atomic_router::provider::types as wit;
 
 /// The contract string every compatible plugin must report (D84).
-pub const CONTRACT: &str = "atomic-router:provider@0.2.0";
+pub const CONTRACT: &str = "atomic-router:provider@0.3.0";
 
 fn surface_token(surface: &wit::Surface) -> &'static str {
     match surface {
@@ -92,6 +92,7 @@ pub fn descriptor_to_json(descriptor: &wit::Descriptor) -> serde_json::Value {
                 "surface": surface_token(&model.surface),
                 "capabilities": model.capabilities,
                 "price": price_json(&model.price),
+                "timeout_ms": model.timeout_ms,
             })
         })
         .collect();
@@ -113,6 +114,7 @@ pub fn descriptor_to_json(descriptor: &wit::Descriptor) -> serde_json::Value {
                         .unwrap_or(serde_json::Value::Null),
                     "tags": manifest.tags,
                     "price": price_json(&manifest.price),
+                    "timeout_ms": manifest.timeout_ms,
                 },
             })
         })
@@ -173,12 +175,55 @@ mod tests {
             catalog_ttl_s: 86400,
         };
         let json = descriptor_to_json(&descriptor);
-        assert_eq!(json["contract"], "atomic-router:provider@0.2.0");
+        assert_eq!(json["contract"], "atomic-router:provider@0.3.0");
         assert_eq!(
             json["dependencies"],
             serde_json::json!(["github:org/repo:dep.wasm"])
         );
         assert_eq!(json["catalog_ttl_s"], 86400);
         assert_eq!(json["hosts"], serde_json::json!(["api.example.com"]));
+    }
+
+    #[test]
+    fn descriptor_json_carries_timeout_ms_number_or_null() {
+        let descriptor = wit::Descriptor {
+            contract: CONTRACT.to_string(),
+            models: vec![wit::Model {
+                declared_name: "m".to_string(),
+                surface: wit::Surface::Chat,
+                capabilities: vec![],
+                price: wit::Price {
+                    currency: "USD".to_string(),
+                    rules: vec![],
+                },
+                timeout_ms: Some(604_800_000),
+            }],
+            entries: vec![wit::Entry {
+                kind: wit::EntryKind::Tool,
+                manifest: wit::Manifest {
+                    name: "search".to_string(),
+                    description: "search".to_string(),
+                    input_schema: r#"{"type":"object"}"#.to_string(),
+                    output_schema: None,
+                    tags: vec![],
+                    price: wit::Price {
+                        currency: "USD".to_string(),
+                        rules: vec![],
+                    },
+                    timeout_ms: None,
+                },
+            }],
+            skills: vec![],
+            settings: vec![],
+            hosts: vec![],
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+        };
+        let json = descriptor_to_json(&descriptor);
+        assert_eq!(json["models"][0]["timeout_ms"], 604_800_000u64);
+        assert_eq!(
+            json["entries"][0]["manifest"]["timeout_ms"],
+            serde_json::Value::Null
+        );
     }
 }

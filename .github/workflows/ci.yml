@@ -100,6 +100,16 @@ jobs:
           fi
           shellcheck install.sh
 
+      - uses: taiki-e/install-action@cargo-machete
+
+      - name: cargo machete (unused dependencies)
+        run: cargo machete --skip-target-dir
+
+      - uses: taiki-e/install-action@cargo-deny
+
+      - name: cargo deny check bans (D254)
+        run: cargo deny --offline check bans
+
       - name: Workspace tests
         run: cargo test --workspace $EXCLUDES
 
@@ -126,6 +136,18 @@ jobs:
             echo "::error::ui/dist is stale — run (cd ui && npm ci && npm run build && npm run typecheck) and commit ui/dist"
             exit 1
           fi
+
+      - name: Admin UI — architecture, dead code, duplication
+        working-directory: ui
+        run: |
+          npm run arch
+          npm run knip
+          npm run dup
+
+      - name: README banner — committed PNGs are current
+        run: |
+          npm ci --prefix scripts
+          node scripts/render-banner.mjs --check
 
   coverage:
     name: coverage

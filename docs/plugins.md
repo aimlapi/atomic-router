@@ -1,24 +1,37 @@
 # Plugins
 
-Every provider is one sandboxed WebAssembly component typed by the WIT contract
-`atomic-router:provider@0.2.0` ([`wit/provider.wit`](../wit/provider.wit)). A plugin
-carries its connector, models, tools, media entries, skills, prices, settings, declared
+Every provider is served by one sandboxed WebAssembly plugin (provider module) typed by
+the WIT contract `atomic-router:provider@0.3.0`
+([`wit/provider.wit`](../wit/provider.wit)). A plugin carries its connector, models, tools, media entries, skills, prices, settings, declared
 dependencies and outbound host allowlist. **Catalogs are dynamic by default** (D147): a
 plugin's `sync()` pulls the provider's live list into a `/data` snapshot and `describe()`
 exposes it, so a new model or tool on an existing surface needs no new plugin version.
-Anything non-standard is an MCP tool, not a `/v1/models` row.
+Anything non-standard is an MCP tool, not a `/v1/models` row. Plugins built for the old
+`0.2.0` contract are incompatible with v0.4.0 (`status = incompatible`); reinstall or
+refresh them from the v0.4.0 release assets.
 
 ## The eight shipped plugins
 
-They live in this repository, are installed by GitHub release id through `[plugins]
-default` in `config/default.toml` at first boot, and ship as release assets:
+They live in this repository and ship as release assets, installable by GitHub release
+id. **Only the aimlapi plugin is in `[plugins] default` and installed at first boot**
+(D249); the other seven are installed by you — add their ids to `[plugins] default` in
+`config.toml`, install them from the admin UI, or call `admin_plugins_install` with
+`github:aimlapi/atomic-router:<tag>:<asset>`:
+
+```sh
+TOKEN=$(cat ~/.atomic-router/admin.token)
+curl -sS -X POST http://127.0.0.1:8789/api/v1/admin/plugins \
+  -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"source":"github:aimlapi/atomic-router:<tag>:atomic_router_provider_openrouter.wasm"}'
+```
 
 | Plugin | Crate | Surfaces / catalog | Keys |
 | --- | --- | --- | --- |
-| aimlapi | `crates/provider-aimlapi` | chat, embedding, decision, audio, realtime, tools/media; dynamic catalog (about 450 models + 980 Agent Tools) | `api_key` |
-| openrouter | `crates/provider-openrouter` | chat, embedding; dynamic models with pricing (about 530 chat + 40 embedding) | `api_key` |
-| fal | `crates/provider-fal` | media; the dynamic endpoint catalog (about 1,500 entries) + 8 curated entries + `fal_schema` | `api_key` |
-| monid | `crates/provider-monid` | tools; 8 static + dynamic endpoint catalog (about 5,300 entries) + `monid` skill | `api_key` |
+| aimlapi | `crates/provider-aimlapi` | chat, embedding, decision, audio, realtime, tools/media; dynamic catalog (~450 models + ~980 Agent Tools) | `api_key` |
+| openrouter | `crates/provider-openrouter` | chat, embedding; dynamic models with pricing (~530 chat + ~40 embedding) | `api_key` |
+| fal | `crates/provider-fal` | media; the dynamic endpoint catalog (~1,500 entries) + 8 curated entries + `fal_schema` | `api_key` |
+| monid | `crates/provider-monid` | tools; 8 static + dynamic endpoint catalog (~5,300 entries) + `monid` skill | `api_key` |
 | hirebase | `crates/provider-hirebase` | 16 static job-market tools + `hirebase` skill | `api_key` |
 | atomic-mail | `crates/provider-atomic-mail` | the hosted Atomic Mail MCP's 14 `mail_*` tools (dynamic) + `atomic-mail` skill | `api_key` |
 | jev | `crates/provider-jev` | decision (TypeSafe System One: `noul`/`choice`/`score`/`box`), dynamic models | `api_key` |
@@ -44,7 +57,11 @@ TTL, D229). All jobs `/data` files are 0600 in 0700 dirs.
 
 - **GitHub id:** `github:<org>/<repo>:<tag>:<asset>` downloads the release asset at
   `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`. The released
-  tag's assets are what `[plugins] default` names (v0.3.1 in this tree).
+  tag's assets are what `[plugins] default` names (use the release tag, e.g. `v0.4.0`);
+  the default list holds the aimlapi plugin only (D249).
+- **Contract 0.3.0 (v0.4.0):** plugins built against the old `0.2.0` contract are
+  incompatible with the v0.4 host — they show `status = incompatible` and must be
+  reinstalled or refreshed from the v0.4.0 release assets.
 - **Local `.wasm`** (`/abs/file.wasm`): for developing or testing your own plugin.
 - REST `POST /api/v1/admin/plugins` (bearer token from `<managed_dir>/admin.token`) or MCP
   `admin_plugins_install`; an optional `settings` map sets values in the same call.
@@ -107,7 +124,7 @@ the background sync loop immediately (D185) — no `admin_plugins_refresh` neede
   operator price edits on surviving rows are kept.
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
   dependencies, ≤ 16 MiB descriptor.
-- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 20 admin
+- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 25 admin
   tools sorted by name, then catalog entries sorted by `mcp_name`, D204); `search_tool`
   splits the query into OR-ed terms (4+ chars prefix, shorter tokens exact), drops
   stopwords and ranks known-price entries first, then weighted bm25 (name/tags over
@@ -176,7 +193,7 @@ through `POST /api/v1/admin/plugins` as above. The complete walkthrough is the a
 - A combo plugin inherits its dependencies' trust (D148); it can call only its declared
   dependencies, and the host validates the entry/model.
 - **MCP is admin** unless `[mcp] require_token = true` (D211): anything reaching `/mcp`
-  can call all 20 `admin_*` tools; see [`self-hosting.md`](./self-hosting.md#exposing-beyond-loopback).
+  can call all 25 `admin_*` tools; see [`self-hosting.md`](./self-hosting.md#exposing-beyond-loopback).
 - Plugin `/data` files are private: 0700 data dirs, 0600 files (created under the
   router's `umask 0o077`; the jobs crate also writes 0600 explicitly).
 - What data leaves the machine per plugin and the confirmation rules for email sending:

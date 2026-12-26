@@ -1,7 +1,6 @@
 import { Show, type JSX } from 'solid-js';
+import { Card, CardContent, CardHeader, CardTitle, Icon } from '../uikit';
 import type { PluginHelp } from '../lib/pluginHelp';
-import { Card, CardContent, CardHeader, CardTitle } from './ui/Card';
-import { Icon } from './ui/Icon';
 
 function HelpRow(props: { label: string; children: JSX.Element }) {
   return (
@@ -18,7 +17,7 @@ export function PluginHelpCard(props: { help: PluginHelp }) {
     <Card class="mb-6">
       <CardHeader>
         <div class="flex items-center gap-2">
-          <Icon name="info" class="size-4 text-brand" />
+          <Icon name="ph:info" class="size-4 text-brand" />
           <CardTitle>{props.help.name} — what it does, what it costs, where the key comes from</CardTitle>
         </div>
       </CardHeader>
@@ -39,7 +38,7 @@ export function PluginHelpCard(props: { help: PluginHelp }) {
                   class="inline-flex items-center gap-1 font-medium text-brand hover:underline"
                 >
                   {props.help.keyHelp}
-                  <Icon name="external" class="size-3.5" />
+                  <Icon name="ph:arrow-square-out" class="size-3.5" />
                 </a>
               </Show>
             </HelpRow>

@@ -1,14 +1,7 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { PageHeader } from '../components/PageHeader';
-import { Button } from '../components/ui/Button';
-import { Dialog } from '../components/ui/Dialog';
-import { Icon } from '../components/ui/Icon';
-import { Input } from '../components/ui/Input';
-import { Label } from '../components/ui/Label';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
+import { Button, DataTable, Dialog, EmptyState, ErrorState, Icon, Input, Label, Spinner, type Column } from '../uikit';
 import { adminApi, errorMessage } from '../lib/api';
 import { formatRelative, formatTimestamp } from '../lib/format';
 import { toast } from '../lib/toast';
@@ -102,6 +95,33 @@ export function Aliases() {
     }
   };
 
+  const columns: Column<Alias>[] = [
+    {
+      name: 'alias',
+      label: 'Alias',
+      render: (alias) => <span class="font-mono text-xs font-medium">{alias.alias}</span>,
+    },
+    {
+      name: 'target',
+      label: 'Target (canonical model)',
+      render: (alias) => (
+        <span class="inline-flex items-center gap-1.5 font-mono text-xs">
+          <Icon name="ph:arrow-right" class="size-3.5 text-muted-foreground" />
+          {alias.target}
+        </span>
+      ),
+    },
+    {
+      name: 'updated_at',
+      label: 'Updated',
+      render: (alias) => (
+        <span class="text-xs text-muted-foreground" title={formatTimestamp(alias.updated_at)}>
+          {formatRelative(alias.updated_at)}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div>
       <PageHeader
@@ -110,11 +130,11 @@ export function Aliases() {
         actions={
           <>
             <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
-              <Icon name="refresh" />
+              <Icon name="ph:arrow-clockwise" />
               Refresh
             </Button>
             <Button size="sm" onClick={openCreate}>
-              <Icon name="plus" />
+              <Icon name="ph:plus" />
               New alias
             </Button>
           </>
@@ -122,7 +142,7 @@ export function Aliases() {
       />
 
       <div class="mb-4 flex items-start gap-2.5 rounded-lg border border-border bg-muted/30 px-3 py-2.5 text-xs text-muted-foreground">
-        <Icon name="info" class="mt-0.5 size-4 shrink-0" />
+        <Icon name="ph:info" class="mt-0.5 size-4 shrink-0" />
         <div class="space-y-1">
           <p>
             <span class="font-medium text-foreground">Routing:</span> requests resolve the alias once before the
@@ -146,7 +166,7 @@ export function Aliases() {
         <ErrorState error={aliases.error} onRetry={() => void reload()} class="mb-4" />
       </Show>
       <Show when={aliases.loading && !aliases()}>
-        <Spinner label="Loading aliases…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading aliases…" />
       </Show>
 
       <Show when={aliases()}>
@@ -155,58 +175,35 @@ export function Aliases() {
             when={list().length > 0}
             fallback={
               <EmptyState
-                icon="link"
+                icon="ph:link"
                 title="No aliases"
                 description="Create a single-step alias so clients can ask for a friendly model name instead of the canonical one."
                 action={
                   <Button onClick={openCreate}>
-                    <Icon name="plus" />
+                    <Icon name="ph:plus" />
                     New alias
                   </Button>
                 }
               />
             }
           >
-            <Table>
-              <THead>
-                <TR class="border-0">
-                  <TH>Alias</TH>
-                  <TH>Target (canonical model)</TH>
-                  <TH>Updated</TH>
-                  <TH class="text-right">Actions</TH>
-                </TR>
-              </THead>
-              <TBody>
-                <For each={list()}>
-                  {(alias) => (
-                    <TR>
-                      <TD class="font-mono text-xs font-medium">{alias.alias}</TD>
-                      <TD>
-                        <span class="inline-flex items-center gap-1.5 font-mono text-xs">
-                          <Icon name="arrow-left" class="size-3.5 rotate-180 text-muted-foreground" />
-                          {alias.target}
-                        </span>
-                      </TD>
-                      <TD class="whitespace-nowrap text-xs text-muted-foreground" title={formatTimestamp(alias.updated_at)}>
-                        {formatRelative(alias.updated_at)}
-                      </TD>
-                      <TD class="text-right">
-                        <div class="flex items-center justify-end gap-1">
-                          <Button variant="outline" size="xs" onClick={() => openEdit(alias)}>
-                            <Icon name="pencil" />
-                            Edit
-                          </Button>
-                          <Button variant="danger" size="xs" onClick={() => setRemoveTarget(alias)}>
-                            <Icon name="trash" />
-                            Delete
-                          </Button>
-                        </div>
-                      </TD>
-                    </TR>
-                  )}
-                </For>
-              </TBody>
-            </Table>
+            <DataTable
+              columns={columns}
+              data={list()}
+              rowKey={(alias) => alias.alias}
+              actions={(alias) => (
+                <>
+                  <Button variant="outline" size="xs" onClick={() => openEdit(alias)}>
+                    <Icon name="ph:pencil-simple" />
+                    Edit
+                  </Button>
+                  <Button variant="danger" size="xs" onClick={() => setRemoveTarget(alias)}>
+                    <Icon name="ph:trash" />
+                    Delete
+                  </Button>
+                </>
+              )}
+            />
           </Show>
         )}
       </Show>

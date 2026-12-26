@@ -10,23 +10,24 @@ path = "~/.atomic-router/router.sqlite3"
 managed_dir = "~/.atomic-router"
 
 [plugins]
-default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_openrouter.wasm",
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_fal.wasm",
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_monid.wasm",
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_hirebase.wasm",
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_atomic_mail.wasm",
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jev.wasm",
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jobs.wasm",
+default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub ids
+  "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
 
-[timeouts]                 # ms unless suffixed _s (D59, D82)
-first_event_ms  = 30000
-idle_ms         = 60000
-total_ms        = 600000
-tool_run_ms     = 60000
-media_ms        = 300000
+[timeouts]                 # ms unless suffixed _s; 0 = disabled; max 30 days (D59, D82, D248)
+# --- streaming keepalive (D248) ---
+keepalive_ms    = 15000    # streaming keepalive cadence, 0 = off; 0 or 1000..=300000
+# --- chat, streaming ---
+first_event_ms  = 2700000  # 45 min: per attempt, invoke start -> first content/state frame (keepalives do not count)
+idle_ms         = 2700000  # 45 min: after content commit, max gap between content/state frames
+# --- chat, non-streaming ---
+nonstream_ms    = 1200000  # 20 min: whole attempt for stream=false (15 min work + 5 min margin)
+# --- whole logical request ---
+total_ms        = 0        # 0 = unlimited; if > 0 caps all rounds, attempts, pool wait and tool time
+# --- opaque tool / media entries ---
+tool_run_ms     = 60000    # global default; a descriptor entry timeout_ms overrides (e.g. 604800000 = 7 days)
+media_ms        = 300000   # global default; a descriptor entry timeout_ms overrides (e.g. 86400000 = 24 h)
+# --- other surfaces ---
 decision_ms     = 30000
 audio_ms        = 300000
 embedding_ms    = 30000
@@ -34,7 +35,11 @@ realtime_idle_s = 300
 realtime_max_s  = 3600
 describe_ms     = 5000
 install_ms      = 30000
-sync_ms         = 180000     # one sync() call of a dynamic catalog (D147)
+sync_ms         = 180000   # one sync() call of a dynamic catalog (D147)
+# --- upstream connect ---
+connect_ms      = 10000    # host http-fetch connect timeout, 0 = off
+# --- per-request overrides ---
+allow_request_override = false  # true = honour x-atomic-router-{timeout,first-event,idle,keepalive}-ms headers
 
 [limits]                   # (D59, D61, D68, D77, D82)
 max_instances           = 64
@@ -55,8 +60,18 @@ budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (al
 merge = "matching"         # "matching" (default) | "all" | "off"; entries whose name/tags match request words
 merge_max = 32             # cap on merged catalog entries after filtering, mcp_name ascending (0 = uncapped; D147, D205)
 
-[telemetry]
-retention_days = 30        # 0 = keep forever
+[telemetry]                # request records + analytics rollups (D248, D251); usage telemetry is design-only (D255)
+retention_days           = 30   # raw request records in SQLite; 0 = keep forever
+analytics_retention_days = 400    # hourly usage rollups for the Analytics page; 0 = keep forever (D251)
+
+[update]                   # self-update from GitHub releases (D247)
+enabled          = true               # false = no background checks, no manual check, no downloads
+check_interval_s = 86400              # background check period, 0 = manual only; 3600..=604800
+channel          = "stable"           # "stable" | "prerelease"
+repo             = "aimlapi/atomic-router"  # owner/name; private forks use this + ATOMIC_ROUTER_GITHUB_TOKEN
+update_plugins   = true               # reinstall untouched default plugin wasms from the new tag after a binary update
+drain_timeout_s  = 10                 # graceful drain before an update restart, 0..=120
+minisign_pubkey  = ""                 # "" = built-in official Ed25519 minisign public key; fork override
 
 [system_prompt]            # prepend the router instruction as the first system message (D129)
 enabled = true             # false = inject nothing

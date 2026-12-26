@@ -140,3 +140,9 @@ export function prettyJson(value: unknown): string {
     return String(value);
   }
 }
+
+/** "0 errors" / "1 error" / "2 errors" — count + pluralised noun. */
+export function formatCount(count: number, singular: string, plural?: string): string {
+  const value = Number.isFinite(count) ? count : 0;
+  return `${value} ${value === 1 ? singular : (plural ?? `${singular}s`)}`;
+}

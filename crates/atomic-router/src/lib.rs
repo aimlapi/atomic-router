@@ -25,9 +25,23 @@ pub struct ListenOverrides {
     pub admin: Option<String>,
 }
 
+/// How `run`/`serve` ended (D247): a clean stop, or an update restart under a service
+/// supervisor where `main` must exit with code 75 so launchd/systemd starts the new binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitOutcome {
+    Clean,
+    /// `POST /update/apply` replaced the binary; the process must exit 75 (service mode).
+    UpdateRestart,
+}
+
 /// Runs the router: resolves the boot config, applies CLI listener overrides, boots, and
-/// serves until killed.
-pub async fn run(cli_config: Option<PathBuf>, overrides: ListenOverrides) -> anyhow::Result<()> {
+/// serves until killed. `original_args` is the process argv captured once at `main` entry
+/// (used for the foreground `execv` update restart, D247).
+pub async fn run(
+    cli_config: Option<PathBuf>,
+    overrides: ListenOverrides,
+    original_args: Vec<std::ffi::OsString>,
+) -> anyhow::Result<ExitOutcome> {
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
@@ -39,17 +53,23 @@ pub async fn run(cli_config: Option<PathBuf>, overrides: ListenOverrides) -> any
         overrides.admin.as_deref(),
     )?;
     init_tracing();
-    serve(resolved).await
+    serve(resolved, original_args).await
 }
 
 /// Boots from a resolved config in data-shapes §2 order: open the database (+ FTS rebuild),
 /// load or create `admin.token`, bind the three listeners, finish boot work, log the
 /// readiness line to stderr, then serve.
-pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
+pub async fn serve(
+    resolved: ResolvedConfig,
+    original_args: Vec<std::ffi::OsString>,
+) -> anyhow::Result<ExitOutcome> {
     let started = Instant::now();
     // D199: tighten existing state directories/files (0700 dirs / 0600 files) before any
     // component writes into them.
     tighten_managed_permissions(&resolved.managed_dir, &resolved.config_path);
+    // D247: the update boot guard runs BEFORE the database/listeners: a pending update
+    // increments `boots`, more than 2 failed boots restore the previous binary and exit 75.
+    atomic_router_update::boot_guard(&resolved.managed_dir, env!("CARGO_PKG_VERSION"));
     let db =
         Arc::new(atomic_router_store::Db::open(&resolved.database_path).context("open database")?);
     db.rebuild_entries_fts().context("rebuild entries FTS")?;
@@ -124,12 +144,12 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         describe_ms: timeouts.describe_ms.max(1) as u64,
         install_ms: timeouts.install_ms.max(1) as u64,
         sync_ms: timeouts.sync_ms.max(1) as u64,
-        tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
-        media_ms: timeouts.media_ms.max(1) as u64,
-        decision_ms: timeouts.decision_ms.max(1) as u64,
-        audio_ms: timeouts.audio_ms.max(1) as u64,
-        embedding_ms: timeouts.embedding_ms.max(1) as u64,
-        total_ms: timeouts.total_ms.max(1) as u64,
+        tool_run_ms: timeouts.tool_run_ms.max(0) as u64,
+        media_ms: timeouts.media_ms.max(0) as u64,
+        decision_ms: timeouts.decision_ms.max(0) as u64,
+        audio_ms: timeouts.audio_ms.max(0) as u64,
+        embedding_ms: timeouts.embedding_ms.max(0) as u64,
+        total_ms: timeouts.total_ms.max(0) as u64,
     };
     let settings_source: Arc<dyn SettingsSource> = db.clone();
     let dependencies = Arc::new(
@@ -141,6 +161,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let host = Arc::new(
         ProviderHost::new(host_config, settings_source)
             .map_err(|error| anyhow::anyhow!(error))?
+            .with_connect_ms(timeouts.connect_ms.max(0) as u64)
             .with_dependencies(dependencies.clone()),
     );
     dependencies.set_host(Arc::downgrade(&host));
@@ -149,6 +170,10 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         limits.telemetry_queue.max(1) as usize,
     ));
     let data_tokens_count = resolved.config.auth.data_tokens.len();
+    let update = atomic_router_update::UpdateService::load(
+        resolved.config.update.clone(),
+        resolved.managed_dir.clone(),
+    );
     let control = Arc::new(
         atomic_router_control::Control::new(
             db.clone(),
@@ -170,8 +195,17 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
             },
             data_tokens_count,
             resolved.config.mcp.require_token,
-        ),
+        )
+        .with_update(update.clone()),
     );
+    // D247: the plugin refresher reinstalls untouched default provider plugins from the
+    // new release tag after a binary update (same GitHub fetch + install path as boot).
+    update.set_plugin_refresher(Arc::new(
+        atomic_router_control::update::ControlPluginRefresher::new(
+            control.clone(),
+            resolved.config.update.repo.clone(),
+        ),
+    ));
     // Retention prune at boot and every 24 h (data-shapes §1, D68; dropped counter D89).
     let retention_days = resolved.config.telemetry.retention_days;
     atomic_router_telemetry::prune::prune_at_boot(&db, retention_days, &telemetry);
@@ -183,16 +217,19 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         telemetry: telemetry.clone(),
         config: atomic_router_ingress::IngressConfig {
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
-            first_event_ms: timeouts.first_event_ms.max(1) as u64,
-            idle_ms: timeouts.idle_ms.max(1) as u64,
-            total_ms: timeouts.total_ms.max(1) as u64,
-            tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
-            media_ms: timeouts.media_ms.max(1) as u64,
-            decision_ms: timeouts.decision_ms.max(1) as u64,
-            audio_ms: timeouts.audio_ms.max(1) as u64,
-            embedding_ms: timeouts.embedding_ms.max(1) as u64,
-            realtime_idle_s: timeouts.realtime_idle_s.max(1) as u64,
-            realtime_max_s: timeouts.realtime_max_s.max(1) as u64,
+            first_event_ms: timeouts.first_event_ms.max(0) as u64,
+            idle_ms: timeouts.idle_ms.max(0) as u64,
+            nonstream_ms: timeouts.nonstream_ms.max(0) as u64,
+            total_ms: timeouts.total_ms.max(0) as u64,
+            keepalive_ms: timeouts.keepalive_ms.max(0) as u64,
+            tool_run_ms: timeouts.tool_run_ms.max(0) as u64,
+            media_ms: timeouts.media_ms.max(0) as u64,
+            decision_ms: timeouts.decision_ms.max(0) as u64,
+            audio_ms: timeouts.audio_ms.max(0) as u64,
+            embedding_ms: timeouts.embedding_ms.max(0) as u64,
+            realtime_idle_s: timeouts.realtime_idle_s.max(0) as u64,
+            realtime_max_s: timeouts.realtime_max_s.max(0) as u64,
+            allow_request_override: timeouts.allow_request_override,
             max_realtime_sessions: limits.max_realtime_sessions.max(1) as usize,
             tool_rounds: limits.tool_rounds.max(0) as usize,
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
@@ -251,6 +288,14 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         }
     }
 
+    // Install the SIGINT/SIGTERM handler before the readiness line so a supervisor stop
+    // that arrives immediately after readiness is handled (graceful stop or L3 restart).
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+
     // Tighten anything boot installs wrote (module.wasm 0600, data dirs 0700), then record
     // the actual bound addresses in <managed_dir>/run.json (D196) before the readiness line.
     tighten_managed_permissions(&resolved.managed_dir, &resolved.config_path);
@@ -258,6 +303,17 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     runinfo::write(&resolved.managed_dir, &run_info).context("write run.json")?;
     let run_guard = runinfo::RunGuard::new(resolved.managed_dir.clone());
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
+
+    // D247: start the background update task; clearing `pending` (and the post-update
+    // plugin refresh) is deferred until the serve futures are actually polled (L6).
+    let (restart_tx, restart_rx) = tokio::sync::watch::channel(false);
+    update.spawn_loop(restart_tx, shutdown_rx.clone());
+
+    // D251: analytics rollup retention prune at boot and every 24 h (independent of the
+    // raw-records retention).
+    let analytics_retention_days = resolved.config.telemetry.analytics_retention_days;
+    atomic_router_telemetry::prune::prune_rollups_at_boot(&db, analytics_retention_days);
+    atomic_router_telemetry::prune::spawn_rollups_daily(db.clone(), analytics_retention_days);
 
     // D147, D185: the background dynamic-catalog sync loop starts right after the readiness
     // line (first pass immediately, then every `catalog_check_interval_s`; 0 disables it).
@@ -283,9 +339,9 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         host: host.clone(),
         telemetry,
         config: atomic_router_mcp::McpConfig {
-            tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
-            media_ms: timeouts.media_ms.max(1) as u64,
-            total_ms: timeouts.total_ms.max(1) as u64,
+            tool_run_ms: timeouts.tool_run_ms.max(0) as u64,
+            media_ms: timeouts.media_ms.max(0) as u64,
+            total_ms: (timeouts.total_ms > 0).then_some(timeouts.total_ms as u64),
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
             reveal_secrets: resolved.config.mcp.reveal_secrets,
@@ -305,48 +361,215 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
 
     // D196: on SIGINT/SIGTERM stop serving and remove run.json (the RunGuard also removes
     // it on any early return or serve error).
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        let _ = shutdown_tx.send(true);
-    });
     let data_shutdown = shutdown_rx.clone();
+    let data_restart = restart_rx.clone();
     let mcp_shutdown = shutdown_rx.clone();
-    let admin_shutdown = shutdown_rx;
-    let serve_result = tokio::try_join!(
-        async {
-            axum::serve(data_listener, data_router)
-                .with_graceful_shutdown(wait_shutdown(data_shutdown))
-                .await
-                .context("data listener")
-        },
-        async {
-            axum::serve(mcp_listener, mcp_router)
-                .with_graceful_shutdown(wait_shutdown(mcp_shutdown))
-                .await
-                .context("mcp listener")
-        },
-        async {
-            axum::serve(admin_listener, admin_router)
-                .with_graceful_shutdown(wait_shutdown(admin_shutdown))
-                .await
-                .context("admin listener")
-        },
-    );
+    let mcp_restart = restart_rx.clone();
+    let admin_shutdown = shutdown_rx.clone();
+    let admin_restart = restart_rx.clone();
+    let servers_ready = Arc::new(tokio::sync::Notify::new());
+    let ready_gate = servers_ready.clone();
+    let servers = async move {
+        // L6: this body starts on the first poll of the serve future, i.e. when the
+        // listeners are actually being polled/served; only then clear `pending`.
+        ready_gate.notify_one();
+        tokio::try_join!(
+            async {
+                axum::serve(data_listener, data_router)
+                    .with_graceful_shutdown(wait_shutdown(data_shutdown, data_restart))
+                    .await
+                    .context("data listener")
+            },
+            async {
+                axum::serve(mcp_listener, mcp_router)
+                    .with_graceful_shutdown(wait_shutdown(mcp_shutdown, mcp_restart))
+                    .await
+                    .context("mcp listener")
+            },
+            async {
+                axum::serve(admin_listener, admin_router)
+                    .with_graceful_shutdown(wait_shutdown(admin_shutdown, admin_restart))
+                    .await
+                    .context("admin listener")
+            },
+        )
+    };
+    tokio::pin!(servers);
+    {
+        let update = update.clone();
+        tokio::spawn(async move {
+            servers_ready.notified().await;
+            let _ = tokio::task::spawn_blocking(move || update.mark_ready()).await;
+        });
+    }
+    let cause = tokio::select! {
+        cause = wait_shutdown_cause(shutdown_rx.clone(), restart_rx.clone()) => cause,
+        result = &mut servers => {
+            drop(run_guard);
+            result?;
+            // The servers can finish in the same poll as the watch flip (the graceful
+            // shutdown future sees the restart watch); the restart flag still decides
+            // whether this is a clean stop or an update restart (D247).
+            if *restart_rx.borrow() {
+                return finish_restart(&original_args, update.install_path());
+            }
+            return Ok(ExitOutcome::Clean);
+        }
+    };
+    // L3: a stop signal that arrives during the ~300 ms apply-to-restart window must
+    // still complete the update restart (systemd `Restart=on-failure` ignores exit 0): a
+    // pending update whose target differs from the running version wins over the signal.
+    let cause = match cause {
+        ShutdownCause::Signal
+            if atomic_router_update::boot_guard_pre_restart(
+                &resolved.managed_dir,
+                env!("CARGO_PKG_VERSION"),
+            ) =>
+        {
+            ShutdownCause::Restart
+        }
+        other => other,
+    };
+    let serve_result = match cause {
+        ShutdownCause::Signal => (&mut servers).await,
+        ShutdownCause::Restart => {
+            // D247: stop accepting, drain up to `[update] drain_timeout_s` (race the three
+            // servers against the deadline), then drop RunGuard (removes run.json) and
+            // restart: exit 75 under a service supervisor, execv in the foreground.
+            let drain_s = resolved.config.update.drain_timeout_s.max(0) as u64;
+            match tokio::time::timeout(Duration::from_secs(drain_s), &mut servers).await {
+                Ok(result) => result,
+                Err(_) => {
+                    tracing::warn!(
+                        drain_timeout_s = drain_s,
+                        "update restart drain deadline reached; restarting anyway"
+                    );
+                    Ok(((), (), ()))
+                }
+            }
+        }
+    };
     drop(run_guard);
     serve_result?;
-    Ok(())
+    match cause {
+        ShutdownCause::Signal => Ok(ExitOutcome::Clean),
+        ShutdownCause::Restart => finish_restart(&original_args, update.install_path()),
+    }
 }
 
-/// Resolves when the shutdown watch flips to `true`.
-async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
-    if *rx.borrow() {
+/// Completes an update restart (D247): exit 75 under a service supervisor, or `execv`
+/// the replaced binary with the original argv in the foreground.
+fn finish_restart(
+    original_args: &[std::ffi::OsString],
+    install_path: &Path,
+) -> anyhow::Result<ExitOutcome> {
+    match atomic_router_update::detect_mode() {
+        atomic_router_update::RestartMode::Service => Ok(ExitOutcome::UpdateRestart),
+        atomic_router_update::RestartMode::Foreground => {
+            restart_foreground(original_args, install_path)?;
+            Ok(ExitOutcome::Clean)
+        }
+    }
+}
+
+/// What ended the serving phase: a signal (clean stop) or an update restart (D247).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownCause {
+    Signal,
+    Restart,
+}
+
+/// Resolves when either the shutdown watch or the update restart watch flips to `true`.
+async fn wait_shutdown(
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut restart: tokio::sync::watch::Receiver<bool>,
+) {
+    if *shutdown.borrow() || *restart.borrow() {
         return;
     }
-    while rx.changed().await.is_ok() {
-        if *rx.borrow() {
-            return;
+    loop {
+        tokio::select! {
+            _ = shutdown.changed() => {
+                if *shutdown.borrow() { return; }
+            }
+            _ = restart.changed() => {
+                if *restart.borrow() { return; }
+            }
         }
+    }
+}
+
+/// Resolves with the reason serving should stop (signal vs update restart, D247).
+async fn wait_shutdown_cause(
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+    mut restart: tokio::sync::watch::Receiver<bool>,
+) -> ShutdownCause {
+    if *restart.borrow() {
+        return ShutdownCause::Restart;
+    }
+    if *shutdown.borrow() {
+        return ShutdownCause::Signal;
+    }
+    loop {
+        tokio::select! {
+            changed = shutdown.changed() => {
+                if changed.is_err() || *shutdown.borrow() {
+                    return ShutdownCause::Signal;
+                }
+            }
+            changed = restart.changed() => {
+                if changed.is_err() || *restart.borrow() {
+                    return ShutdownCause::Restart;
+                }
+            }
+        }
+    }
+}
+
+/// Builds the foreground-restart command for `install_path` (the boot-time resolved
+/// executable path the updater replaced) with the original argv (`argv[0]` preserved).
+/// Using the boot-time path avoids Linux `/proc/self/exe` reporting `... (deleted)` after
+/// the binary was renamed over while running (M2).
+fn foreground_command(
+    install_path: &Path,
+    original_args: &[std::ffi::OsString],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(install_path);
+    if let Some(arg0) = original_args.first() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.arg0(arg0);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = arg0;
+        }
+    }
+    command.args(original_args.iter().skip(1));
+    command
+}
+
+/// Foreground update restart (D247): `execv` the replaced binary with the original argv
+/// (same PID; `argv[0]` preserved). Only returns on error.
+fn restart_foreground(
+    original_args: &[std::ffi::OsString],
+    install_path: &Path,
+) -> anyhow::Result<()> {
+    let command = foreground_command(install_path, original_args);
+    let exe = command.get_program().to_os_string();
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let mut command = command;
+        let error = command.exec();
+        anyhow::bail!("exec {} failed: {error}", Path::new(&exe).display());
+    }
+    #[cfg(not(unix))]
+    {
+        let mut command = command;
+        let status = command.status()?;
+        std::process::exit(status.code().unwrap_or(1));
     }
 }
 
@@ -770,6 +993,7 @@ pub async fn connect(
                             models: serde_json::json!({}),
                             plugins: 0,
                             tools: 0,
+                            update: None,
                         },
                     );
                     let log_hint = resolved
@@ -836,6 +1060,7 @@ fn connect_info_from_addrs(
             models: serde_json::json!({}),
             plugins: 0,
             tools: 0,
+            update: None,
         },
     )
 }
@@ -968,4 +1193,23 @@ fn init_tracing() {
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
         .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn foreground_command_uses_explicit_install_path_and_preserves_argv() {
+        let args = vec![
+            OsString::from("my-argv0"),
+            OsString::from("-c"),
+            OsString::from("printf '%s' \"$0\""),
+        ];
+        let mut command = foreground_command(Path::new("/bin/sh"), &args);
+        let output = command.output().expect("run explicit install path");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "my-argv0");
+    }
 }

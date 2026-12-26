@@ -22,6 +22,8 @@ pub const MAX_SKILL_FILES: usize = 32;
 pub const MAX_SKILL_BYTES: usize = 128 * 1024;
 pub const MAX_NAME_CHARS: usize = 128;
 pub const MAX_PRICE_RULES: usize = 64;
+/// Per-entry `timeout_ms` ceiling: 30 days (D248).
+pub const MAX_TIMEOUT_MS: u64 = 2_592_000_000;
 
 /// Validation outcome: descriptor rules, skill rules and `mcp_name` conflicts (D108).
 ///
@@ -188,6 +190,19 @@ fn validate_models(value: Option<&Value>, errors: &mut ValidationErrors) {
             &format!("{path}.price"),
             &mut errors.descriptor,
         );
+        validate_timeout_ms(
+            model.get("timeout_ms"),
+            &format!("{path}.timeout_ms"),
+            &mut errors.descriptor,
+        );
+    }
+}
+
+fn validate_timeout_ms(value: Option<&Value>, path: &str, errs: &mut Vec<String>) {
+    match value {
+        None | Some(Value::Null) => {}
+        Some(value) if value.as_u64().is_some() => {}
+        Some(_) => errs.push(format!("{path}: must be a non-negative integer (u64)")),
     }
 }
 
@@ -303,6 +318,11 @@ fn validate_entries(plugin_key: &str, value: Option<&Value>, errors: &mut Valida
         validate_price(
             manifest.get("price"),
             &format!("{path}.manifest.price"),
+            &mut errors.descriptor,
+        );
+        validate_timeout_ms(
+            manifest.get("timeout_ms"),
+            &format!("{path}.manifest.timeout_ms"),
             &mut errors.descriptor,
         );
     }
@@ -804,7 +824,7 @@ mod tests {
 
     fn valid_descriptor() -> Value {
         json!({
-            "contract": "atomic-router:provider@0.2.0",
+            "contract": "atomic-router:provider@0.3.0",
             "models": [{
                 "declared_name": "claude-sonnet-5.5",
                 "surface": "chat",
@@ -1085,6 +1105,40 @@ mod tests {
             assert_eq!(
                 validate("local:demo", &d).unwrap_err().kind(),
                 Some(ErrorKind::InvalidDescriptor)
+            );
+        }
+    }
+
+    #[test]
+    fn timeout_ms_accepts_u64_null_or_absent_and_rejects_non_u64() {
+        let mut d = valid_descriptor();
+        d["models"][0]["timeout_ms"] = json!(null);
+        d["entries"][0]["manifest"]["timeout_ms"] = json!(0);
+        assert_eq!(validate("local:demo", &d), Ok(()));
+        d["models"][0]["timeout_ms"] = json!(604_800_000u64);
+        d["entries"][0]["manifest"]["timeout_ms"] = json!(u64::MAX);
+        assert_eq!(validate("local:demo", &d), Ok(()));
+        for bad in [json!(-1), json!(1.5), json!("5"), json!(true)] {
+            let mut d = valid_descriptor();
+            d["models"][0]["timeout_ms"] = bad.clone();
+            let errors = validate("local:demo", &d).unwrap_err();
+            assert_eq!(errors.kind(), Some(ErrorKind::InvalidDescriptor));
+            assert!(
+                errors
+                    .descriptor
+                    .iter()
+                    .any(|e| e.contains("models[0].timeout_ms")),
+                "{errors:?}"
+            );
+            let mut d = valid_descriptor();
+            d["entries"][0]["manifest"]["timeout_ms"] = bad;
+            let errors = validate("local:demo", &d).unwrap_err();
+            assert!(
+                errors
+                    .descriptor
+                    .iter()
+                    .any(|e| e.contains("entries[0].manifest.timeout_ms")),
+                "{errors:?}"
             );
         }
     }

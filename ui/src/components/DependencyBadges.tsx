@@ -1,5 +1,5 @@
 import { For } from 'solid-js';
-import { Badge } from './ui/Badge';
+import { Badge } from '../uikit';
 
 /** Declared dependency ids as installed (green) / missing (amber) badges (D148). */
 export function DependencyBadges(props: { dependencies: string[]; missing: string[]; class?: string }) {

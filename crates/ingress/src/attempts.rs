@@ -107,9 +107,18 @@ impl AttemptFailure {
 
 /// Maps one host invocation error to the attempt failure kinds of D81.
 pub fn classify_host_error(plugin_id: &str, error: HostError) -> AttemptFailure {
+    classify_host_error_with_deadline(plugin_id, error, "first_event_ms")
+}
+
+/// [`classify_host_error`] with the config key that names a host timeout (D248).
+pub fn classify_host_error_with_deadline(
+    plugin_id: &str,
+    error: HostError,
+    timeout_deadline: &'static str,
+) -> AttemptFailure {
     match error {
         HostError::Timeout => AttemptFailure::Timeout {
-            deadline: "first_event_ms",
+            deadline: timeout_deadline,
         },
         HostError::Trap(message) => AttemptFailure::Trap(message),
         HostError::Provider {

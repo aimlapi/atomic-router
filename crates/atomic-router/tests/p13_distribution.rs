@@ -957,7 +957,14 @@ fn p13_release_version_consistency() {
     let config = atomic_router_config::schema::parse_toml(&default_text).expect("default config");
     let defaults = atomic_router_config::schema::PluginsConfig::default().default;
     assert_eq!(config.plugins.default, defaults, "embedded default ids");
-    assert_eq!(defaults.len(), 8, "eight default plugins");
+    // D249: only the aimlapi plugin is installed at boot; the other seven shipped
+    // providers are installed by the user.
+    assert_eq!(defaults.len(), 1, "one default plugin");
+    assert!(
+        defaults[0].ends_with(":atomic_router_provider_aimlapi.wasm"),
+        "{}",
+        defaults[0]
+    );
     for id in &defaults {
         let parts: Vec<&str> = id.split(':').collect();
         assert_eq!(parts[0], "github", "{id}");

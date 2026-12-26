@@ -164,6 +164,9 @@ async fn main() {
     unsafe {
         libc::umask(0o077);
     }
+    // D247: the original argv is captured once at entry for the foreground update restart
+    // (`execv` the replaced binary with the same argv and PID).
+    let original_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let cli = Cli::parse();
     let overrides = ListenOverrides {
         data: cli.data_addr,
@@ -171,14 +174,25 @@ async fn main() {
         admin: cli.admin_addr,
     };
     let result = match cli.command {
-        None => atomic_router::run(cli.config, overrides).await,
-        Some(Command::RotateAdminToken) => atomic_router::rotate_admin_token(cli.config).await,
-        Some(Command::Connect) => atomic_router::connect(cli.config, overrides).await,
-        Some(Command::Service { action }) => atomic_router::service::run(action.into(), cli.config),
+        None => atomic_router::run(cli.config, overrides, original_args).await,
+        Some(Command::RotateAdminToken) => atomic_router::rotate_admin_token(cli.config)
+            .await
+            .map(|()| atomic_router::ExitOutcome::Clean),
+        Some(Command::Connect) => atomic_router::connect(cli.config, overrides)
+            .await
+            .map(|()| atomic_router::ExitOutcome::Clean),
+        Some(Command::Service { action }) => atomic_router::service::run(action.into(), cli.config)
+            .map(|()| atomic_router::ExitOutcome::Clean),
     };
-    if let Err(error) = result {
-        eprintln!("error: {error:#}");
-        std::process::exit(1);
+    match result {
+        Ok(atomic_router::ExitOutcome::Clean) => {}
+        // D247: under a service supervisor (launchd/systemd) exit 75 so the supervisor
+        // starts the replaced binary.
+        Ok(atomic_router::ExitOutcome::UpdateRestart) => std::process::exit(75),
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            std::process::exit(1);
+        }
     }
 }
 

@@ -10,16 +10,23 @@ atomic-router-control-macros = { path = "../control-macros" }
 atomic-router-provider-host = { path = "../provider-host" }
 atomic-router-shared = { path = "../shared" }
 atomic-router-store = { path = "../store" }
+atomic-router-update = { path = "../update" }
 axum = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+serde_path_to_error = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+tower = { workspace = true }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+# referenced from #[admin_op]-generated deserialization code
+ignored = ["serde_path_to_error"]

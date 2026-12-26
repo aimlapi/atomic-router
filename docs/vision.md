@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-25 to D1–D246. The record is [`architecture.md`](./architecture.md),
+> 2026-12-26 to D1–D258. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q87).
@@ -42,7 +42,7 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 - **Rust, one binary, local, one developer (D1, D10, D46).** Three loopback listeners — data
   plane, MCP plane, admin API — one SQLite database, one Wasmtime host; binding off
   loopback is allowed and warned, with opt-in data-plane tokens/CORS, MCP token auth
-  (`[mcp] require_token`, since a LAN MCP bind otherwise exposes all 20 admin tools), an
+  (`[mcp] require_token`, since a LAN MCP bind otherwise exposes all 25 admin tools), an
   MCP Host allowlist and live admin-token rotation for self-hosting (D135, D136, D211);
   the managed directory is private (0700 dirs, 0600 files, D199) with a documented backup
   set (D198). A busy port falls back to an OS-assigned port with the readiness line and
@@ -65,7 +65,8 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   private data directory; strongly isolated in Wasmtime (default-deny WASI, host allowlist,
   CPU budget, memory limit). Plugins compose: a plugin declares dependencies and calls
   their entries/models through the host (`call-plugin`), so combo plugins sit above single
-  providers (D148, D151). Shipped plugins install by GitHub id from `[plugins] default`
+  providers (D148, D151). The aimlapi plugin installs at boot from `[plugins] default`; the
+other shipped providers install by GitHub id on demand (D249)
   and a one-liner `install.sh` (D152).
 - **Same-name models form a price-sorted fallback chain (D14, D18, D62).** Bare names; the
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
@@ -88,7 +89,7 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   boot settings file (D33, D45) holds only what start needs.
 - **The router edits itself (D27, D37, D63).** Each admin operation is one annotated Rust
   function generating both the REST route (`/api/v1/admin`, bearer token) and the MCP admin
-  tool — parity by construction; 20 operations in v1 (the 20th, `admin_connect_info` / `GET /api/v1/admin/connect`, prints client connection details, D190). The same binary serves an embedded
+  tool — parity by construction; 25 operations in v1 (the 20th, `admin_connect_info` / `GET /api/v1/admin/connect`, prints client connection details, D190; ops 21–24 are the update surface and op 25 the usage analytics query, D247, D251; anonymous telemetry is design-only, D255). The router also keeps itself up to date from signed GitHub releases (D247) and can export its usage as a structured analytics query (D251). The same binary serves an embedded
   SolidJS + Tailwind admin UI on the admin listener (D131, D132) — every admin operation
   is a page, and static assets need no token.
 - **Skills and pricing travel with plugins (D41, D47, D53, D62, D65, D153).** Agent Skills
@@ -163,7 +164,7 @@ The same picture, as the best-effort system-context layer:
   fal/aimlapi), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
   the output URL/metadata on the record (`media_output`) for the admin UI preview (D143).
 - **An agent edits the router.** `admin_plugins_install`, `admin_settings_set`,
-  `admin_aliases_set` … are MCP admin tools — the same 20 operations as `/api/v1/admin` (D37,
+  `admin_aliases_set` … are MCP admin tools — the same 25 operations as `/api/v1/admin` (D37,
   D63).
 - **An agent reads a skill.** The MCP `instructions` told it the router's own skills exist;
   it loads one with `skills/get` and `resources/read` (D41, D47).

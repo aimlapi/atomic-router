@@ -255,6 +255,17 @@ fn extract_stream_usage(items: &[Vec<u8>]) -> Option<serde_json::Value> {
     found
 }
 
+/// True when a wasmtime instantiation error indicates an older provider-contract WIT
+/// layout (component-model records are positional, so the old `model`/`manifest` records
+/// fail the function type conversion at instantiation).
+fn is_old_contract_trap(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("failed to convert function to given type")
+        || lower.contains("type mismatch")
+        || lower.contains("incompatible import type")
+        || lower.contains("missing export")
+}
+
 impl ProviderHost {
     /// Executes one `call-plugin` host call (D148): declared-dependency check, installed
     /// and status check, catalog entry/model check, recursion depth and deadline rules,
@@ -340,15 +351,21 @@ impl ProviderHost {
                 ));
             }
         };
-        let surface_budget = Duration::from_millis(self.surface_deadline_ms(surface).max(1));
+        let surface_budget = self
+            .attempt_deadline_ms(surface, None)
+            .map(Duration::from_millis);
         let started = tokio::time::Instant::now();
         let started_at = now_ms();
-        let mut deadline = started + surface_budget;
-        if let Some(outer) = ctx.outer_deadline
-            && outer < deadline
-        {
-            deadline = outer;
-        }
+        // D248: no surface deadline and no outer deadline = no inner deadline; the outer
+        // invocation deadline always caps a nested call.
+        let deadline = match (
+            surface_budget.map(|budget| started + budget),
+            ctx.outer_deadline,
+        ) {
+            (Some(inner), Some(outer)) => Some(inner.min(outer)),
+            (Some(inner), None) => Some(inner),
+            (None, outer) => outer,
+        };
         let attempt_kind = match surface {
             Surface::Tool => AttemptKind::Tool,
             Surface::Media => AttemptKind::Media,
@@ -526,7 +543,7 @@ impl ProviderHost {
             request_id: ctx.request_id.clone(),
             attempt_counter: ctx.attempt_counter.clone(),
             depth: nested_depth,
-            outer_deadline: Some(deadline),
+            outer_deadline: deadline,
             telemetry_sink: ctx.telemetry_sink.clone(),
         };
         let invocation = HostInvocation {
@@ -536,22 +553,28 @@ impl ProviderHost {
             payload: call.payload.clone(),
             context: nested_context,
         };
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            record(
-                AttemptStatus::Timeout,
-                None,
-                None,
-                price.clone(),
-                model_name.clone(),
-                entry_name.clone(),
-                Some("timeout".to_string()),
-                Some("timed out (deadline: outer)".to_string()),
-            );
-            return Err(call_plugin_error(504, "timeout", "dependency timed out"));
-        }
+        let remaining = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    record(
+                        AttemptStatus::Timeout,
+                        None,
+                        None,
+                        price.clone(),
+                        model_name.clone(),
+                        entry_name.clone(),
+                        Some("timeout".to_string()),
+                        Some("timed out (deadline: outer)".to_string()),
+                    );
+                    return Err(call_plugin_error(504, "timeout", "dependency timed out"));
+                }
+                Some(remaining)
+            }
+            None => None,
+        };
         let outcome = self
-            .invoke(
+            .invoke_with_deadline(
                 &dep.plugin_key,
                 &wasm,
                 &data_dir,
@@ -596,8 +619,17 @@ impl ProviderHost {
                         });
                         break;
                     }
-                    match tokio::time::timeout_at(deadline, stream.next_item()).await {
-                        Ok(Ok(Some(item))) => {
+                    let next = match deadline {
+                        Some(deadline) => {
+                            match tokio::time::timeout_at(deadline, stream.next_item()).await {
+                                Ok(result) => result,
+                                Err(_) => Err(HostError::Timeout),
+                            }
+                        }
+                        None => stream.next_item().await,
+                    };
+                    match next {
+                        Ok(Some(item)) => {
                             total_bytes = total_bytes.saturating_add(item.len());
                             if total_bytes > MAX_NESTED_STREAM_BYTES {
                                 stream_error = Some(HostError::Provider {
@@ -611,13 +643,9 @@ impl ProviderHost {
                             }
                             items.push(item)
                         }
-                        Ok(Ok(None)) => break,
-                        Ok(Err(error)) => {
+                        Ok(None) => break,
+                        Err(error) => {
                             stream_error = Some(error);
-                            break;
-                        }
-                        Err(_) => {
-                            stream_error = Some(HostError::Timeout);
                             break;
                         }
                     }
@@ -987,8 +1015,15 @@ fn build_linker(
 }
 
 impl ProviderHost {
+    /// Actionable `status_error` for a module built against a pre-0.3.0 provider contract
+    /// (the D248 record-shape change): the type check or instantiation fails before
+    /// `describe()` can run.
+    pub const fn old_contract_message() -> &'static str {
+        "built for an older provider contract (expected atomic-router:provider@0.3.0); reinstall the plugin from a v0.4.0 release asset"
+    }
+
     /// Compiles the component (or reuses the cached one for the same sha256) and performs
-    /// the authoritative component-type check against `atomic-router:provider@0.2.0`.
+    /// the authoritative component-type check against `atomic-router:provider@0.3.0`.
     pub(crate) fn compile(
         &self,
         plugin_key: &str,
@@ -1082,12 +1117,13 @@ impl ProviderHost {
     ) -> Result<DescribeResult, HostError> {
         let compiled = self.compile(plugin_key, wasm)?;
         let Some(pre) = compiled.pre.clone() else {
+            let detail = compiled
+                .type_error
+                .clone()
+                .unwrap_or_else(|| "component type check failed".to_string());
             return Ok(DescribeResult::Incompatible {
                 contract: String::new(),
-                message: compiled
-                    .type_error
-                    .clone()
-                    .unwrap_or_else(|| "component type check failed".to_string()),
+                message: format!("{} ({detail})", Self::old_contract_message()),
             });
         };
         // D102: one settings snapshot per call, taken before queueing.
@@ -1102,10 +1138,23 @@ impl ProviderHost {
         )?;
         let deadline = self.config.describe_budget();
         let outcome = tokio::time::timeout(deadline, async {
-            let bindings = pre
-                .instantiate_async(&mut store)
-                .await
-                .map_err(|error| HostError::Trap(error.to_string()))?;
+            let bindings = match pre.instantiate_async(&mut store).await {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    let text = error.to_string();
+                    // D248 record-shape change: a module built against the old WIT traps
+                    // at instantiation ("failed to convert function to given type"). Treat
+                    // a type/instantiation mismatch as the incompatible outcome with an
+                    // actionable message instead of a generic install failure/502.
+                    if is_old_contract_trap(&text) {
+                        return Ok(DescribeResult::Incompatible {
+                            contract: String::new(),
+                            message: format!("{} ({text})", Self::old_contract_message()),
+                        });
+                    }
+                    return Err(HostError::Trap(text));
+                }
+            };
             let guest = bindings.atomic_router_provider_provider();
             let (result,) = guest
                 .func_describe()
@@ -1119,7 +1168,7 @@ impl ProviderHost {
                     } else {
                         Ok(DescribeResult::Incompatible {
                             message: format!(
-                                "contract mismatch: expected {CONTRACT}, got {}",
+                                "contract mismatch: expected {CONTRACT}, got {}; built for an older provider contract (expected {CONTRACT}); reinstall the plugin from a v0.4.0 release asset",
                                 descriptor.contract
                             ),
                             contract: descriptor.contract.clone(),
@@ -1240,6 +1289,28 @@ impl ProviderHost {
         invocation: &HostInvocation,
         deadline: Duration,
     ) -> Result<CallOutcome, HostError> {
+        self.invoke_with_deadline(
+            plugin_key,
+            wasm,
+            data_dir,
+            hosts,
+            invocation,
+            Some(deadline),
+        )
+        .await
+    }
+
+    /// [`Self::invoke`] with an optional attempt deadline (`None` = no attempt deadline,
+    /// D248: the config key is `0`/disabled).
+    pub async fn invoke_with_deadline(
+        &self,
+        plugin_key: &str,
+        wasm: &[u8],
+        data_dir: &Path,
+        hosts: &[String],
+        invocation: &HostInvocation,
+        deadline: Option<Duration>,
+    ) -> Result<CallOutcome, HostError> {
         let compiled = self.compile(plugin_key, wasm)?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
@@ -1261,12 +1332,14 @@ impl ProviderHost {
         } else {
             None
         };
-        let attempt_deadline = tokio::time::Instant::now() + deadline;
+        let attempt_deadline = deadline.map(|deadline| tokio::time::Instant::now() + deadline);
         let mut context = invocation.context.clone();
-        context.outer_deadline = Some(match context.outer_deadline {
-            Some(outer) if outer < attempt_deadline => outer,
-            _ => attempt_deadline,
-        });
+        context.outer_deadline = match (context.outer_deadline, attempt_deadline) {
+            (Some(outer), Some(attempt)) => Some(outer.min(attempt)),
+            (Some(outer), None) => Some(outer),
+            (None, Some(attempt)) => Some(attempt),
+            (None, None) => None,
+        };
         let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot, context)?;
         let call = wit::Invocation {
             surface: surface_to_wit(invocation.surface),
@@ -1280,7 +1353,7 @@ impl ProviderHost {
             Stream(StreamReader<Vec<u8>>),
             Session(StreamReader<Vec<u8>>),
         }
-        let outcome = tokio::time::timeout_at(attempt_deadline, async {
+        let call_future = async {
             let bindings = pre
                 .instantiate_async(&mut store)
                 .await
@@ -1297,12 +1370,19 @@ impl ProviderHost {
                 Ok(wit::CallResult::Session(handle)) => Ok(Raw::Session(handle.outbound)),
                 Err(error) => Err(provider_error(error)),
             }
-        })
-        .await;
+        };
+        let outcome = match attempt_deadline {
+            Some(attempt_deadline) => {
+                match tokio::time::timeout_at(attempt_deadline, call_future).await {
+                    Ok(result) => result,
+                    Err(_) => return Err(HostError::Timeout),
+                }
+            }
+            None => call_future.await,
+        };
         let raw = match outcome {
-            Ok(Ok(raw)) => raw,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(HostError::Timeout),
+            Ok(raw) => raw,
+            Err(error) => return Err(error),
         };
         match raw {
             Raw::Complete(bytes) => Ok(CallOutcome::Complete(bytes)),
@@ -1321,14 +1401,22 @@ impl ProviderHost {
                     eof: false,
                     _permit: permit,
                 };
-                match tokio::time::timeout_at(attempt_deadline, stream.next_item()).await {
-                    Ok(Ok(Some(item))) => {
+                let first = match attempt_deadline {
+                    Some(attempt_deadline) => {
+                        match tokio::time::timeout_at(attempt_deadline, stream.next_item()).await {
+                            Ok(result) => result,
+                            Err(_) => Err(HostError::Timeout),
+                        }
+                    }
+                    None => stream.next_item().await,
+                };
+                match first {
+                    Ok(Some(item)) => {
                         stream.first = Some(item);
                         Ok(CallOutcome::Stream(stream))
                     }
-                    Ok(Ok(None)) => Ok(CallOutcome::Stream(stream)),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err(HostError::Timeout),
+                    Ok(None) => Ok(CallOutcome::Stream(stream)),
+                    Err(error) => Err(error),
                 }
             }
             Raw::Session(outbound) => {

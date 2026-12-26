@@ -38,6 +38,14 @@ fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
     RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
 }
 
+/// True when a describe error is the wasmtime function-type/instantiation trap produced
+/// by a module built against an older provider contract (D248 record-shape change).
+pub(crate) fn plugin_incompatible_error(error: &HostError) -> bool {
+    matches!(error, HostError::Trap(message)
+        if message.to_ascii_lowercase().contains("failed to convert function to given type")
+            || message.to_ascii_lowercase().contains("type mismatch"))
+}
+
 /// Declared dependency ids not satisfied by an installed (non-incompatible) plugin key
 /// (D148), computed on read.
 fn missing_dependencies(plugin: &PluginRow, all: &[PluginRow]) -> Vec<String> {
@@ -1721,8 +1729,9 @@ impl Control {
                     }
                 }
             }
-            Ok(DescribeResult::Incompatible { message, .. }) => {
-                self.mark_plugin_error(&plugin, &format!("contract mismatch: {message}"), now)?;
+            Ok(DescribeResult::Incompatible { message, contract }) => {
+                self.mark_plugin_incompatible(&plugin, &message, &contract, now)?;
+                drop(plugin_guard);
                 Ok(plugin_json_single(
                     &self.db,
                     &self.managed_dir,
@@ -1734,7 +1743,13 @@ impl Control {
                 ))
             }
             Err(error) => {
-                self.mark_plugin_error(&plugin, &error.to_string(), now)?;
+                let message = error.to_string();
+                if plugin_incompatible_error(&error) {
+                    self.mark_plugin_incompatible(&plugin, &message, "", now)?;
+                } else {
+                    self.mark_plugin_error(&plugin, &message, now)?;
+                }
+                drop(plugin_guard);
                 Ok(plugin_json_single(
                     &self.db,
                     &self.managed_dir,
@@ -1759,6 +1774,32 @@ impl Control {
         updated.status_error = Some(message.to_string());
         updated.updated_at = now;
         self.db.upsert_plugin(&updated).map_err(store_internal)?;
+        Ok(())
+    }
+
+    /// Records the incompatible outcome: status `incompatible`, the actionable
+    /// `status_error`, and no catalog/settings rows (same shape as an incompatible install).
+    fn mark_plugin_incompatible(
+        &self,
+        plugin: &PluginRow,
+        message: &str,
+        contract: &str,
+        now: i64,
+    ) -> Result<(), RouterError> {
+        let mut updated = plugin.clone();
+        updated.status = PluginStatus::Incompatible;
+        updated.status_error = Some(message.to_string());
+        updated.contract = contract.to_string();
+        updated.hosts = Vec::new();
+        updated.described_at = 0;
+        updated.updated_at = now;
+        updated.dependencies = Vec::new();
+        updated.catalog_ttl_s = 0;
+        updated.synced_at = 0;
+        updated.sync_error = None;
+        self.db
+            .apply_plugin_incompatible(&updated)
+            .map_err(store_internal)?;
         Ok(())
     }
 }

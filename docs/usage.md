@@ -14,7 +14,7 @@ exposing beyond loopback, Docker, backups, logs) are in
 | Listener | Default | What it serves |
 | --- | --- | --- |
 | data plane | `http://127.0.0.1:8787` | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/images/generations`, `/v1/realtime`, `/v1/models`; `/healthz`, `/readyz` |
-| MCP plane | `http://127.0.0.1:8788/mcp` | Streamable HTTP MCP (revision 2026-07-28, POST only — `GET /mcp` is 405 `Allow: POST`): catalog tools and media, `search_tool`, the 20 `admin_*` tools, skills, `instructions`; `/healthz`, `/readyz` |
+| MCP plane | `http://127.0.0.1:8788/mcp` | Streamable HTTP MCP (revision 2026-07-28, POST only — `GET /mcp` is 405 `Allow: POST`): catalog tools and media, `search_tool`, the 25 `admin_*` tools, skills, `instructions`; `/healthz`, `/readyz` |
 | admin plane | `http://127.0.0.1:8789/` | embedded admin UI; REST `/api/v1/admin/*` (bearer token); `/healthz`, `/readyz`, `/metrics` |
 
 Ports and paths live in `~/.atomic-router/config.toml` (defaults in
@@ -46,7 +46,7 @@ reports the flag and `client_key.note` states both planes.
 `~/.atomic-router/admin.token`, mode 0600). The admin UI asks for it at login. The
 `admin_*` MCP tools need no admin token — anything that can reach `/mcp` can call them
 unless `[mcp] require_token = true`, in which case a configured data token (which still
-grants all 20 admin tools) is required.
+grants all 25 admin tools) is required.
 
 **Where to get the exact URLs and snippets.**
 
@@ -69,7 +69,7 @@ grants all 20 admin tools) is required.
   prints the admin token or data token values.
 - `GET /api/v1/admin/connect` (MCP `admin_connect_info`) returns the same JSON
   (`client_key.mode`/`sample`/`required_keys_count`, `mcp_requires_token`, counts,
-  snippets); 20th admin op (D190, D211). No secret values are ever returned.
+  snippets); `admin_connect_info` (D190, D211). No secret values are ever returned.
 
 **Point an agent at the router — nothing router-specific is required of it.**
 
@@ -162,10 +162,13 @@ errors tell you to set the key in the admin UI (Plugins) or `admin_settings_set`
   in the install map are kept); two keys for one provider need two local `.wasm` copies
   with distinct file names, whose same-name models join the chain and whose `plugin_id`
   appears on every attempt record (D141).
-- **Failover** happens before the commit point (the first response event written to the
-  client): any error, timeout, trap, missing setting, connect failure or an in-band
-  provider stream error event before commit moves to the next target (D56, D188). After
-  commit an error is in-protocol and does not fail over. Chain exhausted before commit →
+- **Commit points** (D248): **wire commit** = response headers sent; **content commit** =
+  the first real content/state frame queued. Failover is allowed until the content commit
+  (a keepalive is wire bytes, not content): any error, timeout, trap, missing setting,
+  connect failure or an in-band provider stream error event before it moves to the next
+  target (D56, D188). After the content commit an error is in-protocol and does not fail
+  over; after the wire commit (headers sent) a pre-content failure is an in-protocol SSE
+  error frame on HTTP 200, never followed by `[DONE]`. Chain exhausted before headers →
   the last failure wins (502 for an in-band stream error, 504 timeout, 502 trap, 400
   configuration error, 503 overloaded).
 - **Aliases** (`admin_aliases_set` / `admin_aliases_remove` or the admin UI Aliases page)
@@ -197,7 +200,7 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `price` (`{currency, rules}`) and `sort_price` (USD per canonical call) so you can pick
   the cheapest entry (`admin_tools_search` returns the same fields).
 - `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
-- `tools/list` lists `search_tool` first, then the 20 `admin_*` tools sorted by name,
+- `tools/list` lists `search_tool` first, then the 25 `admin_*` tools sorted by name,
   then every catalog tool ordered by `mcp_name`, paginated 100 per page with the cursor
   being the last tool name of the page (large dynamic catalogs such as monid's ~5,300
   endpoints are many pages — use `search_tool` to pick one). Catalogs are dynamic:
@@ -310,9 +313,10 @@ from rules unless the plugin reports `measures.usd`; `sort_price` sentinel 1e30.
 
 ## 7. Plugins and keys
 
-Every provider is one sandboxed WebAssembly component (`atomic-router:provider@0.2.0`)
-carrying its connector, models, tools, media, skills, prices, settings, dependencies and
-host allowlist; the eight shipped plugins install from GitHub ids in `[plugins] default`.
+Every provider is served by one sandboxed WebAssembly plugin (provider module)
+(`atomic-router:provider@0.3.0`) carrying its connector, models, tools, media, skills,
+prices, settings, dependencies and host allowlist; the aimlapi plugin installs from the GitHub id in `[plugins] default` (the
+other seven shipped providers are installed on demand).
 Set provider keys with `admin_settings_set` (or the admin UI Settings page / the install
 `settings` map); setting a required key on a dynamic plugin wakes the catalog sync
 immediately (`admin_plugins_refresh` / "Sync now" is the blocking sync-now path). A
@@ -339,11 +343,14 @@ page: overview (first-run **Get started** card when a plugin or key is missing),
 plugins (install, detail, refresh / "Sync now", missing-key and sync states, remove),
 models and prices, tools and media search, settings (masked secrets, reveal), aliases
 (with fallback/shadowing help), records and record detail with attempts and media
-previews. Static assets need no token; sign in with the token from
+previews, and analytics (usage queries, CSV export). An update banner appears on every
+page and Settings has an About card (version, Last checked, Check now). Any committed
+`ui/dist` file (e.g. `/fonts/*`, the Inter OFL notice) is served by its relative path
+before the `index.html` fallback. Static assets need no token; sign in with the token from
 `<managed_dir>/admin.token`. Unknown `/api/...` paths stay JSON 404/405 and are never
 swallowed by the SPA fallback.
 
-Twenty admin operations, available both as REST under `/api/v1/admin` (bearer token) and
+Twenty-five admin operations, available both as REST under `/api/v1/admin` (bearer token) and
 as MCP `admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then
 a configured data token) with the same JSON bodies and responses:
 `admin_plugins_list`, `admin_plugins_get`, `admin_plugins_install`,
@@ -352,7 +359,10 @@ a configured data token) with the same JSON bodies and responses:
 `admin_models_list`, `admin_models_set_price`, `admin_models_reset_price`;
 `admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`,
 `admin_tools_reset_price`; `admin_records_list`, `admin_records_get`;
-`admin_connect_info` (`GET /api/v1/admin/connect`). Lists are `{"items": [...]}`; `SearchItem` carries
+`admin_connect_info` (`GET /api/v1/admin/connect`); `admin_update_info`,
+`admin_update_check`, `admin_update_apply`, `admin_update_ignore` (§14);
+`admin_analytics_query` (`GET /api/v1/admin/analytics`, §15). Anonymous usage telemetry is
+design-only in v0.4.0 (no `admin_telemetry_*` ops; §16, D255). Lists are `{"items": [...]}`; `SearchItem` carries
 `price` and `sort_price`; `Record` carries `media_output` and `entry` (the plugin-local
 tool name for `kind = "mcp_tool"` rows, `null` otherwise, D208); errors are
 `{"error": {"code", "message", "details"?}}`. Admin REST requires
@@ -368,7 +378,7 @@ plugin paths/`plugin_id?` accept short plugin references. `Plugin` records carry
 **Anything that can reach `/mcp` can call all `admin_*` tools** — treat `/mcp` as admin
 access; the bearer token only gates REST, and `[mcp] require_token = true` (with
 `[auth] data_tokens`) requires a configured data token on every `/mcp` request (that token
-still grants all 20 admin tools). `admin_settings_list` returns secret values
+still grants all 25 admin tools). `admin_settings_list` returns secret values
 masked `"••••"` (`null` when unset); `reveal=true` returns plaintext only over REST, or
 over MCP with the admin bearer on the request or `[mcp] reveal_secrets = true`.
 
@@ -444,7 +454,7 @@ Read `skill://router/atomic-router-security/SKILL.md` before sending email or up
 resume, and [`spec/security.md`](../spec/security.md) for the threat model. In brief:
 
 - **Any-key loopback.** Data and MCP accept any key or none; anything that can reach
-  `/mcp` can call all 20 admin tools (read settings masked, or plaintext with the admin
+  `/mcp` can call all 25 admin tools (read settings masked, or plaintext with the admin
   bearer / `reveal_secrets`, and change configuration). A LAN MCP bind exposes them to
   the network. Bind loopback (default), or set `[auth] data_tokens`, `[mcp]
   require_token = true`, `[mcp] allowed_hosts`, `[limits] rate_limit_rpm` and
@@ -493,3 +503,206 @@ resume, and [`spec/security.md`](../spec/security.md) for the threat model. In b
 - **Local scale, no TLS.** One developer's machine, one SQLite file, 64 instances (16 GiB
   ceiling), 16 realtime sessions, 30-day record retention by default. Terminate TLS in a
   reverse proxy; see [`self-hosting.md`](./self-hosting.md).
+
+## 13. Streaming keepalive and timeouts
+
+A streaming chat request (`/v1/chat/completions`, `/v1/responses`, `/v1/messages` with
+`stream: true`) gets its `200` and SSE headers immediately, and the router writes a
+keepalive frame while the upstream is silent — every `keepalive_ms` (15 s by default),
+between deltas and between tool rounds, never after the terminal frame:
+
+| wire format | keepalive frame |
+| --- | --- |
+| OpenAI Chat Completions | `: keepalive` (SSE comment) |
+| OpenAI Responses | `event: keepalive` / `data: {"type":"keepalive"}` |
+| Anthropic Messages | `event: ping` / `data: {"type":"ping"}` |
+
+Keepalives are not content: they do not reset the deadlines and they do not commit the
+stream (failover is still possible until the first real frame). A pre-content failure
+after the headers went out is an in-stream error event on HTTP 200 and is never followed
+by `[DONE]`; before the headers it is the normal HTTP error envelope (504 `timeout`
+when the deadline expired). Responses carry
+`Cache-Control: no-cache` and `X-Accel-Buffering: no` (no `Content-Length`), so reverse
+proxies forward the bytes.
+
+**Router defaults** (`[timeouts]`, ms unless `_s`; `0` disables a deadline; the ceiling is
+30 days):
+
+| key | default | scope |
+| --- | --- | --- |
+| `keepalive_ms` | 15000 | streaming keepalive cadence (`0` = off; `0` or `1000..=300000`) |
+| `first_event_ms` | 2700000 (45 min) | streaming attempt: invoke start → first content/state frame (keepalives and upstream pings do not count) |
+| `idle_ms` | 2700000 (45 min) | after content commit: max gap between content/state frames |
+| `nonstream_ms` | 1200000 (20 min) | `stream: false` attempt, all three formats (15 min work + 5 min margin) |
+| `total_ms` | 0 (unlimited) | whole logical request (rounds, attempts, tool time) when > 0 |
+| `tool_run_ms` / `media_ms` | 60000 / 300000 | global opaque tool / media attempt; a descriptor entry `timeout_ms` overrides |
+| `connect_ms` | 10000 | upstream `http-fetch` connect timeout |
+| `decision_ms` / `embedding_ms` / `audio_ms` | 30000 / 30000 / 300000 | complete-only surfaces |
+| `realtime_idle_s` / `realtime_max_s` | 300 / 3600 | realtime session |
+| `describe_ms` / `install_ms` / `sync_ms` | 5000 / 30000 / 180000 | plugin lifecycle |
+| `allow_request_override` | false | opt-in per-request timeout headers |
+
+**Per-entry timeout.** A provider descriptor may declare `timeout_ms` on a model or on a
+tool/media entry (e.g. a batch tool that runs for days: `604800000`; a 3D render:
+`86400000`); `0` means no deadline for that entry. It replaces the global attempt deadline
+for that entry (capped by `total_ms` when set and by 30 days).
+
+**Per-request overrides** are opt-in: with `[timeouts] allow_request_override = true` a
+request may send any of `x-atomic-router-timeout-ms`, `x-atomic-router-first-event-ms`,
+`x-atomic-router-idle-ms` and `x-atomic-router-keepalive-ms`. A nonzero value is clamped
+to its ceiling — `x-atomic-router-timeout-ms` to `min(header, total_ms)` when `total_ms > 0`
+(else 30 days), `first-event`/`idle` to `min(30 days, config value when > 0)`, `keepalive` to
+`min(1000..=300000, config keepalive_ms when > 0)`; `0` disables that deadline for the
+request (all four headers); malformed values are ignored.
+
+**Client-side timeouts are not the router's.** A 15-minute non-streaming call or a
+45-minute silent stream still has to survive the client's own timer — raise it:
+
+- **OpenAI Python SDK**: `timeout` defaults to 600 s — pass `timeout=1_000_000` (or
+  `timeout=httpx.Timeout(1_000_000, read=2_700_000)` for long streams).
+- **OpenAI Node SDK**: `timeout` option; Node `fetch`/undici also times out headers and
+  body at 300 s — use a custom `Agent({ headersTimeout, bodyTimeout })` (or undici
+  `Client` options) above 2 700 000 ms.
+- **Anthropic Python SDK**: `timeout` (default 600 s) and the streaming read timeout
+  (default 300 s) — raise both.
+- **Anthropic TypeScript SDK**: `timeout` and `streamIdleTimeout` (default 300 s; set to
+  `null` or ≥ 2 700 000).
+- **Codex CLI**: `stream_idle_timeout_ms` (default 300 000) → ≥ 2 700 000; the Responses
+  keepalive events reset it.
+- **Claude Code**: `CLAUDE_STREAM_IDLE_TIMEOUT_MS` ≥ 2 700 000 (its event-level watchdog
+  still ends a pings-only stream at about 12.5 min at 300 s defaults) and/or
+  `CLAUDE_ENABLE_STREAM_WATCHDOG=0`.
+- **Vercel AI SDK**: `firstChunkMs` / `chunkMs` timers ignore comments — raise them or
+  leave them unset.
+- nginx `proxy_read_timeout` 60 s, AWS ALB 60 s, Cloudflare 125 s are fine with the 15 s
+  keepalive; keep proxy buffering off (`X-Accel-Buffering: no` is sent).
+
+Timeouts surface as `timeout` 504 with `details.deadline` in the admin/MCP error JSON
+(`first_event_ms`, `nonstream_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`,
+`decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`, plus
+`analytics_query_ms` for the analytics query); after headers a pre-content failure is an
+in-stream SSE error event on HTTP 200, and after the content commit `idle_ms` / `total_ms`
+expiry is an in-stream error event with code `timeout`.
+
+## 14. Updates
+
+The router checks its GitHub releases once a day (`[update] repo`, default
+`aimlapi/atomic-router`, channel `stable`; `prerelease` uses the releases API with an
+ETag). When a newer tag exists it downloads the asset for this platform, verifies it —
+Ed25519 minisign signature over `SHA256SUMS` with the built-in public key and the trusted
+comment `atomic-router <tag>`, SHA-256 of the asset, then `atomic-router --version` —
+and stages it under `~/.atomic-router/updates/<version>/`. Nothing is applied without a
+click or a call.
+
+- **Admin UI**: an update banner appears on every page — downloading with progress, then
+  **Restart & update** (with a Release notes link, **Later**, and **Skip this version**),
+  then "Restarting…" polling until the new version answers. Settings shows the current
+  version, **Last checked** and **Check now**.
+- **Admin API / MCP**: `GET /api/v1/admin/update` (`admin_update_info`) returns the state
+  (`current_version`, `status`, `latest`, `staged`, `download`, `ignored_version`,
+  `last_error`, …); `POST /api/v1/admin/update/check` (`admin_update_check`) checks now
+  and auto-downloads; `POST /api/v1/admin/update/apply` (`admin_update_apply`) returns 202
+  `{status:"applying", from_version, to_version, restart, restart_in_ms:300}` and schedules
+  the restart (with `[update] enabled = false` it is 409 `conflict`
+  `details.reason = "update_disabled"`); `POST /api/v1/admin/update/ignore`
+  (`admin_update_ignore`) with `{"version":"0.4.0"}` skips that version, and
+  `{"version":null}` clears `ignored_version`.
+
+```sh
+TOKEN=$(cat ~/.atomic-router/admin.token)
+curl -sS -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8789/api/v1/admin/update | jq .
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8789/api/v1/admin/update/check | jq .
+curl -sS -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8789/api/v1/admin/update/apply | jq .
+```
+
+- **Agents**: the MCP server adds one sentence to `instructions` naming
+  `admin_update_info`; while an update is known, every successful `tools/call` carries
+  `_meta["io.atomic-router/update"] = {"available", "version", "staged"}` and the
+  `search_tool` / `admin_connect_info` JSON gains an `"update"` object
+  (`available`, `current_version`, `version`, `staged`, `release_url`, `admin_url`).
+  Agents should offer the update; the Admin UI button is the primary way to apply.
+- **Restart behaviour**: apply answers 202 and restarts ~300 ms later after draining
+  in-flight requests for up to `[update] drain_timeout_s` (10 s). Under a login service
+  the process exits 75 and launchd/systemd starts the new binary; in the foreground it
+  `execv`s itself with the same arguments. The listeners stop and start (no
+  `SO_REUSEPORT`), so the restart is a short outage and long streams are cut after the
+  drain. If the new binary fails to boot more than twice, the boot guard restores the
+  previous binary (`rolled_back`) and exits 75 again. If a busy port moved the router on
+  restart, the banner says so — run `atomic-router connect`.
+- **Plugins**: with `[update] update_plugins = true` (default) every installed plugin
+  whose source is this repo's previous release tag
+  (`github:aimlapi/atomic-router:v<old>:<asset>`) is reinstalled from the new tag right
+  after the binary comes back (a v0.3.1 plugin is incompatible with the 0.4.0 host's
+  `atomic-router:provider@0.3.0` contract and is refreshed this way); a failure is
+  recorded as `plugin_error` and never rolls the binary back.
+- `[update] enabled = false` disables checks and downloads, and `POST /update/apply`
+  answers 409 `conflict` `details.reason = "update_disabled"`;
+  `check_interval_s = 0` keeps manual checks only. The full trust model is in
+  [`spec/security.md`](../spec/security.md); signing and the release workflow in
+  [`self-hosting.md`](./self-hosting.md#releases-and-update-signing).
+
+## 15. Usage analytics
+
+The Admin UI **Analytics** page and one admin op aggregate the request records: tokens,
+cost, latency and errors over a UTC time range, grouped by up to two dimensions and
+optionally bucketed by hour/day/week/month.
+
+- **Admin API**: `GET /api/v1/admin/analytics?source=requests&range=30d&bucket=day&group_by=model&order_by=cost_usd&order=desc&limit=100`.
+  Add `&format=csv` (or `Accept: text/csv`) for a CSV export (RFC 4180, at most 50 000
+  rows). `source=attempts` reads the attempt rows: provider (`plugin_id`), resolved model
+  (`provider_model`), tool/media (`entry`), `kind`, `status`, `error_code`,
+  `request_kind`. Requests and attempts are two views of the same money — never add the
+  two totals together (`Σ requests.cost_usd == Σ attempts.cost_usd`).
+- **MCP**: `admin_analytics_query` with the same arguments as JSON.
+- **Arguments**: `range` (`24h|7d|30d|90d|all`, default `30d`), `from`/`to` (RFC 3339 or
+  unix ms, `[from, to)` UTC), `bucket` (`none|hour|day|week|month`, default `none`),
+  `group_by` (≤ 2 dims: requests `model,kind,status,wire_format,error_code`; attempts
+  `plugin_id,provider_model,entry,kind,status,error_code,request_kind`), `order_by` /
+  `order`, `limit` 1..=500 (default 100), `percentiles` (`p50,p95,p99`, opt-in), and
+  filters `model`, `kind`, `request_kind`, `status`, `wire_format`, `error_code`,
+  `plugin_id`, `provider_model`, `entry` (comma list = OR).
+- **Response**: `totals` (always over the whole filtered range), flat `rows` (each row
+  carries `bucket_start` when bucketed and its dimension keys; an empty bucketless,
+  ungrouped query returns `rows: []`), `row_count`, `truncated`
+  (narrow the range or coarsen the bucket when true), `source`, `from`/`to` (ISO and ms).
+  Metrics: `requests`, `errors`, `error_rate`, `tokens_in`, `tokens_out`,
+  `cached_tokens_in`, `cost_usd`, `latency_ms_avg`, `latency_ms_max` (+ `attempts` for
+  `source=attempts`). `cost_usd` sums integer nano-USD, so it is exact to 9 decimals.
+
+```sh
+curl -sS -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8789/api/v1/admin/analytics?source=attempts&group_by=plugin_id&range=30d&order_by=cost_usd' | jq .
+curl -sS -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8789/api/v1/admin/analytics?source=requests&group_by=model&bucket=day&range=7d&format=csv' > analytics.csv
+```
+
+- **Retention**: analytics read hourly rollups kept for `[telemetry]
+  analytics_retention_days` (default 400, `0` = forever) and the raw records kept for
+  `[telemetry] retention_days` (default 30). A range older than the raw window is still
+  answered from the rollups; `percentiles` (raw `requests` rows, `status = ok`) are
+  limited to the last 30 days of the requested range and at most 1,000,000 ok request
+  values per aggregate (overflow → `null`), and rejected for `source=attempts` (400).
+- **Limits**: unknown dimensions, filters not valid for the source, bad timestamps or
+  `limit` outside 1..=500 are 400 `invalid_request` with `details.field`; a query that
+  takes longer than 3 s is `timeout` 504 (`analytics query exceeded the 3000 ms deadline`,
+  `details.deadline = "analytics_query_ms"`; the reader connection is interrupted, the
+  writer is never blocked). Attribution: `source=requests` uses the requested model name (aliases
+  stay as sent); `source=attempts` shows the provider that actually served the call and
+  the tool/media entry name, and counts `requests` as a per-group distinct count — a
+  request whose attempts fall in different groups is counted once in each, so rows and
+  totals may over-count across groups.
+
+## 16. Telemetry (planned, D255)
+
+**No telemetry is sent in v0.4.0.** Anonymous usage telemetry is design-only (D255):
+there is no client, no endpoint, no `[telemetry]` usage keys and no admin ops yet. The
+planned design sends one anonymous snapshot a day (`atomic_router.usage/1`, ≤ 2 KiB:
+version, OS/arch, run mode, request/error counts, surface and feature booleans — no
+prompts, keys, model names or user ids) to a first-party collector
+(`https://api.aimlapi.com/v1/oss/telemetry`, fallback
+`https://telemetry.aimlapi.com/v1/ping`) with a public write-only token; the payload is
+vendor-neutral, so a later release can switch to SigNoz or PostHog EU by config. Once
+shipped, opt out with `DO_NOT_TRACK=1`, `ATOMIC_ROUTER_NO_TELEMETRY=1`, `[telemetry]
+enabled = false` or the planned `atomic-router telemetry off` command. Until then there is no usage signal
+beyond the public GitHub release download counts (no client code, no personal data). The
+planned payload, what is never sent, retention and erasure:
+[`privacy.md`](./privacy.md).
+

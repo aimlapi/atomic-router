@@ -63,14 +63,14 @@ async fn p0_boot_first_run() {
     );
     assert_eq!(resolved.config_path, absent);
 
-    // The database exists at the configured path with user_version 4 (0004 dynamic
-    // catalogs/dependencies, D147/D148).
+    // The database exists at the configured path with user_version 6 (0005 analytics,
+    // 0006 timeout_ms; D147/D148/D248/D251).
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 4);
+    assert_eq!(version, 6);
     drop(conn);
 
     // admin.token: 64 hex chars, mode 0600, matches what the harness read.
@@ -169,7 +169,7 @@ fn p0_config_unknown_key_rejected() {
 #[test]
 fn p0_config_invalid_value_rejected() {
     let cases: [(&str, &str); 2] = [
-        ("[timeouts]\ntotal_ms = 0\n", "total_ms"),
+        ("[timeouts]\ntotal_ms = -1\n", "total_ms"),
         (
             "[limits]\nmax_instances = 4\nmax_realtime_sessions = 8\n",
             "max_realtime_sessions",
@@ -284,7 +284,7 @@ fn p0_config_paths_bootstrap() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 4);
+    assert_eq!(version, 6);
     // The existing --config file is not overwritten with the default.
     assert!(
         std::fs::read_to_string(&h.config_path)
@@ -314,7 +314,7 @@ fn p0_store_migration_0003_adds_media_output_preserving_rows() {
         .unwrap();
     }
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 4);
+    assert_eq!(db.user_version().unwrap(), 6);
     let old = db.get_record("old").unwrap().expect("pre-0003 row kept");
     assert_eq!(old.media_output, None);
     assert_eq!(old.prompt_tokens_router, None);
@@ -326,13 +326,13 @@ fn p0_store_migrations_cascade() {
     let path = dir.path().join("router.sqlite3");
 
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 4);
+    assert_eq!(db.user_version().unwrap(), 6);
     drop(db);
     // Migrations are idempotent.
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.user_version().unwrap(), 4);
-    assert_eq!(db.migrate().unwrap(), 4);
-    assert_eq!(db.user_version().unwrap(), 4);
+    assert_eq!(db.user_version().unwrap(), 6);
+    assert_eq!(db.migrate().unwrap(), 6);
+    assert_eq!(db.user_version().unwrap(), 6);
 
     let demo = PluginRow {
         id: "local:demo".to_string(),
@@ -344,7 +344,7 @@ fn p0_store_migrations_cascade() {
         sha256: "ab".to_string(),
         status: PluginStatus::Active,
         status_error: None,
-        contract: "atomic-router:provider@0.2.0".to_string(),
+        contract: "atomic-router:provider@0.3.0".to_string(),
         hosts: vec!["127.0.0.1".to_string()],
         installed_at: 1,
         updated_at: 1,

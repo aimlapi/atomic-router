@@ -1,16 +1,21 @@
-# atomic-router
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner/banner-readme.dark.png">
+    <img src="docs/assets/banner/banner-readme.light.png" alt="atomic-router — one local router for every agent" width="1280" height="360">
+  </picture>
+  <h1 align="center">atomic-router</h1>
+  <p align="center"><strong>One local Rust binary that every agent talks to — and that talks to everything an agent needs.</strong></p>
+  <p align="center">
+    <a href="https://github.com/aimlapi/atomic-router/actions/workflows/ci.yml"><img src="https://github.com/aimlapi/atomic-router/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+    <a href="https://github.com/aimlapi/atomic-router/releases/latest"><img src="https://img.shields.io/github/v/release/aimlapi/atomic-router" alt="Release"></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0"></a>
+    <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.100.1-orange.svg?logo=rust&logoColor=white" alt="Rust 1.100.1"></a>
+    <a href="https://github.com/aimlapi/atomic-router/releases"><img src="https://img.shields.io/github/downloads/aimlapi/atomic-router/total" alt="Downloads"></a>
+    <a href="https://github.com/aimlapi/atomic-router/discussions"><img src="https://img.shields.io/github/discussions/aimlapi/atomic-router" alt="Discussions"></a>
+  </p>
+</p>
 
-**One local Rust binary that every agent talks to — and that talks to everything an agent needs. OpenAI/Anthropic-compatible LLM surfaces, MCP tools, models, media and skills, with every provider a sandboxed WebAssembly plugin and your keys and usage records staying on your machine.**
-
-[![CI](https://github.com/aimlapi/atomic-router/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/aimlapi/atomic-router/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
-[![Rust 1.100.1](https://img.shields.io/badge/rust-1.100.1-orange.svg?logo=rust&logoColor=white)](rust-toolchain.toml)
-
-atomic-router runs on loopback with three listeners — data plane `http://127.0.0.1:8787`
-(OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio,
-decisions, images, realtime), MCP `http://127.0.0.1:8788/mcp` (Streamable HTTP) and admin
-REST + embedded admin UI `http://127.0.0.1:8789/` — one SQLite database in
-`~/.atomic-router/` and one Wasmtime host.
+OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio, decisions, images and realtime — plus one MCP endpoint with tools, media, admin ops and skills. Every provider is served by a sandboxed WebAssembly plugin; keys and usage records stay on your machine.
 
 ## Install
 
@@ -18,106 +23,109 @@ REST + embedded admin UI `http://127.0.0.1:8789/` — one SQLite database in
 curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh
 ```
 
-Detects Linux x86_64 or macOS (x86_64/arm64), verifies `SHA256SUMS`, installs to
-`$HOME/.local/bin` and sets up a login service that runs now and at every login
-(`ATOMIC_ROUTER_NO_SERVICE=1` skips the service; env vars: `ATOMIC_ROUTER_VERSION`,
-`ATOMIC_ROUTER_INSTALL_DIR`, `ATOMIC_ROUTER_START_TIMEOUT`, `ATOMIC_ROUTER_GITHUB_TOKEN`
-for private forks). Like any
-`curl | sh` installer, pin a version or download and read `install.sh` first — a pipeline
-hides a failed `curl` (use `curl -fsSL … -o /tmp/install.sh && sh /tmp/install.sh` or `set
--o pipefail`); it requires `HOME` and fails closed on a checksum mismatch. First boot writes
-`~/.atomic-router/{config.toml,admin.token,router.sqlite3}` and installs the eight shipped
-plugins from their GitHub release ids. Service units are per-config (unique launchd label
-and systemd unit name per config path, install-time `HOME`, `umask 0077`), install is idempotent, and state is
-private: 0700 dirs, 0600 files (database, token, config, plugin modules/data, logs).
+Detects Linux x86_64 or macOS (x86_64/arm64), verifies `SHA256SUMS`, installs to `~/.local/bin` and sets up a per-config login service that runs now and at every login. First boot writes `~/.atomic-router/{config.toml,admin.token,router.sqlite3}` and installs the `aimlapi` provider plugin. Install flags, private forks, service units and the `curl | sh` caveat → [`docs/self-hosting.md`](docs/self-hosting.md#install-and-private-forks).
 
 ## 60-second quickstart
 
-1. **Start it** — the installer already installed and started the service. Check with
-   `atomic-router service status` (running comes from `run.json` + `/healthz`, and it
-   prints the live addresses); logs are `~/.atomic-router/logs/` (0600). No service? Run
-   `atomic-router` (foreground) or `atomic-router service install`. If a port is busy the
-   router binds an OS-assigned port and logs the actual URLs; `atomic-router connect`
-   reads `<managed_dir>/run.json` and prints the live URLs (or the configured ones with a
-   note when no router is recorded).
-2. **Open the admin UI** at `http://127.0.0.1:8789/` and paste the token from
-   `~/.atomic-router/admin.token`. The **Connect** page shows the exact bound URLs, the
-   client API key rule and copy-paste snippets for Freehand, Claude Code, Cursor, the
-   OpenAI SDK and generic MCP.
-3. **Point an agent at it** — base URL `http://127.0.0.1:8787` (Anthropic:
-   `ANTHROPIC_BASE_URL=http://127.0.0.1:8787 ANTHROPIC_AUTH_TOKEN=atomic-router-local`;
-   OpenAI-style base `http://127.0.0.1:8787/v1`); MCP endpoint
-   `http://127.0.0.1:8788/mcp`. Any client key is accepted unless you set
-   `[auth] data_tokens` — then paste one of those tokens (data-plane snippets show
-   `<your data_token>` as a placeholder); `[mcp] require_token = true` requires the same
-   token on every `/mcp` request (otherwise `/mcp` stays any-key — its snippets keep the
-   `atomic-router-local` sample — and exposes all 20 admin tools).
-4. **Add a provider key** — Admin UI → Plugins → set `api_key` (or MCP
-   `admin_settings_set`); the plugin's dynamic catalog syncs in the background right away.
-   Keys needed: [`docs/keys-needed.md`](./docs/keys-needed.md). `[limits] budget_usd` caps
-   data-plane spend and MCP catalog tool calls; admin token file errors fail closed.
+1. **Check it is running** — `atomic-router service status` prints the live URLs (or run `atomic-router` in the foreground).
+2. **Open the admin UI** at `http://127.0.0.1:8789/` and paste the token from `~/.atomic-router/admin.token` — the Connect page shows copy-paste snippets for Freehand, Claude Code, Cursor, the OpenAI SDK and MCP.
+3. **Point a client at it** — base URL `http://127.0.0.1:8787` (`/v1` for OpenAI-style clients, `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` for Anthropic), MCP `http://127.0.0.1:8788/mcp`; any key is accepted unless you set `[auth] data_tokens`.
+4. **Add a provider key** — Admin UI → Plugins → set `api_key`; the dynamic catalog syncs in the background. Keys needed: [`docs/keys-needed.md`](docs/keys-needed.md).
 
-Media entries are MCP tools too — qualify an ambiguous name with the provider short name,
-e.g. `curl -sS http://127.0.0.1:8787/v1/images/generations -H 'Content-Type:
-application/json' -d '{"model":"fal:image_generate","prompt":"a red bicycle"}'`.
+```sh
+# after step 4 — one real request (an aimlapi chat model)
+curl -sS http://127.0.0.1:8787/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"deepseek/deepseek-v4.1-flash","messages":[{"role":"user","content":"Say hi in three words"}],"max_tokens":16}'
+```
 
-**Operations:** backups are `router.sqlite3` (SQLite `.backup`), `admin.token`,
-`config.toml` and `plugins/` (including `/data`), restored while stopped; a database-only
-restore re-fetches missing plugin modules from their recorded source id. See
-[`docs/self-hosting.md#backup-and-restore`](./docs/self-hosting.md#backup-and-restore).
+Ports and fallback, `atomic-router connect`, auth rules, MCP tokens and CORS → [`docs/usage.md`](docs/usage.md) · [`docs/self-hosting.md`](docs/self-hosting.md#ports-fallback-and-the-readiness-line).
 
-From a terminal, `atomic-router connect` prints the same URLs, key rule and snippets.
+## Admin UI
+
+![atomic-router admin UI](docs/assets/admin-ui.png)
+
+Admin UI at `http://127.0.0.1:8789/` — listeners, plugins, models, usage and records.
+
+## What you get
+
+| Surface | What |
+| --- | --- |
+| [LLM APIs](docs/usage.md#3-models-and-standardized-surfaces) | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio, decisions, images, realtime — one base URL; streaming keepalives and configurable timeouts |
+| [MCP](docs/usage.md#5-tools-and-media-over-mcp) | Streamable HTTP `/mcp`: catalog tools and media, `search_tool`, admin tools (plugins, models, records, update, analytics), 4 bundled skills + plugin skills |
+| [Wasm providers](docs/plugins.md) | 8 shipped — `aimlapi` installed by default, 7 more installed on demand; dynamic catalogs, dependencies, install from a GitHub release or a local `.wasm`; typed by [`wit/provider.wit`](wit/provider.wit) |
+| [Routing & spend](docs/usage.md#4-fallback-aliases-and-failover) | aliases, cross-family failover before the first content event, `[limits] budget_usd` caps, rate limits, price sort, per-attempt records |
+| [Local data](docs/usage.md#9-records-costs-and-budgets) | SQLite in `~/.atomic-router/` — usage, costs, latency, hourly analytics rollups; admin UI records, charts and CSV export; backup = copy 4 paths |
+| [Operations](docs/self-hosting.md) | per-config login service (launchd/systemd user), busy-port fallback, `connect`, logs, token rotation, signed auto-update |
+
+## Why atomic-router
+
+- **One binary, no runtime.** Rust + SQLite + one Wasmtime host — no Python venv, no Node, no Docker.
+- **Provider modules (plugins) are sandboxed wasm components.** A WIT-typed contract ([`wit/provider.wit`](wit/provider.wit)); write your own in any `wasm32-wasip2` language.
+- **Standard APIs first, MCP for everything else.** Chat, Responses, Messages, audio, decisions and realtime keep their own shape; tools, media and skills arrive over MCP with search and prices.
+- **Local-first by construction.** Loopback listeners, a 0700 state dir with 0600 files, and prompts that go only to the provider being called.
+- **Spend you can see.** Budget caps, rate limits, aliases and failover — every attempt recorded with its cost.
 
 ## Plugins
 
-Every provider is one sandboxed WebAssembly component typed by
-`atomic-router:provider@0.2.0` ([`wit/provider.wit`](./wit/provider.wit)) — connector,
-models, tools, media, skills, prices, settings, dependencies and outbound host allowlist.
-Eight ship in this repo:
+| Plugin | Surfaces | Skill | Install |
+| --- | --- | --- | --- |
+| aimlapi | chat, embedding, decision, audio, realtime, image/video/audio tools | — | installed by default |
+| openrouter | chat, embedding | — | add via UI, API, MCP or config |
+| fal | media + dynamic endpoint catalog | — | add via UI, API, MCP or config |
+| monid | tools + dynamic endpoint catalog | `monid` | add via UI, API, MCP or config |
+| hirebase | 16 job-market tools | `hirebase` | add via UI, API, MCP or config |
+| atomic-mail | 14 `mail_*` tools | `atomic-mail` | add via UI, API, MCP or config |
+| jev | decision | — | add via UI, API, MCP or config |
+| jobs | 6 job-workflow tools; depends on hirebase, atomic-mail, jev | `jobs` | add via UI, API, MCP or config |
 
-- **aimlapi** — chat, embedding, decision, audio, realtime, image/video/audio tools; dynamic catalog.
-- **openrouter** — chat, embedding; dynamic catalog with pricing.
-- **fal** — media; eight curated entries plus the dynamic fal endpoint catalog and `fal_schema`.
-- **monid** — 8 static tools + dynamic endpoint catalog and the `monid` skill.
-- **hirebase** — 16 job-market tools and the `hirebase` skill.
-- **atomic-mail** — the hosted Atomic Mail MCP's 14 `mail_*` tools and the `atomic-mail` skill.
-- **jev** — decision (TypeSafe System One `noul`/`choice`/`score`/`box`), dynamic models.
-- **jobs** — six `jobs_*` application-workflow tools + `jobs` skill (job-text-aware matching and `limit: 0` estimate totals, validated profile, preview-before-send bound to a `preview_hash`); depends on hirebase, atomic-mail and jev.
-
-Install more (or your own) from a GitHub release asset (`github:org/repo:tag:asset`) or a
-local `.wasm`. Details and caveats: [`docs/plugins.md`](./docs/plugins.md).
+All eight ship in this repo; only `aimlapi` is installed at first boot. Install any other, or your own, from a GitHub release asset (`github:org/repo:tag:asset`) or a local `.wasm` — see [`docs/plugins.md`](docs/plugins.md).
 
 ## Skills
 
-Four bundled Agent Skills are served over MCP (`skills/list`, `skills/get`,
-`resources/read`) and live in [`skills/`](./skills/):
+Four bundled Agent Skills are served over MCP (`skills/list`, `skills/get`, `resources/read`) and live in [`skills/`](skills/):
 
 - `skill://router/atomic-router/SKILL.md` — using the running router: surfaces, MCP tools, admin, connect, costs.
 - `skill://router/atomic-router-plugins/SKILL.md` — plugins, dynamic catalogs, sync, dependencies.
 - `skill://router/atomic-router-security/SKILL.md` — caveats, risks, secrets, what leaves the machine.
 - `skill://router/add-a-plugin/SKILL.md` — build and install your own provider plugin.
 
-Plugin-bundled skills (`jobs`, `hirebase`, `monid`, `atomic-mail`) appear in `skills/list`
-too.
+Plugin-bundled skills (`monid`, `hirebase`, `atomic-mail`, `jobs`) appear in `skills/list` too.
+
+## Architecture
+
+```mermaid
+flowchart LR
+  clients[Clients] --> data["data plane :8787<br/>Chat · Responses · Messages · media"]
+  mcp["MCP :8788/mcp"] --> core[translation + routing]
+  admin["admin UI + REST :8789"] --> core
+  data --> core --> host[Wasmtime provider host] --> providers[wasm providers]
+  core --> sqlite[(SQLite records)]
+```
+
+One Wasmtime host, one SQLite store, three loopback listeners. Design and contracts: [`docs/architecture.md`](docs/architecture.md) · [`spec/README.md`](spec/README.md).
 
 ## Docs
 
-- [`docs/usage.md`](./docs/usage.md) — how to do everything: surfaces, requests, models, aliases/fallback, MCP tools, media, admin UI, records/costs, caveats.
-- [`docs/plugins.md`](./docs/plugins.md) — the plugins, catalogs, sync, dependencies, writing your own.
-- [`docs/self-hosting.md`](./docs/self-hosting.md) — service mode, ports, connect, exposing beyond loopback, Docker, backups, logs, uninstall.
-- [`docs/keys-needed.md`](./docs/keys-needed.md) — keys and credentials each workflow needs.
-- [`docs/architecture.md`](./docs/architecture.md) · [`docs/vision.md`](./docs/vision.md) · [`docs/decisions.md`](./docs/decisions.md) — design and ADR log.
-- [`spec/README.md`](./spec/README.md) — layered spec, provider contract, data shapes, security, implementation plan.
-- [`llms.txt`](./llms.txt) — compact LLM-friendly index · [`AGENTS.md`](./AGENTS.md) — rules for coding agents · [`CONTRIBUTING.md`](./CONTRIBUTING.md) — dev setup and change flow.
+| Doc | What |
+| --- | --- |
+| [`docs/usage.md`](docs/usage.md) | Surfaces, requests, models, aliases/fallback, MCP tools, media, admin UI, records/costs, caveats |
+| [`docs/plugins.md`](docs/plugins.md) | The eight plugins, catalogs, sync, dependencies, writing your own |
+| [`docs/self-hosting.md`](docs/self-hosting.md) | Install flags, service mode, ports, connect, exposure, Docker, backups, logs, uninstall |
+| [`docs/keys-needed.md`](docs/keys-needed.md) | Keys and credentials each workflow needs |
+| [`docs/privacy.md`](docs/privacy.md) | Anonymous usage telemetry: design, planned payload, opt-out (nothing is sent in v0.4.0) |
+| [`docs/architecture.md`](docs/architecture.md) · [`docs/vision.md`](docs/vision.md) · [`docs/decisions.md`](docs/decisions.md) | Design, target picture and the ADR log |
+| [`spec/README.md`](spec/README.md) | Layered spec, provider contract, data shapes, security, implementation plan |
+| [`llms.txt`](llms.txt) · [`AGENTS.md`](AGENTS.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) | LLM index, coding-agent rules, dev setup |
 
-## Contributing
+**No telemetry is sent in v0.4.0.** Anonymous usage telemetry is design-only this release; the planned daily snapshot and its opt-out (`DO_NOT_TRACK=1`) are in [`docs/privacy.md`](docs/privacy.md).
 
-Issues and pull requests are welcome. Questions and ideas go to
-[Discussions](https://github.com/aimlapi/atomic-router/discussions); bugs use the issue
-forms; report vulnerabilities privately per [`SECURITY.md`](./SECURITY.md). By
-participating you agree to the [`CODE_OF_CONDUCT.md`](./CODE_OF_CONDUCT.md). Need a hand?
-See [`SUPPORT.md`](./SUPPORT.md).
+## Community
+
+Questions and ideas go to [Discussions](https://github.com/aimlapi/atomic-router/discussions); bugs use the [issue forms](https://github.com/aimlapi/atomic-router/issues/new/choose); good starting points carry [`good first issue`](https://github.com/aimlapi/atomic-router/labels/good%20first%20issue). Report vulnerabilities privately per [`SECURITY.md`](SECURITY.md); participation follows the [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md); help is in [`SUPPORT.md`](SUPPORT.md).
+
+If atomic-router saves you a config file or two, a star helps others find it.
 
 ## License
 
-Licensed under the [Apache License, Version 2.0](./LICENSE).
+[Apache License 2.0](LICENSE) · made by [AI/ML API](https://aimlapi.com).

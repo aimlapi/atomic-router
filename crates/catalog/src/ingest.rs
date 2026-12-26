@@ -21,6 +21,17 @@ pub struct Prepared {
     pub models: Vec<ModelRow>,
     pub entries: Vec<EntryRow>,
     pub skills: Vec<SkillRow>,
+    /// Per-model `timeout_ms` overrides keyed by `(surface, declared_name)` (D248).
+    pub model_timeouts: Vec<(Surface, String, Option<i64>)>,
+    /// Per-entry `timeout_ms` overrides keyed by `(kind, local_name)` (D248).
+    pub entry_timeouts: Vec<(EntryKind, String, Option<i64>)>,
+}
+
+/// Parses an optional `timeout_ms` and clamps it to the 30-day ceiling (D248).
+fn timeout_ms_from(value: Option<&Value>) -> Option<i64> {
+    value
+        .and_then(Value::as_u64)
+        .map(|value| value.min(validate::MAX_TIMEOUT_MS) as i64)
 }
 
 fn internal(error: impl std::fmt::Display) -> RouterError {
@@ -221,6 +232,11 @@ pub fn prepare(
             .cloned()
             .unwrap_or_else(|| declared_name.clone());
         let scalar = sort_price(surface, &price);
+        prepared.model_timeouts.push((
+            surface,
+            declared_name.clone(),
+            timeout_ms_from(model.get("timeout_ms")),
+        ));
         prepared.models.push(ModelRow {
             plugin_key: plugin_key.to_string(),
             surface,
@@ -257,6 +273,11 @@ pub fn prepare(
         let price = parse_price(manifest.get("price").unwrap_or(&Value::Null))?;
         let surface: Surface = kind.into();
         let scalar = sort_price(surface, &price);
+        prepared.entry_timeouts.push((
+            kind,
+            local_name.clone(),
+            timeout_ms_from(manifest.get("timeout_ms")),
+        ));
         prepared.entries.push(EntryRow {
             plugin_key: plugin_key.to_string(),
             kind,
@@ -378,6 +399,14 @@ pub fn write_catalog(
         &prepared.skills,
     )
     .map_err(internal)?;
+    for (surface, declared_name, timeout_ms) in &prepared.model_timeouts {
+        db.set_model_timeout_ms(&plugin.plugin_key, *surface, declared_name, *timeout_ms)
+            .map_err(internal)?;
+    }
+    for (kind, local_name, timeout_ms) in &prepared.entry_timeouts {
+        db.set_entry_timeout_ms(&plugin.plugin_key, *kind, local_name, *timeout_ms)
+            .map_err(internal)?;
+    }
     Ok(())
 }
 
@@ -389,7 +418,7 @@ mod tests {
     fn descriptor(plugin_key: &str, name: &str) -> Value {
         let _ = plugin_key;
         json!({
-            "contract": "atomic-router:provider@0.2.0",
+            "contract": "atomic-router:provider@0.3.0",
             "models": [],
             "entries": [{
                 "kind": "tool",
@@ -442,7 +471,7 @@ mod tests {
             sha256: "ab".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.2.0".to_string(),
+            contract: "atomic-router:provider@0.3.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -490,7 +519,7 @@ mod tests {
             sha256: "ab".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.2.0".to_string(),
+            contract: "atomic-router:provider@0.3.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -514,6 +543,63 @@ mod tests {
         // Simulate another plugin owning `local_first__echo` by checking the owner map.
         let owners = db.entry_mcp_name_owners().unwrap();
         assert!(owners.contains(&("local_first__echo".to_string(), "local:first".to_string())));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn timeout_ms_is_clamped_and_carried_to_catalog_rows() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-timeout-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:t".to_string(),
+            plugin_key: "local:t".to_string(),
+            slug: "local_t".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/t.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.3.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let mut d = descriptor("local:t", "echo");
+        d["models"] = json!([{
+            "declared_name": "m",
+            "surface": "chat",
+            "capabilities": [],
+            "price": {"currency": "USD", "rules": []},
+            "timeout_ms": 9_999_999_999u64
+        }]);
+        d["entries"][0]["manifest"]["timeout_ms"] = json!(604_800_000);
+        let prepared = prepare(&db, "local:t", &d, 1).unwrap();
+        write_catalog(&db, &plugin, &prepared).unwrap();
+        let targets = db.chain_targets(Surface::Chat, "m").expect("chain targets");
+        assert_eq!(
+            targets[0].timeout_ms,
+            Some(atomic_router_shared::validate::MAX_TIMEOUT_MS as i64)
+        );
+        assert_eq!(
+            db.entry_timeout_ms("local:t", EntryKind::Tool, "echo")
+                .unwrap(),
+            Some(604_800_000)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

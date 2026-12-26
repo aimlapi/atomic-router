@@ -327,6 +327,7 @@ pub(super) fn entry_from_snapshot(entry: &SnapshotEntry) -> Entry {
             output_schema: None,
             tags: entry.tags.clone(),
             price: tool_price(),
+            timeout_ms: None,
         },
     }
 }

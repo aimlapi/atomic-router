@@ -1,4 +1,4 @@
-package atomic-router:provider@0.2.0;
+package atomic-router:provider@0.3.0;
 
 interface host-api {
   use types.{surface, provider-error, call-result};
@@ -63,6 +63,7 @@ interface types {
     surface: surface,
     capabilities: list<string>,
     price: price,
+    timeout-ms: option<u64>, // D248: entry attempt timeout, 0 = no deadline
   }
 
   record manifest {
@@ -72,6 +73,7 @@ interface types {
     output-schema: option<string>,
     tags: list<string>,
     price: price,
+    timeout-ms: option<u64>, // D248: entry attempt timeout, 0 = no deadline
   }
   record entry { kind: entry-kind, manifest: manifest }
 

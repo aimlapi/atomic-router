@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 use crate::Result;
 
@@ -23,14 +23,18 @@ const MIGRATIONS: &[(u32, &str)] = &[
         4,
         include_str!("../migrations/0004_dynamic_catalogs_dependencies.sql"),
     ),
+    (5, include_str!("../migrations/0005_analytics.sql")),
+    (6, include_str!("../migrations/0006_timeout_ms.sql")),
 ];
 
 /// Mode of the database and its sidecar files (`-wal`, `-shm`) (D135).
 pub const STATE_FILE_MODE: u32 = 0o600;
 
-/// The store: one connection serialized behind a mutex.
+/// The store: one writer connection serialized behind a mutex plus a dedicated
+/// read-only WAL reader connection for analytics queries (D251).
 pub struct Db {
     conn: Mutex<Connection>,
+    reader: Mutex<Connection>,
     path: PathBuf,
     /// Bumped on every catalog write; keys the in-memory entry-metadata cache (H-2).
     catalog_generation: AtomicU64,
@@ -55,18 +59,19 @@ impl Db {
         Ok(db)
     }
 
-    fn from_connection(conn: Connection, path: PathBuf) -> Result<Self> {
+    fn from_connection(mut conn: Connection, path: PathBuf) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
-        let db = Self {
+        migrate_conn(&mut conn)?;
+        let reader = open_reader(&path)?;
+        Ok(Self {
             conn: Mutex::new(conn),
+            reader: Mutex::new(reader),
             path,
             catalog_generation: AtomicU64::new(0),
             entry_rows_read: AtomicU64::new(0),
-        };
-        db.migrate()?;
-        Ok(db)
+        })
     }
 
     /// Sets the database file and its existing `-wal`/`-shm` sidecars to mode `0600`
@@ -80,17 +85,7 @@ impl Db {
     /// Applies pending migrations; idempotent. Returns the resulting schema version.
     pub fn migrate(&self) -> Result<u32> {
         let mut conn = self.lock();
-        let tx = conn.transaction()?;
-        let mut version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        for (target, sql) in MIGRATIONS {
-            if *target > version {
-                tx.execute_batch(sql)?;
-                tx.pragma_update(None, "user_version", *target)?;
-                version = *target;
-            }
-        }
-        tx.commit()?;
-        Ok(version)
+        migrate_conn(&mut conn)
     }
 
     /// The schema version stored in `PRAGMA user_version`.
@@ -103,6 +98,19 @@ impl Db {
         self.conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The dedicated read-only WAL reader connection (analytics reads, D251); never the
+    /// writer connection, so a long read does not block ingress or telemetry inserts.
+    pub fn reader(&self) -> MutexGuard<'_, Connection> {
+        self.reader
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The reader mutex itself (analytics bounds reader acquisition by the query deadline).
+    pub(crate) fn reader_mutex(&self) -> &Mutex<Connection> {
+        &self.reader
     }
 
     /// Monotonic counter bumped after every catalog write (entries/models/skills/plugin
@@ -129,6 +137,30 @@ impl Db {
         self.entry_rows_read
             .fetch_add(count as u64, Ordering::Relaxed);
     }
+}
+
+fn migrate_conn(conn: &mut Connection) -> Result<u32> {
+    let tx = conn.transaction()?;
+    let mut version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    for (target, sql) in MIGRATIONS {
+        if *target > version {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", *target)?;
+            version = *target;
+        }
+    }
+    tx.commit()?;
+    Ok(version)
+}
+
+/// Opens the dedicated read-only reader connection: `SQLITE_OPEN_READ_ONLY`,
+/// `PRAGMA query_only = ON`, the same busy timeout and the analytics SQL functions.
+fn open_reader(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    crate::analytics::register_functions(&conn)?;
+    Ok(conn)
 }
 
 /// Creates the database file `0600` before SQLite opens it when it does not exist yet.

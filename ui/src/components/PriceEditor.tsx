@@ -1,12 +1,7 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
+import { Button, Dialog, Icon, Input, Label, Select } from '../uikit';
 import { ApiError, errorMessage } from '../lib/api';
 import type { Price, PriceRule } from '../lib/types';
-import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
-import { Icon } from './ui/Icon';
-import { Input } from './ui/Input';
-import { Label } from './ui/Label';
-import { Select } from './ui/Select';
 
 const MEASURES = ['input_tokens', 'output_tokens', 'cached_input_tokens', 'requests', 'seconds', 'images', 'calls'];
 
@@ -101,7 +96,14 @@ export function PriceEditorDialog(props: {
         <Show when={props.pluginPrice}>
           {(price) => (
             <div class="rounded-lg border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-              Plugin price: <span class="font-medium text-foreground">{price().rules.length === 0 ? 'free' : price().rules.map((r) => `${r.rate} USD / ${r.per} ${r.measure}`).join(' · ')}</span>
+              Plugin price:{' '}
+              <span class="font-medium text-foreground">
+                {price().rules.length === 0
+                  ? 'free'
+                  : price()
+                      .rules.map((r) => `${r.rate} USD / ${r.per} ${r.measure}`)
+                      .join(' · ')}
+              </span>
             </div>
           )}
         </Show>
@@ -121,19 +123,19 @@ export function PriceEditorDialog(props: {
                   <div class="min-w-0 flex-1">
                     <Select
                       value={rule.measure}
-                      onChange={(event) => {
-                        const measure = event.currentTarget.value;
+                      ariaLabel="Measure"
+                      items={[...new Set([...MEASURES, rule.measure])].map((measure) => ({
+                        label: measure,
+                        value: measure,
+                      }))}
+                      onValueChange={(measure) => {
                         const previous = rule.measure;
                         update(index(), {
                           measure,
                           per: rule.per === defaultPer(previous) ? defaultPer(measure) : rule.per,
                         });
                       }}
-                    >
-                      <For each={[...new Set([...MEASURES, rule.measure])]}>
-                        {(measure) => <option value={measure}>{measure}</option>}
-                      </For>
-                    </Select>
+                    />
                   </div>
                   <Input
                     type="number"
@@ -156,14 +158,15 @@ export function PriceEditorDialog(props: {
                     value={rule.per}
                     onInput={(event) => update(index(), { per: event.currentTarget.valueAsNumber })}
                   />
-                  <button
-                    type="button"
-                    class="flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-destructive"
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="text-muted-foreground hover:text-destructive"
                     aria-label="Remove rule"
                     onClick={() => setRules((current) => current.filter((_, i) => i !== index()))}
                   >
-                    <Icon name="trash" class="size-4" />
-                  </button>
+                    <Icon name="ph:trash" class="size-4" />
+                  </Button>
                 </div>
               )}
             </For>
@@ -171,7 +174,7 @@ export function PriceEditorDialog(props: {
         </Show>
         <div>
           <Button variant="outline" size="sm" onClick={() => setRules((current) => [...current, blankRule()])}>
-            <Icon name="plus" />
+            <Icon name="ph:plus" />
             Add rule
           </Button>
         </div>

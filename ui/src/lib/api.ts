@@ -1,9 +1,15 @@
 // Typed client for the admin REST API under /api/v1/admin (spec/data-shapes.md §6).
 // Same-origin: the SPA is served by the admin listener itself, so paths are relative.
 
+import { analyticsSearchParams } from './analytics';
 import { signOut, token } from './auth';
+import { ignorePayload } from './update';
 import type {
   Alias,
+  AnalyticsQuery,
+  AnalyticsResponse,
+  UpdateApplyResponse,
+  UpdateInfo,
   ConnectInfo,
   ErrorBody,
   Items,
@@ -179,6 +185,16 @@ function recordQuery(filter: RecordFilter): Record<string, string | number | und
   };
 }
 
+/** Poll `/healthz` on the admin origin after an update apply (no auth). */
+export async function checkHealth(): Promise<boolean> {
+  try {
+    const response = await fetch('/healthz', { cache: 'no-store' });
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
 export const adminApi = {
   connect: {
     info: () => request<ConnectInfo>('/connect'),
@@ -240,6 +256,50 @@ export const adminApi = {
       request<ToolEntry>(`/tools/${enc(pluginId)}/${enc(kind)}/${enc(localName)}/price`, {
         method: 'DELETE',
       }),
+  },
+  update: {
+    info: () => request<UpdateInfo>('/update'),
+    check: () => request<UpdateInfo>('/update/check', { method: 'POST' }),
+    apply: () => request<UpdateApplyResponse>('/update/apply', { method: 'POST' }),
+    ignore: (version: string | null) =>
+      request<UpdateInfo>('/update/ignore', { method: 'POST', body: ignorePayload(version) }),
+  },
+  analytics: {
+    query: (args: AnalyticsQuery) =>
+      request<AnalyticsResponse>('/analytics', { query: Object.fromEntries(analyticsSearchParams(args)) }),
+    /** CSV export (REST `?format=csv`, D251; same args as the JSON query, MCP is JSON-only). */
+    exportCsv: async (args: AnalyticsQuery): Promise<string> => {
+      const params = analyticsSearchParams(args, 'csv');
+      const headers: Record<string, string> = { Accept: 'text/csv' };
+      const current = token();
+      if (current) headers.Authorization = `Bearer ${current}`;
+      let response: Response;
+      try {
+        response = await fetch(`${BASE}/analytics?${params.toString()}`, { headers });
+      } catch (error) {
+        throw new ApiError(0, 'network_error', error instanceof Error ? error.message : 'network error');
+      }
+      if (!response.ok) {
+        const text = await response.text();
+        let code = `http_${response.status}`;
+        let message = text || response.statusText || 'export failed';
+        try {
+          const parsed = JSON.parse(text) as ErrorBody;
+          if (parsed.error) {
+            code = parsed.error.code ?? code;
+            message = parsed.error.message ?? message;
+          }
+        } catch {
+          /* not JSON */
+        }
+        if (response.status === 401) {
+          signOut();
+          onUnauthorized?.();
+        }
+        throw new ApiError(response.status, code, message);
+      }
+      return await response.text();
+    },
   },
   records: {
     list: (filter: RecordFilter = {}) =>

@@ -41,13 +41,14 @@ sequenceDiagram
 
 ## Notes
 
-- `tools/list` puts `search_tool` first, then the 20 admin tools, then catalog entries
+- `tools/list` puts `search_tool` first, then the 25 admin tools, then catalog entries
   (D204); `search_tool` OR/prefix matching is described in `data-shapes.md` §6, and a
   zero-result response carries a `hint`.
 - **Opaque** (D26, D30, D66): the manifest supplies the MCP tool's `description` and
   `inputSchema`; the arguments JSON passes through unvalidated; the module encapsulates
   every multi-step exchange. One synchronous `complete` result within `tool_run_ms` (60 s)
-  or `media_ms` (300 s); no async run handle in v1.
+  or `media_ms` (300 s), unless the entry's `timeout_ms` overrides it (`0` = none, clamped
+  30 days, capped by `total_ms`, D248, D256); no async run handle in v1.
 - **Name resolution (D137):** `tools/call` resolves the exact/normalized registered
   `mcp_name` first, then the declared plugin-local `manifest.name` when exactly one entry
   has it; ambiguity returns `-32602` with the candidate registered names, a miss returns
@@ -64,7 +65,7 @@ sequenceDiagram
   (D204); default limit 10, clamped to 1..50; a zero-result response adds a `hint`. Its
   result is text content JSON `{"results":[{"name","description","plugin_id","score"}]}`
   where `name` is the registered `mcp_name` (data-shapes §6). `tools/list` order is
-  `search_tool`, then the 20 admin tools sorted by name, then catalog entries sorted by
+  `search_tool`, then the 25 admin tools sorted by name, then catalog entries sorted by
   `mcp_name`, page 100 (D204).
 - **Addressing rule (D90):** `surface = entry.kind` (deadline `tool_run_ms` for `tool`,
   `media_ms` for `media`), `entry = manifest.name` (plugin-local), payload is the full

@@ -3,16 +3,7 @@ import { For, Show, createEffect, createResource, createSignal, onCleanup } from
 import { DependencyBadges } from '../components/DependencyBadges';
 import { PageHeader } from '../components/PageHeader';
 import { RemovePluginDialog } from '../components/RemovePluginDialog';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Dialog } from '../components/ui/Dialog';
-import { DropdownMenu, DropdownMenuItem } from '../components/ui/DropdownMenu';
-import { Icon } from '../components/ui/Icon';
-import { Input } from '../components/ui/Input';
-import { Label } from '../components/ui/Label';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
+import { Badge, Button, DataTable, Dialog, DropdownMenu, DropdownMenuItem, EmptyState, ErrorState, Icon, Input, Label, Spinner, type Column } from '../uikit';
 import { adminApi, errorDependents, errorMessage } from '../lib/api';
 import { formatRelative, formatTimestamp, formatTtl, shortHash } from '../lib/format';
 import { pluginLabel, pluginPurpose } from '../lib/pluginHelp';
@@ -144,6 +135,140 @@ export function Plugins() {
     }
   };
 
+  const columns: Column<Plugin>[] = [
+    {
+      name: 'plugin',
+      label: 'Plugin',
+      render: (plugin) => (
+        <div class="max-w-[360px]">
+          <A
+            href={`/plugins/${encodeURIComponent(plugin.id)}`}
+            class="font-medium text-foreground hover:text-brand hover:underline"
+          >
+            {pluginLabel(plugin)}
+          </A>
+          <Show when={pluginPurpose(plugin)}>
+            <div class="mt-0.5 max-w-[360px] text-xs whitespace-normal text-muted-foreground">
+              {pluginPurpose(plugin)}
+            </div>
+          </Show>
+          <div class="mt-0.5 max-w-[320px] truncate font-mono text-xs text-muted-foreground" title={plugin.slug}>
+            {plugin.slug}
+          </div>
+          <Show when={plugin.sha256}>
+            <div class="max-w-[280px] truncate font-mono text-[11px] text-muted-foreground">
+              sha256 {shortHash(plugin.sha256, 16)}
+            </div>
+          </Show>
+          <Show when={plugin.dependencies.length > 0}>
+            <DependencyBadges
+              dependencies={plugin.dependencies}
+              missing={plugin.missing_dependencies}
+              class="mt-1.5 max-w-[300px]"
+            />
+          </Show>
+        </div>
+      ),
+    },
+    {
+      name: 'status',
+      label: 'Status',
+      render: (plugin) => (
+        <>
+          <Badge color={pluginStatusColor(plugin.status)}>{plugin.status}</Badge>
+          <Show when={plugin.status_error}>
+            <div
+              class="mt-1 max-w-[240px] truncate text-xs text-muted-foreground"
+              title={plugin.status_error ?? ''}
+            >
+              {plugin.status_error}
+            </div>
+          </Show>
+        </>
+      ),
+    },
+    {
+      name: 'version',
+      label: 'Version',
+      render: (plugin) => plugin.version ?? '—',
+    },
+    {
+      name: 'source',
+      label: 'Source',
+      render: (plugin) => <Badge color={plugin.source === 'github' ? 'blue' : 'gray'}>{plugin.source}</Badge>,
+    },
+    {
+      name: 'hosts',
+      label: 'Hosts',
+      render: (plugin) => (
+        <div class="max-w-[180px] truncate text-xs text-muted-foreground">
+          {plugin.hosts.length > 0 ? plugin.hosts.join(', ') : '—'}
+        </div>
+      ),
+    },
+    {
+      name: 'catalog',
+      label: 'Catalog',
+      render: (plugin) => (
+        <div class="max-w-[260px] whitespace-normal">
+          <Show when={plugin.catalog_ttl_s > 0} fallback={<Badge color="gray">static</Badge>}>
+            <Badge color="blue">dynamic</Badge>
+            <div class="mt-1 text-xs text-muted-foreground">TTL {formatTtl(plugin.catalog_ttl_s)}</div>
+          </Show>
+          <Show when={catalogState(plugin) === 'needs-settings'}>
+            <div class="mt-1.5 max-w-[260px] rounded-lg border border-warning/40 bg-warning/10 px-2 py-1 text-xs">
+              <div class="flex items-start gap-1">
+                <Icon name="ph:warning" class="mt-0.5 size-3.5 shrink-0 text-warning" />
+                <span class="whitespace-normal">{needsSettingsMessage(plugin)}</span>
+              </div>
+              <A
+                href={`/plugins/${encodeURIComponent(plugin.id)}?tab=settings`}
+                class="mt-0.5 inline-flex font-medium text-brand hover:underline"
+              >
+                Set {plugin.missing_settings.join(', ')} →
+              </A>
+            </div>
+          </Show>
+          <Show when={catalogState(plugin) === 'syncing'}>
+            <div class="mt-1 flex items-center gap-1.5 text-xs text-brand">
+              <Spinner class="size-3.5" />
+              Syncing…
+            </div>
+          </Show>
+          <Show
+            when={
+              catalogState(plugin) !== 'needs-settings' &&
+              catalogState(plugin) !== 'syncing' &&
+              (plugin.catalog_ttl_s === 0 || plugin.synced_at > 0)
+            }
+          >
+            <div class="mt-1 text-xs text-muted-foreground">{catalogCountsLabel(plugin)}</div>
+          </Show>
+          <Show when={plugin.catalog_ttl_s > 0 && plugin.synced_at > 0}>
+            <div class="mt-0.5 text-xs text-muted-foreground" title={formatTimestamp(plugin.synced_at)}>
+              synced {formatRelative(plugin.synced_at)}
+            </div>
+          </Show>
+          <Show when={plugin.sync_error}>
+            <div class="mt-1 flex items-center gap-1 text-xs text-destructive" title={plugin.sync_error ?? ''}>
+              <Icon name="ph:warning" class="size-3.5" />
+              <span class="max-w-[180px] truncate">{plugin.sync_error}</span>
+            </div>
+          </Show>
+        </div>
+      ),
+    },
+    {
+      name: 'installed_at',
+      label: 'Installed',
+      render: (plugin) => (
+        <span class="text-xs text-muted-foreground" title={formatTimestamp(plugin.installed_at)}>
+          {formatRelative(plugin.installed_at)}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div>
       <PageHeader
@@ -152,11 +277,11 @@ export function Plugins() {
         actions={
           <>
             <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
-              <Icon name="refresh" />
+              <Icon name="ph:arrow-clockwise" />
               Refresh
             </Button>
             <Button size="sm" onClick={openInstall}>
-              <Icon name="plus" />
+              <Icon name="ph:plus" />
               Install plugin
             </Button>
           </>
@@ -168,7 +293,7 @@ export function Plugins() {
       </Show>
 
       <Show when={plugins.loading && !plugins()}>
-        <Spinner label="Loading plugins…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading plugins…" />
       </Show>
 
       <Show when={plugins()}>
@@ -177,178 +302,51 @@ export function Plugins() {
             when={list().length > 0}
             fallback={
               <EmptyState
-                icon="plug"
+                icon="ph:plug"
                 title="No plugins installed"
                 description="Install a provider module by GitHub release id or by the absolute path of a .wasm file on this machine."
                 action={
                   <Button onClick={openInstall}>
-                    <Icon name="plus" />
+                    <Icon name="ph:plus" />
                     Install plugin
                   </Button>
                 }
               />
             }
           >
-            <Table>
-              <THead>
-                <TR class="border-0">
-                  <TH>Plugin</TH>
-                  <TH>Status</TH>
-                  <TH>Version</TH>
-                  <TH>Source</TH>
-                  <TH>Hosts</TH>
-                  <TH>Catalog</TH>
-                  <TH>Installed</TH>
-                  <TH class="text-right">Actions</TH>
-                </TR>
-              </THead>
-              <TBody>
-                <For each={list()}>
-                  {(plugin) => (
-                    <TR>
-                      <TD>
-                        <A
-                          href={`/plugins/${encodeURIComponent(plugin.id)}`}
-                          class="font-medium text-foreground hover:text-brand hover:underline"
-                        >
-                          {pluginLabel(plugin)}
-                        </A>
-                        <Show when={pluginPurpose(plugin)}>
-                          <div class="mt-0.5 max-w-[360px] text-xs text-muted-foreground">
-                            {pluginPurpose(plugin)}
-                          </div>
-                        </Show>
-                        <div
-                          class="mt-0.5 max-w-[320px] truncate font-mono text-xs text-muted-foreground"
-                          title={plugin.slug}
-                        >
-                          {plugin.slug}
-                        </div>
-                        <Show when={plugin.sha256}>
-                          <div class="max-w-[280px] truncate font-mono text-[11px] text-muted-foreground">
-                            sha256 {shortHash(plugin.sha256, 16)}
-                          </div>
-                        </Show>
-                        <Show when={plugin.dependencies.length > 0}>
-                          <DependencyBadges
-                            dependencies={plugin.dependencies}
-                            missing={plugin.missing_dependencies}
-                            class="mt-1.5 max-w-[300px]"
-                          />
-                        </Show>
-                      </TD>
-                      <TD>
-                        <Badge color={pluginStatusColor(plugin.status)}>{plugin.status}</Badge>
-                        <Show when={plugin.status_error}>
-                          <div class="mt-1 max-w-[240px] truncate text-xs text-muted-foreground" title={plugin.status_error ?? ''}>
-                            {plugin.status_error}
-                          </div>
-                        </Show>
-                      </TD>
-                      <TD class="whitespace-nowrap">{plugin.version ?? '—'}</TD>
-                      <TD>
-                        <Badge color={plugin.source === 'github' ? 'blue' : 'gray'}>{plugin.source}</Badge>
-                      </TD>
-                      <TD class="max-w-[180px] truncate text-xs text-muted-foreground">
-                        {plugin.hosts.length > 0 ? plugin.hosts.join(', ') : '—'}
-                      </TD>
-                      <TD class="whitespace-nowrap">
-                        <Show when={plugin.catalog_ttl_s > 0} fallback={<Badge color="gray">static</Badge>}>
-                          <Badge color="blue">dynamic</Badge>
-                          <div class="mt-1 text-xs text-muted-foreground">TTL {formatTtl(plugin.catalog_ttl_s)}</div>
-                        </Show>
-                        <Show when={catalogState(plugin) === 'needs-settings'}>
-                          <div class="mt-1.5 max-w-[260px] rounded-lg border border-warning/40 bg-warning/10 px-2 py-1 text-xs">
-                            <div class="flex items-start gap-1">
-                              <Icon name="alert" class="mt-0.5 size-3.5 shrink-0 text-warning" />
-                              <span class="whitespace-normal">{needsSettingsMessage(plugin)}</span>
-                            </div>
-                            <A
-                              href={`/plugins/${encodeURIComponent(plugin.id)}?tab=settings`}
-                              class="mt-0.5 inline-flex font-medium text-brand hover:underline"
-                            >
-                              Set {plugin.missing_settings.join(', ')} →
-                            </A>
-                          </div>
-                        </Show>
-                        <Show when={catalogState(plugin) === 'syncing'}>
-                          <div class="mt-1 flex items-center gap-1.5 text-xs text-brand">
-                            <Spinner class="size-3.5 py-0" />
-                            Syncing…
-                          </div>
-                        </Show>
-                        <Show
-                          when={
-                            catalogState(plugin) !== 'needs-settings' &&
-                            catalogState(plugin) !== 'syncing' &&
-                            (plugin.catalog_ttl_s === 0 || plugin.synced_at > 0)
-                          }
-                        >
-                          <div class="mt-1 text-xs text-muted-foreground">{catalogCountsLabel(plugin)}</div>
-                        </Show>
-                        <Show when={plugin.catalog_ttl_s > 0 && plugin.synced_at > 0}>
-                          <div
-                            class="mt-0.5 text-xs text-muted-foreground"
-                            title={formatTimestamp(plugin.synced_at)}
-                          >
-                            synced {formatRelative(plugin.synced_at)}
-                          </div>
-                        </Show>
-                        <Show when={plugin.sync_error}>
-                          <div class="mt-1 flex items-center gap-1 text-xs text-destructive" title={plugin.sync_error ?? ''}>
-                            <Icon name="alert" class="size-3.5" />
-                            <span class="max-w-[180px] truncate">{plugin.sync_error}</span>
-                          </div>
-                        </Show>
-                      </TD>
-                      <TD class="whitespace-nowrap text-xs text-muted-foreground" title={formatTimestamp(plugin.installed_at)}>
-                        {formatRelative(plugin.installed_at)}
-                      </TD>
-                      <TD class="text-right">
-                        <div class="flex items-center justify-end gap-1">
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            loading={busyId() === plugin.id}
-                            onClick={() => void refreshPlugin(plugin)}
-                            title={refreshTooltip(plugin)}
-                          >
-                            <Icon name="refresh" />
-                            Refresh
-                          </Button>
-                          <DropdownMenu
-                            trigger={
-                              <Button variant="ghost" size="icon" aria-label="Plugin actions">
-                                <Icon name="more" />
-                              </Button>
-                            }
-                          >
-                            <DropdownMenuItem
-                              icon="external"
-                              onSelect={() => navigate(`/plugins/${encodeURIComponent(plugin.id)}`)}
-                            >
-                              View details
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              icon="refresh"
-                              onSelect={() => void refreshPlugin(plugin)}
-                            >
-                              Refresh catalog
-                            </DropdownMenuItem>
-                            <DropdownMenuItem
-                              variant="destructive"
-                              onSelect={() => openRemove(plugin)}
-                            >
-                              Remove plugin
-                            </DropdownMenuItem>
-                          </DropdownMenu>
-                        </div>
-                      </TD>
-                    </TR>
-                  )}
-                </For>
-              </TBody>
-            </Table>
+            <DataTable
+              columns={columns}
+              data={list()}
+              rowKey={(plugin) => plugin.id}
+              actions={(plugin) => (
+                <>
+                  <Button
+                    variant="outline"
+                    size="xs"
+                    loading={busyId() === plugin.id}
+                    onClick={() => void refreshPlugin(plugin)}
+                    title={refreshTooltip(plugin)}
+                  >
+                    <Icon name="ph:arrow-clockwise" />
+                    Refresh
+                  </Button>
+                  <DropdownMenu triggerLabel="Plugin actions">
+                    <DropdownMenuItem
+                      icon="ph:arrow-square-out"
+                      onSelect={() => navigate(`/plugins/${encodeURIComponent(plugin.id)}`)}
+                    >
+                      View details
+                    </DropdownMenuItem>
+                    <DropdownMenuItem icon="ph:arrow-clockwise" onSelect={() => void refreshPlugin(plugin)}>
+                      Refresh catalog
+                    </DropdownMenuItem>
+                    <DropdownMenuItem variant="destructive" onSelect={() => openRemove(plugin)}>
+                      Remove plugin
+                    </DropdownMenuItem>
+                  </DropdownMenu>
+                </>
+              )}
+            />
           </Show>
         )}
       </Show>
@@ -384,7 +382,10 @@ export function Plugins() {
               GitHub release asset: <code>github:org/repo:tag:asset.wasm</code>. Local module: the absolute path of a{' '}
               <code>.wasm</code> file on the router's machine (the browser cannot upload bytes — the op reads a
               server-side path), e.g.{' '}
-              <code class="break-all">/Users/you/atomic-router/target/wasm32-wasip2/release/atomic_router_test_plugin.wasm</code>.
+              <code class="break-all">
+                /Users/you/atomic-router/target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
+              </code>
+              .
             </p>
           </div>
 
@@ -392,7 +393,7 @@ export function Plugins() {
             <div class="flex items-center justify-between">
               <Label>Settings (optional)</Label>
               <Button variant="ghost" size="xs" onClick={() => setPairs((p) => [...p, { key: '', value: '' }])}>
-                <Icon name="plus" />
+                <Icon name="ph:plus" />
                 Add setting
               </Button>
             </div>
@@ -400,7 +401,8 @@ export function Plugins() {
               when={pairs().length > 0}
               fallback={
                 <p class="text-xs text-muted-foreground">
-                  Applied before the install hook, as if set by <code>PUT /settings</code>. Unknown names are rejected.
+                  Applied before the install hook, as if set by <code>PUT /settings</code>. Unknown names are
+                  rejected.
                 </p>
               }
             >
@@ -415,7 +417,9 @@ export function Plugins() {
                         value={pair.key}
                         onInput={(event) =>
                           setPairs((list) =>
-                            list.map((item, i) => (i === index() ? { ...item, key: event.currentTarget.value } : item)),
+                            list.map((item, i) =>
+                              i === index() ? { ...item, key: event.currentTarget.value } : item,
+                            ),
                           )
                         }
                       />
@@ -426,18 +430,21 @@ export function Plugins() {
                         value={pair.value}
                         onInput={(event) =>
                           setPairs((list) =>
-                            list.map((item, i) => (i === index() ? { ...item, value: event.currentTarget.value } : item)),
+                            list.map((item, i) =>
+                              i === index() ? { ...item, value: event.currentTarget.value } : item,
+                            ),
                           )
                         }
                       />
-                      <button
-                        type="button"
-                        class="flex size-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-destructive"
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        class="size-9 shrink-0 text-muted-foreground hover:text-destructive"
                         aria-label="Remove setting"
                         onClick={() => setPairs((list) => list.filter((_, i) => i !== index()))}
                       >
-                        <Icon name="trash" class="size-4" />
-                      </button>
+                        <Icon name="ph:trash" class="size-4" />
+                      </Button>
                     </div>
                   )}
                 </For>

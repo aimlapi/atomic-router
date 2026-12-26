@@ -160,6 +160,7 @@ pub(super) fn entries() -> Vec<Entry> {
                 // is the estimated call cost; the module also reports `measures.usd` with
                 // the same value, which has no rule and costs 0 (no double count).
                 price: price_rules(&[("calls", spec.estimate_usd, 1.0)]),
+                timeout_ms: None,
             },
         })
         .collect()
@@ -915,7 +916,7 @@ mod tests {
     #[test]
     fn descriptor_validates_against_contract_limits() {
         let descriptor = crate::descriptor();
-        assert_eq!(descriptor.contract, "atomic-router:provider@0.2.0");
+        assert_eq!(descriptor.contract, "atomic-router:provider@0.3.0");
         assert!(descriptor.models.len() <= 8192);
         assert!(descriptor.entries.len() <= 8192);
         assert!(descriptor.settings.len() <= 64);

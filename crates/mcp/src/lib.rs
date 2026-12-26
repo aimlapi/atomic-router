@@ -35,7 +35,8 @@ use crate::server::McpServer;
 pub struct McpConfig {
     pub tool_run_ms: u64,
     pub media_ms: u64,
-    pub total_ms: u64,
+    /// Overall `tools/call` deadline (`None` = unlimited when `[timeouts] total_ms = 0`).
+    pub total_ms: Option<u64>,
     pub refresh_min_interval_ms: u64,
     pub body_limit_bytes: usize,
     /// `[mcp] reveal_secrets`: `admin_settings_list reveal=true` over MCP returns plaintext

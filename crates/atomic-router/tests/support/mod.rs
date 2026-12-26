@@ -115,7 +115,7 @@ fn server() -> &'static (String, Arc<ServerState>) {
 pub fn spawn_install_stub(label: &str) -> std::net::SocketAddr {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 18080));
     let mut last_error = None;
-    for _ in 0..20 {
+    for _ in 0..100 {
         match std::net::TcpListener::bind(addr) {
             Ok(listener) => {
                 listener.set_nonblocking(true).expect("nonblocking stub");
@@ -142,7 +142,7 @@ pub fn spawn_install_stub(label: &str) -> std::net::SocketAddr {
             }
             Err(error) => {
                 last_error = Some(error);
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
     }
@@ -465,9 +465,23 @@ async fn surface_get(
     .into_response()
 }
 
+/// The release tag whose GitHub asset paths serve the `crates/update` signing fixtures
+/// (`SHA256SUMS`, `SHA256SUMS.minisig` and the platform tarball) instead of the wasm.
+pub const UPDATE_FIXTURE_TAG: &str = "v9.9.9";
+
+/// The test-only minisign public key matching the update fixtures.
+pub const TEST_UPDATE_PUBKEY: &str = "untrusted comment: minisign public key 7DCD249CEBF0FF6C\nRWRs//DrnCTNffNX8hNlE4LRmsOVV18yjy5B6+NoFNo1+jGarQAaIEDb\n";
+
+/// The platform asset name the update fixtures are signed for.
+pub fn update_asset() -> String {
+    atomic_router_update::current_asset()
+        .expect("tests must run on a shipped target")
+        .to_string()
+}
+
 async fn github_asset(
     State(state): State<Arc<ServerState>>,
-    AxumPath((_org, _repo, _tag, _asset)): AxumPath<(String, String, String, String)>,
+    AxumPath((_org, _repo, tag, asset)): AxumPath<(String, String, String, String)>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let auth = headers
@@ -482,6 +496,27 @@ async fn github_asset(
             "not found",
         )
             .into_response();
+    }
+    if tag == UPDATE_FIXTURE_TAG {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../update/tests/fixtures");
+        let name = if asset == "SHA256SUMS" {
+            Some(format!("sums-{}", update_asset()))
+        } else if asset == "SHA256SUMS.minisig" {
+            Some(format!("sums-{}.minisig", update_asset()))
+        } else if asset == update_asset() {
+            Some("asset.tar.gz".to_string())
+        } else {
+            None
+        };
+        if let Some(name) = name
+            && let Ok(bytes) = std::fs::read(fixtures.join(&name))
+        {
+            return (
+                [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+                bytes,
+            )
+                .into_response();
+        }
     }
     let bytes = test_plugin_wasm_bytes();
     (

@@ -1,0 +1,12 @@
+{
+  "name": "atomic-router-scripts",
+  "private": true,
+  "type": "module",
+  "description": "Pinned tooling for repo scripts (banner rendering). Not part of the Rust workspace or the admin UI.",
+  "scripts": {
+    "render-banner": "node render-banner.mjs"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "2.6.2"
+  }
+}

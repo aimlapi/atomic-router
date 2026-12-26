@@ -1,15 +1,7 @@
-import { focusRing } from './ui/button-variants';
 import { Show, createEffect, createSignal } from 'solid-js';
+import { Badge, Button, Dialog, Icon, KitInput, Label, Toggle } from '../uikit';
 import { ApiError, errorMessage } from '../lib/api';
-import { cn } from '../lib/cn';
 import type { Setting } from '../lib/types';
-import { Badge } from './ui/Badge';
-import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
-import { Icon } from './ui/Icon';
-import { Input } from './ui/Input';
-import { Label } from './ui/Label';
-import { Switch } from './ui/Switch';
 
 const SECRET_MASK = '••••';
 
@@ -148,16 +140,20 @@ export function SettingEditorDialog(props: {
           )}
         </Show>
 
-        <Show when={setting()?.kind === 'bool'} fallback={
-          <div class="flex flex-col gap-1.5">
-            <Label for="setting-value">
-              {isMasked() ? 'New secret value' : 'Value'}
-            </Label>
-            <div class="relative">
-              <Input
+        <Show
+          when={setting()?.kind === 'bool'}
+          fallback={
+            <div class="flex flex-col gap-1.5">
+              <Label for="setting-value">{isMasked() ? 'New secret value' : 'Value'}</Label>
+              <KitInput
                 id="setting-value"
+                color="outlined"
+                size="md"
                 type={inputType()}
                 value={text()}
+                instant
+                onValueChange={(value) => setText(String(value))}
+                inputClass="font-mono"
                 placeholder={
                   isMasked()
                     ? '•••• (keep or type a new secret)'
@@ -165,39 +161,39 @@ export function SettingEditorDialog(props: {
                       ? `Default: ${setting()!.default}`
                       : 'Unset — leave empty for default'
                 }
-                class={setting()?.kind === 'secret' ? 'pr-10 font-mono' : 'font-mono'}
-                onInput={(event) => setText(event.currentTarget.value)}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') submit();
                 }}
+                suffix={
+                  <Show when={setting()?.kind === 'secret'}>
+                    <button
+                      type="button"
+                      class="flex items-center rounded-md p-1.5 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring/40"
+                      aria-label={reveal() ? 'Hide secret' : 'Show secret'}
+                      onClick={() => setReveal((value) => !value)}
+                    >
+                      <Icon name={reveal() ? 'ph:eye-slash' : 'ph:eye'} class="size-4" />
+                    </button>
+                  </Show>
+                }
               />
-              <Show when={setting()?.kind === 'secret'}>
-                <button
-                  type="button"
-                  class={cn('absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground', focusRing)}
-                  aria-label={reveal() ? 'Hide secret' : 'Show secret'}
-                  onClick={() => setReveal((value) => !value)}
-                >
-                  <Icon name={reveal() ? 'eye-off' : 'eye'} class="size-4" />
-                </button>
+              <p class="text-xs text-muted-foreground">
+                {{
+                  string: 'Any text.',
+                  secret: 'Stored as-is; masked in the list unless “Reveal secrets” is on.',
+                  number: 'A finite number, e.g. 30 or 0.5.',
+                  url: 'An absolute URL with a scheme, e.g. https://api.example.com.',
+                  bool: '',
+                }[setting()?.kind ?? 'string']}
+              </p>
+              <Show when={isMasked()}>
+                <p class="text-xs text-muted-foreground">
+                  A secret is already set. Leave the field empty to keep it, or type a value to replace it.
+                </p>
               </Show>
             </div>
-            <p class="text-xs text-muted-foreground">
-              {{
-                string: 'Any text.',
-                secret: 'Stored as-is; masked in the list unless “Reveal secrets” is on.',
-                number: 'A finite number, e.g. 30 or 0.5.',
-                url: 'An absolute URL with a scheme, e.g. https://api.example.com.',
-                bool: '',
-              }[setting()?.kind ?? 'string']}
-            </p>
-            <Show when={isMasked()}>
-              <p class="text-xs text-muted-foreground">
-                A secret is already set. Leave the field empty to keep it, or type a value to replace it.
-              </p>
-            </Show>
-          </div>
-        }>
+          }
+        >
           <div class="flex items-center justify-between gap-4 rounded-lg border border-border p-3">
             <div>
               <div class="text-sm font-medium">Value</div>
@@ -207,7 +203,7 @@ export function SettingEditorDialog(props: {
             </div>
             <div class="flex items-center gap-2">
               <span class="text-sm text-muted-foreground">{boolValue() ? 'true' : 'false'}</span>
-              <Switch checked={boolValue()} onChange={setBoolValue} label="Boolean value" />
+              <Toggle checked={boolValue()} onCheckedChange={setBoolValue} alt="Boolean value" />
             </div>
           </div>
         </Show>

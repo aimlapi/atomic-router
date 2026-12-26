@@ -1,14 +1,7 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
 import { PriceEditorDialog } from '../components/PriceEditor';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Icon } from '../components/ui/Icon';
-import { Input } from '../components/ui/Input';
-import { Select } from '../components/ui/Select';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
+import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
 import { adminApi, errorMessage } from '../lib/api';
 import { formatPrice, formatRelative, formatSortPrice, formatUsd } from '../lib/format';
 import { surfaceColor } from '../lib/status';
@@ -30,6 +23,10 @@ export function Models() {
     for (const model of models() ?? []) set.add(model.surface);
     return [...set].sort();
   });
+  const surfaceItems = () => [
+    { label: 'All surfaces', value: '' },
+    ...surfaces().map((item) => ({ label: item, value: item })),
+  ];
 
   const filtered = createMemo(() => {
     const q = query().trim().toLowerCase();
@@ -83,19 +80,88 @@ export function Models() {
 
   const operatorCount = () => (models() ?? []).filter((m) => m.price_source === 'operator').length;
 
+  const columns: Column<Model>[] = [
+    {
+      name: 'name',
+      label: 'Canonical name',
+      render: (model) => (
+        <>
+          <div class="font-mono text-xs font-medium">{model.name}</div>
+          <Show when={model.declared_name !== model.name}>
+            <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">declared: {model.declared_name}</div>
+          </Show>
+        </>
+      ),
+    },
+    {
+      name: 'surface',
+      label: 'Surface',
+      render: (model) => <Badge color={surfaceColor(model.surface)}>{model.surface}</Badge>,
+    },
+    {
+      name: 'plugin_key',
+      label: 'Plugin / declared',
+      render: (model) => (
+        <div class="max-w-[200px] truncate text-xs text-muted-foreground" title={model.plugin_id}>
+          {model.plugin_key}
+        </div>
+      ),
+    },
+    {
+      name: 'capabilities',
+      label: 'Capabilities',
+      render: (model) => (
+        <div class="flex max-w-[220px] flex-wrap gap-1">
+          <For each={model.capabilities ?? []}>
+            {(capability) => <Badge color="gray">{capability}</Badge>}
+          </For>
+        </div>
+      ),
+    },
+    {
+      name: 'price',
+      label: 'Price',
+      render: (model) => (
+        <div class="max-w-[300px]">
+          <div class="text-xs text-foreground">{formatPrice(model.price)}</div>
+          <div class="mt-1 flex items-center gap-1.5">
+            <Badge color={model.price_source === 'operator' ? 'amber' : 'gray'}>{model.price_source}</Badge>
+            <Show when={model.price_source === 'operator'}>
+              <span class="text-[11px] text-muted-foreground">plugin: {formatPrice(model.plugin_price)}</span>
+            </Show>
+          </div>
+        </div>
+      ),
+    },
+    {
+      name: 'sort_price',
+      label: 'Sort price',
+      align: 'right',
+      render: (model) => <span class="tabular-nums">{formatSortPrice(model.sort_price)}</span>,
+    },
+    {
+      name: 'refreshed_at',
+      label: 'Refreshed',
+      render: (model) => (
+        <span class="text-xs text-muted-foreground">{formatRelative(model.refreshed_at)}</span>
+      ),
+    },
+  ];
+
   return (
     <div>
       <PageHeader
         title="Models"
         description={
           <>
-            Catalog rows for standardized surfaces. <span class="font-medium text-foreground">{operatorCount()}</span> of{' '}
-            {(models() ?? []).length} rows carry an operator price override.
+            Catalog rows for standardized surfaces.{' '}
+            <span class="font-medium text-foreground">{operatorCount()}</span> of {(models() ?? []).length} rows carry
+            an operator price override.
           </>
         }
         actions={
           <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
-            <Icon name="refresh" />
+            <Icon name="ph:arrow-clockwise" />
             Refresh
           </Button>
         }
@@ -103,7 +169,7 @@ export function Models() {
 
       <div class="mb-4 flex flex-col gap-2 sm:flex-row">
         <div class="relative flex-1">
-          <Icon name="search" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+          <Icon name="ph:magnifying-glass" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
             placeholder="Filter by model, declared name, plugin or surface…"
             class="pl-9"
@@ -111,10 +177,13 @@ export function Models() {
             onInput={(event) => setQuery(event.currentTarget.value)}
           />
         </div>
-        <Select value={surface()} onChange={(event) => setSurface(event.currentTarget.value)} wrapperClass="sm:w-48">
-          <option value="">All surfaces</option>
-          <For each={surfaces()}>{(item) => <option value={item}>{item}</option>}</For>
-        </Select>
+        <Select
+          items={surfaceItems()}
+          value={surface()}
+          onValueChange={setSurface}
+          class="sm:w-48"
+          ariaLabel="Surface"
+        />
       </div>
 
       <Show when={models.error}>
@@ -122,7 +191,7 @@ export function Models() {
       </Show>
 
       <Show when={models.loading && !models()}>
-        <Spinner label="Loading models…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading models…" />
       </Show>
 
       <Show when={models()}>
@@ -130,7 +199,7 @@ export function Models() {
           when={filtered().length > 0}
           fallback={
             <EmptyState
-              icon="cpu"
+              icon="ph:cpu"
               title={(models() ?? []).length === 0 ? 'No models in the catalog' : 'No models match the filter'}
               description={
                 (models() ?? []).length === 0
@@ -154,92 +223,47 @@ export function Models() {
             />
           }
         >
-          <Table>
-            <THead>
-              <TR class="border-0">
-                <TH>Canonical name</TH>
-                <TH>Surface</TH>
-                <TH>Plugin / declared</TH>
-                <TH>Capabilities</TH>
-                <TH>Price</TH>
-                <TH class="text-right">Sort price</TH>
-                <TH>Refreshed</TH>
-                <TH class="text-right">Actions</TH>
-              </TR>
-            </THead>
-            <TBody>
-              <For each={filtered()}>
-                {(model) => (
-                  <TR>
-                    <TD>
-                      <div class="font-mono text-xs font-medium">{model.name}</div>
-                      <Show when={model.declared_name !== model.name}>
-                        <div class="mt-0.5 font-mono text-[11px] text-muted-foreground">declared: {model.declared_name}</div>
-                      </Show>
-                    </TD>
-                    <TD>
-                      <Badge color={surfaceColor(model.surface)}>{model.surface}</Badge>
-                    </TD>
-                    <TD class="max-w-[200px]">
-                      <div class="truncate text-xs text-muted-foreground" title={model.plugin_id}>
-                        {model.plugin_key}
-                      </div>
-                    </TD>
-                    <TD>
-                      <div class="flex max-w-[220px] flex-wrap gap-1">
-                        <For each={model.capabilities ?? []}>
-                          {(capability) => <Badge color="gray">{capability}</Badge>}
-                        </For>
-                      </div>
-                    </TD>
-                    <TD class="max-w-[300px]">
-                      <div class="text-xs text-foreground">{formatPrice(model.price)}</div>
-                      <div class="mt-1 flex items-center gap-1.5">
-                        <Badge color={model.price_source === 'operator' ? 'amber' : 'gray'}>{model.price_source}</Badge>
-                        <Show when={model.price_source === 'operator'}>
-                          <span class="text-[11px] text-muted-foreground">plugin: {formatPrice(model.plugin_price)}</span>
-                        </Show>
-                      </div>
-                    </TD>
-                    <TD class="text-right whitespace-nowrap tabular-nums">{formatSortPrice(model.sort_price)}</TD>
-                    <TD class="whitespace-nowrap text-xs text-muted-foreground">{formatRelative(model.refreshed_at)}</TD>
-                    <TD class="text-right">
-                      <div class="flex items-center justify-end gap-1">
-                        <Button
-                          variant="outline"
-                          size="xs"
-                          onClick={() => setPriceTarget(model)}
-                          title="Set an operator price"
-                        >
-                          <Icon name="dollar" />
-                          Price
-                        </Button>
-                        <Show when={model.price_source === 'operator'}>
-                          <Button
-                            variant="ghost"
-                            size="xs"
-                            loading={busyKey() === keyOf(model)}
-                            onClick={() => void resetPrice(model)}
-                            title={`Reset to plugin price (${formatUsd(model.sort_price)})`}
-                          >
-                            <Icon name="refresh" />
-                            Reset
-                          </Button>
-                        </Show>
-                      </div>
-                    </TD>
-                  </TR>
-                )}
-              </For>
-            </TBody>
-          </Table>
+          <DataTable
+            columns={columns}
+            data={filtered()}
+            rowKey={(model) => keyOf(model)}
+            actions={(model) => (
+              <>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setPriceTarget(model)}
+                  title="Set an operator price"
+                >
+                  <Icon name="ph:currency-dollar" />
+                  Price
+                </Button>
+                <Show when={model.price_source === 'operator'}>
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    loading={busyKey() === keyOf(model)}
+                    onClick={() => void resetPrice(model)}
+                    title={`Reset to plugin price (${formatUsd(model.sort_price)})`}
+                  >
+                    <Icon name="ph:arrow-clockwise" />
+                    Reset
+                  </Button>
+                </Show>
+              </>
+            )}
+          />
         </Show>
       </Show>
 
       <PriceEditorDialog
         open={priceTarget() !== null}
         title={`Set price — ${priceTarget()?.name ?? ''}`}
-        subtitle={priceTarget() ? `${priceTarget()!.plugin_id} · ${priceTarget()!.surface} · ${priceTarget()!.declared_name}` : ''}
+        subtitle={
+          priceTarget()
+            ? `${priceTarget()!.plugin_id} · ${priceTarget()!.surface} · ${priceTarget()!.declared_name}`
+            : ''
+        }
         initial={priceTarget()?.price ?? null}
         pluginPrice={priceTarget()?.plugin_price ?? null}
         onClose={() => setPriceTarget(null)}

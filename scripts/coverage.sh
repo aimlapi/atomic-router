@@ -2,9 +2,10 @@
 # Measure coverage for the host workspace.
 #
 # The integration tests spawn the real `atomic-router` binary and stop it with SIGTERM
-# (graceful exit flushes the LLVM profile); the eleven guest crates ship wasm32-wasip2
-# components and are excluded from the host workspace run, matching the AGENTS.md
-# verification command. Ready/boot waits get a generous default
+# (graceful exit flushes the LLVM profile); the eleven excluded crates
+# (`atomic-router-provider-sdk` plus the ten wasm guest crates) stay out of the host
+# workspace run, matching the AGENTS.md verification command. Ready/boot waits get a
+# generous default
 # (ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS=300000) because coverage-instrumented router
 # startup can exceed the 180 s test default on a slow runner.
 # Provider unit tests run separately (see the AGENTS.md sequence);

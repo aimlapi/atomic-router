@@ -1,0 +1,27 @@
+[package]
+name = "atomic-router-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+atomic-router-config = { path = "../config" }
+atomic-router-shared = { path = "../shared" }
+atomic-router-store = { path = "../store" }
+reqwest = { workspace = true, features = ["rustls"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["process", "io-util"] }
+tracing = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+minisign-verify = { workspace = true }
+semver = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

@@ -54,7 +54,7 @@ pub struct AdminOpMeta {
     pub schema: fn() -> Value,
 }
 
-/// The 20 admin routes (data-shapes §6): `(method, path pattern)`. Used by the fallback
+/// The 25 admin routes (data-shapes §6): `(method, path pattern)`. Used by the fallback
 /// to tell a wrong method (405) from an unknown path (404).
 const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/admin/plugins"),
@@ -89,10 +89,16 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/admin/records"),
     ("GET", "/api/v1/admin/records/{id}"),
     ("GET", "/api/v1/admin/connect"),
+    ("GET", "/api/v1/admin/update"),
+    ("POST", "/api/v1/admin/update/check"),
+    ("POST", "/api/v1/admin/update/apply"),
+    ("POST", "/api/v1/admin/update/ignore"),
+    ("GET", "/api/v1/admin/analytics"),
 ];
 
-/// Builds the admin listener router: the 20 ops, the admin 404/405 envelopes and the
-/// bearer check on every `/api/v1/admin/*` request.
+/// Builds the admin listener router: the 25 ops, the admin 404/405 envelopes, the CSV
+/// middleware for `/records` and `/analytics`, and the bearer check on every
+/// `/api/v1/admin/*` request.
 pub fn router(control: Arc<Control>) -> Router {
     let routes = Control::routes(Router::new())
         .fallback(fallback)
@@ -101,6 +107,10 @@ pub fn router(control: Arc<Control>) -> Router {
         .layer(from_fn_with_state(
             control.clone(),
             crate::records::csv_middleware,
+        ))
+        .layer(from_fn_with_state(
+            control.clone(),
+            crate::analytics::analytics_csv_middleware,
         ))
         .layer(from_fn_with_state(
             control.clone(),
@@ -359,9 +369,21 @@ pub async fn extract_args<T: DeserializeOwned>(
 
 /// `Ok(Output)` → 200 JSON body; `Err(RouterError)` → its admin envelope and status.
 pub fn result_response<T: Serialize>(result: Result<T, RouterError>) -> Response {
+    result_response_with_status(result, 200)
+}
+
+/// `Ok(Output)` → `ok_status` JSON body (`#[admin_op(status = 202)]`); `Err(RouterError)`
+/// → its admin envelope and status.
+pub fn result_response_with_status<T: Serialize>(
+    result: Result<T, RouterError>,
+    ok_status: u16,
+) -> Response {
     match result {
         Ok(output) => match serde_json::to_value(output) {
-            Ok(value) => (StatusCode::OK, axum::Json(value)).into_response(),
+            Ok(value) => {
+                let status = StatusCode::from_u16(ok_status).unwrap_or(StatusCode::OK);
+                (status, axum::Json(value)).into_response()
+            }
             Err(error) => error_response(&RouterError::new(ErrorKind::Internal, error.to_string())),
         },
         Err(error) => error_response(&error),

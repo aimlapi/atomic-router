@@ -321,6 +321,7 @@ pub(super) fn models_from_response(
                 surface,
                 capabilities,
                 price: model_price(surface, &row),
+                timeout_ms: None,
             })
         })
         .collect::<Vec<_>>();
@@ -558,6 +559,7 @@ pub(super) fn models_from_snapshot(contents: &str) -> Vec<Model> {
                 surface,
                 capabilities,
                 price,
+                timeout_ms: None,
             })
         })
         .collect()
@@ -626,6 +628,7 @@ pub(super) fn entry_from_tool(tool: &SnapshotTool) -> Entry {
             output_schema: None,
             tags: tool.tags.clone(),
             price: tool_price(),
+            timeout_ms: None,
         },
     }
 }

@@ -194,7 +194,15 @@ async fn spa_fallback(request: Request) -> Response {
         return json_error(status, body);
     }
     match request.method().as_str() {
-        "GET" | "HEAD" => index_response(),
+        "GET" | "HEAD" => {
+            // Any other committed file under `ui/dist` (e.g. `/fonts/*` referenced by the
+            // embedded CSS) is served from the embedded dist; unknown paths stay SPA routes.
+            if let Some(file) = lookup(request.uri().path().trim_start_matches('/')) {
+                file_response(file, "public, max-age=3600")
+            } else {
+                index_response()
+            }
+        }
         _ => json_error(StatusCode::METHOD_NOT_ALLOWED, METHOD_NOT_ALLOWED_BODY),
     }
 }

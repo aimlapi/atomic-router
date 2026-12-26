@@ -14,6 +14,8 @@ pub struct Target {
     pub surface: Surface,
     pub declared_name: String,
     pub sort_price: f64,
+    /// Per-entry `timeout_ms` override (`None` = absent, D248).
+    pub timeout_ms: Option<i64>,
 }
 
 /// The routing result: the canonical model name after aliases and the ordered chain.
@@ -47,6 +49,7 @@ impl Facts for atomic_router_catalog::Catalog {
                     surface: target.surface,
                     declared_name: target.declared_name,
                     sort_price: target.sort_price,
+                    timeout_ms: target.timeout_ms,
                 })
                 .collect(),
         )
@@ -115,6 +118,7 @@ mod tests {
             surface: Surface::Chat,
             declared_name: declared.to_string(),
             sort_price: price,
+            timeout_ms: None,
         }
     }
 

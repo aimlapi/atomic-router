@@ -1,14 +1,7 @@
 import { Show, createSignal } from 'solid-js';
-import { CopyButton } from '../components/ui/CopyButton';
-import { Button } from '../components/ui/Button';
-import { focusRing } from '../components/ui/button-variants';
-import { Icon } from '../components/ui/Icon';
-import { Input } from '../components/ui/Input';
-import { Label } from '../components/ui/Label';
-import { ApiError, errorMessage } from '../lib/api';
-import { checkToken } from '../lib/api';
+import { AppLogoMark, Button, Card, Copy, Icon, KitInput, Label } from '../uikit';
+import { ApiError, checkToken, errorMessage } from '../lib/api';
 import { signIn } from '../lib/auth';
-import { cn } from '../lib/cn';
 
 export function Login() {
   const [value, setValue] = createSignal('');
@@ -47,26 +40,27 @@ export function Login() {
       />
       <div class="relative z-10 w-full max-w-md">
         <div class="mb-6 flex flex-col items-center gap-3 text-center">
-          <div class="flex size-12 items-center justify-center rounded-xl bg-brand text-white shadow-lg shadow-brand/20">
-            <Icon name="branch" class="size-6" />
+          <div class="flex size-12 items-center justify-center rounded-xl border border-border bg-card">
+            <AppLogoMark class="size-7 text-foreground" />
           </div>
           <div>
-            <h1 class="text-2xl font-bold tracking-tight">atomic-router admin</h1>
+            <h1 class="text-2xl font-bold tracking-tight">atomic-router</h1>
+            <p class="mt-1 text-sm font-medium text-foreground">AI/ML API admin console</p>
             <p class="mt-1 text-sm text-muted-foreground">
               Plugins, models, tools, settings and request records — all on this binary.
             </p>
           </div>
         </div>
 
-        <div class="rounded-xl border border-border bg-card p-6 shadow-sm">
+        <Card class="p-6">
           <div class="mb-4 rounded-lg border border-brand/30 bg-brand/5 p-3">
             <div class="flex items-center gap-2 text-sm font-medium">
-              <Icon name="key" class="size-4 text-brand" />
+              <Icon name="ph:key" class="size-4 text-brand" />
               Read the admin token on this machine
             </div>
             <div class="mt-2 flex items-center justify-between gap-2 rounded-lg border border-border bg-background px-2.5 py-1.5">
               <code class="truncate font-mono text-xs">cat ~/.atomic-router/admin.token</code>
-              <CopyButton value="cat ~/.atomic-router/admin.token" label="Copy command" />
+              <Copy value="cat ~/.atomic-router/admin.token" label="Copy command" />
             </div>
             <p class="mt-1.5 text-xs text-muted-foreground">
               Default path. If <code class="text-foreground">[paths] managed_dir</code> is custom, run{' '}
@@ -77,33 +71,38 @@ export function Login() {
           <form onSubmit={submit} class="flex flex-col gap-4">
             <div class="flex flex-col gap-1.5">
               <Label for="admin-token">Admin token</Label>
-              <div class="relative">
-                <Input
-                  id="admin-token"
-                  type={show() ? 'text' : 'password'}
-                  autocomplete="off"
-                  spellcheck={false}
-                  placeholder="64 hex characters from admin.token"
-                  class="pr-10 font-mono"
-                  value={value()}
-                  onInput={(event) => setValue(event.currentTarget.value)}
-                />
-                <button
-                  type="button"
-                  class={cn('absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground', focusRing)}
-                  aria-label={show() ? 'Hide token' : 'Show token'}
-                  onClick={() => setShow((v) => !v)}
-                >
-                  <Icon name={show() ? 'eye-off' : 'eye'} class="size-4" />
-                </button>
-              </div>
+              <KitInput
+                id="admin-token"
+                color="outlined"
+                size="auth"
+                type={show() ? 'text' : 'password'}
+                autocomplete="off"
+                placeholder="64 hex characters from admin.token"
+                value={value()}
+                instant
+                onValueChange={(next) => setValue(String(next))}
+                inputClass="font-mono"
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') void submit();
+                }}
+                suffix={
+                  <button
+                    type="button"
+                    class="flex items-center rounded-md p-1.5 text-muted-foreground outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring/40"
+                    aria-label={show() ? 'Hide token' : 'Show token'}
+                    onClick={() => setShow((v) => !v)}
+                  >
+                    <Icon name={show() ? 'ph:eye-slash' : 'ph:eye'} class="size-4" />
+                  </button>
+                }
+              />
             </div>
             <Show when={error()}>
               <div
                 role="alert"
                 class="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/5 px-3 py-2 text-sm text-destructive"
               >
-                <Icon name="alert" class="mt-0.5 size-4" />
+                <Icon name="ph:warning" class="mt-0.5 size-4" />
                 <span class="break-words">{error()}</span>
               </div>
             </Show>
@@ -111,11 +110,11 @@ export function Login() {
               Sign in
             </Button>
           </form>
-        </div>
+        </Card>
 
         <div class="mt-4 rounded-xl border border-dashed border-border bg-muted/30 p-4 text-sm">
           <div class="flex items-center gap-2 font-medium">
-            <Icon name="key" class="size-4 text-brand" />
+            <Icon name="ph:key" class="size-4 text-brand" />
             First run?
           </div>
           <p class="mt-1.5 text-muted-foreground">

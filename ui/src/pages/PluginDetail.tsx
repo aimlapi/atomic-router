@@ -5,21 +5,13 @@ import { PageHeader } from '../components/PageHeader';
 import { PluginHelpCard } from '../components/PluginHelpCard';
 import { RemovePluginDialog } from '../components/RemovePluginDialog';
 import { SettingEditorDialog } from '../components/SettingEditor';
-import { Badge } from '../components/ui/Badge';
-import { Button } from '../components/ui/Button';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/Card';
-import { CopyButton } from '../components/ui/CopyButton';
-import { Icon } from '../components/ui/Icon';
-import { Spinner } from '../components/ui/Spinner';
-import { EmptyState, ErrorState } from '../components/ui/States';
-import { Table, TBody, TD, TH, THead, TR } from '../components/ui/Table';
-import { Tabs } from '../components/ui/Tabs';
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Copy, DataTable, EmptyState, ErrorState, Icon, Spinner, Tabs, type Column } from '../uikit';
 import { adminApi, errorDependents, errorMessage } from '../lib/api';
 import { formatPrice, formatRelative, formatTimestamp, formatTtl, prettyJson } from '../lib/format';
 import { pluginHelp, pluginLabel } from '../lib/pluginHelp';
 import { surfaceColor } from '../lib/status';
 import { toast } from '../lib/toast';
-import type { Setting } from '../lib/types';
+import type { DescriptorEntry, DescriptorModel, DescriptorSkill, Setting } from '../lib/types';
 import {
   SYNC_POLL_MS,
   catalogCountsLabel,
@@ -58,16 +50,13 @@ export function PluginDetail() {
   const [editing, setEditing] = createSignal<Setting | null>(null);
   const [editorOpen, setEditorOpen] = createSignal(false);
 
-  const [data, { refetch }] = createResource(
-    pluginId,
-    async (id) => {
-      const [detail, settings] = await Promise.all([
-        adminApi.plugins.get(id),
-        adminApi.settings.list(id).then((r) => r.items).catch(() => [] as Setting[]),
-      ]);
-      return { ...detail, settingRows: settings };
-    },
-  );
+  const [data, { refetch }] = createResource(pluginId, async (id) => {
+    const [detail, settings] = await Promise.all([
+      adminApi.plugins.get(id),
+      adminApi.settings.list(id).then((r) => r.items).catch(() => [] as Setting[]),
+    ]);
+    return { ...detail, settingRows: settings };
+  });
 
   const syncState = () => {
     const plugin = data()?.plugin;
@@ -151,10 +140,118 @@ export function PluginDetail() {
     setEditorOpen(true);
   };
 
+  const modelColumns: Column<DescriptorModel>[] = [
+    {
+      name: 'declared_name',
+      label: 'Declared name',
+      render: (model) => <span class="font-mono text-xs">{model.declared_name}</span>,
+    },
+    {
+      name: 'surface',
+      label: 'Surface',
+      render: (model) => <Badge color={surfaceColor(model.surface)}>{model.surface}</Badge>,
+    },
+    {
+      name: 'capabilities',
+      label: 'Capabilities',
+      render: (model) => (
+        <div class="flex flex-wrap gap-1">
+          <For each={model.capabilities ?? []}>{(capability) => <Badge color="gray">{capability}</Badge>}</For>
+        </div>
+      ),
+    },
+    {
+      name: 'price',
+      label: 'Plugin price',
+      render: (model) => <span class="text-xs text-muted-foreground">{formatPrice(model.price)}</span>,
+    },
+  ];
+
+  const entryColumns: Column<DescriptorEntry>[] = [
+    {
+      name: 'name',
+      label: 'Name',
+      render: (entry) => <span class="font-mono text-xs">{entry.manifest?.name}</span>,
+    },
+    {
+      name: 'kind',
+      label: 'Kind',
+      render: (entry) => <Badge color={entry.kind === 'media' ? 'amber' : 'brand'}>{entry.kind}</Badge>,
+    },
+    {
+      name: 'description',
+      label: 'Description',
+      render: (entry) => (
+        <span class="block max-w-[420px] text-sm whitespace-normal text-muted-foreground">
+          {entry.manifest?.description}
+        </span>
+      ),
+    },
+    {
+      name: 'tags',
+      label: 'Tags',
+      render: (entry) => (
+        <div class="flex flex-wrap gap-1">
+          <For each={entry.manifest?.tags ?? []}>{(tag) => <Badge color="gray">{tag}</Badge>}</For>
+        </div>
+      ),
+    },
+    {
+      name: 'price',
+      label: 'Price',
+      render: (entry) => <span class="text-xs text-muted-foreground">{formatPrice(entry.manifest?.price)}</span>,
+    },
+  ];
+
+  const settingColumns: Column<Setting>[] = [
+    {
+      name: 'name',
+      label: 'Name',
+      render: (setting) => <span class="font-mono text-xs">{setting.name}</span>,
+    },
+    {
+      name: 'kind',
+      label: 'Kind',
+      render: (setting) => <Badge color={setting.kind === 'secret' ? 'amber' : 'gray'}>{setting.kind}</Badge>,
+    },
+    {
+      name: 'required',
+      label: 'Required',
+      render: (setting) => (setting.required ? 'yes' : 'no'),
+    },
+    {
+      name: 'value',
+      label: 'Value',
+      render: (setting) => (
+        <span class="block max-w-[240px] truncate font-mono text-xs">
+          {setting.value === null ? <span class="text-muted-foreground">unset</span> : setting.value}
+        </span>
+      ),
+    },
+    {
+      name: 'default',
+      label: 'Default',
+      render: (setting) => (
+        <span class="block max-w-[180px] truncate font-mono text-xs text-muted-foreground">
+          {setting.default ?? '—'}
+        </span>
+      ),
+    },
+    {
+      name: 'description',
+      label: 'Description',
+      render: (setting) => (
+        <span class="block max-w-[280px] text-xs whitespace-normal text-muted-foreground">
+          {setting.description ?? '—'}
+        </span>
+      ),
+    },
+  ];
+
   return (
     <div>
       <A href="/plugins" class="mb-3 inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground">
-        <Icon name="arrow-left" class="size-4" />
+        <Icon name="ph:arrow-left" class="size-4" />
         Plugins
       </A>
 
@@ -163,7 +260,7 @@ export function PluginDetail() {
       </Show>
 
       <Show when={data.loading && !data()}>
-        <Spinner label="Loading plugin…" />
+        <Spinner class="size-6 text-muted-foreground" text="Loading plugin…" />
       </Show>
 
       <Show when={data()}>
@@ -184,7 +281,7 @@ export function PluginDetail() {
                     <Badge color={pluginStatusColor(plugin().status)}>{plugin().status}</Badge>
                     <Badge color={plugin().source === 'github' ? 'blue' : 'gray'}>{plugin().source}</Badge>
                     <span class="font-mono text-xs text-muted-foreground">{plugin().id}</span>
-                    <CopyButton value={plugin().id} label="Copy plugin id" />
+                    <Copy value={plugin().id} label="Copy plugin id" />
                   </div>
                 }
                 description={
@@ -204,11 +301,11 @@ export function PluginDetail() {
                       onClick={() => void refresh()}
                       title={refreshTooltip(plugin())}
                     >
-                      <Icon name="refresh" />
+                      <Icon name="ph:arrow-clockwise" />
                       {plugin().catalog_ttl_s > 0 ? 'Sync now' : 'Refresh'}
                     </Button>
                     <Button variant="danger" size="sm" onClick={() => void openRemove()}>
-                      <Icon name="trash" />
+                      <Icon name="ph:trash" />
                       Remove
                     </Button>
                   </>
@@ -219,7 +316,7 @@ export function PluginDetail() {
 
               <Show when={plugin().status_error}>
                 <div class="mb-4 flex items-start gap-2 rounded-xl border border-destructive/40 bg-destructive/5 px-4 py-3 text-sm">
-                  <Icon name="alert" class="mt-0.5 size-4 text-destructive" />
+                  <Icon name="ph:warning" class="mt-0.5 size-4 text-destructive" />
                   <div>
                     <div class="font-semibold text-destructive">Status error</div>
                     <div class="mt-0.5 break-words text-foreground">{plugin().status_error}</div>
@@ -229,17 +326,17 @@ export function PluginDetail() {
 
               <Show when={syncState() === 'needs-settings'}>
                 <div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
-                  <Icon name="alert" class="size-4 shrink-0 text-warning" />
+                  <Icon name="ph:warning" class="size-4 shrink-0 text-warning" />
                   <div class="min-w-0 flex-1">
                     <div class="font-semibold text-foreground">{needsSettingsMessage(plugin())}</div>
                     <div class="mt-0.5 text-muted-foreground">
                       Required settings unset:{' '}
-                      <span class="font-mono">{plugin().missing_settings.join(', ')}</span>. Only the static baseline is
-                      in the catalog until they are set.
+                      <span class="font-mono">{plugin().missing_settings.join(', ')}</span>. Only the static baseline
+                      is in the catalog until they are set.
                     </div>
                   </div>
                   <Button size="sm" onClick={() => setTab('settings')}>
-                    <Icon name="sliders" />
+                    <Icon name="ph:sliders-horizontal" />
                     Open settings
                   </Button>
                 </div>
@@ -247,7 +344,7 @@ export function PluginDetail() {
 
               <Show when={syncActive()}>
                 <div class="mb-4 flex items-start gap-2 rounded-xl border border-brand/40 bg-brand/5 px-4 py-3 text-sm">
-                  <Spinner class="size-4 shrink-0 py-0" />
+                  <Spinner class="mt-0.5 size-4 shrink-0 text-brand" />
                   <div>
                     <div class="font-semibold text-brand">
                       Syncing catalog…{elapsed() > 0 ? ` ${elapsed()}s` : ''}
@@ -262,7 +359,7 @@ export function PluginDetail() {
 
               <Show when={plugin().sync_error}>
                 <div class="mb-4 flex items-start gap-2 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
-                  <Icon name="alert" class="mt-0.5 size-4 text-warning" />
+                  <Icon name="ph:warning" class="mt-0.5 size-4 text-warning" />
                   <div>
                     <div class="font-semibold text-warning">Sync error</div>
                     <div class="mt-0.5 break-words text-foreground">{plugin().sync_error}</div>
@@ -298,27 +395,35 @@ export function PluginDetail() {
                       <InfoRow label="SHA-256" mono>
                         <span class="inline-flex items-center gap-1">
                           <span class="break-all">{plugin().sha256}</span>
-                          <CopyButton value={plugin().sha256} label="Copy sha256" />
+                          <Copy value={plugin().sha256} label="Copy sha256" />
                         </span>
                       </InfoRow>
                       <InfoRow label="Hosts">
-                        <Show when={plugin().hosts.length > 0} fallback={<span class="text-muted-foreground">none</span>}>
+                        <Show
+                          when={plugin().hosts.length > 0}
+                          fallback={<span class="text-muted-foreground">none</span>}
+                        >
                           <div class="flex flex-wrap gap-1.5">
                             <For each={plugin().hosts}>{(host) => <Badge color="gray">{host}</Badge>}</For>
                           </div>
                         </Show>
                       </InfoRow>
                       <InfoRow label="Installed" title={formatTimestamp(plugin().installed_at)}>
-                        {formatTimestamp(plugin().installed_at)} <span class="text-muted-foreground">({formatRelative(plugin().installed_at)})</span>
+                        {formatTimestamp(plugin().installed_at)}{' '}
+                        <span class="text-muted-foreground">({formatRelative(plugin().installed_at)})</span>
                       </InfoRow>
                       <InfoRow label="Updated">
-                        {formatTimestamp(plugin().updated_at)} <span class="text-muted-foreground">({formatRelative(plugin().updated_at)})</span>
+                        {formatTimestamp(plugin().updated_at)}{' '}
+                        <span class="text-muted-foreground">({formatRelative(plugin().updated_at)})</span>
                       </InfoRow>
                       <InfoRow label="Described">
                         {plugin().described_at ? formatTimestamp(plugin().described_at) : '—'}
                       </InfoRow>
                       <InfoRow label="Catalog">
-                        <Show when={plugin().catalog_ttl_s > 0} fallback={<span class="text-muted-foreground">static (no sync)</span>}>
+                        <Show
+                          when={plugin().catalog_ttl_s > 0}
+                          fallback={<span class="text-muted-foreground">static (no sync)</span>}
+                        >
                           <Badge color="blue">dynamic</Badge>{' '}
                           <span class="text-muted-foreground">
                             TTL {formatTtl(plugin().catalog_ttl_s)} ({plugin().catalog_ttl_s} s)
@@ -327,7 +432,10 @@ export function PluginDetail() {
                         <div class="mt-0.5 text-xs text-muted-foreground">{catalogCountsLabel(plugin())}</div>
                       </InfoRow>
                       <InfoRow label="Last sync">
-                        <Show when={plugin().catalog_ttl_s > 0} fallback={<span class="text-muted-foreground">—</span>}>
+                        <Show
+                          when={plugin().catalog_ttl_s > 0}
+                          fallback={<span class="text-muted-foreground">—</span>}
+                        >
                           <Show when={plugin().synced_at} fallback={<span class="text-muted-foreground">never</span>}>
                             {formatTimestamp(plugin().synced_at)}{' '}
                             <span class="text-muted-foreground">({formatRelative(plugin().synced_at)})</span>
@@ -339,7 +447,9 @@ export function PluginDetail() {
                           when={plugin().missing_settings.length > 0}
                           fallback={<span class="text-muted-foreground">none</span>}
                         >
-                          <span class="font-mono text-xs text-warning">{plugin().missing_settings.join(', ')}</span>
+                          <span class="font-mono text-xs text-warning">
+                            {plugin().missing_settings.join(', ')}
+                          </span>
                         </Show>
                       </InfoRow>
                       <InfoRow label="Sync error">
@@ -373,7 +483,7 @@ export function PluginDetail() {
                   when={models().length > 0}
                   fallback={
                     <EmptyState
-                      icon="cpu"
+                      icon="ph:cpu"
                       title="No models in the descriptor"
                       description={
                         descriptor() === null
@@ -383,36 +493,7 @@ export function PluginDetail() {
                     />
                   }
                 >
-                  <Table>
-                    <THead>
-                      <TR class="border-0">
-                        <TH>Declared name</TH>
-                        <TH>Surface</TH>
-                        <TH>Capabilities</TH>
-                        <TH>Plugin price</TH>
-                      </TR>
-                    </THead>
-                    <TBody>
-                      <For each={models()}>
-                        {(model) => (
-                          <TR>
-                            <TD class="font-mono text-xs">{model.declared_name}</TD>
-                            <TD>
-                              <Badge color={surfaceColor(model.surface)}>{model.surface}</Badge>
-                            </TD>
-                            <TD>
-                              <div class="flex flex-wrap gap-1">
-                                <For each={model.capabilities ?? []}>
-                                  {(capability) => <Badge color="gray">{capability}</Badge>}
-                                </For>
-                              </div>
-                            </TD>
-                            <TD class="max-w-[340px] text-xs text-muted-foreground">{formatPrice(model.price)}</TD>
-                          </TR>
-                        )}
-                      </For>
-                    </TBody>
-                  </Table>
+                  <DataTable columns={modelColumns} data={models()} rowKey={(model) => `${model.surface}:${model.declared_name}`} />
                 </Show>
               </Show>
 
@@ -421,44 +502,13 @@ export function PluginDetail() {
                   when={entries().length > 0}
                   fallback={
                     <EmptyState
-                      icon="wrench"
+                      icon="ph:wrench"
                       title="No tools or media entries"
                       description="Opaque entries declared by this plugin's descriptor show up here."
                     />
                   }
                 >
-                  <Table>
-                    <THead>
-                      <TR class="border-0">
-                        <TH>Name</TH>
-                        <TH>Kind</TH>
-                        <TH>Description</TH>
-                        <TH>Tags</TH>
-                        <TH>Price</TH>
-                      </TR>
-                    </THead>
-                    <TBody>
-                      <For each={entries()}>
-                        {(entry) => (
-                          <TR>
-                            <TD class="font-mono text-xs">{entry.manifest?.name}</TD>
-                            <TD>
-                              <Badge color={entry.kind === 'media' ? 'amber' : 'brand'}>{entry.kind}</Badge>
-                            </TD>
-                            <TD class="max-w-[420px] text-sm text-muted-foreground">{entry.manifest?.description}</TD>
-                            <TD>
-                              <div class="flex flex-wrap gap-1">
-                                <For each={entry.manifest?.tags ?? []}>
-                                  {(tag) => <Badge color="gray">{tag}</Badge>}
-                                </For>
-                              </div>
-                            </TD>
-                            <TD class="max-w-[240px] text-xs text-muted-foreground">{formatPrice(entry.manifest?.price)}</TD>
-                          </TR>
-                        )}
-                      </For>
-                    </TBody>
-                  </Table>
+                  <DataTable columns={entryColumns} data={entries()} rowKey={(entry) => `${entry.kind}:${entry.manifest?.name ?? ''}`} />
                 </Show>
               </Show>
 
@@ -467,7 +517,7 @@ export function PluginDetail() {
                   when={skills().length > 0}
                   fallback={
                     <EmptyState
-                      icon="book"
+                      icon="ph:book-open"
                       title="No skills bundled"
                       description="Skills are served over MCP at skill://<owner>/<skill>/SKILL.md."
                     />
@@ -475,7 +525,7 @@ export function PluginDetail() {
                 >
                   <div class="flex flex-col gap-4">
                     <For each={skills()}>
-                      {(skill) => (
+                      {(skill: DescriptorSkill) => (
                         <Card>
                           <CardHeader>
                             <div class="flex flex-wrap items-center gap-2">
@@ -512,55 +562,23 @@ export function PluginDetail() {
                   when={settingRows().length > 0}
                   fallback={
                     <EmptyState
-                      icon="sliders"
+                      icon="ph:sliders-horizontal"
                       title="No settings declared"
                       description="The plugin's descriptor declares no settings."
                     />
                   }
                 >
-                  <Table>
-                    <THead>
-                      <TR class="border-0">
-                        <TH>Name</TH>
-                        <TH>Kind</TH>
-                        <TH>Required</TH>
-                        <TH>Value</TH>
-                        <TH>Default</TH>
-                        <TH>Description</TH>
-                        <TH />
-                      </TR>
-                    </THead>
-                    <TBody>
-                      <For each={settingRows()}>
-                        {(setting) => (
-                          <TR>
-                            <TD class="font-mono text-xs">{setting.name}</TD>
-                            <TD>
-                              <Badge color={setting.kind === 'secret' ? 'amber' : 'gray'}>{setting.kind}</Badge>
-                            </TD>
-                            <TD>{setting.required ? 'yes' : 'no'}</TD>
-                            <TD class="max-w-[240px] truncate font-mono text-xs">
-                              {setting.value === null ? (
-                                <span class="text-muted-foreground">unset</span>
-                              ) : (
-                                setting.value
-                              )}
-                            </TD>
-                            <TD class="max-w-[180px] truncate font-mono text-xs text-muted-foreground">
-                              {setting.default ?? '—'}
-                            </TD>
-                            <TD class="max-w-[280px] text-xs text-muted-foreground">{setting.description ?? '—'}</TD>
-                            <TD class="text-right">
-                              <Button variant="outline" size="xs" onClick={() => openSetting(setting)}>
-                                <Icon name="pencil" />
-                                Edit
-                              </Button>
-                            </TD>
-                          </TR>
-                        )}
-                      </For>
-                    </TBody>
-                  </Table>
+                  <DataTable
+                    columns={settingColumns}
+                    data={settingRows()}
+                    rowKey={(setting) => setting.name}
+                    actions={(setting) => (
+                      <Button variant="outline" size="xs" onClick={() => openSetting(setting)}>
+                        <Icon name="ph:pencil-simple" />
+                        Edit
+                      </Button>
+                    )}
+                  />
                 </Show>
               </Show>
 
@@ -569,7 +587,7 @@ export function PluginDetail() {
                   when={descriptor()}
                   fallback={
                     <EmptyState
-                      icon="package"
+                      icon="ph:package"
                       title="No descriptor"
                       description="Incompatible plugins store no descriptor (descriptor is null)."
                     />

@@ -385,6 +385,8 @@ pub struct TargetRow {
     pub surface: Surface,
     pub declared_name: String,
     pub sort_price: f64,
+    /// Per-entry `timeout_ms` override from the descriptor (`None` = absent, D248).
+    pub timeout_ms: Option<i64>,
 }
 
 /// One ranked `search_tool` result (data-shapes §6 `SearchItem`).

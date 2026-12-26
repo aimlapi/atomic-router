@@ -22,6 +22,16 @@ jobs:
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
+  bans:
+    name: cargo deny bans
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: taiki-e/install-action@cargo-deny
+      - name: cargo deny check bans
+        run: cargo deny check bans
+
   ui:
     name: npm audit (production deps)
     runs-on: ubuntu-latest

@@ -397,7 +397,7 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "api_key_env",
         "mcp_servers",
         "MCP is admin",
-        "exposes all 20 admin_* tools",
+        "exposes all admin_* tools",
         "[mcp] require_token is on",
         "admin_settings_set",
         "your data_token",
@@ -435,6 +435,15 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "MCP plane stays any-key",
         "<chat-model>",
         "No chat model from a plugin with all settings configured yet",
+        // D251/D252 (v0.4): Analytics page, update banner/About UX and the UI kit chart.
+        "Analytics",
+        "Restart & update",
+        "Skip this version",
+        "Check now",
+        "--chart-1",
+        "Export CSV",
+        "Group by",
+        "Latency",
     ] {
         assert!(
             js.contains(needle),

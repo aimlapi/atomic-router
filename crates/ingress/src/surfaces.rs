@@ -30,7 +30,7 @@ use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 
 use crate::attempts::{self, AttemptFailure};
-use crate::{IngressState, errors, now_ms, routes};
+use crate::{IngressState, errors, now_ms, opt_ms, routes};
 
 /// Per-surface record and deadline constants (data-shapes §2, §5, §8).
 #[derive(Clone, Copy)]
@@ -81,7 +81,8 @@ pub(crate) async fn handle(
 ) -> Response {
     let props = props(&state, surface);
     let started_at = now_ms();
-    let total_deadline = tokio::time::Instant::now() + Duration::from_millis(state.config.total_ms);
+    let total_deadline =
+        opt_ms(state.config.total_ms).map(|duration| tokio::time::Instant::now() + duration);
     match run(
         state,
         request_id.clone(),
@@ -121,7 +122,7 @@ async fn decode_request(
     state: &IngressState,
     request: Request,
     surface: Surface,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<DecodedSurface, RouterError> {
     let content_type = request
         .headers()
@@ -143,7 +144,7 @@ async fn decode_request(
             ));
         }
         let (parts, body) = request.into_parts();
-        let bytes = match tokio::time::timeout_at(
+        let bytes = match crate::timeout_opt(
             total_deadline,
             axum::body::to_bytes(body, state.config.body_limit_bytes),
         )
@@ -158,10 +159,10 @@ async fn decode_request(
                     ),
                 )
             })?,
-            Err(_) => return Err(total_timeout_error()),
+            Err(()) => return Err(total_timeout_error()),
         };
         let rebuilt = Request::from_parts(parts, Body::from(bytes));
-        let parsed = tokio::time::timeout_at(total_deadline, async {
+        let parsed = crate::timeout_opt(total_deadline, async {
             let mut multipart = Multipart::from_request(rebuilt, state)
                 .await
                 .map_err(|error| {
@@ -218,7 +219,7 @@ async fn decode_request(
         .await;
         let (model, audio, language, prompt) = match parsed {
             Ok(result) => result?,
-            Err(_) => return Err(total_timeout_error()),
+            Err(()) => return Err(total_timeout_error()),
         };
         if model.is_empty() {
             return Err(
@@ -248,14 +249,14 @@ async fn decode_request(
             format!("{surface} requests must use Content-Type: application/json"),
         ));
     }
-    let raw = match tokio::time::timeout_at(
+    let raw = match crate::timeout_opt(
         total_deadline,
         routes::read_body(request, state.config.body_limit_bytes),
     )
     .await
     {
         Ok(result) => result?,
-        Err(_) => return Err(total_timeout_error()),
+        Err(()) => return Err(total_timeout_error()),
     };
     let body: Value = serde_json::from_slice(&raw).map_err(|error| {
         RouterError::new(
@@ -296,12 +297,12 @@ async fn plan_surface(
     state: &Arc<IngressState>,
     surface: Surface,
     model: &str,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<atomic_router_routing::Plan, RouterError> {
     match atomic_router_routing::plan(state.catalog.as_ref(), surface, model) {
         Ok(plan) => Ok(plan),
         Err(error) if error.kind == ErrorKind::UnknownModel => {
-            let refreshed = tokio::time::timeout_at(
+            let refreshed = crate::timeout_opt(
                 total_deadline,
                 lazy_refresh(
                     state.catalog.db(),
@@ -316,7 +317,7 @@ async fn plan_surface(
                 Ok(result) => {
                     result?;
                 }
-                Err(_) => return Err(total_timeout_error()),
+                Err(()) => return Err(total_timeout_error()),
             }
             atomic_router_routing::plan(state.catalog.as_ref(), surface, model)
         }
@@ -535,7 +536,7 @@ async fn invoke_surface(
     payload: &[u8],
     deadline_key: &'static str,
     deadline_ms: u64,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
     tracker: &attempts::CallTracker,
 ) -> Result<SurfaceInvoke, RouterError> {
     let slug = naming::slug(&target.plugin_key);
@@ -568,20 +569,27 @@ async fn invoke_surface(
         payload: payload.to_vec(),
         context: tracker.context.clone(),
     };
-    let outcome = tokio::time::timeout_at(
+    let attempt_deadline = match target.timeout_ms {
+        Some(0) => None,
+        Some(value) => Some(Duration::from_millis(
+            (value.max(0) as u64).min(atomic_router_shared::validate::MAX_TIMEOUT_MS),
+        )),
+        None => opt_ms(deadline_ms),
+    };
+    let outcome = crate::timeout_opt(
         total_deadline,
-        state.host.invoke(
+        state.host.invoke_with_deadline(
             &target.plugin_key,
             &wasm.bytes,
             &data_dir,
             &hosts,
             &invocation,
-            Duration::from_millis(deadline_ms),
+            attempt_deadline,
         ),
     )
     .await;
     match outcome {
-        Err(_elapsed) => {
+        Err(()) => {
             let failure = AttemptFailure::Timeout {
                 deadline: "total_ms",
             };
@@ -593,7 +601,11 @@ async fn invoke_surface(
                 HostError::Timeout => AttemptFailure::Timeout {
                     deadline: deadline_key,
                 },
-                other => attempts::classify_host_error(&target.plugin_id, other),
+                other => attempts::classify_host_error_with_deadline(
+                    &target.plugin_id,
+                    other,
+                    deadline_key,
+                ),
             };
             let draft = failure_draft(meta, &failure, None);
             Ok(SurfaceInvoke::Failed { failure, draft })
@@ -677,7 +689,7 @@ async fn run(
     surface: Surface,
     props: SurfaceProps,
     started_at: i64,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<Response, RouterError> {
     let DecodedSurface {
         model,
@@ -688,7 +700,7 @@ async fn run(
     let canonical_model = plan.canonical_model.clone();
     let payload_bytes = serde_json::to_vec(&payload)
         .map_err(|error| internal(format!("serialize {surface} request: {error}")))?;
-    let tracker = attempts::CallTracker::new(&request_id, total_deadline);
+    let tracker = attempts::CallTracker::new(&request_id, crate::tracker_deadline(total_deadline));
     let mut recorder = Recorder::new(
         state.clone(),
         tracker.clone(),
@@ -699,7 +711,7 @@ async fn run(
     );
     let mut last_failure: Option<AttemptFailure> = None;
     for target in &plan.targets {
-        if tokio::time::Instant::now() >= total_deadline {
+        if crate::past(total_deadline) {
             last_failure = Some(AttemptFailure::Timeout {
                 deadline: "total_ms",
             });

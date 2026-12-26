@@ -29,7 +29,7 @@ use crate::mcp::{Client, HostTransport, Transport};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.3.0";
 const DEFAULT_BASE_URL: &str = "https://mcp.atomicmail.ai/mcp";
 const CATALOG_TTL_S: u32 = 86400;
 const DATA_DIR: &str = "/data";

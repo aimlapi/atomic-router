@@ -4,7 +4,7 @@ use atomic_router_provider_sdk::atomic_router::provider::types::*;
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.3.0";
 
 fn descriptor() -> Descriptor {
     Descriptor {
@@ -27,6 +27,7 @@ fn descriptor() -> Descriptor {
                             per: 1.0,
                         }],
                     },
+                    timeout_ms: None,
                 },
             },
             Entry {
@@ -45,6 +46,7 @@ fn descriptor() -> Descriptor {
                             per: 1.0,
                         }],
                     },
+                    timeout_ms: None,
                 },
             },
         ],

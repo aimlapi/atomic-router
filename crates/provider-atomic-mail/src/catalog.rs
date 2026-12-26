@@ -146,6 +146,7 @@ pub(crate) fn snapshot_entries(tools: &[ToolRecord]) -> Vec<Entry> {
                         per: 1.0,
                     }],
                 },
+                timeout_ms: None,
             },
         })
         .collect()

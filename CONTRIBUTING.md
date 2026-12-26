@@ -29,9 +29,13 @@ conformance kit read `target/wasm32-wasip2/release/atomic_router_test_plugin.was
 ## Verification commands
 
 Run in this order. CI (`.github/workflows/ci.yml`) runs the Rust sequence below, then the
-UI checks (`npm ci`, `npm run build`, `npm run typecheck`, `npm run test` and the committed
-`ui/dist` freshness check), on every pull request and on pushes to `main`; the `verify` check is
-required on `main`.
+anti-slop gates (`shellcheck install.sh`, `cargo machete --skip-target-dir`) and the UI
+checks (`npm ci`, `npm run build`, `npm run typecheck`, `npm run test`, the committed
+`ui/dist` freshness check and `npm run arch && npm run knip && npm run dup`), plus the
+README banner freshness check (`npm ci --prefix scripts && node scripts/render-banner.mjs
+--check`); `cargo deny check bans` runs in the separate weekly `advisories` workflow. All
+of this runs on every pull request and on pushes to `main`; the `verify` check is required
+on `main`.
 
 ```sh
 cargo fmt --check
@@ -60,6 +64,14 @@ cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-rou
 cargo test -p atomic-router-conformance
 ```
 
+v0.4.0 anti-slop gates (D254; run alongside the sequence):
+
+```sh
+cargo machete --skip-target-dir
+cargo deny check bans
+shellcheck install.sh
+```
+
 Never use `cargo component build`: plain `cargo build --target wasm32-wasip2` uses rustc's
 bundled `wasm-component-ld` and produces the component (D112).
 
@@ -67,12 +79,18 @@ If you touched `ui/`, also rebuild and check the committed build output:
 
 ```sh
 cd ui && npm ci && npm run build && npm run typecheck && npm run test
+cd ui && npm run arch && npm run knip && npm run dup   # or: npm run check:arch
 cd .. && git diff --exit-code -- ui/dist
 ```
 
+The second UI line is the v0.4.0 anti-slop gate (D254): dependency-cruiser architecture,
+knip dead code/dependencies and jscpd duplication. If you touched the banner sources,
+check the committed PNGs: `npm ci --prefix scripts && node scripts/render-banner.mjs --check`.
+
 `ui/dist` is committed and embedded in the binary (`include_dir!`, D131); commit source and
 dist together. Host-workspace coverage: `scripts/coverage.sh --summary-only` (needs
-`cargo-llvm-cov`; same eleven guest-crate excludes; CI has a coverage job).
+`cargo-llvm-cov`; same eleven excluded crates — `atomic-router-provider-sdk` plus the ten
+wasm guest crates; CI has a coverage job).
 
 ## Change flow
 
@@ -105,16 +123,18 @@ dist together. Host-workspace coverage: `scripts/coverage.sh --summary-only` (ne
 
 ## Adding a provider plugin
 
-A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.2.0`
+A plugin is one wasm component typed by the WIT world `atomic-router:provider@0.3.0`
 ([`wit/provider.wit`](./wit/provider.wit)). The complete walkthrough is the agent skill
 [`skills/add-a-plugin/SKILL.md`](./skills/add-a-plugin/SKILL.md); the contract is
-[`spec/provider-contract.md`](./spec/provider-contract.md).
+[`spec/provider-contract.md`](./spec/provider-contract.md). Plugins built against the old
+`0.2.0` contract are incompatible with v0.4.0 (`status = incompatible`); reinstall or
+refresh them from the v0.4.0 release assets.
 
 1. Create `crates/provider-<name>` with package `atomic-router-provider-<name>`,
    `[lib] crate-type = ["cdylib"]`, `atomic-router-provider-sdk` plus workspace dependencies
    (exact `=x.y.z` pins), and `[lints] workspace = true`.
 2. Implement `describe` (must work with no settings and no network; `contract` exactly
-   `atomic-router:provider@0.2.0`), `install` if needed, and the generic `invoke`. Declare
+   `atomic-router:provider@0.3.0`), `install` if needed, and the generic `invoke`. Declare
    models, tool/media entries, skills, settings, prices and the exact outbound `hosts`.
 3. Add the crate to `[workspace] members` in the root `Cargo.toml`. Add an `ALLOWED` row in
    `crates/atomic-router/tests/workspace_deps.rs` and update the member-count assertion there;

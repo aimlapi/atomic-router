@@ -17,9 +17,13 @@ use serde_json::{Value, json};
 use atomic_router_telemetry::CallTracker;
 
 /// Per-request call attribution for one `tools/call` (D148): request id, shared attempt
-/// counter and nested `call-plugin` attempt buffer.
-pub fn call_tracker(request_id: &str, outer_deadline: tokio::time::Instant) -> CallTracker {
-    CallTracker::new(request_id, outer_deadline)
+/// counter and nested `call-plugin` attempt buffer. `outer_deadline` is `None` when
+/// `[timeouts] total_ms = 0` (no total deadline, D248).
+pub fn call_tracker(request_id: &str, outer_deadline: Option<tokio::time::Instant>) -> CallTracker {
+    let buffer = Arc::new(atomic_router_telemetry::AttemptBuffer::new());
+    let mut context = atomic_router_provider_host::CallContext::new(request_id, outer_deadline);
+    context.telemetry_sink = Some(buffer.clone());
+    CallTracker { context, buffer }
 }
 
 /// The FTS5 search tool's MCP name (router-owned, D70, D86).
@@ -49,7 +53,7 @@ pub fn search_tool_definition() -> Tool {
     tool
 }
 
-/// The 20 `admin_*` tools generated from the annotated admin functions (D63, D93, D190).
+/// The 25 `admin_*` tools generated from the annotated admin functions (D63, D93, D190, D247, D251).
 pub fn admin_tool_definitions() -> Vec<Tool> {
     Control::admin_ops()
         .into_iter()
@@ -75,7 +79,7 @@ pub fn catalog_tool_definition(mcp_name: &str, description: &str, input_schema: 
 }
 
 /// Every MCP tool in `tools/list` order (data-shapes §7, D204): `search_tool` first, then
-/// the 20 admin tools sorted by name, then the catalog entries sorted by `mcp_name`.
+/// the 25 admin tools sorted by name, then the catalog entries sorted by `mcp_name`.
 pub fn all_tools(catalog: &Catalog) -> Result<Vec<Tool>, RouterError> {
     let mut tools: Vec<Tool> = vec![search_tool_definition()];
     let mut admin = admin_tool_definitions();
@@ -530,7 +534,7 @@ mod large_catalog_tests {
             sha256: "00".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.2.0".to_string(),
+            contract: "atomic-router:provider@0.3.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -609,7 +613,7 @@ mod large_catalog_tests {
                 None => break,
             }
         }
-        assert_eq!(seen.len(), 21 + 5000);
+        assert_eq!(seen.len(), 26 + 5000);
         assert!(seen.contains(&entries[0].mcp_name));
         assert!(seen.contains(&entries[4999].mcp_name));
 
