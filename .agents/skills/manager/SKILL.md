@@ -59,9 +59,10 @@ or edits.
   the repo; tell children not to touch the memory vault.
 - Check how the harness gates per-worktree project instructions (trust) before relying on
   them. Discover flags from `--help`; do not assume another harness works the same way.
-- Append-only ADR logs merge by union; generated files (lockfiles, bundles) are rebuilt
-  after merge by one owner, not hand-merged.
-- Repo rules still bind: decisions as ADRs (append-only), docs stay true, unknowns go to
+- Append-only ADR cluster files under `docs/decisions/` merge by union; `docs/decisions.md`
+  is generated — never hand-resolved; re-run `scripts/gen-adr-index.py` after a merge.
+  Generated files (lockfiles, bundles) are rebuilt after merge by one owner, not hand-merged.
+- Repo rules still bind: decisions as ADRs (append-only cluster files, generated index), docs stay true, unknowns go to
   the ledger, and the change flow applies to the merged result.
 
 Sources: Anthropic orchestrator-workers and multi-agent research lessons; Cognition

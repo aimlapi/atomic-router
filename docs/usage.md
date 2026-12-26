@@ -434,7 +434,7 @@ called.
 Start here: [`architecture.md`](./architecture.md) · [`vision.md`](./vision.md) ·
 [`spec/README.md`](../spec/README.md) · [`spec/provider-contract.md`](../spec/provider-contract.md) ·
 [`spec/data-shapes.md`](../spec/data-shapes.md) · [`spec/security.md`](../spec/security.md) ·
-[`decisions.md`](./decisions.md) (the ADR log).
+[`decisions.md`](./decisions.md) (the generated ADR index; entries in [`decisions/`](./decisions/)).
 
 ## 11. Built for agents
 

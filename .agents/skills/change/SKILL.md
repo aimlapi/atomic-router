@@ -12,7 +12,8 @@ up to date (D51) — not a gate.
 
 1. **Do the work.** Implement the change.
 2. **Record the decision.** If you chose something (a trade-off, a new rule, a new shape),
-   append an ADR to `docs/decisions.md` — never edit an old entry.
+   append an ADR to the owning cluster file under `docs/decisions/` with the next free
+   `D<n>` — never edit an old entry. Regenerate the index with `scripts/gen-adr-index.py`.
 3. **Keep the docs true.** If `docs/architecture.md`, `docs/vision.md` or `spec/` now lies, fix
    it in the same change. `spec/` layers (L0 context → L1 containers → L2 components → L3
    flows → L4 tech) and their Mermaid diagrams are a reading aid, kept current.
@@ -23,7 +24,9 @@ up to date (D51) — not a gate.
 
 ## Checklist
 
-- [ ] ADR written if a decision was made; no old entry edited.
+- [ ] ADR written in the owning cluster file under `docs/decisions/` if a decision was made;
+      no old entry edited; `docs/decisions.md` regenerated.
+- [ ] `python3 scripts/gen-adr-index.py --check` and `python3 scripts/check-adr-refs.py --quiet` pass.
 - [ ] `docs/architecture.md` and `docs/vision.md` still true.
 - [ ] `spec/` layers / diagrams kept in step with the change (best-effort).
 - [ ] `spec/open-questions.md` updated.
