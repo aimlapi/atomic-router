@@ -4,7 +4,10 @@
 # The integration tests spawn the real `atomic-router` binary and stop it with SIGTERM
 # (graceful exit flushes the LLVM profile); the eleven guest crates ship wasm32-wasip2
 # components and are excluded from the host workspace run, matching the AGENTS.md
-# verification command. Provider unit tests run separately (see the AGENTS.md sequence);
+# verification command. Ready/boot waits get a generous default
+# (ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS=300000) because coverage-instrumented router
+# startup can exceed the 180 s test default on a slow runner.
+# Provider unit tests run separately (see the AGENTS.md sequence);
 # pass extra flags after `--` or as arguments, e.g.:
 #
 #   scripts/coverage.sh --summary-only
@@ -27,5 +30,7 @@ EXCLUDES=(
   --exclude atomic-router-provider-jev
   --exclude atomic-router-provider-jobs
 )
+
+export ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS="${ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS:-300000}"
 
 exec cargo llvm-cov --workspace "${EXCLUDES[@]}" "$@"
