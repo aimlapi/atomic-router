@@ -704,3 +704,35 @@ when a topic outgrows the ~40 KB review band.
 **Tests.** `python3 scripts/gen-adr-index.py --check`; `python3 scripts/check-adr-refs.py --quiet`;
 `python3 -m py_compile scripts/gen-adr-index.py scripts/check-adr-refs.py`; migration check:
 256 entries D1–D258 unique and bodies byte-identical to the pre-split log.
+
+---
+
+### D279. Design assets: README banner recomposed for GitHub width, AI/ML API mark as banner logo and favicon
+
+*2026-12-27*
+
+**Decision.** Rebuild the README banner at the same file set and dimensions (1280×360
+README dark/light, 1280×640 social) but composed for ~888 px GitHub README display: larger
+headline type, fewer/tighter chips, tighter safe area and vertical rhythm; the AI/ML API
+mark (the `AppLogoMark` hexagon/graph glyph on the `#2463EB` tile) replaces the old logo
+lockup in the banner and becomes `ui/public/favicon.svg` (with the existing
+`ui/index.html` icon link). Brand tokens stay those of `ui/src/styles/tokens.css`
+(`#2463EB`, dark/light palettes, Inter, contrast ≥ 4.5:1). `scripts/render-banner.mjs`
+assertions and `.agents/skills/design/SKILL.md` recipe are updated to the new sizes/type
+minimums; SVG and PNG are committed together and `node scripts/render-banner.mjs --check`
+must exit 0. `docs/assets/admin-ui.png` is retaken after the UI changes (integration);
+README claims/counts are finalized in the integration truth pass and README stays ≤ 150
+lines.
+
+**Why.** The previous README banner read thin and small at GitHub's rendered width and the
+product now has a brand mark to stand on; keeping SVG/PNG co-committed with a check keeps
+them current.
+
+**Cost.** Three PNG pairs re-rendered; design skill wording changes; README hero edited by
+the design stream while the rest stays integration-owned.
+
+**Refs.** `docs/assets/banner/*.svg`, `scripts/render-banner.mjs`,
+`.agents/skills/design/SKILL.md`, `ui/public/favicon.svg`, `ui/index.html`, `README.md`.
+
+**Tests.** `node scripts/render-banner.mjs --check`; PNG dimensions/size inspection; favicon
+render at 16/32 px.

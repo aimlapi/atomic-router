@@ -51,6 +51,7 @@ Rules:
 - [D146](decisions/01-foundations-and-provider-contract.md#d146-conformance-kit-budget-overrides-network-plugin-test-uses-generous-budgets) — Conformance kit budget overrides; network-plugin test uses generous budgets
 - [D154](decisions/01-foundations-and-provider-contract.md#d154-contract-020-host-core-caps-validation-migration-0004-sync-loop-token-helper-and-conformance-stream-1-of-d147d148) — Contract 0.2.0 host core: caps, validation, migration 0004, sync loop, token helper and conformance (Stream 1 of D147/D148)
 - [D155](decisions/01-foundations-and-provider-contract.md#d155-dynamic-sync-trigger-details-merge-cap-counting-and-token-scope-stream-1-completion) — Dynamic sync trigger details, merge cap counting and token scope (Stream 1 completion)
+- [D270](decisions/01-foundations-and-provider-contract.md#d270-provider-contract-040-host-owned-oauth-setting-kind-oauth-descriptor-oauth-config-token-via-get_setting) — Provider contract 0.4.0: host-owned OAuth, `setting-kind oauth`, descriptor `oauth-config`, token via `get_setting`
 
 ## Surfaces, wire formats, and realtime
 
@@ -107,6 +108,7 @@ Rules:
 - [D121](decisions/04-provider-aimlapi.md#d121-aimlapi-provider-every-surface--eight-opaque-toolmedia-entries) — aimlapi provider: every surface + eight opaque tool/media entries
 - [D122](decisions/04-provider-aimlapi.md#d122-aimlapi-provider-free-video_get-read-tools_search-limit-40-observed-media-default-prices) — aimlapi provider: free `video_get` read, `tools_search` limit 40, observed media default prices
 - [D158](decisions/04-provider-aimlapi.md#d158-provider-aimlapi-dynamic-catalog-modelstools-mapping-pricing-derivation-and-snapshot-stream-2b-of-d147) — `provider-aimlapi` dynamic catalog: models/tools mapping, pricing derivation and snapshot (Stream 2b of D147)
+- [D278](decisions/04-provider-aimlapi.md#d278-3d-generation-no-formal-standard--provider-aimlapi-mesh_generate-media-entry-only) — 3D generation: no formal standard — `provider-aimlapi` `mesh_generate` media entry only
 
 ## Providers: OpenRouter, fal, Monid
 
@@ -168,6 +170,11 @@ Rules:
 - [D221](decisions/09-plugins.md#d221-in-memory-wasm-module-cache-blocking-file-reads-off-tokio-workers) — In-memory wasm module cache; blocking file reads off tokio workers
 - [D245](decisions/09-plugins.md#d245-v031-zero-price-mcp-tools-bypass-the-budget-gate-plugin-remove-short-refs-version-v031) — v0.3.1: zero-price MCP tools bypass the budget gate, plugin remove short refs, version v0.3.1
 - [D249](decisions/09-plugins.md#d249-default-plugins-only-the-aimlapi-provider-installs-at-boot) — Default plugins: only the aimlapi provider installs at boot
+- [D261](decisions/09-plugins.md#d261-plugin-registries-github-repo-registryjson-schema-1-default-registry-trust-model) — Plugin registries: GitHub-repo `registry.json` schema 1, default registry, trust model
+- [D262](decisions/09-plugins.md#d262-plugin-repository-split-aimlapiatomic-router-plugins-vendored-sdk--wit-drift-check) — Plugin repository split: `aimlapi/atomic-router-plugins`, vendored SDK + WIT, drift check
+- [D263](decisions/09-plugins.md#d263-plugin-install-source-grammar-release-asset-url-and-file-primary-githubabsolute-path-aliases) — Plugin install source grammar: release asset URL and `file:` primary; `github:`/absolute-path aliases
+- [D265](decisions/09-plugins.md#d265-plugin-auto-updates-registry-first-candidates-compatibility-gate-manual-apply-sqlite-state) — Plugin auto-updates: registry-first candidates, compatibility gate, manual apply, SQLite state
+- [D273](decisions/09-plugins.md#d273-atomic-mail-agentic-plugin-and-the-contract-040-rebuild-of-all-plugins) — `atomic-mail-agentic` plugin and the contract 0.4.0 rebuild of all plugins
 
 ## Plugin dependencies, tool naming, and dynamic catalogs
 
@@ -180,6 +187,8 @@ Rules:
 - [D162](decisions/10-plugin-deps-and-catalogs.md#d162-remove-guard-admin-args-conformance-dependency-map-and-fixtures-stream-3) — Remove guard, admin args, conformance dependency map and fixtures (Stream 3)
 - [D218](decisions/10-plugin-deps-and-catalogs.md#d218-catalog-hot-path-entry-metadata-cache-keyset-paged-toolslist-single-row-get_tool) — Catalog hot path: entry-metadata cache, keyset-paged `tools/list`, single-row `get_tool`
 - [D219](decisions/10-plugin-deps-and-catalogs.md#d219-incremental-per-plugin-fts5-maintenance) — Incremental per-plugin FTS5 maintenance
+- [D267](decisions/10-plugin-deps-and-catalogs.md#d267-bounded-plugin-caches-lru-wasmcomponent-caches-single-flight-compile_async-wasmtime-disk-cache) — Bounded plugin caches: LRU wasm/component caches, single-flight `compile_async`, Wasmtime disk cache
+- [D268](decisions/10-plugin-deps-and-catalogs.md#d268-lazy-boot-persisted-descriptor-snapshot-background-sweep-due-time-catalog-sync-generation-caches) — Lazy boot: persisted descriptor snapshot, background sweep, due-time catalog sync, generation caches
 
 ## Boot config, settings, CLI, service mode, and connect
 
@@ -223,6 +232,8 @@ Rules:
 - [D227](decisions/12-security-and-limits.md#d227-sanitize-upstream-error-text-before-it-becomes-error_message) — Sanitize upstream error text before it becomes `error_message`
 - [D228](decisions/12-security-and-limits.md#d228-bounded-streaming-github-fetch-and-shared-http-client) — Bounded streaming GitHub fetch and shared HTTP client
 - [D248](decisions/12-security-and-limits.md#d248-streaming-keepalive-and-the-timeout-model-per-format-keepalive-frames-content-vs-wire-commit-new-defaults-per-entry-timeout_ms-opt-in-per-request-headers) — Streaming keepalive and the timeout model: per-format keepalive frames, content vs wire commit, new defaults, per-entry `timeout_ms`, opt-in per-request headers
+- [D269](decisions/12-security-and-limits.md#d269-scale-limits-config-metrics-and-the-pooling-allocator-decision-gated-on-the-n1000-benchmark) — Scale limits config, metrics and the pooling-allocator decision gated on the N=1000 benchmark
+- [D271](decisions/12-security-and-limits.md#d271-oauth-manager-discovery-dcr-pkce-grantsflows-storage-refresh-rotation-callback-security) — OAuth manager: discovery, DCR, PKCE, grants/flows storage, refresh rotation, callback security
 
 ## Storage, request records, usage analytics, and telemetry
 
@@ -257,6 +268,12 @@ Rules:
 - [D237](decisions/14-admin-api-and-ui.md#d237-admin-ui-friendly-overview-labels-accessibility-cluster-thead-class-merge-helper-tests) — Admin UI: friendly Overview labels, accessibility cluster, THead class merge, helper tests
 - [D252](decisions/14-admin-api-and-ui.md#d252-admin-ui-rebuilt-on-the-aimlapi-ui-kit-isolated-uisrcuikit-copy-new-analytics-updates-and-telemetry-surfaces) — Admin UI rebuilt on the aimlapi UI kit (isolated `ui/src/uikit/` copy), new Analytics, Updates and Telemetry surfaces
 - [D256](decisions/14-admin-api-and-ui.md#d256-v040-integration-decisions-rust-r_percentile-aggregate-no-sqlite-flag-admin_opstatus--202-mcp-option-deadlines--per-entry-timeout_ms-embedded-dist-file-serving) — v0.4.0 integration decisions: Rust `r_percentile` aggregate (no SQLite flag), `#\[admin_op(status = 202)\]`, MCP Option deadlines + per-entry `timeout_ms`, embedded dist file serving
+- [D264](decisions/14-admin-api-and-ui.md#d264-actionable-adminmcp-error-envelope-detailshint-detailsexample-detailsdocs) — Actionable admin/MCP error envelope: `details.hint`, `details.example`, `details.docs`
+- [D266](decisions/14-admin-api-and-ui.md#d266-plugin-update-wire--admin-ops-2629-pluginupdate-pluginupdates-update-all-outcomes) — Plugin update wire + admin ops 26–29: `Plugin.update`, `PluginUpdates`, update-all outcomes
+- [D272](decisions/14-admin-api-and-ui.md#d272-oauth-admin-surface-ops-3639-oauthstatus-callback-route-kind-oauth-settings) — OAuth admin surface: ops 36–39, `OauthStatus`, callback route, kind-`oauth` settings
+- [D275](decisions/14-admin-api-and-ui.md#d275-admin-ui-information-architecture-grouped-sidebar-instance-only-settings-connect-tabs) — Admin UI information architecture: grouped sidebar, instance-only Settings, Connect tabs
+- [D276](decisions/14-admin-api-and-ui.md#d276-floating-primitives-portal-to-documentbody-with-fixed-positioning-and-one-layer-scale) — Floating primitives portal to `document.body` with fixed positioning and one layer scale
+- [D277](decisions/14-admin-api-and-ui.md#d277-ui-docs-links-docslinkhelphint-one-anchor-map-in-uisrclibdocsts-anchor-guard-test) — UI docs links: `DocsLink`/`HelpHint`, one anchor map in `ui/src/lib/docs.ts`, anchor guard test
 
 ## MCP plane, tool search, tool resolution, and opaque tools
 
@@ -301,6 +318,7 @@ Rules:
 - [D246](decisions/16-docs-and-agent-process.md#d246-manager-workflow-skill-orchestrate-big-work-into-waves-with-isolated-children-gates-and-adversarial-review) — Manager workflow skill: orchestrate big work into waves with isolated children, gates and adversarial review
 - [D253](decisions/16-docs-and-agent-process.md#d253-public-presentation-readme-rewrite-bannersocial-assets-design-skill-repo-metadata) — Public presentation: README rewrite, banner/social assets, design skill, repo metadata
 - [D259](decisions/16-docs-and-agent-process.md#d259-decision-log-is-a-tree-of-semantic-cluster-files-with-a-generated-index) — Decision log is a tree of semantic cluster files with a generated index
+- [D279](decisions/16-docs-and-agent-process.md#d279-design-assets-readme-banner-recomposed-for-github-width-aiml-api-mark-as-banner-logo-and-favicon) — Design assets: README banner recomposed for GitHub width, AI/ML API mark as banner logo and favicon
 
 ## Release waves, truth passes, and CI hardening
 
@@ -333,5 +351,7 @@ Rules:
 - [D247](decisions/18-release-distribution-updates.md#d247-auto-update-github-release-check-signed-staged-binary-applyrestart-exit-75-or-execv-crash-loop-guard-plugin-update) — Auto-update: GitHub release check, signed staged binary, apply/restart (exit 75 or execv), crash-loop guard, plugin update
 - [D257](decisions/18-release-distribution-updates.md#d257-v040-review-wave-fixes-contract-030-header-clamps-update-restartverify-hardening-analytics-concurrency-mcp-arg-flexibility-ui-fixes-docscoherence-sweep) — v0.4.0 review-wave fixes: contract 0.3.0, header clamps, update restart/verify hardening, analytics concurrency, MCP arg flexibility, UI fixes, docs/coherence sweep
 - [D258](decisions/18-release-distribution-updates.md#d258-v040-release-version-bump-contract-030-default-plugin-tag-v040-release-contents-and-verification) — v0.4.0 release: version bump, contract 0.3.0 default plugin tag v0.4.0, release contents and verification
+- [D260](decisions/18-release-distribution-updates.md#d260-v050-release-train-contract-040-routerplugins-repo-boundary-versions) — v0.5.0 release train: contract 0.4.0, router/plugins repo boundary, versions
+- [D274](decisions/18-release-distribution-updates.md#d274-ci-e2e-smoke-script--loopback-stub--empty-network-namespace) — CI e2e smoke: script + loopback stub + empty network namespace
 
 <!-- END GENERATED -->

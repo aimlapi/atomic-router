@@ -328,3 +328,37 @@ mapping and schema, snapshot round-trip + atomic writer + absent/malformed fallb
 keyless no-op sync; `opaque.rs` dynamic entry acceptance and `tools_run_body` tool
 override; existing descriptor contract-limit test (448 models / 987 entries ≤ 8192 via
 live smoke); conformance kit on the wasm (generous budgets, keyless static baseline).
+
+---
+
+### D278. 3D generation: no formal standard — `provider-aimlapi` `mesh_generate` media entry only
+
+*2026-12-27*
+
+**Decision.** There is no formal 3D generation standard (OpenRouter 3D is an aggregator
+alpha, not a standard), so v0.5 adds **no** `Surface::ThreeD` and no WIT change. The only
+code change is `provider-aimlapi`'s `mesh_generate` media entry (`EntryKind::Media`, tags
+`["3d","media"]`, `timeout_ms: Some(1_800_000)`, default `meshy/meshy-6-image-to-3d`,
+supports `magic/image-to-3d`): `POST {base_url}/images/generations` with the requested
+fields, `face_count` → `target_polycount`, `image_url` → `front_image_url` for
+`magic/image-to-3d`, `output_format` must be `glb`; outcome extracts the GLB from
+`model_glb` → `model_urls.glb` → `model_mesh` → `data[0].url`, emits the upstream JSON as
+text, `measures.usd` from `usd_spent` else a static table (`meshy/*` 0.80,
+`magic/image-to-3d` 0.50), `measures.calls = 1`. `crates/shared/src/media.rs::scan_json`
+also picks `model_glb`, `model_mesh`, `model_urls` (prefer `glb`), `pbr_model`, `thumbnail`
+as `kind: "file"`. Dated research note `docs/research/2026-12-27-3d-generation-api.md`.
+The `/v1/3d/generations` shim (OpenRouter 3D alpha shape over media entries) is deferred
+and recorded as Q88; fal/openrouter 3D entries are a plugins-repo follow-up note only.
+
+**Why.** The provider already declares aimlapi 3D models but the opaque `mesh_outcome`
+dropped `model_glb`/`model_urls`, so results were unusable; a media entry fixes that with
+no wire surface invented before a standard exists.
+
+**Cost.** Clients must call 3D through MCP `tools/call` / media entries (no `/v1/3d`
+route yet); a future standard means a new surface or route.
+
+**Refs.** `crates/provider-aimlapi/src/{lib,opaque}.rs`, `crates/shared/src/media.rs`,
+`docs/research/2026-12-27-3d-generation-api.md`, `spec/open-questions.md` Q88.
+
+**Tests.** provider-aimlapi unit (`mesh_generate` request translation, GLB extraction from
+each shape, usd fallback); `scan_json` mesh-field unit tests.

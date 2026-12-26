@@ -726,3 +726,41 @@ merge default/cap, migration 0004 from 0003); unit tests in `shared`, `config`,
 
 **Tests.** Covered by the D154 tests (`p11_dynamic_catalogs.rs`, `settings_set` reset +
 background tick, refresh failure active semantics, merge cap).
+
+---
+
+### D270. Provider contract 0.4.0: host-owned OAuth, `setting-kind oauth`, descriptor `oauth-config`, token via `get_setting`
+
+*2026-12-27*
+
+**Decision.** Contract `atomic-router:provider@0.4.0`: WIT appends `oauth` to
+`setting-kind`, adds `oauth-flow` (`authorization-code`, `device-code`,
+`client-credentials`), `oauth-client-auth` (`none`, `client-secret-post`,
+`client-secret-basic`) and `oauth-config` (`name`, `flow`, `scopes`, `resource`, `issuer`,
+`authorization-endpoint`, `token-endpoint`, `device-authorization-endpoint`,
+`revocation-endpoint`, `registration-endpoint`, `client-id`, `client-auth`,
+`client-secret-setting`, `redirect-uri`, `extra-authorize-params`), and appends
+`oauth: option<oauth-config>` last to `descriptor`. No new host import: the host injects
+the current access token into the settings snapshot before `describe`/`install`/`sync`/
+`invoke`, so a guest reads it with the existing `get_setting("oauth")` (host refreshes
+first when due; absent → `missing_setting`). Descriptor JSON carries `oauth` (snake_case
+tokens, `null` when absent) and validation requires `oauth.name` to match exactly one
+required kind-`oauth` setting with no default, bounded scopes, https endpoints, resource
+url, and client-auth/secret consistency (`invalid_descriptor` otherwise). Contract
+constant `CONTRACT = "atomic-router:provider@0.4.0"` in provider-host bindings, conformance,
+all guest crates; `provider-sdk` regenerates bindings. 0.3.0 wasms remain installable but
+report `incompatible` until refreshed/reinstalled. The 3D work adds no WIT change.
+
+**Why.** One credential channel (settings) and one host implementation (D271) keep plugins
+simple and tokens consistent; a descriptor block lets the admin UI and validation see OAuth
+without running the guest.
+
+**Cost.** Every wasm must be rebuilt against 0.4.0; the descriptor validator grows; a
+malicious descriptor's OAuth URLs are host-side HTTP (mitigated by https-only, no redirects,
+size/time caps, issuer/resource validation).
+
+**Refs.** `wit/provider.wit`, `crates/provider-host/src/bindings.rs`,
+`crates/shared/src/validate.rs`, `crates/provider-sdk`, `spec/provider-contract.md`, D271.
+
+**Tests.** `p29_oauth` flow + token injection; descriptor validation unit;
+conformance contract check; 0.3.0 wasm incompatible message.

@@ -642,3 +642,87 @@ and no leaked ticker; response headers `text/event-stream`, `no-cache`,
 `X-Accel-Buffering: no`, no `Content-Length`; non-stream attempt completing at 15 min and
 failing at `nonstream_ms` with `deadline = nonstream_ms` in all three envelopes; existing
 p2/p3/p5 timeout tests updated to pin `[timeouts]`.
+
+---
+
+### D269. Scale limits config, metrics and the pooling-allocator decision gated on the N=1000 benchmark
+
+*2026-12-27*
+
+**Decision.** `[limits]` gains `wasm_bytes_cache_mib = 128`,
+`component_cache_max = 128`, `component_cache_bytes_mib = 256`, `precompiled_cache = true`,
+`precompiled_cache_mib = 512`, `descriptor_sweep_interval_s = 300` (0 or 30..=86400),
+`catalog_sync_concurrency = 4` (1..=64) and `wasm_pooling = false`; `0` means unlimited for
+in-memory caches and disabled for intervals/precompiled cache; `[timeouts]` gains
+`registry_sync_ms = 15000` (1000..=120000). `/metrics` adds
+`atomic_router_{wasm_cache_bytes,wasm_cache_entries,component_cache_bytes,
+component_cache_entries,component_evictions_total,component_compiles_total,
+precompiled_cache_hits_total,precompiled_cache_misses_total,pool_instances_live}`.
+The Wasmtime pooling allocator is off by default and ships only if
+`scripts/bench-plugins.sh 1000 100` shows a clear p99 win with no virtual-address
+blowup; otherwise it stays off and the numbers are documented. `max_instances` keeps its
+meaning as the top-level admission limit. Target bounds: boot to `/readyz` with 1000
+plugins ≤ 2 s, steady RSS after 100 hot plugins ≤ 350 MiB, warm p50 ≤ 1.1× single-plugin
+baseline, cold p99 ≤ 50 ms (warm precompiled cache) / ≤ 1 s (cold), zero duplicate
+compiles under 32 concurrent cold requests.
+
+**Why.** Explicit bytes/count bounds make memory predictable; gauges answer “why is RSS
+high” without a new admin op (which would change the op table); pooling's VA cost on macOS
+must be measured, not assumed.
+
+**Cost.** Seven new config keys and nine metric series to keep documented; benchmark must
+run on a quiet machine; pooling stays a dormant knob if it loses.
+
+**Refs.** `crates/config/src/schema.rs`, `config/default.toml`, `crates/control/src/ops.rs`,
+`crates/admin-ui/src/lib.rs`, `scripts/bench-plugins.sh`,
+`crates/atomic-router/tests/scale_plugins.rs`, `spec/data-shapes.md` §2/§12, D267, D268.
+
+**Tests.** config defaults/bounds unit; `/metrics` gauge presence in `p30_plugin_scale`;
+`scripts/bench-plugins.sh 1000 100` report numbers.
+
+---
+
+### D271. OAuth manager: discovery, DCR, PKCE, grants/flows storage, refresh rotation, callback security
+
+*2026-12-27*
+
+**Decision.** New crate `crates/oauth` (`atomic-router-oauth`) owns all OAuth in the host:
+discovery (RFC 9728 protected-resource metadata → RFC 8414/OpenID authorization-server
+metadata, issuer exact-match, `S256` required, PRM `resource` match), DCR (RFC 7591) when no
+`client-id` is declared (reuse a stored grant's `client_id` per
+`(plugin, issuer, redirect_uri)`), PKCE S256 (base64url of 64 random bytes; challenge
+SHA-256), 32-byte state (single-use, exact lookup, unique partial index), authorization
+code exchange, single-flight refresh per `(plugin_key, name)` with the rotated refresh
+token persisted before return, RFC 7009 revocation on disconnect, device code (lazy poll
+via status op, `slow_down` += 5 s) and client credentials. Endpoints: discovery defaults,
+descriptor static overrides; https only (loopback http in tests), no redirects followed,
+15 s timeout, 256 KiB body cap, discovery confined to the declared `resource` origin.
+Storage: `oauth_grants` + `oauth_flows` (migration 0009), `oauth_grants` deleted by FK
+cascade on plugin removal, pending flows pruned after 1 h at boot and on start, one pending
+flow per `(plugin_key, name)`. Callback: `GET /oauth/callback` on the admin listener, no
+bearer; validates `state` (pending, not expired) and `iss` when the AS advertises
+`authorization_response_iss_parameter_supported` (exact match; mismatch → no token
+request); `error=` → failed. Redirect URI defaults to
+`http://127.0.0.1:<bound admin port>/oauth/callback` (`[oauth] redirect_uri` overrides,
+https or loopback only); a changed bound port re-registers via DCR. Config `[oauth]
+open_browser = true`, `flow_timeout_s = 600`, `refresh_skew_s = 60`,
+`redirect_uri = ""`; `ATOMIC_ROUTER_NO_BROWSER=1` disables opening; the URL is always
+returned/logged. Tokens live only in SQLite (0600 DB), never logged/returned/listed; the
+guest sees only its own token through the settings snapshot (D270); `invalid_grant` /
+`invalid_client` → `status='needs_reauth'` + Reconnect. Step-up `insufficient_scope` is
+surfaced as an error with a Reconnect action (no auto step-up in v0.5, Q90).
+
+**Why.** Per-plugin OAuth in every guest would duplicate PKCE/refresh/discovery and scatter
+tokens in plugin data; host ownership gives one status, revoke and UI and keeps credentials
+at the same posture as API keys.
+
+**Cost.** ~800–900 LOC of OAuth client code + two tables; an unrecoverable refresh rotation
+loss ends in reconnect; the callback is a public loopback route bound to state.
+
+**Refs.** `crates/oauth/src/*`, `crates/store/migrations/0009_oauth.sql`,
+`crates/admin-ui/src/lib.rs`, `crates/provider-host/src/lib.rs`,
+`spec/security.md`, `docs/usage.md` `#17-oauth-connections`, D270.
+
+**Tests.** `crates/oauth` unit (PKCE RFC 7636 vector, state/verifier lengths, authorize URL
+encoding, discovery order, issuer/resource mismatch, DCR, callback parser, `slow_down`,
+refresh single-flight rotation); `p29_oauth` integration.
