@@ -40,6 +40,7 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | `.agents/skills/interview/SKILL.md` | Gap interview flow. |
 | `.agents/skills/change/SKILL.md` | Change flow. |
 | `.agents/skills/housekeeping/SKILL.md` | Cleanup after builds, tests, tryouts, releases and worktrees. |
+| `.agents/skills/manager/SKILL.md` | Manager workflow for big multi-stream work: waves, isolated child sessions, gates, reviews, release. |
 
 ## Change flow (short form)
 
