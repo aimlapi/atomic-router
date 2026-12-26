@@ -213,6 +213,8 @@ pub struct ConnectInfoParts<'a> {
     pub models: Value,
     pub plugins: usize,
     pub tools: usize,
+    /// D247 `update` field (present only when a newer/staged update is known).
+    pub update: Option<Value>,
 }
 
 /// Builds the `admin_connect_info` response from its parts (shared with the CLI fallback).
@@ -229,7 +231,7 @@ pub fn connect_info_json(parts: ConnectInfoParts<'_>) -> Value {
     } else {
         SAMPLE_CLIENT_KEY
     };
-    json!({
+    let mut value = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "data_url": parts.data_url,
         "mcp_url": parts.mcp_url,
@@ -242,7 +244,11 @@ pub fn connect_info_json(parts: ConnectInfoParts<'_>) -> Value {
         "counts": { "plugins": parts.plugins, "tools": parts.tools },
         "skills_uri": SKILLS_URI,
         "snippets": connect_snippets(parts.data_url, parts.mcp_url, data_sample, mcp_sample),
-    })
+    });
+    if let Some(update) = parts.update {
+        value["update"] = update;
+    }
+    value
 }
 
 /// Renders a `connect.json`-shaped value as the `atomic-router connect` summary text.
@@ -365,6 +371,7 @@ impl Control {
             models: models_by_surface(self)?,
             plugins,
             tools,
+            update: self.update_field(),
         }))
     }
 }

@@ -41,7 +41,7 @@ sequenceDiagram
 
 ## Notes
 
-- `tools/list` puts `search_tool` first, then the 28 admin tools, then catalog entries
+- `tools/list` puts `search_tool` first, then the 25 admin tools, then catalog entries
   (D204); `search_tool` OR/prefix matching is described in `data-shapes.md` §6, and a
   zero-result response carries a `hint`.
 - **Opaque** (D26, D30, D66): the manifest supplies the MCP tool's `description` and
@@ -64,7 +64,7 @@ sequenceDiagram
   (D204); default limit 10, clamped to 1..50; a zero-result response adds a `hint`. Its
   result is text content JSON `{"results":[{"name","description","plugin_id","score"}]}`
   where `name` is the registered `mcp_name` (data-shapes §6). `tools/list` order is
-  `search_tool`, then the 28 admin tools sorted by name, then catalog entries sorted by
+  `search_tool`, then the 25 admin tools sorted by name, then catalog entries sorted by
   `mcp_name`, page 100 (D204).
 - **Addressing rule (D90):** `surface = entry.kind` (deadline `tool_run_ms` for `tool`,
   `media_ms` for `media`), `entry = manifest.name` (plugin-local), payload is the full
