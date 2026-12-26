@@ -1,6 +1,6 @@
 # atomic-router
 
-> A local universal agent toolbelt: one Rust binary for LLM inference (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages), MCP tools, models, media, skills, prompt injection and an embedded admin UI. Every provider is a sandboxed WebAssembly plugin — install one or write your own.
+> A local universal agent toolbelt: one Rust binary for LLM inference (OpenAI Chat Completions, OpenAI Responses, Anthropic Messages), MCP tools, models, media, skills, prompt injection and an embedded admin UI. Every provider is served by a sandboxed WebAssembly plugin — install one or write your own.
 
 Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MCP
 `http://127.0.0.1:8788/mcp` (Streamable HTTP), admin `http://127.0.0.1:8789/` (REST
@@ -11,7 +11,7 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 - [atomic-router](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router/SKILL.md): using a running router — install, service, ports, connect, surfaces, MCP tools, admin, costs.
 - [atomic-router-plugins](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-plugins/SKILL.md): operator guide — plugins, dynamic catalogs and sync, dependencies, settings.
 - [atomic-router-security](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-security/SKILL.md): caveats and risks — client key rule and `[mcp] require_token`, 0700/0600 state, plugin sandbox, what leaves the machine.
-- [add-a-plugin](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): build and install a wasm provider plugin (contract 0.2.0, conformance kit).
+- [add-a-plugin](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): build and install a wasm provider plugin (contract 0.3.0, conformance kit; 0.2.0 wasms are incompatible).
 
 ## Docs
 
@@ -19,11 +19,11 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 - [docs/usage.md](https://github.com/aimlapi/atomic-router/blob/main/docs/usage.md): user guide — connect/run.json, surfaces, aliases/fallback, MCP, media, admin, records/costs, streaming keepalive and timeouts, updates, usage analytics, telemetry (planned), caveats.
 - [docs/plugins.md](https://github.com/aimlapi/atomic-router/blob/main/docs/plugins.md): the eight shipped plugins (only aimlapi is a default plugin), catalogs, sync, dependencies, writing a plugin.
 - [docs/self-hosting.md](https://github.com/aimlapi/atomic-router/blob/main/docs/self-hosting.md): service mode, ports/fallback/readiness, run.json/connect, LAN sample (`require_token`), Docker, backup/restore, logs, update signing, telemetry (planned), analytics retention, uninstall.
-- [docs/privacy.md](https://github.com/aimlapi/atomic-router/blob/main/docs/privacy.md): the planned anonymous usage telemetry — v0.4.0 sends nothing; exact payload, what is never sent, opt-out, first-party collector, GitHub-native baseline.
+- [docs/privacy.md](https://github.com/aimlapi/atomic-router/blob/main/docs/privacy.md): the planned anonymous usage telemetry — v0.4.0 sends nothing; exact payload, what is never sent, opt-out, first-party collector, planned GitHub-native baseline.
 - [docs/keys-needed.md](https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md): user guide — API keys and signup links each plugin/workflow needs.
 - [docs/architecture.md](https://github.com/aimlapi/atomic-router/blob/main/docs/architecture.md): the consolidated architecture — components, invariants, surfaces, routing, administration.
 - [docs/vision.md](https://github.com/aimlapi/atomic-router/blob/main/docs/vision.md): why atomic-router exists, the problem, the target picture.
-- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D255, append-only.
+- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): ADR log D1–D257, append-only.
 - [docs/research/README.md](https://github.com/aimlapi/atomic-router/blob/main/docs/research/README.md): dated research notes behind the decisions.
 - [AGENTS.md](https://github.com/aimlapi/atomic-router/blob/main/AGENTS.md): always-on rules for coding agents — non-negotiables, doc map, verification sequence.
 - [CONTRIBUTING.md](https://github.com/aimlapi/atomic-router/blob/main/CONTRIBUTING.md): dev setup, change flow, adding a provider plugin, PRs.
@@ -45,7 +45,8 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 
 ## Code and contracts
 
-- [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.2.0` every plugin implements.
+- [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.3.0` every plugin implements.
+- Contract 0.3.0 (v0.4.0): plugins built for `0.2.0` are incompatible (`status = incompatible`); reinstall or refresh them from the v0.4.0 release assets.
 - [config/default.toml](https://github.com/aimlapi/atomic-router/blob/main/config/default.toml): default boot config (listeners, timeouts, limits, system prompt, MCP, auth, CORS, default plugins).
 - [ui/README.md](https://github.com/aimlapi/atomic-router/blob/main/ui/README.md): admin SPA source, pages, auth, build.
 - [crates/provider-sdk/src/lib.rs](https://github.com/aimlapi/atomic-router/blob/main/crates/provider-sdk/src/lib.rs): guest SDK for Rust plugins.
@@ -56,4 +57,4 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 - [SECURITY.md](https://github.com/aimlapi/atomic-router/blob/main/SECURITY.md): how to report a vulnerability and the posture in brief.
 - [CODE_OF_CONDUCT.md](https://github.com/aimlapi/atomic-router/blob/main/CODE_OF_CONDUCT.md): Contributor Covenant 2.1.
 - [SUPPORT.md](https://github.com/aimlapi/atomic-router/blob/main/SUPPORT.md): where to ask questions and report bugs.
-- [scripts/coverage.sh](https://github.com/aimlapi/atomic-router/blob/main/scripts/coverage.sh): host-workspace coverage via `cargo llvm-cov` (same eleven guest-crate excludes; needs `cargo-llvm-cov`).
+- [scripts/coverage.sh](https://github.com/aimlapi/atomic-router/blob/main/scripts/coverage.sh): host-workspace coverage via `cargo llvm-cov` (same eleven excluded crates — `atomic-router-provider-sdk` plus the ten wasm guest crates; needs `cargo-llvm-cov`).

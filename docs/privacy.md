@@ -13,8 +13,9 @@ version number, your OS, and counts of what the router did — sent to a company
 first-party collector. It never sends your prompts, responses, API keys, model names,
 plugin names or any user identifier, and it never sends anything during a request.
 
-What exists **today** with no client code and no personal data is the GitHub-native
-baseline described below.
+What is planned with no client code and no personal data is the GitHub-native
+baseline described below — **planned, not yet shipped**: no snapshot file, workflow,
+discussion template or installer ping exists in the v0.4.0 repository or installer.
 
 ## Planned endpoint and token (D255)
 
@@ -49,8 +50,8 @@ at 2 KiB, drop order `errors_by_code` extras → `requests_by_kind` extras → `
   "schema": "atomic_router.usage/1",
   "event": "atomic_router.daily",
   "snapshot_at": "2026-12-27T09:15:00Z",
-  "install_id": "019a1c2d-3e4f-7a5b-8c6d-7e8f9a0b1c2d",
-  "app_version": "0.3.1",
+  "install_id": "3f9a2c1d-7b4e-4a6f-9c2d-5e8f1a3b7c4d",
+  "app_version": "0.4.0",
   "os": "macos",
   "os_major": "26",
   "arch": "aarch64",
@@ -115,7 +116,9 @@ last window only.
 
 ## Opt-out once shipped
 
-Any one of these stops collection and sending completely:
+Any one of these stops collection and sending completely. The `atomic-router telemetry`
+CLI subcommands below are planned — no `telemetry` subcommand exists in v0.4.0 (the CLI
+has `rotate-admin-token`, `connect` and `service`):
 
 - `atomic-router telemetry off` (writes `[telemetry] enabled = false` in `config.toml`,
   preserving the rest of the file), or edit `[telemetry] enabled = false`;
@@ -145,27 +148,32 @@ key      = "<public write token>"
 format   = "json"
 ```
 
-## Interim baseline today: GitHub-native signals
+## Planned GitHub-native baseline (not yet shipped)
 
-No client code, no personal data, no privacy question. The project reads:
+No client code, no personal data, no privacy question. When shipped, the project will
+read (none of this exists in the repository or installer yet):
 
 - **release asset download counts** from GitHub's public releases API (per version and
   per OS/arch, e.g. `atomic-router-aarch64-apple-darwin.tar.gz`) and shields.io badges;
-  a periodic Actions snapshot commits these plus the GitHub 14-day traffic API (clones,
-  views, referrers, paths; push-access token required) to `telemetry/github-downloads.jsonl`;
-- an opt-in "Share your setup" GitHub Discussion (`.github/DISCUSSION_TEMPLATE/show-and-tell.yml`)
-  and a reaction poll "Which surfaces do you use?" — self-selected and public by
-  construction;
-- optionally one best-effort `install.sh` ping (a cursor request to the third-party
+  a planned periodic Actions snapshot will commit these plus the GitHub 14-day traffic
+  API (clones, views, referrers, paths; push-access token required) to
+  `telemetry/github-downloads.jsonl` (planned; no `telemetry/` directory or workflow yet);
+- a planned opt-in "Share your setup" GitHub Discussion
+  (`.github/DISCUSSION_TEMPLATE/show-and-tell.yml`, not yet in the repo) and a reaction
+  poll "Which surfaces do you use?" — self-selected and public by construction;
+- a planned optional best-effort `install.sh` ping (a cursor request to the third-party
   Abacus counter, `abacus.jasoncameron.dev`, key `install-<version>-<os>-<arch>`),
   skipped with `DO_NOT_TRACK=1`, carrying no identifier; the counter operator sees the
-  request IP/User-Agent and has no DPA. It is removable with one env var and is not
-  required by the binary.
+  request IP/User-Agent and has no DPA. `install.sh` makes no ping in v0.4.0; when
+  shipped it is removable with one env var and is not required by the binary.
 
 Download counts are requests, not unique installs or people (CI, mirrors and re-downloads
 inflate them); they tell us version and platform adoption, not usage or errors.
 
 ## Retention and erasure (once shipped)
+
+The `atomic-router telemetry …` commands below are planned (no subcommand exists in
+v0.4.0).
 
 - The collector keeps snapshots for **400 days**, then deletes them.
 - `atomic-router telemetry status` prints the current `install_id`; `telemetry rotate-id`

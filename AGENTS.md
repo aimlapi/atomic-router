@@ -21,10 +21,13 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 
 | Path | What |
 | --- | --- |
-| `docs/usage.md` | User guide — connect, surfaces, MCP, media, admin, records/costs, caveats. |
+| `docs/usage.md` | User guide — connect, surfaces, MCP, media, admin, records/costs, streaming keepalive and timeouts (§13), updates (§14), usage analytics (§15), telemetry (§16), caveats. |
 | `docs/plugins.md` | Plugins — the eight shipped (aimlapi is the only default), catalogs/sync, dependencies, writing one. |
+| `docs/keys-needed.md` | API keys and signup links each plugin/workflow needs. |
+| `llms.txt` | LLM-facing index of docs, skills, spec and contracts. |
+| `skills/` | Bundled router skills (atomic-router, atomic-router-plugins, atomic-router-security, add-a-plugin) and plugin skills (atomic-mail, jobs). |
 | `docs/self-hosting.md` | Service mode, ports/fallback, connect, exposure, Docker, backups, logs, update signing, telemetry (planned), analytics retention. |
-| `docs/privacy.md` | Planned anonymous usage telemetry — v0.4.0 sends nothing; payload, what is never sent, opt-out, first-party collector, GitHub-native baseline, schema changelog. |
+| `docs/privacy.md` | Planned anonymous usage telemetry — v0.4.0 sends nothing; payload, what is never sent, opt-out, first-party collector, planned GitHub-native baseline, schema changelog. |
 | `docs/vision.md` | Target picture — why this exists. |
 | `docs/architecture.md` | The architecture — the consolidated design. |
 | `docs/decisions.md` | ADR log, append-only (`D1`, `D2`, …). |
@@ -59,15 +62,16 @@ HOMEs, coverage output or background/test services left behind.
 
 ## Commands
 
-The eleven guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
-`atomic-router-test-dep-plugin`, `atomic-router-provider-aimlapi`,
-`atomic-router-provider-openrouter`, `atomic-router-provider-fal`,
-`atomic-router-provider-monid`, `atomic-router-provider-hirebase`,
-`atomic-router-provider-atomic-mail`, `atomic-router-provider-jev`,
-`atomic-router-provider-jobs`) ship wasm32-wasip2 components, so the host workspace
-commands exclude them (they still compile and run unit tests on the host target; the
-OpenRouter, fal, Monid, Hirebase, Atomic Mail, Jev and Jobs crates' unit-test lines are in
-the sequence below).
+The eleven excluded crates (`atomic-router-provider-sdk` plus the ten wasm guest crates:
+`atomic-router-test-plugin`, `atomic-router-test-dep-plugin`,
+`atomic-router-provider-aimlapi`, `atomic-router-provider-openrouter`,
+`atomic-router-provider-fal`, `atomic-router-provider-monid`,
+`atomic-router-provider-hirebase`, `atomic-router-provider-atomic-mail`,
+`atomic-router-provider-jev`, `atomic-router-provider-jobs`) stay out of the host
+workspace commands; the ten guest crates ship wasm32-wasip2 components and
+`provider-sdk` is a thin wit-bindgen re-export with no wasm binary (they still compile and
+run unit tests on the host target; the OpenRouter, fal, Monid, Hirebase, Atomic Mail, Jev
+and Jobs crates' unit-test lines are in the sequence below).
 Run in this order (`spec/implementation-plan.md` "Verification commands"):
 
 ```sh
@@ -153,7 +157,7 @@ The second line is the v0.4.0 anti-slop gate (D254): dependency-cruiser architec
 knip dead code/dependencies and jscpd duplication.
 
 Host-workspace coverage (needs `cargo-llvm-cov`): `scripts/coverage.sh --summary-only`
-(same eleven guest-crate excludes). CI also runs clippy `--all-targets` on the host
+(same eleven excluded crates). CI also runs clippy `--all-targets` on the host
 workspace and the ten guest crates, the eight provider `--lib` suites and `npm run test`.
 
 ## Do not

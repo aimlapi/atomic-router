@@ -15,7 +15,7 @@
   </p>
 </p>
 
-OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio, decisions, images and realtime — plus one MCP endpoint with tools, media, admin ops and skills. Every provider is a sandboxed WebAssembly plugin; keys and usage records stay on your machine.
+OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio, decisions, images and realtime — plus one MCP endpoint with tools, media, admin ops and skills. Every provider is served by a sandboxed WebAssembly plugin; keys and usage records stay on your machine.
 
 ## Install
 
@@ -54,14 +54,14 @@ Admin UI at `http://127.0.0.1:8789/` — listeners, plugins, models, usage and r
 | [LLM APIs](docs/usage.md#3-models-and-standardized-surfaces) | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio, decisions, images, realtime — one base URL; streaming keepalives and configurable timeouts |
 | [MCP](docs/usage.md#5-tools-and-media-over-mcp) | Streamable HTTP `/mcp`: catalog tools and media, `search_tool`, admin tools (plugins, models, records, update, analytics), 4 bundled skills + plugin skills |
 | [Wasm providers](docs/plugins.md) | 8 shipped — `aimlapi` installed by default, 7 more installed on demand; dynamic catalogs, dependencies, install from a GitHub release or a local `.wasm`; typed by [`wit/provider.wit`](wit/provider.wit) |
-| [Routing & spend](docs/usage.md#4-fallback-aliases-and-failover) | aliases, cross-family failover before the first response event, `[limits] budget_usd` caps, rate limits, price sort, per-attempt records |
+| [Routing & spend](docs/usage.md#4-fallback-aliases-and-failover) | aliases, cross-family failover before the first content event, `[limits] budget_usd` caps, rate limits, price sort, per-attempt records |
 | [Local data](docs/usage.md#9-records-costs-and-budgets) | SQLite in `~/.atomic-router/` — usage, costs, latency, hourly analytics rollups; admin UI records, charts and CSV export; backup = copy 4 paths |
 | [Operations](docs/self-hosting.md) | per-config login service (launchd/systemd user), busy-port fallback, `connect`, logs, token rotation, signed auto-update |
 
 ## Why atomic-router
 
 - **One binary, no runtime.** Rust + SQLite + one Wasmtime host — no Python venv, no Node, no Docker.
-- **Providers are sandboxed wasm components.** A WIT-typed contract ([`wit/provider.wit`](wit/provider.wit)); write your own in any `wasm32-wasip2` language.
+- **Provider modules (plugins) are sandboxed wasm components.** A WIT-typed contract ([`wit/provider.wit`](wit/provider.wit)); write your own in any `wasm32-wasip2` language.
 - **Standard APIs first, MCP for everything else.** Chat, Responses, Messages, audio, decisions and realtime keep their own shape; tools, media and skills arrive over MCP with search and prices.
 - **Local-first by construction.** Loopback listeners, a 0700 state dir with 0600 files, and prompts that go only to the provider being called.
 - **Spend you can see.** Budget caps, rate limits, aliases and failover — every attempt recorded with its cost.

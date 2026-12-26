@@ -115,6 +115,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   OS/arch, counters; no prompts, keys, model names or file paths; random install id),
   <= 2 KiB to a first-party collector (`https://api.aimlapi.com/v1/oss/telemetry`) with
   a public write-only token; neutral payload switchable to SigNoz/PostHog by config.
-  Once shipped, opt out with `atomic-router telemetry off`, `[telemetry] enabled =
-  false`, `DO_NOT_TRACK=1` or `ATOMIC_ROUTER_NO_TELEMETRY=1`. `docs/privacy.md` is the
-  plan; today only GitHub release download counts are read (no client code, no PII).
+  Once shipped, opt out with `atomic-router telemetry off` (planned CLI — no `telemetry`
+  subcommand exists in v0.4.0), `[telemetry] enabled = false`, `DO_NOT_TRACK=1` or
+  `ATOMIC_ROUTER_NO_TELEMETRY=1`. `docs/privacy.md` is the plan; the GitHub-native
+  baseline is also planned, not yet shipped (no client code, no PII).

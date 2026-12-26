@@ -5,7 +5,9 @@ description: Build a wasm provider module for atomic-router and install it with 
 
 # Add a plugin to atomic-router
 
-A plugin is a wasm component typed by the WIT package `atomic-router:provider@0.2.0`
+A plugin is a wasm component typed by the WIT package `atomic-router:provider@0.3.0` (plugins
+built for the old `0.2.0` contract are incompatible with v0.4.0: `status = incompatible`;
+reinstall or refresh them from the v0.4.0 release assets)
 (`wit/provider.wit` in the atomic-router repository). It exports `describe`, `install`,
 `sync` and one generic `invoke` (covering every surface); `/data` files must be written
 0600 in 0700 dirs (the host runs with `umask 0o077`, D199). It may call the `host-api` imports
@@ -40,7 +42,7 @@ bundled wasm-component-ld and produces the same component.)
 ## Describe
 
 `describe()` returns a descriptor and must work with no settings set and no network:
-- `contract = "atomic-router:provider@0.2.0"` exactly (the component-type check is
+- `contract = "atomic-router:provider@0.3.0"` exactly (the component-type check is
   authoritative too; a mismatch installs as `incompatible`)
 - `catalog_ttl_s`: seconds (0 = static; e.g. 86400 for a daily-synced provider) and
   `dependencies`: plugin ids (≤ 16; pinned `github:org/repo:tag:asset`, key
@@ -59,7 +61,7 @@ bundled wasm-component-ld and produces the same component.)
   `wss://host[:port]` entries that require that scheme (D225)
 
 Limits: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills (≤ 32 files,
-≤ 128 KiB each), ≤ 16 dependencies, ≤ 16 MiB serialized descriptor (monid's 5,202-entry
+≤ 128 KiB each), ≤ 16 dependencies, ≤ 16 MiB serialized descriptor (monid's ~5,300-entry
 catalog is the measured worst case). Host caps: `http-fetch` response 64 MiB (streamed
 cap), nested `call-plugin` stream 64 MiB, stream pipe channel 64 chunks with backpressure,
 guest `log` 8 KiB, `cpu_budget_ms` cumulative per invocation, 256 MiB linear memory with
