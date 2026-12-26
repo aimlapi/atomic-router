@@ -551,8 +551,9 @@ for that entry (capped by `total_ms` when set and by 30 days).
 request may send any of `x-atomic-router-timeout-ms`, `x-atomic-router-first-event-ms`,
 `x-atomic-router-idle-ms` and `x-atomic-router-keepalive-ms`. A nonzero value is clamped
 to its ceiling — `x-atomic-router-timeout-ms` to `min(header, total_ms)` when `total_ms > 0`
-(else 30 days), `first-event`/`idle` to 30 days, `keepalive` to `1000..=300000`; `0`
-disables that deadline for the request (all four headers); malformed values are ignored.
+(else 30 days), `first-event`/`idle` to `min(30 days, config value when > 0)`, `keepalive` to
+`min(1000..=300000, config keepalive_ms when > 0)`; `0` disables that deadline for the
+request (all four headers); malformed values are ignored.
 
 **Client-side timeouts are not the router's.** A 15-minute non-streaming call or a
 45-minute silent stream still has to survive the client's own timer — raise it:
@@ -700,8 +701,8 @@ prompts, keys, model names or user ids) to a first-party collector
 `https://telemetry.aimlapi.com/v1/ping`) with a public write-only token; the payload is
 vendor-neutral, so a later release can switch to SigNoz or PostHog EU by config. Once
 shipped, opt out with `DO_NOT_TRACK=1`, `ATOMIC_ROUTER_NO_TELEMETRY=1`, `[telemetry]
-enabled = false` or the planned `atomic-router telemetry off` command. Until then the
-project reads GitHub release download counts only (no client code, no personal data). The
+enabled = false` or the planned `atomic-router telemetry off` command. Until then there is no usage signal
+beyond the public GitHub release download counts (no client code, no personal data). The
 planned payload, what is never sent, retention and erasure:
 [`privacy.md`](./privacy.md).
 

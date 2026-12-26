@@ -552,20 +552,21 @@ neutral document per install per 24 h (the source of truth for every serializer)
   "install_id": "<uuid v4>",
   "app_version": "0.4.0",
   "os": "macos", "os_major": "26", "arch": "aarch64",
-  "run_mode": "service",            // service | foreground | cli
+  "run_mode": "service",
   "ci": false,
   "install_age_days": 12, "window_h": 24, "uptime_h": 23,
   "requests": 143, "requests_ok": 138, "requests_error": 5,
   "requests_by_kind": { "chat": 120, "embedding": 3, "mcp_tool": 20 },
-  "errors_by_code": { "timeout": 3, "upstream_http_429": 2 },   // top 8 by count, then "other"
+  "errors_by_code": { "timeout": 3, "upstream_http_429": 2 },
   "attempts": 150,
-  "plugins_installed": 1, "plugins_used": 1, "providers_configured": 1,
+  "plugins_installed": 8, "plugins_used": 2, "providers_configured": 2,
   "surfaces": { "data": true, "mcp": true, "admin_rest": true, "admin_ui": true },
-  "features": { "tools_merge": true, "budget": false, "realtime": false, "mcp_admin": true, "skills": 4 },
+  "features": { "tools_merge": true, "budget": false, "realtime": false, "mcp_admin": true, "skills": 3 },
   "records": 4120
 }
 ```
 
+(`run_mode` is `service | foreground | cli`; `errors_by_code` keeps the top 8 codes by count, then `"other"`.)
 Allowlist only; every counter is for the last window (`requests` by `kind`, `status`,
 `error_code`; `records` = retained rows; `plugins_used` = distinct `plugin_id` in
 `request_attempts` in the window; `window_h` = hours since install on a first snapshot,
@@ -671,9 +672,9 @@ true` (default `false`); ignored otherwise. Headers: `x-atomic-router-timeout-ms
 `x-atomic-router-first-event-ms`, `x-atomic-router-idle-ms`,
 `x-atomic-router-keepalive-ms`. A nonzero header value is clamped to its ceiling —
 `x-atomic-router-timeout-ms` to `min(header, total_ms)` when `total_ms > 0` (else 30
-days), `first-event`/`idle` to 30 days, `keepalive` to `1000..=300000`; `0` disables that
-deadline for the request on any of the four headers; a malformed value is ignored (no
-error).
+days), `first-event`/`idle` to `min(30 days, config value when > 0)`, `keepalive` to
+`min(1000..=300000, config keepalive_ms when > 0)`; `0` disables that deadline for the
+request on any of the four headers; a malformed value is ignored (no error).
 
 Queue wait counts only against `total_ms`, never against an attempt deadline; an attempt
 deadline (the global `first_event_ms`/`nonstream_ms`/`tool_run_ms`/`media_ms` or the
