@@ -50,6 +50,7 @@ pub struct Config {
     pub paths: PathsConfig,
     pub plugins: PluginsConfig,
     pub timeouts: TimeoutsConfig,
+    pub update: UpdateConfig,
     pub limits: LimitsConfig,
     pub tools: ToolsConfig,
     pub telemetry: TelemetryConfig,
@@ -117,16 +118,6 @@ impl Default for PluginsConfig {
             default: vec![
                 "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm"
                     .to_string(),
-                "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_openrouter.wasm"
-                    .to_string(),
-                "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_fal.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_monid.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_hirebase.wasm"
-                    .to_string(),
-                "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_atomic_mail.wasm"
-                    .to_string(),
-                "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jev.wasm".to_string(),
-                "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jobs.wasm".to_string(),
             ],
         }
     }
@@ -135,8 +126,12 @@ impl Default for PluginsConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TimeoutsConfig {
+    /// Streaming keepalive cadence in ms (`0` = off; otherwise `1000..=300_000`, D248).
+    pub keepalive_ms: i64,
     pub first_event_ms: i64,
     pub idle_ms: i64,
+    /// Whole attempt for a non-streaming chat request (`0` = disabled, D248).
+    pub nonstream_ms: i64,
     pub total_ms: i64,
     pub tool_run_ms: i64,
     pub media_ms: i64,
@@ -148,25 +143,42 @@ pub struct TimeoutsConfig {
     pub describe_ms: i64,
     pub install_ms: i64,
     pub sync_ms: i64,
+    /// Host `http-fetch` connect timeout in ms (`0` = disabled, D248).
+    pub connect_ms: i64,
+    /// Honour the opt-in `x-atomic-router-*-ms` per-request timeout headers (D248).
+    pub allow_request_override: bool,
 }
 
+/// Maximum for every millisecond timeout key: 30 days (D248).
+pub const MAX_TIMEOUT_MS: i64 = 2_592_000_000;
+/// Maximum for every `_s` timeout key: 30 days in seconds (D248).
+pub const MAX_TIMEOUT_S: i64 = 2_592_000;
+/// Smallest non-zero `keepalive_ms` (D248).
+pub const KEEPALIVE_MIN_MS: i64 = 1_000;
+/// Largest `keepalive_ms` (D248).
+pub const KEEPALIVE_MAX_MS: i64 = 300_000;
+
 impl TimeoutsConfig {
-    /// Every timeout as `(key, value)` for validation and naming.
-    pub fn entries(&self) -> [(&'static str, i64); 13] {
+    /// Every time timeout as `(key, value, max)` for validation and naming (`max` is the
+    /// 30-day ceiling in the key's own unit; `_s` keys are seconds, the rest ms, D248).
+    pub fn entries(&self) -> [(&'static str, i64, i64); 16] {
         [
-            ("first_event_ms", self.first_event_ms),
-            ("idle_ms", self.idle_ms),
-            ("total_ms", self.total_ms),
-            ("tool_run_ms", self.tool_run_ms),
-            ("media_ms", self.media_ms),
-            ("decision_ms", self.decision_ms),
-            ("audio_ms", self.audio_ms),
-            ("embedding_ms", self.embedding_ms),
-            ("realtime_idle_s", self.realtime_idle_s),
-            ("realtime_max_s", self.realtime_max_s),
-            ("describe_ms", self.describe_ms),
-            ("install_ms", self.install_ms),
-            ("sync_ms", self.sync_ms),
+            ("keepalive_ms", self.keepalive_ms, KEEPALIVE_MAX_MS),
+            ("first_event_ms", self.first_event_ms, MAX_TIMEOUT_MS),
+            ("idle_ms", self.idle_ms, MAX_TIMEOUT_MS),
+            ("nonstream_ms", self.nonstream_ms, MAX_TIMEOUT_MS),
+            ("total_ms", self.total_ms, MAX_TIMEOUT_MS),
+            ("tool_run_ms", self.tool_run_ms, MAX_TIMEOUT_MS),
+            ("media_ms", self.media_ms, MAX_TIMEOUT_MS),
+            ("decision_ms", self.decision_ms, MAX_TIMEOUT_MS),
+            ("audio_ms", self.audio_ms, MAX_TIMEOUT_MS),
+            ("embedding_ms", self.embedding_ms, MAX_TIMEOUT_MS),
+            ("realtime_idle_s", self.realtime_idle_s, MAX_TIMEOUT_S),
+            ("realtime_max_s", self.realtime_max_s, MAX_TIMEOUT_S),
+            ("describe_ms", self.describe_ms, MAX_TIMEOUT_MS),
+            ("install_ms", self.install_ms, MAX_TIMEOUT_MS),
+            ("sync_ms", self.sync_ms, MAX_TIMEOUT_MS),
+            ("connect_ms", self.connect_ms, MAX_TIMEOUT_MS),
         ]
     }
 }
@@ -174,9 +186,11 @@ impl TimeoutsConfig {
 impl Default for TimeoutsConfig {
     fn default() -> Self {
         Self {
-            first_event_ms: 30000,
-            idle_ms: 60000,
-            total_ms: 600000,
+            keepalive_ms: 15000,
+            first_event_ms: 2700000,
+            idle_ms: 2700000,
+            nonstream_ms: 1200000,
+            total_ms: 0,
             tool_run_ms: 60000,
             media_ms: 300000,
             decision_ms: 30000,
@@ -187,6 +201,44 @@ impl Default for TimeoutsConfig {
             describe_ms: 5000,
             install_ms: 30000,
             sync_ms: 180000,
+            connect_ms: 10000,
+            allow_request_override: false,
+        }
+    }
+}
+
+/// Self-update from GitHub releases (D247). Missing `[update]` in a config file takes these
+/// defaults; env seam: `ATOMIC_ROUTER_GITHUB_TOKEN`, `ATOMIC_ROUTER_GITHUB_BASE_URL`,
+/// `ATOMIC_ROUTER_GITHUB_API_BASE_URL`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UpdateConfig {
+    /// `false` = no background checks, no manual check, no downloads.
+    pub enabled: bool,
+    /// Background check period in seconds (`0` = manual check only; else `3600..=604800`).
+    pub check_interval_s: i64,
+    /// `"stable"` (default, release-tag web redirect) or `"prerelease"` (GitHub REST list).
+    pub channel: String,
+    /// `owner/name` of the GitHub repository.
+    pub repo: String,
+    /// Reinstall untouched default plugin wasms from the new release tag after a binary update.
+    pub update_plugins: bool,
+    /// Graceful drain before an update restart, `0..=120` seconds.
+    pub drain_timeout_s: i64,
+    /// Minisign Ed25519 public key override for forks; `""` = the built-in official key.
+    pub minisign_pubkey: String,
+}
+
+impl Default for UpdateConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            check_interval_s: 86400,
+            channel: "stable".to_string(),
+            repo: "aimlapi/atomic-router".to_string(),
+            update_plugins: true,
+            drain_timeout_s: 10,
+            minisign_pubkey: String::new(),
         }
     }
 }
@@ -279,15 +331,44 @@ pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
 }
 
+/// Request-record retention and the anonymous usage telemetry pipeline (D68, D250, D251).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelemetryConfig {
+    /// Raw request records in SQLite (`0` = keep forever).
     pub retention_days: i64,
+    /// Anonymous daily usage snapshot (`DO_NOT_TRACK=1` and `ATOMIC_ROUTER_NO_TELEMETRY=1`
+    /// also disable it, D250).
+    pub enabled: bool,
+    /// Collector endpoint; env `ATOMIC_ROUTER_TELEMETRY_ENDPOINT` overrides.
+    pub endpoint: String,
+    /// Public write-only collector token (`phc_…`); empty = inactive/no send; env
+    /// `ATOMIC_ROUTER_TELEMETRY_KEY` overrides.
+    pub key: String,
+    /// Wire format: `posthog-v1` | `posthog-legacy` | `otlp-json` | `json`; env
+    /// `ATOMIC_ROUTER_TELEMETRY_FORMAT` overrides.
+    pub format: String,
+    /// Snapshot cadence in seconds (`0` = disabled; a non-zero value below 3600 is honoured
+    /// as 3600).
+    pub interval_s: i64,
+    /// Per-attempt send timeout in seconds.
+    pub timeout_s: i64,
+    /// Hourly usage rollup retention for the Analytics page (`0` = keep forever, D251).
+    pub analytics_retention_days: i64,
 }
 
 impl Default for TelemetryConfig {
     fn default() -> Self {
-        Self { retention_days: 30 }
+        Self {
+            retention_days: 30,
+            enabled: true,
+            endpoint: "https://eu.i.posthog.com/i/v1/analytics/events".to_string(),
+            key: String::new(),
+            format: "posthog-v1".to_string(),
+            interval_s: 86400,
+            timeout_s: 10,
+            analytics_retention_days: 400,
+        }
     }
 }
 
@@ -364,8 +445,10 @@ const SECTIONS: &[(&str, &[&str])] = &[
     (
         "timeouts",
         &[
+            "keepalive_ms",
             "first_event_ms",
             "idle_ms",
+            "nonstream_ms",
             "total_ms",
             "tool_run_ms",
             "media_ms",
@@ -377,6 +460,20 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "describe_ms",
             "install_ms",
             "sync_ms",
+            "connect_ms",
+            "allow_request_override",
+        ],
+    ),
+    (
+        "update",
+        &[
+            "enabled",
+            "check_interval_s",
+            "channel",
+            "repo",
+            "update_plugins",
+            "drain_timeout_s",
+            "minisign_pubkey",
         ],
     ),
     (
@@ -398,7 +495,19 @@ const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("tools", &["merge", "merge_max"]),
-    ("telemetry", &["retention_days"]),
+    (
+        "telemetry",
+        &[
+            "retention_days",
+            "enabled",
+            "endpoint",
+            "key",
+            "format",
+            "interval_s",
+            "timeout_s",
+            "analytics_retention_days",
+        ],
+    ),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
     ("mcp", &["reveal_secrets", "allowed_hosts", "require_token"]),
     ("auth", &["data_tokens"]),
@@ -480,9 +589,14 @@ impl Expected {
 fn expected_type(key: &str) -> Expected {
     match key {
         "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" | "merge"
-        | "budget_period" => Expected::String,
+        | "budget_period" | "channel" | "repo" | "minisign_pubkey" | "endpoint" | "key"
+        | "format" => Expected::String,
         "budget_usd" => Expected::Number,
-        "enabled" | "reveal_secrets" | "require_token" => Expected::Bool,
+        "enabled"
+        | "reveal_secrets"
+        | "require_token"
+        | "update_plugins"
+        | "allow_request_override" => Expected::Bool,
         "default" | "allowed_hosts" | "data_tokens" | "allowed_origins" => Expected::StringArray,
         _ => Expected::Integer,
     }
@@ -490,13 +604,62 @@ fn expected_type(key: &str) -> Expected {
 
 /// Total validation of boot config values (D101).
 pub fn validate(config: &Config) -> Result<(), ConfigError> {
-    for (key, value) in config.timeouts.entries() {
-        if value <= 0 {
+    // Every timeout: 0 = disabled, negative rejected, above the 30-day ceiling rejected
+    // (D248). `keepalive_ms` is 0 (off) or 1000..=300000.
+    for (key, value, max) in config.timeouts.entries() {
+        if value < 0 || value > max {
             return Err(ConfigError::new(
                 format!("timeouts.{key}"),
-                format!("must be > 0, got {value}"),
+                format!("must be in 0..={max}, got {value}"),
             ));
         }
+        if key == "keepalive_ms"
+            && value != 0
+            && !(KEEPALIVE_MIN_MS..=KEEPALIVE_MAX_MS).contains(&value)
+        {
+            return Err(ConfigError::new(
+                "timeouts.keepalive_ms",
+                format!("must be 0 or in {KEEPALIVE_MIN_MS}..={KEEPALIVE_MAX_MS}, got {value}"),
+            ));
+        }
+    }
+
+    let update = &config.update;
+    if !matches!(update.channel.as_str(), "stable" | "prerelease") {
+        return Err(ConfigError::new(
+            "update.channel",
+            format!(
+                "must be \"stable\" or \"prerelease\", got {:?}",
+                update.channel
+            ),
+        ));
+    }
+    if !valid_github_repo(&update.repo) {
+        return Err(ConfigError::new(
+            "update.repo",
+            format!("must be owner/name, got {:?}", update.repo),
+        ));
+    }
+    if update.check_interval_s != 0 && !(3600..=604800).contains(&update.check_interval_s) {
+        return Err(ConfigError::new(
+            "update.check_interval_s",
+            format!(
+                "must be 0 or in 3600..=604800, got {}",
+                update.check_interval_s
+            ),
+        ));
+    }
+    if !(0..=120).contains(&update.drain_timeout_s) {
+        return Err(ConfigError::new(
+            "update.drain_timeout_s",
+            format!("must be in 0..=120, got {}", update.drain_timeout_s),
+        ));
+    }
+    if !update.minisign_pubkey.is_empty() && !valid_minisign_pubkey(&update.minisign_pubkey) {
+        return Err(ConfigError::new(
+            "update.minisign_pubkey",
+            "must be empty or a minisign Ed25519 public key (optional `untrusted comment:` line + base64 `RW…`)",
+        ));
     }
 
     let limits = &config.limits;
@@ -618,6 +781,59 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::new(
             "telemetry.retention_days",
             format!("must be >= 0, got {}", config.telemetry.retention_days),
+        ));
+    }
+    if config.telemetry.analytics_retention_days < 0 {
+        return Err(ConfigError::new(
+            "telemetry.analytics_retention_days",
+            format!(
+                "must be >= 0, got {}",
+                config.telemetry.analytics_retention_days
+            ),
+        ));
+    }
+    if !matches!(
+        config.telemetry.format.as_str(),
+        "posthog-v1" | "posthog-legacy" | "otlp-json" | "json"
+    ) {
+        return Err(ConfigError::new(
+            "telemetry.format",
+            format!(
+                "must be \"posthog-v1\", \"posthog-legacy\", \"otlp-json\" or \"json\", got {:?}",
+                config.telemetry.format
+            ),
+        ));
+    }
+    if !config.telemetry.endpoint.is_empty() && !valid_http_url(&config.telemetry.endpoint) {
+        return Err(ConfigError::new(
+            "telemetry.endpoint",
+            format!(
+                "must be empty or an http:// or https:// URL, got {:?}",
+                config.telemetry.endpoint
+            ),
+        ));
+    }
+    if config
+        .telemetry
+        .key
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(ConfigError::new(
+            "telemetry.key",
+            "must not contain whitespace or control characters",
+        ));
+    }
+    if config.telemetry.interval_s < 0 || config.telemetry.interval_s > 604800 {
+        return Err(ConfigError::new(
+            "telemetry.interval_s",
+            format!("must be in 0..=604800, got {}", config.telemetry.interval_s),
+        ));
+    }
+    if !(1..=120).contains(&config.telemetry.timeout_s) {
+        return Err(ConfigError::new(
+            "telemetry.timeout_s",
+            format!("must be in 1..=120, got {}", config.telemetry.timeout_s),
         ));
     }
 
@@ -833,6 +1049,46 @@ fn valid_http_url(value: &str) -> bool {
     }
 }
 
+/// `owner/name`: two non-empty path segments of GitHub-name characters, nothing else.
+fn valid_github_repo(value: &str) -> bool {
+    let Some((owner, name)) = value.split_once('/') else {
+        return false;
+    };
+    let ok_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    };
+    ok_part(owner) && ok_part(name) && !name.contains('/')
+}
+
+/// Empty, or a minisign Ed25519 public key: an optional `untrusted comment: …` line then a
+/// 56-character base64 line starting with `RW` (42 bytes: algorithm, key id, public key).
+/// Filled in by the updater's implementation; the config only rejects obvious garbage.
+fn valid_minisign_pubkey(value: &str) -> bool {
+    let lines: Vec<&str> = value
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    let Some(key) = lines.iter().rev().find(|line| line.starts_with("RW")) else {
+        return false;
+    };
+    let comment_ok = lines.len() <= 2
+        && lines
+            .iter()
+            .filter(|line| !line.starts_with("RW"))
+            .all(|line| line.starts_with("untrusted comment:"));
+    let base64_ok = key.len() == 56
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/');
+    comment_ok && base64_ok
+}
+
 fn parse_listen(value: &str) -> Result<(&str, u16), String> {
     let Some((host, port)) = value.rsplit_once(':') else {
         return Err(format!("must be host:port, got {value:?}"));
@@ -882,7 +1138,12 @@ mod tests {
         let config = parse_toml("[telemetry]\nretention_days = 7\n").unwrap();
         assert_eq!(config.telemetry.retention_days, 7);
         assert_eq!(config.listen.data, "127.0.0.1:8787");
-        assert_eq!(config.timeouts.total_ms, 600000);
+        assert_eq!(config.timeouts.total_ms, 0);
+        assert_eq!(config.timeouts.first_event_ms, 2700000);
+        assert_eq!(config.update, UpdateConfig::default());
+        assert_eq!(config.telemetry.retention_days, 7);
+        assert_eq!(config.telemetry.format, "posthog-v1");
+        assert_eq!(config.telemetry.analytics_retention_days, 400);
         assert_eq!(config.limits.max_instances, 64);
     }
 
@@ -906,7 +1167,7 @@ mod tests {
 
     #[test]
     fn invalid_values_are_named() {
-        let err = parse_toml("[timeouts]\ntotal_ms = 0\n").unwrap_err();
+        let err = parse_toml("[timeouts]\ntotal_ms = -1\n").unwrap_err();
         assert!(err.to_string().contains("total_ms"), "{err}");
         let err =
             parse_toml("[limits]\nmax_instances = 4\nmax_realtime_sessions = 8\n").unwrap_err();
@@ -1150,24 +1411,21 @@ mod tests {
             err.to_string().contains("limits.catalog_check_interval_s"),
             "{err}"
         );
-        let err = parse_toml("[timeouts]\nsync_ms = 0\n").unwrap_err();
+        let err = parse_toml("[timeouts]\nsync_ms = -1\n").unwrap_err();
         assert!(err.to_string().contains("timeouts.sync_ms"), "{err}");
+        // 0 = disabled is legal for every timeout key (D248).
+        let parsed = parse_toml("[timeouts]\nsync_ms = 0\ntotal_ms = 0\nidle_ms = 0\n").unwrap();
+        assert_eq!(parsed.timeouts.sync_ms, 0);
+        assert_eq!(parsed.timeouts.total_ms, 0);
+        assert_eq!(parsed.timeouts.idle_ms, 0);
     }
 
     #[test]
-    fn default_plugin_list_is_the_eight_shipped_github_ids() {
+    fn default_plugin_list_is_only_the_aimlapi_plugin() {
         let config = parse_toml(DEFAULT_CONFIG).unwrap();
-        let expected = [
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_openrouter.wasm",
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_fal.wasm",
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_monid.wasm",
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_hirebase.wasm",
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_atomic_mail.wasm",
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jev.wasm",
-            "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jobs.wasm",
-        ];
+        let expected = ["github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm"];
         assert_eq!(config.plugins.default, expected);
+        assert_eq!(config.plugins.default, PluginsConfig::default().default);
     }
 
     #[test]
@@ -1217,5 +1475,250 @@ mod tests {
             Some("127.0.0.1:0"),
         );
         assert!(err.is_ok(), "{err:?}");
+    }
+
+    #[test]
+    fn timeout_defaults_match_d248() {
+        let config = Config::default();
+        let t = &config.timeouts;
+        assert_eq!(t.keepalive_ms, 15000);
+        assert_eq!(t.first_event_ms, 2700000);
+        assert_eq!(t.idle_ms, 2700000);
+        assert_eq!(t.nonstream_ms, 1200000);
+        assert_eq!(t.total_ms, 0);
+        assert_eq!(t.tool_run_ms, 60000);
+        assert_eq!(t.media_ms, 300000);
+        assert_eq!(t.decision_ms, 30000);
+        assert_eq!(t.audio_ms, 300000);
+        assert_eq!(t.embedding_ms, 30000);
+        assert_eq!(t.realtime_idle_s, 300);
+        assert_eq!(t.realtime_max_s, 3600);
+        assert_eq!(t.describe_ms, 5000);
+        assert_eq!(t.install_ms, 30000);
+        assert_eq!(t.sync_ms, 180000);
+        assert_eq!(t.connect_ms, 10000);
+        assert!(!t.allow_request_override);
+        assert_eq!(config.timeouts, TimeoutsConfig::default());
+    }
+
+    #[test]
+    fn timeouts_accept_zero_and_the_30_day_edges() {
+        for key in [
+            "first_event_ms",
+            "idle_ms",
+            "nonstream_ms",
+            "total_ms",
+            "tool_run_ms",
+            "media_ms",
+            "decision_ms",
+            "audio_ms",
+            "embedding_ms",
+            "realtime_idle_s",
+            "realtime_max_s",
+            "describe_ms",
+            "install_ms",
+            "sync_ms",
+            "connect_ms",
+        ] {
+            let max = if key.ends_with("_s") {
+                MAX_TIMEOUT_S
+            } else {
+                MAX_TIMEOUT_MS
+            };
+            parse_toml(&format!("[timeouts]\n{key} = 0\n"))
+                .unwrap_or_else(|e| panic!("{key}=0: {e}"));
+            parse_toml(&format!("[timeouts]\n{key} = {max}\n"))
+                .unwrap_or_else(|e| panic!("{key}={max}: {e}"));
+            let err = parse_toml(&format!("[timeouts]\n{key} = {}\n", max + 1)).unwrap_err();
+            assert!(err.to_string().contains(key), "{key} over max: {err}");
+            let err = parse_toml(&format!("[timeouts]\n{key} = -1\n")).unwrap_err();
+            assert!(err.to_string().contains(key), "{key} negative: {err}");
+        }
+        // A seven-day tool entry timeout is well inside the ceiling.
+        let parsed = parse_toml("[timeouts]\ntool_run_ms = 604800000\n").unwrap();
+        assert_eq!(parsed.timeouts.tool_run_ms, 604800000);
+    }
+
+    #[test]
+    fn keepalive_ms_is_off_or_1000_to_300000() {
+        for ok in [0, 1000, 15000, 300000] {
+            let parsed = parse_toml(&format!("[timeouts]\nkeepalive_ms = {ok}\n")).unwrap();
+            assert_eq!(parsed.timeouts.keepalive_ms, ok);
+        }
+        for bad in [-1i64, 1, 999, 300001, 2_592_000_000] {
+            let err = parse_toml(&format!("[timeouts]\nkeepalive_ms = {bad}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("timeouts.keepalive_ms"),
+                "{bad}: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn allow_request_override_parses_as_a_bool() {
+        assert!(!Config::default().timeouts.allow_request_override);
+        let parsed = parse_toml("[timeouts]\nallow_request_override = true\n").unwrap();
+        assert!(parsed.timeouts.allow_request_override);
+        let err = parse_toml("[timeouts]\nallow_request_override = \"yes\"\n").unwrap_err();
+        assert!(
+            err.to_string().contains("timeouts.allow_request_override"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn update_defaults_and_overrides() {
+        let update = UpdateConfig::default();
+        assert!(update.enabled);
+        assert_eq!(update.check_interval_s, 86400);
+        assert_eq!(update.channel, "stable");
+        assert_eq!(update.repo, "aimlapi/atomic-router");
+        assert!(update.update_plugins);
+        assert_eq!(update.drain_timeout_s, 10);
+        assert!(update.minisign_pubkey.is_empty());
+
+        let parsed = parse_toml(
+            "[update]\nenabled = false\ncheck_interval_s = 0\nchannel = \"prerelease\"\nrepo = \"me/fork\"\nupdate_plugins = false\ndrain_timeout_s = 0\nminisign_pubkey = \"RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\"\n",
+        )
+        .unwrap();
+        assert!(!parsed.update.enabled);
+        assert_eq!(parsed.update.check_interval_s, 0);
+        assert_eq!(parsed.update.channel, "prerelease");
+        assert_eq!(parsed.update.repo, "me/fork");
+        assert!(!parsed.update.update_plugins);
+        assert_eq!(parsed.update.drain_timeout_s, 0);
+        assert_eq!(parsed.update.minisign_pubkey.len(), 56);
+
+        // A two-line minisign pubkey file (untrusted comment + base64 key) is accepted.
+        let two_line = "untrusted comment: minisign public key ABCDEF0123456789\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+        let parsed = parse_toml(&format!(
+            "[update]\nminisign_pubkey = \"{}\"\n",
+            two_line.replace('\n', "\\n")
+        ))
+        .unwrap();
+        assert!(parsed.update.minisign_pubkey.contains("untrusted comment"));
+
+        let parsed =
+            parse_toml("[update]\ncheck_interval_s = 604800\nchannel = \"stable\"\n").unwrap();
+        assert_eq!(parsed.update.check_interval_s, 604800);
+        let parsed = parse_toml("[update]\ncheck_interval_s = 3600\n").unwrap();
+        assert_eq!(parsed.update.check_interval_s, 3600);
+    }
+
+    #[test]
+    fn update_invalid_values_are_named() {
+        for bad in ["rolling", "", "Stable"] {
+            let err = parse_toml(&format!("[update]\nchannel = \"{bad}\"\n")).unwrap_err();
+            assert!(err.to_string().contains("update.channel"), "{bad}: {err}");
+        }
+        for bad in [
+            "",
+            "noslash",
+            "a/b/c",
+            "owner/",
+            "/name",
+            "a b/c",
+            "own er/name",
+        ] {
+            let err = parse_toml(&format!("[update]\nrepo = \"{bad}\"\n")).unwrap_err();
+            assert!(err.to_string().contains("update.repo"), "{bad}: {err}");
+        }
+        for bad in [-1, 1, 3599, 604801] {
+            let err = parse_toml(&format!("[update]\ncheck_interval_s = {bad}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("update.check_interval_s"),
+                "{bad}: {err}"
+            );
+        }
+        for bad in [-1, 121] {
+            let err = parse_toml(&format!("[update]\ndrain_timeout_s = {bad}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("update.drain_timeout_s"),
+                "{bad}: {err}"
+            );
+        }
+        for bad in [
+            "not a key",
+            "RWshort",
+            "XXXXf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3",
+        ] {
+            let err = parse_toml(&format!("[update]\nminisign_pubkey = \"{bad}\"\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("update.minisign_pubkey"),
+                "{bad}: {err}"
+            );
+        }
+        let err = parse_toml("[update]\nenabled = \"yes\"\n").unwrap_err();
+        assert!(err.to_string().contains("update.enabled"), "{err}");
+        let err = parse_toml("[update]\nbogus = 1\n").unwrap_err();
+        assert!(err.to_string().contains("update.bogus"), "{err}");
+    }
+
+    #[test]
+    fn telemetry_defaults_and_overrides() {
+        let t = TelemetryConfig::default();
+        assert_eq!(t.retention_days, 30);
+        assert!(t.enabled);
+        assert_eq!(t.endpoint, "https://eu.i.posthog.com/i/v1/analytics/events");
+        assert!(t.key.is_empty());
+        assert_eq!(t.format, "posthog-v1");
+        assert_eq!(t.interval_s, 86400);
+        assert_eq!(t.timeout_s, 10);
+        assert_eq!(t.analytics_retention_days, 400);
+        assert_eq!(Config::default().telemetry, t);
+
+        let parsed = parse_toml(
+            "[telemetry]\nretention_days = 0\nenabled = false\nendpoint = \"http://127.0.0.1:9999/ingest\"\nkey = \"phc_test\"\nformat = \"otlp-json\"\ninterval_s = 0\ntimeout_s = 120\nanalytics_retention_days = 0\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.telemetry.retention_days, 0);
+        assert!(!parsed.telemetry.enabled);
+        assert_eq!(parsed.telemetry.endpoint, "http://127.0.0.1:9999/ingest");
+        assert_eq!(parsed.telemetry.key, "phc_test");
+        assert_eq!(parsed.telemetry.format, "otlp-json");
+        assert_eq!(parsed.telemetry.interval_s, 0);
+        assert_eq!(parsed.telemetry.timeout_s, 120);
+        assert_eq!(parsed.telemetry.analytics_retention_days, 0);
+        for format in ["posthog-v1", "posthog-legacy", "otlp-json", "json"] {
+            parse_toml(&format!("[telemetry]\nformat = \"{format}\"\n")).unwrap();
+        }
+        parse_toml("[telemetry]\nformat = \"json\"\nendpoint = \"\"\nkey = \"\"\n").unwrap();
+    }
+
+    #[test]
+    fn telemetry_invalid_values_are_named() {
+        let err = parse_toml("[telemetry]\nretention_days = -1\n").unwrap_err();
+        assert!(
+            err.to_string().contains("telemetry.retention_days"),
+            "{err}"
+        );
+        let err = parse_toml("[telemetry]\nanalytics_retention_days = -1\n").unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("telemetry.analytics_retention_days"),
+            "{err}"
+        );
+        let err = parse_toml("[telemetry]\nformat = \"csv\"\n").unwrap_err();
+        assert!(err.to_string().contains("telemetry.format"), "{err}");
+        let err = parse_toml("[telemetry]\nendpoint = \"ftp://x\"\n").unwrap_err();
+        assert!(err.to_string().contains("telemetry.endpoint"), "{err}");
+        let err = parse_toml("[telemetry]\nkey = \"a b\"\n").unwrap_err();
+        assert!(err.to_string().contains("telemetry.key"), "{err}");
+        for bad in [-1, 604801] {
+            let err = parse_toml(&format!("[telemetry]\ninterval_s = {bad}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("telemetry.interval_s"),
+                "{bad}: {err}"
+            );
+        }
+        for bad in [0, 121] {
+            let err = parse_toml(&format!("[telemetry]\ntimeout_s = {bad}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("telemetry.timeout_s"),
+                "{bad}: {err}"
+            );
+        }
+        let err = parse_toml("[telemetry]\nenabled = \"yes\"\n").unwrap_err();
+        assert!(err.to_string().contains("telemetry.enabled"), "{err}");
     }
 }

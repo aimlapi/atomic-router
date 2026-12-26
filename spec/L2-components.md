@@ -11,11 +11,13 @@ flowchart LR
     translation["translation<br/>Switchyard codecs<br/>wire format ↔ normalized JSON<br/>error mapping · extensions"]
     provider_host["provider_host<br/>Wasmtime · generic invoke · call-plugin<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
     catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index<br/>refresh · background sync loop"]
-    control["control<br/>20 admin ops (REST + MCP macro)<br/>dependency resolver · remove guard<br/>admin bearer token · audit log · ops metrics<br/>records counts/CSV · budget status · connect info"]
+    control["control<br/>28 admin ops (REST + MCP macro)<br/>dependency resolver · remove guard<br/>admin bearer token · audit log · ops metrics<br/>records counts/CSV · budget status · connect info<br/>update · telemetry · analytics ops"]
+    update["update<br/>release check · minisign verify<br/>stage · apply/restart · boot guard<br/>plugin refresh"]
+    telemetry_report["telemetry-report<br/>atomic_router.usage/1 snapshot<br/>build v1 / legacy / otlp-json / json<br/>sender · telemetry.json"]
     admin_ui["admin_ui<br/>embedded SolidJS SPA (ui/dist)<br/>/api ↔ SPA dispatch · /healthz /readyz /metrics"]
     config["config<br/>boot settings file (read once)"]
-    store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations")]
-    telemetry["telemetry<br/>requests + request_attempts<br/>cost · retention · async writer"]
+    store[("store<br/>SQLite · the only DB toucher<br/>schema · migrations · rollups<br/>writer + read-only analytics reader")]
+    telemetry["telemetry<br/>requests + request_attempts<br/>cost · retention · async writer<br/>hourly rollup upserts"]
 
     ingress -->|"plan(surface, model_name)"| routing
     routing -->|"reads facts"| catalog
@@ -34,7 +36,11 @@ flowchart LR
     control -->|"writes"| store
     admin_ui -->|"/api/v1/admin/*"| control
     catalog -->|"derived rows · FTS"| store
-    telemetry -->|"append records"| store
+    telemetry -->|"append records + rollups"| store
+    control -->|"analytics query (via store reader)"| store
+    control -->|"state · state.json"| update
+    control -->|"state · telemetry.json"| telemetry_report
+    telemetry_report -->|"counters (requests, attempts)"| store
 ```
 
 `config` is read once by the binary's composition root at boot; it has no component edge.
@@ -87,11 +93,13 @@ flowchart LR
 | `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes/matching (stopword-filtered, D140, D205) and prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, `describe`/`install`/`sync`/`invoke`, nested `call-plugin` (D148), streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases (D18, D72, D187 — alias set/remove renames rows and merges/splits chains in the same transaction); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) and the background catalog sync loop (TTL, `sync()` + `describe()` + ingest, single flight, setting-change wake, keyless no-op, D147, D184, D185) | serving requests, routing policy |
-| `control` | the 20 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63), including `admin_connect_info` (`GET /api/v1/admin/connect`, D190, D231); recursive dependency resolution on install and the remove guard (`force`, 409 `dependents`, D148); sync on refresh and settings wake (D147, D185), `missing_settings`/`models_count`/`entries_count` on `Plugin` (D184); effective plugin status in list/get and boot module self-heal (D198); records filters/counts/CSV and budget expose (D141); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness, budget gauges) (D136, D141); recomputes `sort_price` on price edits (D86) | the data path |
+| `control` | the 28 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63), including `admin_connect_info` (`GET /api/v1/admin/connect`, D190, D231); recursive dependency resolution on install and the remove guard (`force`, 409 `dependents`, D148); sync on refresh and settings wake (D147, D185), `missing_settings`/`models_count`/`entries_count` on `Plugin` (D184); effective plugin status in list/get and boot module self-heal (D198); records filters/counts/CSV and budget expose (D141); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness, budget gauges) (D136, D141); recomputes `sort_price` on price edits (D86) | the data path |
 | `admin_ui` | the embedded admin SPA (`ui/dist`, `include_dir!`, D131), the admin-listener dispatch `/api/v1/admin/*` → `control`, everything else → the SPA with its cache headers (D132), and the unauthenticated `/healthz`, `/readyz`, `/metrics` routes (D136) | API logic, data |
-| `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer | blocking a request |
-| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins, timeouts, limits (incl. rate limit and spend budget, D136/D141), `[tools] merge` (D140), retention, refresh interval, system-prompt injection (D129), `[mcp]` allowlist/reveal (D135), `[auth]`/`[cors]` (D136) | owning runtime state |
-| `store` | the single SQLite connection, schema and migrations — plugins, settings, models, entries, skills, aliases, requests, request_attempts, FTS (D20, D24, D55); state files mode 0600 (D135, D199); aggregate metrics query (D136) | business logic |
+| `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer, hourly analytics rollup upserts in the insert transaction (D251) | blocking a request |
+| `update` | GitHub release check, target-triple asset match, minisign Ed25519 verification, staged download + `--version` check, apply/restart (exit 75 vs `execv`), crash-loop guard, plugin refresh, `updates/state.json` (D247) | the data path |
+| `telemetry-report` | the anonymous `atomic_router.usage/1` daily snapshot, `telemetry.json`, the four wire serializers, sender task (D250) | prompts, keys, request records |
+| `config` | the boot settings file — TOML at `~/.atomic-router/config.toml` or `--config <path>` (D45, D71), read once at start: listen addresses, database path, managed directory, default plugins (aimlapi only, D249), timeouts (D248), limits (incl. rate limit and spend budget, D136/D141), `[tools] merge` (D140), `[telemetry]` retention + usage telemetry (D250, D251), `[update]` (D247), refresh interval, system-prompt injection (D129), `[mcp]` allowlist/reveal (D135), `[auth]`/`[cors]` (D136) | owning runtime state |
+| `store` | the single SQLite writer connection, schema and migrations (incl. 0005 analytics rollups), the read-only analytics reader connection — plugins, settings, models, entries, skills, aliases, requests, request_attempts, rollups, FTS (D20, D24, D55, D251); state files mode 0600 (D135, D199); aggregate metrics query (D136) | business logic |
 
 Shipped provider modules (`crates/provider-aimlapi`, `crates/provider-openrouter`,
 `crates/provider-fal`, `crates/provider-monid`, `crates/provider-hirebase`,

@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D246. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-26 to D1–D254. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -45,7 +45,14 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   (no auth); the admin listener serves `/metrics` (D136). Inside: the provider host
   (Wasmtime), the SQLite database (0600 with its `-wal`/`-shm` sidecars, D135), the boot
   settings. The managed tree is private: 0700 dirs, 0600 files (config, token, `run.json`,
-  database, modules, plugin `/data`, logs; `umask(0o077)`, D199). A busy listener port
+  database, modules, plugin `/data`, logs, `telemetry.json`, `updates/state.json`; `umask(0o077)`, D199). Two
+  background tasks run after readiness: the **update task** (checks `[update] repo`
+  releases, downloads + verifies a minisign-signed tarball into
+  `<managed_dir>/updates/<version>/`, stages it, and on `POST /update/apply` drains and
+  restarts by exit 75 under a service supervisor or `execv` in the foreground, D247) and
+  the **telemetry task** (one anonymous `atomic_router.daily` snapshot per 24 h to
+  `[telemetry] endpoint` in the configured wire format, D250); both never block boot. A
+  busy listener port
   falls back to an OS-assigned port on the same host and the readiness line on stderr
   prints the actual addresses (`listening data=<addr> mcp=<addr> admin=<addr>`);
   `--data-addr`/`--mcp-addr`/`--admin-addr` override one run (D180). Boot records the
@@ -76,11 +83,13 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 | `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes and matching rule, prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
-| `control` | the 20 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141) | the data path |
+| `control` | the 28 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141), update (4), telemetry (3) and analytics (1) ops (D247, D250, D251) | the data path |
+| `update` | self-update: GitHub release check (stable web redirect / prerelease REST list with ETag), target-triple asset match, minisign Ed25519 verification of `SHA256SUMS`, staged download + `--version` check, apply/restart (exit 75 vs `execv`), crash-loop guard, post-update default-plugin refresh (D247) | the data path, routing policy |
+| `telemetry_report` | the anonymous `atomic_router.usage/1` daily snapshot: install-id state, allowlist payload (2 KiB cap), four wire serializers (`posthog-v1`, `posthog-legacy`, `otlp-json`, `json`), sender task, `TelemetryInfo` (D250) | touching prompts, keys or request records |
 | `admin_ui` | the embedded admin SPA (`ui/dist` built from `ui/` with SolidJS + Vite + TypeScript + Tailwind v4, committed and `include_dir!`-ed, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with its cache headers (D132) | API logic, data |
-| `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68); asynchronous, never blocks a request | blocking a request |
+| `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68), hourly analytics rollup upserts in the insert transaction (D251); asynchronous, never blocks a request | blocking a request |
 | `config` | the boot settings file, read once at start (D33, D45, D71) | owning runtime state |
-| `store` | the single SQLite connection and schema; the only module that touches the database (D55) | business logic |
+| `store` | the single SQLite writer connection and schema, plus the dedicated read-only WAL reader connection for analytics queries (D251); the only module that touches the database (D55) | business logic |
 
 Invariants — the boundaries that must not leak:
 
@@ -117,7 +126,7 @@ Invariants — the boundaries that must not leak:
     only host capabilities are the WIT `host-api` imports and the WASI clocks/random and
     single filesystem preopen (D57, D85).
 11. **The admin listener is API-first**: `/api/v1/admin/*` goes to `control` unchanged
-    (bearer, 20 ops, JSON 404/405 envelopes); all other paths are served from the embedded
+    (bearer, 28 ops, JSON 404/405 envelopes); all other paths are served from the embedded
     `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Unknown `/api/...` paths stay
     JSON 404 and are never swallowed by the SPA fallback; static files need no auth (D131,
     D132).
@@ -295,9 +304,9 @@ and the removed D128 plugin).
   literal on a wildcard bind; logged at boot; others 403, D135). Streamable HTTP requests
   must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
   `Not Acceptable: Client must accept both application/json and text/event-stream`).
-- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 20 admin
+- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 28 admin
   tools (any-key unless `[mcp] require_token = true`, D79, D211). `tools/list` order is
-  `search_tool`, then the 20 admin tools sorted by name, then catalog entries by
+  `search_tool`, then the 28 admin tools sorted by name, then catalog entries by
   `mcp_name`, paginated 100 (cursor = last tool name; D204). `GET /mcp` is 405 `Allow:
   POST`; `initialize` negotiates `2025-11-25` (also when offered `2026-07-28`).
   Standardized models are not MCP tools in v1 (D74).
@@ -324,7 +333,12 @@ and the removed D128 plugin).
   four skills ≤ 64 KiB (D212, D238) (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
   `add-a-plugin`, D153); plugins bundle theirs in the descriptor (`jobs` on the jobs combo,
   `hirebase`, `monid`, `atomic-mail`, D65, D151). The
-  `instructions` field points agents at the router's skills (D47). `tools/call` resolves a
+  `instructions` field points agents at the router's skills (D47) and carries one static
+  sentence naming `admin_update_info` (D247). An available or staged update is surfaced
+  in three places only while it exists: `_meta["io.atomic-router/update"]` on successful
+  `tools/call` results, a top-level `update` object in the `search_tool` and
+  `admin_connect_info` JSON text, and the four `admin_update_*` tools (D247).
+  `tools/call` resolves a
   registered `mcp_name`, then a provider-qualified `<short>:<local_name>` (e.g.
   `fal:image_generate`), then an unambiguous declared plugin-local tool name; ambiguity
   lists priced-first candidates and a resolvable example, unknown names suggest the
@@ -429,8 +443,12 @@ and the removed D128 plugin).
 
 - **One SQLite database holds everything** (D20, D24, D55): plugins (incl. `dependencies`,
   `catalog_ttl_s`, `synced_at`, `sync_error` since migration 0004, D147/D148), settings,
-  models, entries, skills, aliases, requests, request_attempts, the FTS index. Plugin
-  catalog snapshots live in `plugins/<slug>/data/` files, not SQLite. DDL:
+  models, entries, skills, aliases, requests, request_attempts, the FTS index, and the
+  two hourly analytics rollups `analytics_requests_hourly` / `analytics_attempts_hourly`
+  plus the raw covering indexes (migration 0005, D251); analytics reads use a dedicated
+  read-only WAL connection. Plugin catalog snapshots live in `plugins/<slug>/data/` files,
+  not SQLite; the update state lives in `updates/state.json` and the telemetry state in
+  `telemetry.json` (D247, D250). DDL:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §1. Only `store` touches it (D55).
 - **Settings are dynamic** (D24, D73): a module declares the values it needs; the operator
   sets them in the database (`admin_settings_set`); a change hot-swaps without a restart.
@@ -442,10 +460,12 @@ and the removed D128 plugin).
   <path>` override, read once at start: listen addresses, database path, managed directory,
   default plugins, timeouts (incl. `sync_ms`, D147), limits (incl. spend budget
   `[limits] budget_usd`/`budget_period`, D141, and `catalog_check_interval_s`, D147),
-  catalog tool merge (`[tools] merge` default `matching`, `merge_max`, D147), telemetry retention,
-  refresh interval, system-prompt injection (`[system_prompt]`, D129), MCP Host allowlist
-  and reveal gate (`[mcp]`, D135), opt-in data-plane tokens, rate limit and CORS (`[auth]`,
-  `[limits] rate_limit_rpm`, `[cors]`, D136); default contents
+  catalog tool merge (`[tools] merge` default `matching`, `merge_max`, D147), telemetry
+  retention and the anonymous usage telemetry pipeline (`[telemetry] enabled/endpoint/key/
+  format/interval_s/timeout_s/analytics_retention_days`, D250, D251), self-update
+  (`[update]`, D247), refresh interval, system-prompt injection (`[system_prompt]`, D129),
+  MCP Host allowlist and reveal gate (`[mcp]`, D135), opt-in data-plane tokens, rate
+  limit and CORS (`[auth]`, `[limits] rate_limit_rpm`, `[cors]`, D136); default contents
   in `config/default.toml`; unknown keys fail boot (D82). Managed directory layout and
   bootstrap order in [`spec/data-shapes.md`](../spec/data-shapes.md) §2.
 - **Request records** (D25, D68, D140, D141, D143, D148): `requests` +
@@ -456,7 +476,8 @@ and the removed D128 plugin).
   instruction / merged tools / client); `/v1/images/generations` records kind `image`,
   wire format `openai_images`; budget rejections are 0-attempt 429 `budget_exceeded` error rows; admin records
   list adds filter-wide counts by model/alias/plugin, budget status and CSV export
-  (`format=csv` or `Accept: text/csv`). A plugin instance is keyed by source id: a second
+  (`format=csv` or `Accept: text/csv`); the analytics op aggregates them (and the hourly
+  rollups) into tokens/cost/latency/error views (D251, §10). A plugin instance is keyed by source id: a second
   install of the same key replaces its named settings (a new `api_key` replaces the old);
   two keys need two distinct local wasm names (two plugin instances in the fallback chain).
 
@@ -478,7 +499,7 @@ and the removed D128 plugin).
   admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
-- **Parity by construction** (D37, D63, D93): the 20 operations are annotated Rust
+- **Parity by construction** (D37, D63, D93): the 28 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
   `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`,
@@ -486,11 +507,19 @@ and the removed D128 plugin).
   `admin_plugins_install` resolves dependencies; `admin_plugins_remove` is 409
   `details.dependents` unless `force=true` (D147, D148, D184). The 20th op,
   `admin_connect_info` (`GET /api/v1/admin/connect`, D190), returns the bound URLs, client key rule (data plane and MCP plane stated separately, D231),
-  counts and client snippets (never secret values).
+  counts and client snippets (never secret values). Ops 21–24 are the update surface
+  (`admin_update_info|check|apply|ignore`, `GET /update`, `POST /update/check`,
+  `POST /update/apply` → 202, `POST /update/ignore`; D247), ops 25–27 the telemetry
+  surface (`admin_telemetry_info|send|rotate_id`, `GET /telemetry`,
+  `POST /telemetry/send`, `POST /telemetry/rotate_id`; D250) and op 28 the analytics
+  query (`admin_analytics_query`, `GET /analytics`, `?format=csv`; D251). Shapes:
+  [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
   committed `ui/dist`) and packed into the binary with `include_dir!` by
-  `crates/admin-ui`. It covers all 20 operations: login, overview, connect (URLs, client key rule, client snippets, `admin_connect_info`), plugins
+  `crates/admin-ui`, rebuilt on the aimlapi UI kit (`ui/src/uikit/`, D252). It covers all 28
+  operations plus the **Analytics** page and the update banner / telemetry card: login,
+  overview, connect (URLs, client key rule, client snippets, `admin_connect_info`), plugins
   (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
   (FTS search with prices, prices), aliases, records (alias/plugin/model filters, counts,
   budget, CSV export; detail shows attempts, media output previews/links and the estimated
@@ -521,19 +550,24 @@ and the removed D128 plugin).
   (D114). A realtime WS upgrade refusal surfaces the upstream status text and bounded
   response body (`ws-connect` error string), and the module's `provider_error` keeps an
   upstream JSON error envelope's status/code/message (D123).
-- **Observability** (D68): one request record per client operation that reaches a provider
-  or runs a catalog tool, with attempt rows; read via `admin_records_list` /
-  `admin_records_get`.
+- **Observability** (D68, D251): one request record per client operation that reaches a
+  provider or runs a catalog tool, with attempt rows; read via `admin_records_list` /
+  `admin_records_get`, and aggregated by `admin_analytics_query` over the hourly rollups
+  (tokens, cost, latency, errors by model/provider/tool/kind/time).
 - **Security** (D69, D79, D135, D136): [threat model and posture](../spec/security.md);
   plugins sandboxed (D31, D57); loopback by default (non-loopback binds log a WARN); data
   and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set
   (data plane) and/or `[mcp] require_token = true` (MCP plane, same tokens, D211); a LAN
-  MCP bind exposes all 20 admin tools without it; only REST admin requires the bearer
+  MCP bind exposes all 28 admin tools without it; only REST admin requires the bearer
   token; secret settings masked (`reveal` over MCP needs the admin bearer or `[mcp]
   reveal_secrets = true`); managed tree private (0700 dirs / 0600 files incl. logs and
   plugin `/data`, D199); backups are `router.sqlite3` (`.backup`), `admin.token`,
   `config.toml` and `plugins/` (D198, self-healing missing modules from the recorded
-  source); plugins unsigned but sha256-recorded.
+  source); plugins unsigned but sha256-recorded; the self-updater verifies a minisign
+  Ed25519 signature over `SHA256SUMS` (trusted comment `atomic-router <tag>`) before
+  replacing the binary and fails closed (D247); anonymous telemetry sends an allowlisted
+  ≤ 2 KiB snapshot, never prompts/keys/model names, and is opt-out (`DO_NOT_TRACK`,
+  D250).
 
 ## 12. Risks and limits
 
@@ -545,7 +579,7 @@ and the removed D128 plugin).
 | **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key by default (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`, `[mcp] require_token` (D211), rate limit/CORS on data and MCP planes (D136, D226) |
 | **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid 5,202), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first then name/tag-weighted bm25 (D70, D82, D100, D147, D204, D205, D242) |
 | **Streaming commit point** | A mid-stream failure cannot fail over | Committed streams receive an in-protocol error event (D56, D67); accepted |
-| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 32 cap by default since D205; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 600000`, every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge and `X-Atomic-Router-Merged-Tools` reports the count (D140, D147, D205); record `prompt_breakdown` attributes it |
+| **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 32 cap by default since D205; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 0` (unlimited since D248; `idle_ms` / `nonstream_ms` bound each attempt), every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge and `X-Atomic-Router-Merged-Tools` reports the count (D140, D147, D205); record `prompt_breakdown` attributes it |
 | **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
 | **Realtime is OpenAI-Realtime-shaped** | Modules must know OpenAI Realtime events | Module-side adaptation (D44, D58); accepted |
 | **First-run network** | Default plugins and GitHub installs need the network; boot continues on failure | Boot warns and skips; retry next boot or `admin_plugins_install` (D77) |

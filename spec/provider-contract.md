@@ -3,7 +3,10 @@
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
 versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
 D105, D108, D109, D118, D119, D123, D124, D127, D128, D129, D130, D137, D138, D139; provider module notes: aimlapi D117/D121,
-OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`); contract 0.2.0 in D147 (dynamic catalogs: `sync`, `catalog_ttl_s`, `dependencies`) and D148 (`call-plugin`); provider module notes: atomic-mail D149, jev D150, jobs combo D151. The normative file is `wit/provider.wit` (the block below is that file verbatim).
+OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`); contract 0.2.0 in D147 (dynamic catalogs: `sync`, `catalog_ttl_s`, `dependencies`) and D148 (`call-plugin`); provider module notes: atomic-mail D149, jev D150, jobs combo D151; `timeout_ms` optional on `model` and `manifest` in D248. The normative file is
+`wit/provider.wit` (the block below is that file verbatim; the two `timeout-ms` fields
+marked `// D248` are the D248 amendment, applied to the file with the timeout
+implementation).
 
 ## The WIT world
 
@@ -73,6 +76,7 @@ interface types {
     surface: surface,
     capabilities: list<string>,
     price: price,
+    timeout-ms: option<u64>, // D248: entry attempt timeout, 0 = no deadline
   }
 
   record manifest {
@@ -82,6 +86,7 @@ interface types {
     output-schema: option<string>,
     tags: list<string>,
     price: price,
+    timeout-ms: option<u64>, // D248: entry attempt timeout, 0 = no deadline
   }
   record entry { kind: entry-kind, manifest: manifest }
 
@@ -172,6 +177,24 @@ world provider-world {
   `described_at = 0`, D105), no catalog rows, no data dir, hook not run; the admin install
   returns that record. 0.2.0 is the breaking bump from 0.1.0: descriptor `dependencies` +
   `catalog-ttl-s`, the `sync` export and the `call-plugin` import (D147, D148).
+- **Per-entry `timeout_ms` (D248; additive optional field, contract stays 0.2.0).** A
+  descriptor may set an optional `timeout-ms: option<u64>` on a `model` and on an entry
+  `manifest` (so both tool and media entries). Absent (`none`) → the surface's global
+  config key (`first_event_ms` streaming / `nonstream_ms` non-streaming for models,
+  `tool_run_ms` tools, `media_ms` media); `> 0` → that entry's attempt deadline in
+  milliseconds (e.g. 604_800_000 for a 7-day batch call, 86_400_000 for a 24 h render),
+  capped by `[timeouts] total_ms` when set and clamped to 30 days (`2_592_000_000`); `0`
+  → no deadline for that entry. A module cannot raise its own deadline above the config
+  clamp; `idle_ms` stays global. Validation: any `u64` is accepted and clamped to
+  `2_592_000_000` at ingest; the admin descriptor JSON view shows `timeout_ms` as a
+  number (absent → `null`). **Compatibility rule:** the field is additive, so the
+  contract string and the `describe().contract` predicate remain
+  `atomic-router:provider@0.2.0`; the host's `wit/provider.wit` is the authoritative
+  component type. Component-model records are positional, so a module built against the
+  pre-D248 WIT (v0.3.1 providers, four-field `model`) no longer type-checks against the
+  0.4.0 host and is recorded `incompatible`; the v0.4.0 release rebuilds every shipped
+  provider from the new WIT and the updater reinstalls default plugins from the new tag
+  (D247). Third-party providers rebuild against the 0.4.0 `wit/provider.wit`.
 - **Capabilities** (closed set, per model): `streaming`, `tools` (function calling),
   `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`. Exposed
   in `admin_models_list` and the descriptor view (D86).
@@ -547,11 +570,13 @@ The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
   "contract": "atomic-router:provider@0.2.0",
   "models": [{ "declared_name": "claude-sonnet-5.5", "surface": "chat",
                "capabilities": ["streaming", "tools"],
-               "price": { "currency": "USD", "rules": [{ "measure": "input_tokens", "rate": 3.0, "per": 1000000 }] } }],
+               "price": { "currency": "USD", "rules": [{ "measure": "input_tokens", "rate": 3.0, "per": 1000000 }] },
+               "timeout_ms": null }],
   "entries": [{ "kind": "tool",
                 "manifest": { "name": "search", "description": "…", "input_schema": { },
                               "output_schema": null, "tags": ["web"],
-                              "price": { "currency": "USD", "rules": [{ "measure": "calls", "rate": 0.01, "per": 1 }] } } } ],
+                              "price": { "currency": "USD", "rules": [{ "measure": "calls", "rate": 0.01, "per": 1 }] },
+                              "timeout_ms": 604800000 } } } ],
   "skills": [{ "name": "my-skill", "description": "…", "files": [{ "path": "SKILL.md", "contents": "…" }] }],
   "settings": [{ "name": "api_key", "kind": "secret", "required": true, "default": null, "description": "…" }],
   "hosts": ["api.example.com"],
@@ -560,6 +585,7 @@ The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
 }
 ```
 
+`timeout_ms` is a number or `null` (`none` in WIT), an additive optional field (D248).
 `input_schema` / `output_schema` are JSON **objects** here (parsed from the WIT string;
 D85); `catalog` stores serialized JSON text, and `mcp` parses it into the object
 `inputSchema`. `skill-file.contents` is a UTF-8 string. `dependencies` and `catalog_ttl_s`
@@ -586,8 +612,8 @@ describe trap/timeout → `install_failed` (stage `describe`) for a GitHub sourc
 | counts | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts; serialized descriptor JSON ≤ 16 MiB (`MAX_DESCRIPTOR_BYTES`); ≤ 16 dependencies (D147, D148) |
 | dependencies | each string is `github:<org>/<repo>:<tag>:<asset>`, `github:<org>/<repo>:<asset>` or `local:<stem>`; unique; not the plugin's own key; no cycle across the installed graph (`invalid_descriptor`); a missing `local:<stem>` at install is `invalid_request` |
 | catalog_ttl_s | `0..=2_592_000` seconds (0 = static) |
-| model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set |
-| entry | `kind` in `tool\|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; normalized `mcp_name`s unique across all entries of the descriptor (D105); `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object |
+| model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set; optional `timeout_ms` any `u64`, clamped to `2_592_000_000` (D248) |
+| entry | `kind` in `tool\|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; normalized `mcp_name`s unique across all entries of the descriptor (D105); `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object; optional manifest `timeout_ms` any `u64`, clamped to `2_592_000_000` (D248) |
 | price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0`; empty `rules: []` is valid and means unknown/unavailable price (D147) |
 | setting | name non-empty and unique; kind in the closed set; `default`, if present, validates as its kind |
 | skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter; ≤ 16 skills per descriptor; ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |

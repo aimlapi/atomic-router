@@ -169,7 +169,7 @@ fn p0_config_unknown_key_rejected() {
 #[test]
 fn p0_config_invalid_value_rejected() {
     let cases: [(&str, &str); 2] = [
-        ("[timeouts]\ntotal_ms = 0\n", "total_ms"),
+        ("[timeouts]\ntotal_ms = -1\n", "total_ms"),
         (
             "[limits]\nmax_instances = 4\nmax_realtime_sessions = 8\n",
             "max_realtime_sessions",
