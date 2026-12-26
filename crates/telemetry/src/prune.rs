@@ -1,6 +1,7 @@
 //! Retention prune: delete requests older than the retention window (attempts cascade)
 //! at boot and every 24 h; `retention_days = 0` keeps forever (data-shapes §1/§2, D68,
-//! D89).
+//! D89). Hourly analytics rollups are pruned independently by
+//! `[telemetry] analytics_retention_days` (0 = forever, D251).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -57,6 +58,52 @@ fn prune_and_log(db: &Db, retention_days: i64, telemetry: &Telemetry) -> usize {
 /// continues.
 pub fn prune_at_boot(db: &Db, retention_days: i64, telemetry: &Telemetry) -> usize {
     prune_and_log(db, retention_days, telemetry)
+}
+
+/// Deletes hourly rollup rows with `hour < hour_key(now_ms - analytics_retention_days
+/// * DAY_MS)`; `analytics_retention_days <= 0` keeps every rollup (D251).
+pub fn prune_rollups(
+    db: &Db,
+    analytics_retention_days: i64,
+    now_ms: i64,
+) -> atomic_router_store::Result<usize> {
+    if analytics_retention_days <= 0 {
+        return Ok(0);
+    }
+    let cutoff = now_ms.saturating_sub(analytics_retention_days.saturating_mul(DAY_MS));
+    let cutoff_hour = atomic_router_store::analytics::hour_key(cutoff);
+    db.prune_rollups_before(&cutoff_hour)
+}
+
+fn prune_rollups_and_log(db: &Db, analytics_retention_days: i64) -> usize {
+    match prune_rollups(db, analytics_retention_days, now_ms()) {
+        Ok(removed) => {
+            tracing::info!(removed, analytics_retention_days, "analytics rollup prune");
+            removed
+        }
+        Err(error) => {
+            tracing::warn!(error = %error, "analytics rollup prune failed");
+            0
+        }
+    }
+}
+
+/// Runs the boot rollup prune once (`[telemetry] analytics_retention_days`, D251). A
+/// store error warns and boot continues.
+pub fn prune_rollups_at_boot(db: &Db, analytics_retention_days: i64) -> usize {
+    prune_rollups_and_log(db, analytics_retention_days)
+}
+
+/// Spawns the 24 h analytics rollup retention task (D251), independent of raw retention.
+pub fn spawn_rollups_daily(db: Arc<Db>, analytics_retention_days: i64) {
+    tokio::spawn(async move {
+        let day = Duration::from_millis(DAY_MS as u64);
+        let mut interval = tokio::time::interval_at(tokio::time::Instant::now() + day, day);
+        loop {
+            interval.tick().await;
+            prune_rollups_and_log(&db, analytics_retention_days);
+        }
+    });
 }
 
 /// Spawns the 24 h retention task (D68): prunes once a day and logs the removed count
@@ -147,6 +194,53 @@ mod tests {
         assert!(db.get_record("recent").unwrap().is_some());
         assert!(db.list_attempts("old").unwrap().is_empty());
         assert_eq!(db.list_attempts("recent").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rollup_prune_uses_its_own_retention_and_zero_keeps_forever() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Db::open(&dir.path().join("router.sqlite3")).expect("db");
+        let now = 100 * DAY_MS;
+        let old = now - 401 * DAY_MS;
+        let recent = now - 399 * DAY_MS;
+        db.insert_request(&request("old", old), &[attempt("old", old)])
+            .unwrap();
+        db.insert_request(&request("recent", recent), &[attempt("recent", recent)])
+            .unwrap();
+
+        // `analytics_retention_days = 0` keeps every rollup row.
+        assert_eq!(prune_rollups(&db, 0, now).expect("prune"), 0);
+        // Raw prune does not cascade to the rollups.
+        assert_eq!(prune_records(&db, 30, now).expect("raw prune"), 2);
+        let rows: i64 = db
+            .reader()
+            .query_row("SELECT COUNT(*) FROM analytics_requests_hourly", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(rows, 2);
+
+        // 400-day rollup retention deletes the old hour only.
+        let removed = prune_rollups(&db, 400, now).expect("rollup prune");
+        assert!(removed >= 1);
+        let old_left: i64 = db
+            .reader()
+            .query_row(
+                "SELECT COUNT(*) FROM analytics_requests_hourly WHERE hour = ?1",
+                [atomic_router_store::analytics::hour_key(old)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let recent_left: i64 = db
+            .reader()
+            .query_row(
+                "SELECT COUNT(*) FROM analytics_requests_hourly WHERE hour = ?1",
+                [atomic_router_store::analytics::hour_key(recent)],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(old_left, 0);
+        assert_eq!(recent_left, 1);
     }
 
     #[test]

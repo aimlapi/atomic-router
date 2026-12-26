@@ -3,6 +3,7 @@
 //! (D102).
 
 pub mod aliases;
+pub mod analytics;
 pub mod catalog;
 pub mod db;
 pub mod plugins;
