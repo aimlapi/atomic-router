@@ -1,0 +1,7 @@
+{
+  "minTokens": 70,
+  "threshold": 3,
+  "ignore": ["**/*.test.*"],
+  "reporters": ["console"],
+  "format": ["typescript", "tsx", "css"]
+}

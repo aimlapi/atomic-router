@@ -8,7 +8,13 @@
     "build": "vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "arch": "depcruise --config .dependency-cruiser.mjs --output-type err-long \"src/**/*.{ts,tsx}\"",
+    "arch:json": "depcruise --config .dependency-cruiser.mjs --output-type json --output-to report-dependency-graph.json \"src/**/*.{ts,tsx}\"",
+    "knip": "knip --no-progress",
+    "knip:all": "knip --no-progress --include files,dependencies,devDependencies,unlisted,binaries,unresolved,exports,types,duplicates,cycles",
+    "dup": "jscpd --config .jscpd.json src",
+    "check:arch": "npm run arch && npm run knip && npm run dup"
   },
   "dependencies": {
     "@floating-ui/dom": "1.7.4",
@@ -24,6 +30,9 @@
     "@iconify-json/lucide": "1.2.169",
     "@iconify-json/ph": "1.2.2",
     "@tailwindcss/vite": "4.3.5",
+    "dependency-cruiser": "17.4.3",
+    "jscpd": "5.4.4",
+    "knip": "6.58.0",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
     "unplugin-icons": "24.0.1",

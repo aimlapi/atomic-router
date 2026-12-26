@@ -1,0 +1,11 @@
+[bans]
+# Transitive duplicate versions exist today (wasmtime/wasmip2/proc-macro); warn, do not deny yet.
+multiple-versions = "warn"
+# Workspace pins are exact "=x.y.z"; path deps of public crates trip wildcards="deny".
+wildcards = "allow"
+highlight = "all"
+
+[bans.workspace-dependencies]
+duplicates = "deny"
+unused = "deny"
+include-path-dependencies = false
