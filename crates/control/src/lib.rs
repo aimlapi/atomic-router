@@ -8,6 +8,7 @@ pub mod connect;
 pub mod models;
 pub mod oauth;
 pub mod ops;
+pub mod plugin_updates;
 pub mod plugins;
 pub mod records;
 pub mod registries;
@@ -197,6 +198,8 @@ pub struct Control {
         std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Host-managed OAuth manager (D271); `None` in tests / when not wired.
     pub oauth: Option<Arc<atomic_router_oauth::OauthManager>>,
+    /// Plugin update service (D265); `None` when not wired (ops report disabled).
+    pub plugin_updates: Option<Arc<plugin_updates::PluginUpdates>>,
 }
 
 impl Control {
@@ -235,6 +238,7 @@ impl Control {
             registry_sync_ms: 15000,
             registry_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
             oauth: None,
+            plugin_updates: None,
         }
     }
 
@@ -260,6 +264,12 @@ impl Control {
     /// Attaches the host-managed OAuth manager (D271); called once at boot.
     pub fn with_oauth(mut self, oauth: Arc<atomic_router_oauth::OauthManager>) -> Self {
         self.oauth = Some(oauth);
+        self
+    }
+
+    /// Attaches the plugin update service (D265); called once at boot.
+    pub fn with_plugin_updates(mut self, updates: Arc<plugin_updates::PluginUpdates>) -> Self {
+        self.plugin_updates = Some(updates);
         self
     }
 
@@ -432,6 +442,25 @@ impl Control {
                 .with_docs(RouterError::DOCS_INSTALL))
             }
             Ok(DescribeResult::Incompatible { contract, message }) => {
+                if previous.is_some() {
+                    // Update mode (report §6.4): never clobber the working plugin's
+                    // settings, operator prices, catalog rows or module via
+                    // `apply_plugin_incompatible`; keep the previous version and reject
+                    // the incompatible candidate.
+                    cleanup_new_data();
+                    return Err(RouterError::new(
+                        ErrorKind::Conflict,
+                        format!(
+                            "downloaded {} is built for {contract}, expected {}; the previous version was kept",
+                            version.as_deref().unwrap_or("update"),
+                            atomic_router_provider_host::bindings::CONTRACT
+                        ),
+                    )
+                    .with_details(serde_json::json!({
+                        "reason": "incompatible",
+                        "requires_contract": contract,
+                    })));
+                }
                 if let Some(parent) = module_path.parent()
                     && let Err(error) = create_private_dir(parent)
                 {
@@ -697,17 +726,21 @@ impl Control {
         let router = Self::__admin_op_records_list_route(router);
         let router = Self::__admin_op_records_get_route(router);
         let router = Self::__admin_op_connect_info_route(router);
-        let router = Self::__admin_op_analytics_query_route(router);
         let router = Self::__admin_op_update_info_route(router);
         let router = Self::__admin_op_update_check_route(router);
         let router = Self::__admin_op_update_apply_route(router);
         let router = Self::__admin_op_update_ignore_route(router);
+        let router = Self::__admin_op_analytics_query_route(router);
+        let router = Self::__admin_op_plugins_updates_route(router);
+        let router = Self::__admin_op_plugins_updates_check_route(router);
+        let router = Self::__admin_op_plugins_update_route(router);
+        let router = Self::__admin_op_plugins_update_all_route(router);
         let router = Self::__admin_op_registries_list_route(router);
         let router = Self::__admin_op_registries_get_route(router);
         let router = Self::__admin_op_registries_add_route(router);
         let router = Self::__admin_op_registries_remove_route(router);
         let router = Self::__admin_op_registries_sync_route(router);
-        Self::__admin_op_registries_plugins_route(router)
+        let router = Self::__admin_op_registries_plugins_route(router);
         let router = Self::__admin_op_plugin_oauth_start_route(router);
         let router = Self::__admin_op_plugin_oauth_status_route(router);
         let router = Self::__admin_op_plugin_oauth_complete_route(router);
@@ -743,6 +776,10 @@ impl Control {
             Self::__admin_op_update_apply_meta(),
             Self::__admin_op_update_ignore_meta(),
             Self::__admin_op_analytics_query_meta(),
+            Self::__admin_op_plugins_updates_meta(),
+            Self::__admin_op_plugins_updates_check_meta(),
+            Self::__admin_op_plugins_update_meta(),
+            Self::__admin_op_plugins_update_all_meta(),
             Self::__admin_op_registries_list_meta(),
             Self::__admin_op_registries_get_meta(),
             Self::__admin_op_registries_add_meta(),
@@ -802,6 +839,16 @@ impl Control {
             "admin_update_ignore" => Some(Self::__admin_op_update_ignore_call(self, args).await),
             "admin_analytics_query" => {
                 Some(Self::__admin_op_analytics_query_call(self, args).await)
+            }
+            "admin_plugins_updates" => {
+                Some(Self::__admin_op_plugins_updates_call(self, args).await)
+            }
+            "admin_plugins_updates_check" => {
+                Some(Self::__admin_op_plugins_updates_check_call(self, args).await)
+            }
+            "admin_plugins_update" => Some(Self::__admin_op_plugins_update_call(self, args).await),
+            "admin_plugins_update_all" => {
+                Some(Self::__admin_op_plugins_update_all_call(self, args).await)
             }
             "admin_registries_list" => {
                 Some(Self::__admin_op_registries_list_call(self, args).await)

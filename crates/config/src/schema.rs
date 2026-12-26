@@ -242,6 +242,9 @@ pub struct UpdateConfig {
     pub enabled: bool,
     /// Background check period in seconds (`0` = manual check only; else `3600..=604800`).
     pub check_interval_s: i64,
+    /// Periodic plugin update check period in seconds (`0` = manual
+    /// `POST /plugins/updates/check` only; else `3600..=604800`; D265).
+    pub plugin_check_interval_s: i64,
     /// `"stable"` (default, release-tag web redirect) or `"prerelease"` (GitHub REST list).
     pub channel: String,
     /// `owner/name` of the GitHub repository.
@@ -259,6 +262,7 @@ impl Default for UpdateConfig {
         Self {
             enabled: true,
             check_interval_s: 86400,
+            plugin_check_interval_s: 21600,
             channel: "stable".to_string(),
             repo: "aimlapi/atomic-router".to_string(),
             update_plugins: true,
@@ -499,6 +503,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
         &[
             "enabled",
             "check_interval_s",
+            "plugin_check_interval_s",
             "channel",
             "repo",
             "update_plugins",
@@ -703,6 +708,17 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             format!(
                 "must be 0 or in 3600..=604800, got {}",
                 update.check_interval_s
+            ),
+        ));
+    }
+    if update.plugin_check_interval_s != 0
+        && !(3600..=604800).contains(&update.plugin_check_interval_s)
+    {
+        return Err(ConfigError::new(
+            "update.plugin_check_interval_s",
+            format!(
+                "must be 0 or in 3600..=604800, got {}",
+                update.plugin_check_interval_s
             ),
         ));
     }
@@ -1697,6 +1713,7 @@ mod tests {
         let update = UpdateConfig::default();
         assert!(update.enabled);
         assert_eq!(update.check_interval_s, 86400);
+        assert_eq!(update.plugin_check_interval_s, 21600);
         assert_eq!(update.channel, "stable");
         assert_eq!(update.repo, "aimlapi/atomic-router");
         assert!(update.update_plugins);
@@ -1729,6 +1746,13 @@ mod tests {
         assert_eq!(parsed.update.check_interval_s, 604800);
         let parsed = parse_toml("[update]\ncheck_interval_s = 3600\n").unwrap();
         assert_eq!(parsed.update.check_interval_s, 3600);
+
+        let parsed = parse_toml("[update]\nplugin_check_interval_s = 0\n").unwrap();
+        assert_eq!(parsed.update.plugin_check_interval_s, 0);
+        let parsed = parse_toml("[update]\nplugin_check_interval_s = 3600\n").unwrap();
+        assert_eq!(parsed.update.plugin_check_interval_s, 3600);
+        let parsed = parse_toml("[update]\nplugin_check_interval_s = 604800\n").unwrap();
+        assert_eq!(parsed.update.plugin_check_interval_s, 604800);
     }
 
     #[test]
@@ -1753,6 +1777,14 @@ mod tests {
             let err = parse_toml(&format!("[update]\ncheck_interval_s = {bad}\n")).unwrap_err();
             assert!(
                 err.to_string().contains("update.check_interval_s"),
+                "{bad}: {err}"
+            );
+        }
+        for bad in [-1, 1, 3599, 604801] {
+            let err =
+                parse_toml(&format!("[update]\nplugin_check_interval_s = {bad}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("update.plugin_check_interval_s"),
                 "{bad}: {err}"
             );
         }

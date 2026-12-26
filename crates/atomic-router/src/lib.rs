@@ -205,7 +205,18 @@ pub async fn serve(
         resolved.config.update.clone(),
         resolved.managed_dir.clone(),
     );
-    let control = Arc::new(
+    let plugin_check_interval_s = resolved.config.update.plugin_check_interval_s;
+    let plugin_updates_enabled = resolved.config.update.enabled;
+    let control = Arc::new_cyclic(|weak| {
+        // D265: the plugin update service (registry index wired by S1's registries).
+        let plugin_updates = Arc::new(atomic_router_control::plugin_updates::PluginUpdates::new(
+            weak.clone(),
+            plugin_check_interval_s,
+            Arc::new(atomic_router_control::registries::StoreRegistryIndex::new(
+                weak.clone(),
+            )),
+            plugin_updates_enabled,
+        ));
         atomic_router_control::Control::new(
             db.clone(),
             host.clone(),
@@ -232,9 +243,10 @@ pub async fn serve(
             resolved.config.registries.default.clone(),
             resolved.config.registries.sync_interval_s,
             timeouts.registry_sync_ms,
-        ),
-        .with_oauth(oauth.clone()),
-    );
+        )
+        .with_oauth(oauth.clone())
+        .with_plugin_updates(plugin_updates)
+    });
     // D247: the plugin refresher reinstalls untouched default provider plugins from the
     // new release tag after a binary update (same GitHub fetch + install path as boot).
     update.set_plugin_refresher(Arc::new(
@@ -360,6 +372,10 @@ pub async fn serve(
     // plugin refresh) is deferred until the serve futures are actually polled (L6).
     let (restart_tx, restart_rx) = tokio::sync::watch::channel(false);
     update.spawn_loop(restart_tx, shutdown_rx.clone());
+    // D265: the plugin update check loop (idle when disabled or interval = 0).
+    if let Some(plugin_updates) = control.plugin_updates.clone() {
+        plugin_updates.spawn_loop(shutdown_rx.clone());
+    }
 
     // D251: analytics rollup retention prune at boot and every 24 h (independent of the
     // raw-records retention).

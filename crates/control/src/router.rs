@@ -54,7 +54,7 @@ pub struct AdminOpMeta {
     pub schema: fn() -> Value,
 }
 
-/// The 25 admin routes (data-shapes §6): `(method, path pattern)`. Used by the fallback
+/// The 29 admin routes (data-shapes §6): `(method, path pattern)`. Used by the fallback
 /// to tell a wrong method (405) from an unknown path (404).
 const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/admin/plugins"),
@@ -62,6 +62,10 @@ const ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/v1/admin/plugins/{plugin_id}"),
     ("DELETE", "/api/v1/admin/plugins/{plugin_id}"),
     ("POST", "/api/v1/admin/plugins/{plugin_id}/refresh"),
+    ("GET", "/api/v1/admin/plugins/updates"),
+    ("POST", "/api/v1/admin/plugins/updates/check"),
+    ("POST", "/api/v1/admin/plugins/{plugin_id}/update"),
+    ("POST", "/api/v1/admin/plugins/update-all"),
     ("GET", "/api/v1/admin/settings"),
     ("PUT", "/api/v1/admin/settings/{plugin_id}/{name}"),
     ("GET", "/api/v1/admin/aliases"),
@@ -106,7 +110,7 @@ const ROUTES: &[(&str, &str)] = &[
     ("DELETE", "/api/v1/admin/plugins/{plugin_id}/oauth"),
 ];
 
-/// Builds the admin listener router: the 25 ops, the admin 404/405 envelopes, the CSV
+/// Builds the admin listener router: the 29 ops, the admin 404/405 envelopes, the CSV
 /// middleware for `/records` and `/analytics`, and the bearer check on every
 /// `/api/v1/admin/*` request.
 pub fn router(control: Arc<Control>) -> Router {

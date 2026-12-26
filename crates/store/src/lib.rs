@@ -7,6 +7,7 @@ pub mod analytics;
 pub mod catalog;
 pub mod db;
 pub mod oauth;
+pub mod plugin_updates;
 pub mod plugins;
 pub mod records;
 pub mod registries;

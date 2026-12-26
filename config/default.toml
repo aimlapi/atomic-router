@@ -72,6 +72,7 @@ analytics_retention_days = 400    # hourly usage rollups for the Analytics page;
 [update]                   # self-update from GitHub releases (D247)
 enabled          = true               # false = no background checks, no manual check, no downloads
 check_interval_s = 86400              # background check period, 0 = manual only; 3600..=604800
+plugin_check_interval_s = 21600       # plugin update check period, 0 = manual only; 3600..=604800 (D265)
 channel          = "stable"           # "stable" | "prerelease"
 repo             = "aimlapi/atomic-router"  # owner/name; private forks use this + ATOMIC_ROUTER_GITHUB_TOKEN
 update_plugins   = true               # reinstall untouched default plugin wasms from the new tag after a binary update

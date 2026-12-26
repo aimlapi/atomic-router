@@ -643,8 +643,7 @@ mod large_catalog_tests {
                 None => break,
             }
         }
-        assert_eq!(seen.len(), 32 + 5000);
-        assert_eq!(seen.len(), 30 + 5000);
+        assert_eq!(seen.len(), 1 + Control::admin_ops().len() + 5000);
         assert!(seen.contains(&entries[0].mcp_name));
         assert!(seen.contains(&entries[4999].mcp_name));
 

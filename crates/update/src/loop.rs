@@ -61,6 +61,25 @@ pub fn next_wait(state: &UpdateState, now_ms: u64, interval_s: u64, jitter_s: u6
     period_delay(interval_s, jitter_s)
 }
 
+/// Delay after a check from a persisted `next_check_at` ms timestamp: the remaining
+/// backoff when set and in the future, 1 s when an elapsed backoff is due, else the
+/// periodic interval plus jitter. Shared by the router loop and the plugin update loop.
+pub fn next_wait_at(
+    next_check_at_ms: Option<i64>,
+    now_ms: u64,
+    interval_s: u64,
+    jitter_s: u64,
+) -> Duration {
+    if let Some(next) = next_check_at_ms {
+        let next = next.max(0) as u64;
+        if next > now_ms {
+            return Duration::from_millis(next - now_ms);
+        }
+        return Duration::from_secs(1);
+    }
+    period_delay(interval_s, jitter_s)
+}
+
 /// Spawns the background update task; registers `restart_tx` on the service so `apply`
 /// wakes the composition root's restart watch.
 pub fn spawn_loop(
@@ -155,6 +174,27 @@ mod tests {
         // Server Retry-After wins when larger.
         assert_eq!(backoff_delay_ms(1, Some(5 * hour), 0), 5 * hour);
         assert_eq!(backoff_delay_ms(1, Some(60_000), 0), hour);
+    }
+
+    #[test]
+    fn next_wait_at_honours_persisted_timestamp_then_interval() {
+        let now = 1_798_205_043_000u64;
+        assert_eq!(
+            next_wait_at(None, now, 21_600, 0),
+            Duration::from_secs(21_600)
+        );
+        assert_eq!(
+            next_wait_at(Some((now + 3_600_000) as i64), now, 21_600, 0),
+            Duration::from_secs(3600)
+        );
+        assert_eq!(
+            next_wait_at(Some((now - 500) as i64), now, 21_600, 0),
+            Duration::from_secs(1)
+        );
+        assert_eq!(
+            next_wait_at(None, now, 21_600, 99_999),
+            Duration::from_secs(21_600 + 1800)
+        );
     }
 
     #[test]

@@ -911,6 +911,115 @@ impl Control {
     }
 }
 
+/// The real `RegistryIndex` implementation consumed by the plugin update service
+/// (D265, plan §2.6): for every active registry row, refresh when never synced or stale
+/// (`[registries] sync_interval_s`) with one ETag conditional GET (304 reuses the cached
+/// index), then expose the cached index entries as update candidates. A failing refresh
+/// surfaces as a per-registry [`crate::plugin_updates::RegistryError`].
+pub struct StoreRegistryIndex {
+    control: std::sync::Weak<Control>,
+}
+
+impl StoreRegistryIndex {
+    pub fn new(control: std::sync::Weak<Control>) -> Self {
+        Self { control }
+    }
+}
+
+impl crate::plugin_updates::RegistryIndex for StoreRegistryIndex {
+    fn candidates<'a>(
+        &'a self,
+        refresh: bool,
+    ) -> crate::plugin_updates::RegistryCandidatesFuture<'a> {
+        Box::pin(async move {
+            use crate::plugin_updates::{RegistryCandidate, RegistryError};
+            let Some(control) = self.control.upgrade() else {
+                return Vec::new();
+            };
+            let now = now_ms();
+            let rows = match control.db.list_registries() {
+                Ok(rows) => rows,
+                Err(error) => {
+                    return vec![Err(RegistryError::new(
+                        "other",
+                        None,
+                        format!("store: {error}"),
+                    ))];
+                }
+            };
+            let mut out = Vec::new();
+            for mut row in rows {
+                if !row.is_active() {
+                    continue;
+                }
+                if refresh && (row.synced_at == 0 || control.registry_sync_due(&row, now)) {
+                    match control.sync_registry(&row.id).await {
+                        Ok(updated) => row = updated,
+                        Err(error) => {
+                            out.push(Err(RegistryError::new(
+                                registry_error_kind(&error.to_string()),
+                                Some(row.id.clone()),
+                                error.to_string(),
+                            )));
+                            continue;
+                        }
+                    }
+                }
+                if let Some(message) = row.sync_error.as_deref() {
+                    out.push(Err(RegistryError::new(
+                        registry_error_kind(message),
+                        Some(row.id.clone()),
+                        message.to_string(),
+                    )));
+                    continue;
+                }
+                let Some(text) = row.index_json.as_deref() else {
+                    continue;
+                };
+                let index = match RegistryIndex::parse(text, &row.repo) {
+                    Ok(index) => index,
+                    Err(detail) => {
+                        out.push(Err(RegistryError::new(
+                            "invalid_index",
+                            Some(row.id.clone()),
+                            format!("invalid registry index: {detail}"),
+                        )));
+                        continue;
+                    }
+                };
+                let candidates = index
+                    .plugins
+                    .iter()
+                    .map(|entry| RegistryCandidate {
+                        plugin_key: Some(format!("github:{}:{}", row.repo, entry.asset)),
+                        asset: entry.asset.clone(),
+                        version: entry.version.clone(),
+                        source: format!("github:{}:{}:{}", row.repo, entry.version, entry.asset),
+                        contract: Some(entry.contract.clone()),
+                        sha256: Some(entry.sha256.clone()),
+                        min_router_version: entry.min_router_version.clone(),
+                        registry: row.id.clone(),
+                    })
+                    .collect();
+                out.push(Ok(candidates));
+            }
+            out
+        })
+    }
+}
+
+fn registry_error_kind(message: &str) -> &'static str {
+    if message.starts_with("invalid registry index:") {
+        "invalid_index"
+    } else if message.contains(" 404") {
+        "not_found"
+    } else if message.contains(" 429") {
+        "rate_limited"
+    } else {
+        "network"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

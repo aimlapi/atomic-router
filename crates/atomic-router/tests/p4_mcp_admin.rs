@@ -16,12 +16,16 @@ use harness::Harness;
 use reqwest::header::HeaderMap;
 use serde_json::{Value, json};
 
-const ADMIN_TOOLS: [&str; 35] = [
+const ADMIN_TOOLS: [&str; 39] = [
     "admin_plugins_list",
     "admin_plugins_get",
     "admin_plugins_install",
     "admin_plugins_remove",
     "admin_plugins_refresh",
+    "admin_plugins_updates",
+    "admin_plugins_updates_check",
+    "admin_plugins_update",
+    "admin_plugins_update_all",
     "admin_settings_list",
     "admin_settings_set",
     "admin_aliases_list",
@@ -495,7 +499,7 @@ async fn p4_admin_all_ops_parity() {
     assert!(names.contains(&"search_tool"));
     assert!(names.contains(&naming::mcp_name("local:parity", "echo").as_str()));
     assert!(names.contains(&naming::mcp_name("local:parity", "image").as_str()));
-    assert_eq!(names.len(), 36);
+    assert_eq!(names.len(), 40);
     // tools/list order (D204): search_tool first, then admin tools sorted, then catalog.
     assert_eq!(names[0], "search_tool");
     assert_eq!(
@@ -503,7 +507,7 @@ async fn p4_admin_all_ops_parity() {
             .iter()
             .filter(|name| name.starts_with("admin_"))
             .count(),
-        35
+        39
     );
     let rest = &names[1..];
     let mut sorted = rest.to_vec();

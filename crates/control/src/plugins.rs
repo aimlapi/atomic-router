@@ -123,6 +123,7 @@ pub(crate) fn plugin_json(
     missing_settings: Vec<String>,
     models_count: usize,
     entries_count: usize,
+    update: Option<Value>,
 ) -> Value {
     let (status, status_error) = effective_status(managed_dir, plugin);
     json!({
@@ -148,6 +149,7 @@ pub(crate) fn plugin_json(
         "missing_settings": missing_settings,
         "models_count": models_count,
         "entries_count": entries_count,
+        "update": update,
     })
 }
 
@@ -161,6 +163,11 @@ pub(crate) fn plugin_json_single(
         .remove(&plugin.plugin_key)
         .unwrap_or_default();
     let (mut models, mut entries) = catalog_counts_by_plugin(db);
+    let update = db
+        .get_plugin_update(&plugin.plugin_key)
+        .ok()
+        .flatten()
+        .map(|row| crate::plugin_updates::plugin_update_json(&row, plugin));
     plugin_json(
         managed_dir,
         plugin,
@@ -168,6 +175,7 @@ pub(crate) fn plugin_json_single(
         missing_settings,
         models.remove(&plugin.plugin_key).unwrap_or(0),
         entries.remove(&plugin.plugin_key).unwrap_or(0),
+        update,
     )
 }
 
@@ -1913,6 +1921,13 @@ impl Control {
         let plugins = self.db.list_plugins().map_err(store_internal)?;
         let mut missing = missing_settings_by_plugin(&self.db);
         let (mut models, mut entries) = catalog_counts_by_plugin(&self.db);
+        let updates: HashMap<String, atomic_router_store::plugin_updates::PluginUpdateRow> = self
+            .db
+            .all_plugin_updates()
+            .map_err(store_internal)?
+            .into_iter()
+            .map(|row| (row.plugin_key.clone(), row))
+            .collect();
         Ok(json!({
             "items": plugins
                 .iter()
@@ -1923,6 +1938,9 @@ impl Control {
                     missing.remove(&plugin.plugin_key).unwrap_or_default(),
                     models.remove(&plugin.plugin_key).unwrap_or(0),
                     entries.remove(&plugin.plugin_key).unwrap_or(0),
+                    updates
+                        .get(&plugin.plugin_key)
+                        .map(|row| crate::plugin_updates::plugin_update_json(row, plugin)),
                 ))
                 .collect::<Vec<_>>(),
         }))
