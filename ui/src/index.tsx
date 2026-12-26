@@ -3,7 +3,7 @@ import { render } from 'solid-js/web';
 import { App } from './App';
 import { setUnauthorizedListener } from './lib/api';
 import { toast } from './lib/toast';
-import './styles/main.css';
+import './styles/app.css';
 
 // Any 401 from the admin REST API clears the stored token (auth.ts) and returns to Login.
 setUnauthorizedListener(() => {

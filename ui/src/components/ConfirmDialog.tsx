@@ -1,7 +1,7 @@
 import { Show } from 'solid-js';
-import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
+import { Button, Modal } from '../uikit';
 
+/** Confirm composition: kit Modal + Button. */
 export function ConfirmDialog(props: {
   open: boolean;
   title: string;
@@ -13,7 +13,7 @@ export function ConfirmDialog(props: {
   onClose: () => void;
 }) {
   return (
-    <Dialog
+    <Modal
       open={props.open}
       onClose={props.onClose}
       title={props.title}
@@ -39,6 +39,6 @@ export function ConfirmDialog(props: {
       <Show when={props.destructive}>
         <div class="text-sm text-muted-foreground">This action cannot be undone.</div>
       </Show>
-    </Dialog>
+    </Modal>
   );
 }

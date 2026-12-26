@@ -1,19 +1,15 @@
-import { A } from '@solidjs/router';
-import { Button } from '../components/ui/Button';
-import { EmptyState } from '../components/ui/States';
+import { Button, EmptyState } from '../uikit';
 
 export function NotFound() {
   return (
     <EmptyState
-      icon="search"
+      icon="ph:magnifying-glass"
       title="Page not found"
       description="This client route does not exist. The admin API still lives under /api/v1/admin."
       action={
-        <A href="/">
-          <Button variant="outline" size="sm">
-            Back to overview
-          </Button>
-        </A>
+        <Button to="/" variant="outline" size="sm">
+          Back to overview
+        </Button>
       }
       class="mt-16"
     />

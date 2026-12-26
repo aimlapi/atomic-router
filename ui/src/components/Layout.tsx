@@ -1,20 +1,19 @@
-import { focusRing } from './ui/button-variants';
-import { A, useLocation } from '@solidjs/router';
-import { For, Show, createSignal, type ParentProps } from 'solid-js';
+import { useLocation } from '@solidjs/router';
+import { For, Show, createEffect, createSignal, type ParentProps } from 'solid-js';
 import { signOut } from '../lib/auth';
-import { cn } from '../lib/cn';
-import { theme, toggleTheme } from '../lib/theme';
-import { Icon } from './ui/Icon';
+import { AppLogoMark, Icon, SidebarLink, ThemeToggle, cn } from '../uikit';
+import { UpdateBanner } from './UpdateBanner';
 
-const NAV: { href: string; label: string; icon: string; prominent?: boolean }[] = [
-  { href: '/', label: 'Overview', icon: 'dashboard' },
-  { href: '/connect', label: 'Connect', icon: 'key', prominent: true },
-  { href: '/plugins', label: 'Plugins', icon: 'plug' },
-  { href: '/models', label: 'Models', icon: 'cpu' },
-  { href: '/tools', label: 'Tools & media', icon: 'wrench' },
-  { href: '/settings', label: 'Settings', icon: 'sliders' },
-  { href: '/aliases', label: 'Aliases', icon: 'link' },
-  { href: '/records', label: 'Records', icon: 'history' },
+const NAV: { href: string; label: string; icon: string }[] = [
+  { href: '/', label: 'Overview', icon: 'ph:squares-four-duotone' },
+  { href: '/analytics', label: 'Analytics', icon: 'ph:chart-bar-duotone' },
+  { href: '/connect', label: 'Connect', icon: 'ph:key-duotone' },
+  { href: '/plugins', label: 'Plugins', icon: 'ph:plug-duotone' },
+  { href: '/models', label: 'Models', icon: 'ph:cpu-duotone' },
+  { href: '/tools', label: 'Tools & media', icon: 'ph:wrench-duotone' },
+  { href: '/settings', label: 'Settings', icon: 'ph:gear-duotone' },
+  { href: '/aliases', label: 'Aliases', icon: 'ph:link-duotone' },
+  { href: '/records', label: 'Records', icon: 'ph:clock-counter-clockwise-duotone' },
 ];
 
 function isActive(pathname: string, href: string) {
@@ -26,91 +25,97 @@ export function Layout(props: ParentProps) {
   const location = useLocation();
   const [mobileOpen, setMobileOpen] = createSignal(false);
 
+  createEffect(() => {
+    location.pathname;
+    setMobileOpen(false);
+  });
+
   // A function, not a JSX value: the same expression must create a fresh subtree for the
   // desktop aside and the mobile overlay (Solid moves a JSX value between parents).
   const sidebar = () => (
-    <div class="flex h-full w-60 shrink-0 flex-col border-r border-sidebar-border bg-sidebar text-sidebar-foreground">
-      <div class="flex items-center gap-2.5 px-4 pt-5 pb-4">
-        <div class="flex size-8 items-center justify-center rounded-lg bg-brand text-white shadow-sm">
-          <Icon name="branch" class="size-4" />
+    <div class="flex h-screen max-h-[100dvh] w-[180px] shrink-0 flex-col overflow-x-hidden border-r border-sidebar-border bg-sidebar shadow-xs">
+      <header class="h-14 shrink-0 border-b border-sidebar-border">
+        <div class="flex h-14 min-w-0 items-center gap-2 px-2">
+          <a
+            href="/"
+            aria-label="Go to Overview"
+            class="flex min-w-0 items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus-ring/40 focus-visible:ring-offset-1 focus-visible:ring-offset-sidebar"
+          >
+            <AppLogoMark class="h-6 w-6 text-foreground" cutoutClass="fill-sidebar" />
+            <span class="min-w-0 flex-1 truncate text-sm leading-tight font-bold tracking-tight text-foreground">
+              AI/ML API
+            </span>
+          </a>
         </div>
-        <div class="leading-tight">
-          <div class="text-sm font-semibold text-foreground">atomic-router</div>
-          <div class="text-[11px] font-medium tracking-wide text-muted-foreground uppercase">admin</div>
-        </div>
+      </header>
+      <div class="flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto px-2 pt-4">
+        <p class="px-2 pb-1.5 text-[11px] leading-none font-semibold tracking-wider text-muted-foreground uppercase">
+          Router
+        </p>
+        <ul class="mt-1 flex flex-col gap-1">
+          <For each={NAV}>
+            {(item) => (
+              <li>
+                <SidebarLink
+                  href={item.href}
+                  icon={item.icon}
+                  label={item.label}
+                  active={isActive(location.pathname, item.href)}
+                  onClick={() => setMobileOpen(false)}
+                >
+                  {item.label}
+                </SidebarLink>
+              </li>
+            )}
+          </For>
+        </ul>
       </div>
-      <nav class="custom-scrollbar flex-1 overflow-y-auto px-3 py-2">
-        <For each={NAV}>
-          {(item) => (
-            <A
-              href={item.href}
-              end={item.href === '/'}
-              onClick={() => setMobileOpen(false)}
-              class={cn(
-                'mb-[2px] flex items-center gap-2 rounded-md p-2 text-sm transition-all duration-200 ease-in hover:bg-sidebar-accent',
-                focusRing,
-                isActive(location.pathname, item.href)
-                  ? 'bg-sidebar-accent font-medium text-sidebar-accent-foreground'
-                  : item.prominent
-                    ? 'bg-brand/10 font-medium text-brand hover:bg-brand/15'
-                    : 'text-sidebar-foreground',
-              )}
-            >
-              <Icon name={item.icon} class="size-4" />
-              <span>{item.label}</span>
-            </A>
+      <div class="border-t border-sidebar-border p-2">
+        <ThemeToggle />
+        <button
+          type="button"
+          onClick={() => signOut()}
+          class={cn(
+            'mt-0.5 flex w-full items-center gap-2.5 rounded-md px-2.5 py-[7px] text-[13px] leading-snug text-muted-foreground transition-colors outline-none hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-focus-ring/40 focus-visible:ring-offset-1 focus-visible:ring-offset-background',
           )}
-        </For>
-      </nav>
-      <div class="border-t border-sidebar-border p-3">
-        <div class="flex items-center justify-between gap-1">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            class={cn('flex flex-1 items-center gap-2 rounded-md p-2 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent', focusRing)}
-            title="Toggle light / dark theme"
-          >
-            <Icon name={theme() === 'dark' ? 'sun' : 'moon'} class="size-4" />
-            <span>{theme() === 'dark' ? 'Light mode' : 'Dark mode'}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => signOut()}
-            class={cn('flex items-center gap-2 rounded-md p-2 text-sm text-sidebar-foreground transition-colors hover:bg-sidebar-accent', focusRing)}
-            title="Sign out (forget the admin token)"
-            aria-label="Sign out"
-          >
-            <Icon name="logout" class="size-4" />
-          </button>
-        </div>
+          title="Sign out (forget the admin token)"
+          aria-label="Sign out"
+        >
+          <Icon name="ph:sign-out" class="h-4 w-4 shrink-0" />
+          <span class="truncate">Sign out</span>
+        </button>
       </div>
     </div>
   );
 
   return (
     <div class="flex min-h-dvh w-full bg-background">
-      <aside class="sticky top-0 hidden h-dvh lg:block">{sidebar()}</aside>
+      <aside class="sticky top-0 hidden h-dvh shrink-0 sm:block">{sidebar()}</aside>
 
       <Show when={mobileOpen()}>
-        <div class="fixed inset-0 z-50 flex lg:hidden">
-          <div class="fixed inset-0 bg-black/50" onClick={() => setMobileOpen(false)} />
-          <div class="relative z-10 h-full">{sidebar()}</div>
+        <div class="fixed inset-0 z-[1200] bg-black/60 sm:hidden" onClick={() => setMobileOpen(false)} />
+        <div class="fixed top-0 left-0 z-[1250] h-screen max-h-[100dvh] w-[min(85vw,180px)] sm:hidden">
+          {sidebar()}
         </div>
       </Show>
 
       <div class="flex min-w-0 flex-1 flex-col">
-        <header class="sticky top-0 z-40 flex items-center gap-3 border-b border-border bg-background/80 px-4 py-3 backdrop-blur lg:hidden">
+        <header class="flex h-14 items-center gap-3 bg-background px-4 sm:hidden">
           <button
             type="button"
-            class={cn('flex size-9 items-center justify-center rounded-md text-foreground hover:bg-accent', focusRing)}
+            class="flex size-9 items-center justify-center rounded-md text-foreground hover:bg-accent"
             aria-label="Open navigation"
             onClick={() => setMobileOpen(true)}
           >
-            <Icon name="menu" class="size-5" />
+            <Icon name="ph:list" class="size-6" />
           </button>
-          <div class="text-sm font-semibold">atomic-router admin</div>
+          <a href="/" class="flex min-w-0 items-center gap-2">
+            <AppLogoMark class="h-7 w-7 text-foreground" />
+            <span class="truncate text-base font-bold tracking-tight text-foreground">AI/ML API</span>
+          </a>
         </header>
-        <main class="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <UpdateBanner />
+        <main class="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6 lg:px-8">
           {props.children}
         </main>
       </div>

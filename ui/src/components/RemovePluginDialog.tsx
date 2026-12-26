@@ -1,9 +1,6 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
+import { Button, Checkbox, ErrorState, Icon, Modal } from '../uikit';
 import type { Plugin } from '../lib/types';
-import { Button } from './ui/Button';
-import { Dialog } from './ui/Dialog';
-import { Icon } from './ui/Icon';
-import { ErrorState } from './ui/States';
 
 /** Remove-plugin confirmation: lists installed dependents and offers force removal (D148). */
 export function RemovePluginDialog(props: {
@@ -21,7 +18,7 @@ export function RemovePluginDialog(props: {
   });
   const hasDependents = () => props.dependents.length > 0;
   return (
-    <Dialog
+    <Modal
       open={props.open}
       onClose={props.onClose}
       title="Remove plugin"
@@ -49,7 +46,7 @@ export function RemovePluginDialog(props: {
         <Show when={hasDependents()}>
           <div class="rounded-xl border border-warning/40 bg-warning/10 px-4 py-3">
             <div class="flex items-start gap-2">
-              <Icon name="alert" class="mt-0.5 size-4 text-warning" />
+              <Icon name="ph:warning" class="mt-0.5 size-4 text-warning" />
               <div class="min-w-0 flex-1">
                 <div class="font-semibold text-foreground">Installed plugins depend on this one</div>
                 <ul class="mt-1.5 flex flex-col gap-1">
@@ -62,12 +59,7 @@ export function RemovePluginDialog(props: {
                   <code>502 dependency_unavailable</code> until it is reinstalled.
                 </p>
                 <label class="mt-2 flex cursor-pointer items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    class="size-4 accent-destructive"
-                    checked={force()}
-                    onChange={(event) => setForce(event.currentTarget.checked)}
-                  />
+                  <Checkbox checked={force()} onChange={setForce} />
                   Remove anyway (force = true)
                 </label>
               </div>
@@ -79,6 +71,6 @@ export function RemovePluginDialog(props: {
           {(error) => <ErrorState error={error()} />}
         </Show>
       </div>
-    </Dialog>
+    </Modal>
   );
 }

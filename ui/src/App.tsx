@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { token } from './lib/auth';
 import { ToastViewport } from './lib/toast';
 import { Aliases } from './pages/Aliases';
+import { Analytics } from './pages/Analytics';
 import { Connect } from './pages/Connect';
 import { Login } from './pages/Login';
 import { Models } from './pages/Models';
@@ -22,6 +23,7 @@ export function App() {
       <Show when={token()} fallback={<Login />}>
         <Router root={Layout}>
           <Route path="/" component={Overview} />
+          <Route path="/analytics" component={Analytics} />
           <Route path="/connect" component={Connect} />
           <Route path="/plugins" component={Plugins} />
           <Route path="/plugins/:id" component={PluginDetail} />
