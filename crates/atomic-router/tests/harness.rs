@@ -73,8 +73,9 @@ pub fn without_plugins_table(text: &str) -> String {
     text.replace("\n[plugins]\ndefault = []\n", "\n")
 }
 
-/// Runs the binary with `--config <config_path>` expecting it to exit, with a 10 s timeout
-/// (a regression that lets the config pass boot would otherwise hang the test forever).
+/// Runs the binary with `--config <config_path>` expecting it to exit, with a
+/// [`ready_timeout`] budget (a regression that lets the config pass boot would otherwise
+/// hang the test forever).
 pub fn run_config(home: &Path, config_path: &Path) -> Output {
     let mut child = Command::new(BIN)
         .arg("--config")
@@ -105,7 +106,8 @@ pub fn run_config(home: &Path, config_path: &Path) -> Output {
 
 /// How long a spawned test waits for the readiness line and other boot/plugin-install
 /// waits. A boot that installs or repairs a dependency compiles a wasm (D146: ~13 s on a
-/// cold CI runner), so the default is 60 s; override with
+/// cold CI runner), and coverage-instrumented router startup can exceed 60 s on a slow
+/// 2-core runner, so the default is 180 s; override with
 /// `ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS` for an even slower runner.
 pub fn ready_timeout() -> Duration {
     match std::env::var("ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS") {
@@ -115,7 +117,7 @@ pub fn ready_timeout() -> Duration {
                 "ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS must be a positive integer, got {value:?}"
             ),
         },
-        Err(_) => Duration::from_millis(60_000),
+        Err(_) => Duration::from_millis(180_000),
     }
 }
 
@@ -215,7 +217,7 @@ impl Harness {
     }
 
     /// Spawns the binary with `--config <config_path>` and waits for the readiness line
-    /// ([`ready_timeout`], 60 s by default), parsing the three bound addresses.
+    /// ([`ready_timeout`], 180 s by default), parsing the three bound addresses.
     pub fn spawn(
         home: TempDir,
         managed_dir: PathBuf,

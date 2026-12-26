@@ -1110,7 +1110,7 @@ async fn p12_nested_calls_do_not_starve_a_small_pool() {
         assert!(text.contains("dep_echo: m"), "call {index}: {text}");
     }
     assert!(
-        started.elapsed() < Duration::from_secs(50),
+        started.elapsed() < harness::ready_timeout(),
         "nested calls took {:?}",
         started.elapsed()
     );

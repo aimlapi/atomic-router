@@ -131,6 +131,8 @@ jobs:
     name: coverage
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS: "300000"
     steps:
       - uses: actions/checkout@v7
 
