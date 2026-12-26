@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="atomic-router — one local router for every agent">
+  <title>atomic-router — one local router for every agent</title>
+  <defs>
+    <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#e5e7eb"/>
+    </pattern>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2463EB" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#2463EB" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="frame"><rect width="1280" height="360"/></clipPath>
+  </defs>
+  <rect width="1280" height="360" fill="#fcfcfc"/>
+  <rect width="1280" height="360" fill="url(#dots)"/>
+  <g clip-path="url(#frame)">
+    <circle cx="1120" cy="340" r="340" fill="url(#glow)"/>
+    <polygon points="1460,180 1350,370.5 1130,370.5 1020,180 1130,-10.5 1350,-10.5" fill="none" stroke="#e5e7eb" stroke-width="2"/>
+  </g>
+
+  <!-- lockup -->
+  <rect x="80" y="44" width="32" height="32" rx="8" fill="#2463EB"/>
+  <circle cx="89" cy="60" r="3" fill="#ffffff"/>
+  <circle cx="103" cy="53" r="2.5" fill="#ffffff"/>
+  <circle cx="103" cy="67" r="2.5" fill="#ffffff"/>
+  <path d="M91.6 58.6 100.8 54.3M91.6 61.4 100.8 65.7" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
+  <text x="124" y="69" font-family="Inter" font-size="26" font-weight="600" fill="#14181f">atomic-router</text>
+
+  <!-- headline + sub -->
+  <text x="80" y="176" font-family="Inter" font-size="56" font-weight="700" fill="#14181f">One local router for every agent.</text>
+  <text x="80" y="224" font-family="Inter" font-size="24" font-weight="400" fill="#14181f">LLM APIs (OpenAI · Responses · Anthropic)  ·  MCP tools  ·  media  ·  skills</text>
+
+  <!-- install pill -->
+  <rect x="80" y="252" width="711" height="42" rx="21" fill="#ffffff" stroke="#2463EB" stroke-width="1.5"/>
+  <text x="102" y="279" font-family="Inter" font-size="17" font-weight="500" fill="#14181f">$ curl -fsSL raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh</text>
+
+  <!-- attribution -->
+  <text x="1200" y="279" text-anchor="end" font-family="Inter" font-size="17" font-weight="500" fill="#6a7181">by AI/ML API</text>
+</svg>

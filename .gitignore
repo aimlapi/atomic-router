@@ -19,5 +19,6 @@
 lcov.info
 /coverage/
 
-# Node (admin UI)
+# Node (admin UI, repo scripts)
 /ui/node_modules
+/scripts/node_modules
