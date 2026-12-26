@@ -1,4 +1,4 @@
-# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242)
+# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242, D245)
 
 Local, single-developer machine (D10). Trust boundary: the loopback interface by default;
 a deliberate off-loopback bind is allowed and warned about (D136). Everything below is the
@@ -36,7 +36,8 @@ v1 posture, with what is accepted explicitly.
   `rate_limited` with `Retry-After` seconds (`details.limit = "rate_limit_rpm"`, D203); optional `[limits] budget_usd` per
   `budget_period` returns 429 `budget_exceeded` on billable routes once recorded spend
   reaches the cap (D141), and the same cap rejects `tools/call` on priced catalog entries
-  over MCP with a `budget_exceeded` tool error before invoking the plugin (D215); optional
+  over MCP with a `budget_exceeded` tool error before invoking the plugin; zero-price
+  entries always run (D215, D245); optional
   `[cors] allowed_origins` enables CORS headers and a 204 `OPTIONS` preflight (also on
   `/mcp`). Defaults: any key, unlimited, no cap, no CORS headers, `OPTIONS` 405
   (D136, D141).

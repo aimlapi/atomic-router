@@ -33,6 +33,16 @@ pub fn canonical_usage(surface: Surface) -> &'static [(&'static str, f64)] {
     }
 }
 
+/// Whether `price` is zero-priced: no rule has a positive rate (`per > 0`, `rate > 0`), so
+/// the descriptor costs 0 for every usage (a zero-rate rule or no rules). A positive
+/// non-canonical rule (e.g. Hirebase/Monid `usd`) still counts as priced (D62, D245).
+pub fn is_zero_price(price: &Price) -> bool {
+    !price
+        .rules
+        .iter()
+        .any(|rule| rule.per > 0.0 && rule.rate > 0.0)
+}
+
 /// USD per canonical call for `surface`; [`SORT_PRICE_NONE`] when no rule matches (sorts last).
 pub fn sort_price(surface: Surface, price: &Price) -> f64 {
     let mut matched = false;
@@ -91,6 +101,20 @@ mod tests {
         assert!((sort_price(Surface::Tool, &p) - 0.5).abs() < 1e-12);
         assert!((sort_price(Surface::Media, &p) - 0.5).abs() < 1e-12);
         assert!((sort_price(Surface::Embedding, &p) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn zero_price_covers_zero_rate_and_empty_rules() {
+        assert!(is_zero_price(&price(&[("calls", 0.0, 1.0)])));
+        assert!(is_zero_price(&price(&[])));
+        assert!(!is_zero_price(&price(&[("calls", 0.5, 1.0)])));
+        // A zero canonical `calls` rate with a positive `usd` rule is still priced; a
+        // positive rule with `per <= 0` never charges.
+        assert!(!is_zero_price(&price(&[
+            ("calls", 0.0, 1.0),
+            ("usd", 1.0, 1.0)
+        ])));
+        assert!(is_zero_price(&price(&[("calls", 1.0, 0.0)])));
     }
 
     #[test]

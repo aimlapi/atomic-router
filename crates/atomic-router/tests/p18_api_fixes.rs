@@ -674,6 +674,21 @@ async fn p18_admin_plugin_short_refs_and_empty_body_content_type() {
     assert_eq!(response.status().as_u16(), 415);
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["error"]["code"], "unsupported_media_type", "{body}");
+
+    // D245: remove resolves short references too; unknown refs are 404 with candidates and
+    // ambiguous refs are 409 (p19), while exact ids keep their existing path.
+    let (status, body) = admin_request(&h, reqwest::Method::DELETE, "/plugins/nope", None).await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(
+        body["error"]["details"],
+        json!({"resource": "plugin", "id": "nope", "candidates": ["alpha"]}),
+        "{body}"
+    );
+    let (status, body) = admin_request(&h, reqwest::Method::DELETE, "/plugins/alpha", None).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"removed": true}));
+    let (status, body) = admin_request(&h, reqwest::Method::GET, "/plugins/alpha", None).await;
+    assert_eq!(status, 404, "{body}");
 }
 
 #[tokio::test]

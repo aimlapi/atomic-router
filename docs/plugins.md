@@ -44,7 +44,7 @@ TTL, D229). All jobs `/data` files are 0600 in 0700 dirs.
 
 - **GitHub id:** `github:<org>/<repo>:<tag>:<asset>` downloads the release asset at
   `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`. The released
-  tag's assets are what `[plugins] default` names (v0.3.0 in this tree).
+  tag's assets are what `[plugins] default` names (v0.3.1 in this tree).
 - **Local `.wasm`** (`/abs/file.wasm`): for developing or testing your own plugin.
 - REST `POST /api/v1/admin/plugins` (bearer token from `<managed_dir>/admin.token`) or MCP
   `admin_plugins_install`; an optional `settings` map sets values in the same call.
@@ -58,8 +58,8 @@ TTL, D229). All jobs `/data` files are 0600 in 0700 dirs.
 - Private forks: set `ATOMIC_ROUTER_GITHUB_TOKEN` for the router process (asset fetch and
   latest-tag lookup); a tokenless 404 names the env var.
 - **Short plugin references.** Admin routes (`admin_plugins_get`,
-  `admin_plugins_refresh`, `admin_settings_list?plugin_id=`, `admin_settings_set`) accept a
-  unique short reference
+  `admin_plugins_refresh`, `admin_plugins_remove`, `admin_settings_list?plugin_id=`,
+  `admin_settings_set`) accept a unique short reference
   in place of the full id: plugin key, unique slug, unique short provider name or asset
   stem (`fal`, `atomic_router_provider_fal`); an ambiguous reference is 409 `conflict`
   with `details.candidates`, an unknown one 404 `not_found` with `details.candidates`.

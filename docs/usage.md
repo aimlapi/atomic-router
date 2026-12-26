@@ -320,10 +320,11 @@ dynamic plugin install returns after hook/describe with `synced_at = 0` and sync
 background (D216). Secrets stay in the local
 SQLite database and are masked in admin responses; `reveal=true` returns plaintext only
 over REST with the bearer, or over MCP with the admin bearer or `[mcp] reveal_secrets =
-true`. Admin plugin routes — including `admin_plugins_refresh` — accept a unique short
-reference (`fal`, `atomic_router_provider_fal`) in place of the full id; ambiguous → 409
-`conflict` with `details.candidates`, unknown → 404 `not_found` with
-`details.candidates` (D203, D242). Full
+true`. Admin plugin routes — including `admin_plugins_refresh` and
+`admin_plugins_remove` — accept a unique short reference (`fal`,
+`atomic_router_provider_fal`) in place of the full id; ambiguous → 409 `conflict` with
+`details.candidates`, unknown → 404 `not_found` with `details.candidates` (D203, D242,
+D245). Full
 mechanics, sync states, dependencies, backups/self-heal and how to write a plugin:
 [`plugins.md`](./plugins.md). Keys each workflow needs:
 [`keys-needed.md`](./keys-needed.md).

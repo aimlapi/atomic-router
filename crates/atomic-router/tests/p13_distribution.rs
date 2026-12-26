@@ -21,13 +21,13 @@ use tempfile::TempDir;
 
 const FIXTURE_BIN: &str = r##"#!/bin/sh
 if [ "${1:-}" = "--version" ]; then
-  printf 'atomic-router 0.3.0\n'
+  printf 'atomic-router 0.3.1\n'
   exit 0
 fi
 if [ "${1:-}" = "service" ] && [ "${2:-}" = "install" ]; then
   mkdir -p "${HOME}/.atomic-router"
   printf '[listen]\ndata = "127.0.0.1:8787"\nmcp = "127.0.0.1:8788"\nadmin = "127.0.0.1:8789"\n' > "${HOME}/.atomic-router/config.toml"
-  printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.3.0"}\n' > "${HOME}/.atomic-router/run.json"
+  printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.3.1"}\n' > "${HOME}/.atomic-router/run.json"
 fi
 if [ "${1:-}" = "service" ] && [ "${2:-}" = "status" ]; then printf 'logs: ~/.atomic-router/logs/\n'; fi
 printf 'atomic-router fixture\n'
@@ -35,7 +35,7 @@ printf 'atomic-router fixture\n'
 
 const FIXTURE_BIN_RECORDING: &str = r##"#!/bin/sh
 if [ "${1:-}" = "--version" ]; then
-  printf 'atomic-router 0.3.0\n'
+  printf 'atomic-router 0.3.1\n'
   exit 0
 fi
 printf '%s\n' "$*" >> "${HOME}/atomic-router-calls.log"
@@ -49,9 +49,9 @@ if [ "${1:-}" = "service" ] && [ "${2:-}" = "install" ]; then
   printf '[listen]\ndata = "127.0.0.1:8787"\nmcp = "127.0.0.1:8788"\nadmin = "127.0.0.1:8789"\n' > "${HOME}/.atomic-router/config.toml"
   if [ "${FAKE_SERVICE_NO_READY:-}" != "1" ]; then
     if [ "${FAKE_FALLBACK:-}" = "1" ]; then
-      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:54833","mcp":"127.0.0.1:54834","admin":"127.0.0.1:54835","version":"0.3.0"}\n' > "${HOME}/.atomic-router/run.json"
+      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:54833","mcp":"127.0.0.1:54834","admin":"127.0.0.1:54835","version":"0.3.1"}\n' > "${HOME}/.atomic-router/run.json"
     else
-      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.3.0"}\n' > "${HOME}/.atomic-router/run.json"
+      printf '{"pid":1,"started_at":"2026-12-25T00:00:00Z","data":"127.0.0.1:8787","mcp":"127.0.0.1:8788","admin":"127.0.0.1:8789","version":"0.3.1"}\n' > "${HOME}/.atomic-router/run.json"
     fi
   fi
 fi
@@ -365,7 +365,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     assert!(
         out.contains(&format!(
-            "Installed atomic-router 0.3.0 to {}",
+            "Installed atomic-router 0.3.1 to {}",
             installed.display()
         )),
         "prints installed version and path:\n{out}"
@@ -407,7 +407,7 @@ fn p13_install_latest_default_dir_checksum_and_next_steps() {
     // Idempotent: a second run over the existing install succeeds and leaves no temp files.
     let again = run_install(shim.path(), home.path(), ("Linux", "x86_64"), &[]);
     assert_success(&again);
-    assert!(stdout(&again).contains("Installed atomic-router 0.3.0"));
+    assert!(stdout(&again).contains("Installed atomic-router 0.3.1"));
     assert_eq!(std::fs::read(&installed).unwrap(), FIXTURE_BIN.as_bytes());
     let names: Vec<String> = std::fs::read_dir(home.path().join(".local/bin"))
         .unwrap()
@@ -466,7 +466,7 @@ fn p13_install_pinned_version_platform_matrix_and_token() {
             "{os} {arch} installs to ATOMIC_ROUTER_INSTALL_DIR"
         );
         assert!(stdout(&output).contains(&format!(
-            "Installed atomic-router 0.3.0 to {}",
+            "Installed atomic-router 0.3.1 to {}",
             install_dir.join("atomic-router").display()
         )));
 
@@ -779,7 +779,7 @@ fn p13_install_no_service_env_skips_service_install() {
         out.contains("Skipping service installation (ATOMIC_ROUTER_NO_SERVICE=1)"),
         "skip line:\n{out}"
     );
-    assert!(out.contains("Installed atomic-router 0.3.0"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.3.1"), "{out}");
     assert!(!out.contains("Starting service ..."), "{out}");
     assert!(
         !home.path().join("atomic-router-calls.log").exists(),
@@ -816,7 +816,7 @@ fn p13_install_service_failure_prints_manual_command_and_exits_nonzero() {
     assert_eq!(output.status.code(), Some(1));
     let out = stdout(&output);
     let bin = home.path().join(".local/bin/atomic-router");
-    assert!(out.contains("Installed atomic-router 0.3.0"), "{out}");
+    assert!(out.contains("Installed atomic-router 0.3.1"), "{out}");
     assert!(out.contains("Service installation failed"), "{out}");
     assert!(out.contains("the router is not running"), "{out}");
     assert!(out.contains("Starting service ..."), "{out}");

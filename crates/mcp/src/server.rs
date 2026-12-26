@@ -11,6 +11,7 @@ use atomic_router_provider_host::{CallOutcome, HostInvocation};
 use atomic_router_shared::budget::{BudgetPeriod, window_start_ms};
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::naming;
+use atomic_router_shared::price::is_zero_price;
 use atomic_router_shared::surface::{
     AttemptKind, AttemptStatus, EntryKind, RequestKind, RequestStatus, Surface, WireFormat,
 };
@@ -618,8 +619,10 @@ impl ServerHandler for McpServer {
         };
         // S-01: `[limits] budget_usd` / `budget_period` applies to catalog `tools/call`
         // entries too (parity with the data-plane cap, D141): reject before invoking when
-        // period spend (persisted + pending telemetry) has reached the cap.
-        if self.state.config.budget_usd > 0.0 {
+        // period spend (persisted + pending telemetry) has reached the cap. Zero-price
+        // entries (no positive matched rate rule) bypass the cap and always run (D245).
+        let priced = !is_zero_price(&entry.price);
+        if priced && self.state.config.budget_usd > 0.0 {
             let period = self
                 .state
                 .config

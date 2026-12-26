@@ -11,14 +11,14 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_aimlapi.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_openrouter.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_fal.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_monid.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_hirebase.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_atomic_mail.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_jev.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_jobs.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_openrouter.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_fal.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_monid.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jev.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jobs.wasm",
 ]
 
 [timeouts]                 # ms unless suffixed _s (D59, D82)

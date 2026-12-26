@@ -9117,3 +9117,49 @@ syntax-checked locally, its full instrumented run is left to the CI coverage job
 **Cost.** None.
 
 **Refs.** `spec/implementation-plan.md` "Verification commands", D242, D243.
+
+---
+
+## D245 — v0.3.1: zero-price MCP tools bypass the budget gate, plugin remove short refs, version v0.3.1
+
+*2026-12-25*
+
+**Decision.**
+- MCP catalog `tools/call` skips the `[limits] budget_usd` gate when the resolved entry's
+  effective price is zero: `shared::price::is_zero_price` is true when no rule has a
+  positive rate (`per > 0`, `rate > 0`), covering a zero-rate rule and the empty rule list.
+  Zero-priced tools (e.g. the `jobs` provider's `jobs_profile`) always run even over the
+  cap; priced entries, including Hirebase/Monid entries with a zero `calls` rate plus a
+  positive `usd` rule, keep the gate and return `budget_exceeded` before invoking the
+  plugin (D215).
+- `DELETE /api/v1/admin/plugins/{plugin_id}` (`remove_plugin`) resolves a short plugin
+  reference through `resolve_plugin_ref` like get/refresh/settings (D203): exact id/key
+  stays unchanged, unique slug/asset stem/short name resolves, unknown is 404 `not_found`
+  with `details.candidates`, ambiguous is 409 `conflict` with `details.candidates`.
+- Version v0.3.1: workspace `Cargo.toml` + `Cargo.lock`, `ui/package.json` +
+  `ui/package-lock.json`, `config/default.toml` `[plugins] default` ids (`v0.3.1`),
+  `PluginsConfig::default()` and its config tests, `p13_distribution` fixtures (version
+  output, `run.json`, installer assertions), `p14_service`/`p17_ops`/`runinfo` fixtures
+  and the `spec/data-shapes.md` default block. The WIT contract stays `0.2.0`; `ui/dist`
+  is unchanged.
+
+**Why.** The v0.3.0 acceptance run found exactly two defects: free MCP catalog tools were
+blocked once the spend budget was reached, and plugin removal only accepted the exact id;
+cut v0.3.1 with both fixed.
+
+**Cost.** Zero-price entries are not budgeted; plugin remove accepts short references (with
+the same 404/409 behaviour as the other plugin routes); fresh boots fetch `v0.3.1` release
+assets.
+
+**Refs.** `crates/mcp/src/server.rs`, `crates/shared/src/price.rs`,
+`crates/control/src/plugins.rs`, `crates/config/src/schema.rs`, `config/default.toml`,
+`Cargo.toml`, `Cargo.lock`, `ui/package.json`, `ui/package-lock.json`,
+`crates/atomic-router/src/runinfo.rs`, `crates/atomic-router/tests/{p8_security_ops.rs,p13_distribution.rs,p14_service.rs,p17_ops.rs,p18_api_fixes.rs,p19_admin_rest_errors.rs}`,
+`spec/data-shapes.md`, `spec/security.md`, docs headers.
+
+**Tests.** `shared::price::tests::zero_price_covers_zero_rate_and_empty_rules`,
+`p8_mcp_tools_call_enforces_spend_budget` (over budget: zero-rate and empty-rule calls
+succeed, priced returns `budget_exceeded`),
+`p18_admin_plugin_short_refs_and_empty_body_content_type` (remove short ref, unknown 404
+candidates), `p19_admin_ambiguous_plugin_short_reference_is_409_with_candidates` (remove
+ambiguous 409, exact slug remove).
