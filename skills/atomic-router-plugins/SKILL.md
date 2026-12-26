@@ -33,7 +33,7 @@ protocol shape needs one.
   their calls answer `dependency_unavailable`).
 - Private forks: set `ATOMIC_ROUTER_GITHUB_TOKEN` for the router process (asset fetch and
   latest-tag lookup); a tokenless 404 names the env var. Released tags are the asset
-  source `[plugins] default` names (v0.3.0 here).
+  source `[plugins] default` names (v0.3.1 here).
 - **Short plugin references** (D203): `admin_plugins_get`, `admin_plugins_refresh`,
   `admin_settings_list?plugin_id=` and `admin_settings_set` accept the plugin key, unique
   slug, unique short provider name

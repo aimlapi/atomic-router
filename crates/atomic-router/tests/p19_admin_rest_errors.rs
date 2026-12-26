@@ -290,6 +290,24 @@ async fn p19_admin_ambiguous_plugin_short_reference_is_409_with_candidates() {
         .await;
         assert_eq!(status, 409, "{reference}: {body}");
         assert_eq!(body["error"]["code"], "conflict");
+        // D245: remove resolves short references the same way — ambiguous is 409.
+        let (status, body) = admin_request(
+            &h,
+            reqwest::Method::DELETE,
+            &format!("/plugins/{reference}"),
+            None,
+        )
+        .await;
+        assert_eq!(status, 409, "DELETE {reference}: {body}");
+        assert_eq!(body["error"]["code"], "conflict");
+        let mut candidates: Vec<&str> = body["error"]["details"]["candidates"]
+            .as_array()
+            .expect("409 details.candidates")
+            .iter()
+            .map(|value| value.as_str().unwrap())
+            .collect();
+        candidates.sort();
+        assert_eq!(candidates, vec!["atomic_router_provider_fal", "fal"]);
     }
     // Exact slugs and keys are unambiguous.
     for (path, slug) in [
@@ -308,4 +326,14 @@ async fn p19_admin_ambiguous_plugin_short_reference_is_409_with_candidates() {
         assert_eq!(status, 200, "{path}: {body}");
         assert_eq!(body["plugin"]["slug"], slug.as_str());
     }
+    // Exact slug remove still works.
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::DELETE,
+        &format!("/plugins/{local_slug}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"removed": true}));
 }

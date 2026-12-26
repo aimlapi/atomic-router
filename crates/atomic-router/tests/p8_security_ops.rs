@@ -1254,7 +1254,7 @@ async fn p8_mcp_tools_call_enforces_spend_budget() {
     })
     .to_string();
     support::script_surface("price1", "tool", opaque.clone());
-    support::script_surface("price1", "tool", opaque);
+    support::script_surface("price1", "tool", opaque.clone());
     let name = atomic_router_shared::naming::mcp_name("local:mcpprice", "echo");
     let (status, _, text) = mcp_call_raw(&h, &name, json!({}), None, None).await;
     assert_eq!(status, 200, "{text}");
@@ -1278,4 +1278,40 @@ async fn p8_mcp_tools_call_enforces_spend_budget() {
         1,
         "second call must not reach the plugin"
     );
+
+    // D245: zero-price entries bypass the spend budget (a zero-rate rule or no rule); a
+    // priced entry still gets the gate.
+    let tool_price_path = format!("/tools/{}/tool/echo/price", pid(&plugin_id));
+    let (status, body) = admin_put(
+        &h,
+        &tool_price_path,
+        json!({"price": {
+            "currency": "USD",
+            "rules": [{"measure": "calls", "rate": 0.0, "per": 1.0}],
+        }}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["price_source"], "operator", "{body}");
+    assert_eq!(body["sort_price"], 0.0, "{body}");
+    support::script_surface("price1", "tool", opaque.clone());
+    let (status, _, text) = mcp_call_raw(&h, &name, json!({}), None, None).await;
+    assert_eq!(status, 200, "{text}");
+    let third = parse_jsonrpc(&text);
+    assert_eq!(third["result"]["isError"], json!(false), "{third}");
+    assert_eq!(support::recorded_payloads("price1", "tool").len(), 2);
+
+    let (status, body) = admin_put(
+        &h,
+        &tool_price_path,
+        json!({"price": {"currency": "USD", "rules": []}}),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    support::script_surface("price1", "tool", opaque);
+    let (status, _, text) = mcp_call_raw(&h, &name, json!({}), None, None).await;
+    assert_eq!(status, 200, "{text}");
+    let fourth = parse_jsonrpc(&text);
+    assert_eq!(fourth["result"]["isError"], json!(false), "{fourth}");
+    assert_eq!(support::recorded_payloads("price1", "tool").len(), 3);
 }

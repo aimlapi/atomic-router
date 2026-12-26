@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D244). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D245). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -242,14 +242,14 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152); GitHub ids, shipped plugins
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_aimlapi.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_openrouter.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_fal.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_monid.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_hirebase.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_atomic_mail.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_jev.wasm",
-  "github:aimlapi/atomic-router:v0.3.0:atomic_router_provider_jobs.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_openrouter.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_fal.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_monid.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_hirebase.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_atomic_mail.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jev.wasm",
+  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_jobs.wasm",
 ]
 
 [timeouts]                 # ms unless suffixed _s (D59, D82) — scope table below
@@ -414,7 +414,8 @@ in-flight requests are not reserved, so spend may overshoot by at most their cos
 catalog `tools/call` returns a tool error with `code = budget_exceeded` and the same
 details (`limit`, `budget_usd`, `spent_usd`, `remaining_usd`, `period`) before the plugin is
 invoked, and records an `McpTool` error row with zero attempts (D215). Priced entries are
-accounted by their recorded cost (`price`/`sort_price`); an entry with no matching price
+accounted by their recorded cost (`price`/`sort_price`); an entry with no positive-rate rule
+is zero-priced and always runs, even over the cap (D245); an entry with no matching price
 rule costs 0.
 
 **Timeout scope** (D82):
@@ -649,7 +650,7 @@ message names the deadline, setting or limit where relevant), and the request re
 | `install_failed` | 502 | install-time fetch, describe or install-hook failure (admin op only; `details.stage`); a bad local `/abs/file.wasm` source is 400 `invalid_request` (`details.field = "source"`), not 502 (D136) |
 | `overloaded` | 503 | `max_realtime_sessions` reached (`details.limit` = `"max_realtime_sessions"`, D105) |
 | `rate_limited` | 429 | `[limits] rate_limit_rpm` exceeded on the data plane or `/mcp` (`details.limit` = `"rate_limit_rpm"`, `Retry-After` header = seconds until the next fixed window, D203, D226) |
-| `budget_exceeded` | 429 | `[limits] budget_usd` spend cap reached for the current `budget_period` on a billable data-plane route (D141; the model is validated first, D203) or on an MCP catalog `tools/call` entry (tool error `code = budget_exceeded`, D215) |
+| `budget_exceeded` | 429 | `[limits] budget_usd` spend cap reached for the current `budget_period` on a billable data-plane route (D141; the model is validated first, D203) or on a priced MCP catalog `tools/call` entry (tool error `code = budget_exceeded`, D215, D245) |
 | `chain_exhausted` | 502 | every target failed before commit and the last failure was a module protocol failure (no more specific kind) |
 | `timeout` | 504 | a deadline hit before commit and no provider error applies (`details.deadline`: an attempt deadline, see details, D105) |
 | `wasm_trap` | 502 | module trapped, exceeded `cpu_budget_ms`, or ran out of memory |
@@ -1226,7 +1227,7 @@ start; D55, D89, D109).
 | admin ops | 20 | D63, D190 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
-| MCP spend budget | `[limits] budget_usd`/`budget_period` applies to catalog `tools/call` entries too | D215 |
+| MCP spend budget | `[limits] budget_usd`/`budget_period` applies to priced catalog `tools/call` entries too; zero-price entries bypass the cap | D215, D245 |
 | MCP token auth | `[mcp] require_token = false` (any-key); `true` requires `[auth] data_tokens` non-empty and a matching Bearer/x-api-key token on every `/mcp` request | D211 |
 | data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers); rate limit and CORS also apply to `/mcp` | D136, D226 |
 | admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation; re-read fails closed on missing/empty/invalid file (401 + WARN) | D69, D136, D222 |

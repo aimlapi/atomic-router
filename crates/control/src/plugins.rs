@@ -1554,15 +1554,12 @@ impl Control {
             .await
     }
 
-    /// Removes one plugin by `plugins.id` or `plugins.plugin_key`; 409 `conflict` with
-    /// `details.dependents` unless `force` is true (D148).
+    /// Removes one plugin by exact `plugins.id`/`plugins.plugin_key` or a unique short
+    /// reference (D203, D245); 409 `conflict` with `details.dependents` unless `force` is
+    /// true (D148).
     pub async fn remove_plugin(&self, plugin_id: &str, force: bool) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
-        let plugin = self
-            .db
-            .get_plugin(plugin_id)
-            .map_err(store_internal)?
-            .ok_or_else(|| RouterError::not_found("plugin", plugin_id))?;
+        let plugin = self.resolve_plugin_ref(plugin_id)?;
         let _plugin_guard = catalog::refresh::lock_plugin(&plugin.plugin_key).await;
         if !force {
             let dependents: Vec<String> = self
