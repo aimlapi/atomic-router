@@ -97,6 +97,16 @@ cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-rou
 cargo test -p atomic-router-conformance
 ```
 
+v0.4.0 anti-slop gates (D254; run alongside the sequence):
+
+```sh
+cargo machete --skip-target-dir              # unused workspace dependencies
+cargo deny check bans                        # advisories workflow; bans config deny.toml
+```
+
+`cargo machete` needs the `cargo-machete` binary and `cargo deny` the `cargo-deny`
+binary (CI installs both via `taiki-e/install-action`).
+
 `cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin` produces
 `target/wasm32-wasip2/release/atomic_router_test_plugin.wasm` via rustc's bundled
 `wasm-component-ld` and must run before the workspace tests (integration tests and the
@@ -136,7 +146,11 @@ does not build the UI. After changing `ui/src`, rebuild and commit source + dist
 
 ```sh
 cd ui && npm ci && npm run build && npm run typecheck && npm run test
+cd ui && npm run arch && npm run knip && npm run dup   # or: npm run check:arch
 ```
+
+The second line is the v0.4.0 anti-slop gate (D254): dependency-cruiser architecture,
+knip dead code/dependencies and jscpd duplication.
 
 Host-workspace coverage (needs `cargo-llvm-cov`): `scripts/coverage.sh --summary-only`
 (same eleven guest-crate excludes). CI also runs clippy `--all-targets` on the host

@@ -1,7 +1,8 @@
-//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 20 admin
+//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 25 admin
 //! operations as annotated functions, the bearer token check and the axum router.
 
 pub mod aliases;
+pub mod analytics;
 pub mod auth;
 pub mod connect;
 pub mod models;
@@ -11,6 +12,7 @@ pub mod records;
 pub mod router;
 pub mod settings;
 pub mod tools;
+pub mod update;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -217,6 +219,8 @@ pub struct Control {
     pub mcp_requires_token: bool,
     /// Wake handle of the background `catalog_sync_loop` (D185); set by the composition root.
     catalog_wake: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
+    /// Self-update service (D247); `None` in tests / when not wired.
+    pub update: Option<Arc<atomic_router_update::UpdateService>>,
 }
 
 impl Control {
@@ -249,7 +253,14 @@ impl Control {
             data_tokens_count: 0,
             mcp_requires_token: false,
             catalog_wake: std::sync::OnceLock::new(),
+            update: None,
         }
+    }
+
+    /// Attaches the self-update service (D247); called once at boot by the composition root.
+    pub fn with_update(mut self, update: Arc<atomic_router_update::UpdateService>) -> Self {
+        self.update = Some(update);
+        self
     }
 
     /// Sets the bound listener addresses and the `[auth] data_tokens` count used by
@@ -616,10 +627,15 @@ impl Control {
         let router = Self::__admin_op_tools_reset_price_route(router);
         let router = Self::__admin_op_records_list_route(router);
         let router = Self::__admin_op_records_get_route(router);
-        Self::__admin_op_connect_info_route(router)
+        let router = Self::__admin_op_connect_info_route(router);
+        let router = Self::__admin_op_analytics_query_route(router);
+        let router = Self::__admin_op_update_info_route(router);
+        let router = Self::__admin_op_update_check_route(router);
+        let router = Self::__admin_op_update_apply_route(router);
+        Self::__admin_op_update_ignore_route(router)
     }
 
-    /// Metadata of all 20 admin operations (data-shapes §6), in table order: the MCP
+    /// Metadata of all 25 admin operations (data-shapes §6), in table order: the MCP
     /// admin tool name, REST method/path, description (doc comment) and flat input schema.
     pub fn admin_ops() -> Vec<router::AdminOpMeta> {
         vec![
@@ -643,6 +659,11 @@ impl Control {
             Self::__admin_op_records_list_meta(),
             Self::__admin_op_records_get_meta(),
             Self::__admin_op_connect_info_meta(),
+            Self::__admin_op_update_info_meta(),
+            Self::__admin_op_update_check_meta(),
+            Self::__admin_op_update_apply_meta(),
+            Self::__admin_op_update_ignore_meta(),
+            Self::__admin_op_analytics_query_meta(),
         ]
     }
 
@@ -686,6 +707,13 @@ impl Control {
             "admin_records_list" => Some(Self::__admin_op_records_list_call(self, args).await),
             "admin_records_get" => Some(Self::__admin_op_records_get_call(self, args).await),
             "admin_connect_info" => Some(Self::__admin_op_connect_info_call(self, args).await),
+            "admin_update_info" => Some(Self::__admin_op_update_info_call(self, args).await),
+            "admin_update_check" => Some(Self::__admin_op_update_check_call(self, args).await),
+            "admin_update_apply" => Some(Self::__admin_op_update_apply_call(self, args).await),
+            "admin_update_ignore" => Some(Self::__admin_op_update_ignore_call(self, args).await),
+            "admin_analytics_query" => {
+                Some(Self::__admin_op_analytics_query_call(self, args).await)
+            }
             _ => None,
         }
     }

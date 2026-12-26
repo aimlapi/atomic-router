@@ -9600,10 +9600,10 @@ of `limit`; `error_rate = errors / requests` (6 dp); `cost_usd = sum(cost_nanos)
 Attribution: requests from `requests` (one row per client operation, `cost_usd` = sum of
 its attempts), provider/tool from `request_attempts` (`plugin_id`, `provider_model`,
 `entry`); the two are never summed into one total (`Σ requests.cost_usd == Σ
-attempts.cost_usd`). Percentiles are opt-in and run on the raw `requests` table via
-SQLite's `percentile(latency_ms, P)` with `LIBSQLITE3_FLAGS=-DSQLITE_ENABLE_PERCENTILE`
-(compile flag only, no new crate); the fallback is a per-connection Rust aggregate, not a
-window-function query. Admin UI `/analytics`: KPI cards, hand-rolled Solid SVG charts
+attempts.cost_usd`). Percentiles are opt-in and run on the raw `requests` table via a
+per-connection Rust aggregate `r_percentile(value, P)` (nearest-rank, registered on the
+read-only reader connection; no SQLite compile flag — see D256), not a window-function
+query. Admin UI `/analytics`: KPI cards, hand-rolled Solid SVG charts
 (`--chart-1..6`), breakdown tabs (model, provider, provider model, tool/media, kind),
 filters, CSV link — composed only from the ported UI kit (D252).
 
@@ -9626,7 +9626,7 @@ sub-hour detail are limited to the raw window (30 days); distinct `requests` for
 span two hours (documented); one extra SQLite compile flag; migration 0005 backfill runs
 once (≈ 2 s at 1M rows).
 
-**Refs.** `spec/data-shapes.md` §1 (DDL 0005, rollups), §6 (op 28, args, response, CSV,
+**Refs.** `spec/data-shapes.md` §1 (DDL 0005, rollups), §6 (op 25, args, response, CSV,
 errors), §9; `crates/store/migrations/0005_analytics.sql`; `crates/store/src/analytics.rs`;
 `crates/control/src/analytics.rs`; `docs/usage.md` "Usage analytics"; research
 `v04/research/r4-user-analytics/report.md`.
@@ -9663,8 +9663,8 @@ links, `ThemeToggle`) and every existing page is migrated onto kit primitives wi
 new visual components** — where the kit has no equivalent the page composes the kit's
 primitives. Three new surfaces are added the same way: the **Analytics** page (KPI cards,
 a hand-rolled Solid SVG stacked-bar/line chart using the `--chart-1..6` tokens, no chart
-library; breakdown tables; filters persisted in the URL; CSV link — reading the op 28
-JSON in D251), the **update banner/indicator** (global banner with available /
+library; breakdown tables; filters persisted in the URL; CSV link — reading the op 25
+JSON in D251 (D255)), the **update banner/indicator** (global banner with available /
 downloading / staged "Restart & update" + Release notes / Skip this version / applying
 / error states, polled every 30 s and after actions; "Check now" + "Last checked" in
 Settings — D247) and the **Telemetry card** on Settings (toggle, install id, preview
@@ -9946,3 +9946,50 @@ no `telemetry-report`). When the client lands, D250's test list applies plus the
 first-party wire (`json` default), `Authorization: Bearer` +
 `X-Atomic-Router-Event-Id` headers, 202/401/413/429 handling, `access_interstitial` on a
 3xx HTML interstitial, the 8 KiB server cap and the Abacus installer ping.
+
+---
+
+## D256 — v0.4.0 integration decisions: Rust `r_percentile` aggregate (no SQLite flag), `#[admin_op(status = 202)]`, MCP Option deadlines + per-entry `timeout_ms`, embedded dist file serving
+
+*2026-12-26*
+
+**Decision.**
+- **Percentiles**: implemented as a per-connection Rust aggregate `r_percentile(value, P)`
+  registered on the read-only analytics reader connection (nearest-rank
+  `ceil(P/100 * N)`, clamped `1..=N`, NULLs ignored). No `.cargo/config.toml`, no
+  `LIBSQLITE3_FLAGS=-DSQLITE_ENABLE_PERCENTILE`, CI needs no env line. Supersedes the
+  compile-flag sentence in D251 (D251's paragraph now names `r_percentile`).
+- **`#[admin_op(status = 202)]`**: the macro accepts an optional success status;
+  `admin_update_apply` answers 202 per data-shapes §6 (other ops stay 200). Other
+  `admin_update_*` error mapping: `conflict` 409 with `details.reason` (+ `details.path`
+  when a path is involved); `ApplyError::Io` is `internal` 500; `admin_update_ignore`
+  missing/bad version is 400 `invalid_request` `details.field = "version"`.
+- **MCP deadlines**: `McpConfig.total_ms` is `Option<u64>` (`[timeouts] total_ms = 0` →
+  `None`, no 30-day `effective_total_ms` bridge); catalog `tools/call` honours the entry's
+  per-entry `timeout_ms` (override wins, `0` = none, clamped 30 days; absent falls back to
+  `tool_run_ms`/`media_ms`, `0` = none) through `invoke_with_deadline`.
+- **Admin UI static files**: the SPA fallback serves any committed `ui/dist` file (e.g.
+  `/fonts/*` and the Inter OFL notice referenced by the embedded CSS) before falling back
+  to `index.html`; unknown non-API paths still return the SPA.
+- **Composition**: `ControlPluginRefresher` lives in `crates/control/src/update.rs` and
+  reuses `github_fetch` + `Control::install_bytes`; `Control` holds
+  `Option<Arc<UpdateService>>` (`with_update`) and `update_field()`/`update_meta()` drive
+  the MCP `update` object and `_meta`. `atomic-router` and `atomic-router-control` depend
+  on `atomic-router-update`. Boot order: boot guard before the DB → readiness →
+  `mark_ready` → update loop → analytics rollup prune (boot + daily); update restart
+  drains `drain_timeout_s`, drops `run.json`, exits 75 under a service supervisor
+  (`XPC_SERVICE_NAME`, `INVOCATION_ID`, `JOURNAL_STREAM`) or `execv`s the replaced binary
+  with the original argv (`argv[0]` preserved).
+- **No-service defaults**: update ops on a `Control` without an `UpdateService` return the
+  disabled idle `UpdateInfo`; `apply` is 409 `update_not_staged`; `ignore` validates the
+  version and echoes `ignored_version`.
+- **Tests**: p23_update (5), p24_analytics (2), p25_defaults_and_ops (5),
+  p26_mcp_update_surface (3); `p0_boot`/`p11_dynamic_catalogs` schema assertions are 6
+  (0005 analytics + 0006 timeout_ms); `p15` uses `nonstream_ms` and the D248 200 + SSE
+  error frame for pre-content exhaustion; p4/p18 tool counts are 28 (1 search + 25 admin +
+  2 catalog) and 25 admin tools.
+
+**Refs.** `spec/data-shapes.md` §2/§6/§7; `crates/control/src/{update.rs,lib.rs,router.rs,connect.rs}`;
+`crates/control-macros/src/lib.rs`; `crates/atomic-router/src/{lib.rs,main.rs}`;
+`crates/mcp/src/{server.rs,tools.rs,lib.rs}`; `crates/admin-ui/src/lib.rs`;
+`crates/atomic-router/tests/p23_update.rs`…`p26_mcp_update_surface.rs`.

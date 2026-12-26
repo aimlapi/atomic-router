@@ -115,7 +115,7 @@ the background sync loop immediately (D185) — no `admin_plugins_refresh` neede
   operator price edits on surviving rows are kept.
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
   dependencies, ≤ 16 MiB descriptor.
-- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 20 admin
+- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 25 admin
   tools sorted by name, then catalog entries sorted by `mcp_name`, D204); `search_tool`
   splits the query into OR-ed terms (4+ chars prefix, shorter tokens exact), drops
   stopwords and ranks known-price entries first, then weighted bm25 (name/tags over

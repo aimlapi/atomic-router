@@ -2400,7 +2400,8 @@ mod tests {
         }
 
         let db = Db::open(&path).expect("open migrated");
-        assert_eq!(db.user_version().unwrap(), 5);
+        // 0005 analytics + 0006 timeout_ms (D248, D251).
+        assert_eq!(db.user_version().unwrap(), 6);
         let base = 1_798_243_200_000i64;
 
         let requests = run(&db, &{

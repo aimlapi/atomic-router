@@ -373,6 +373,9 @@ repo             = "aimlapi/atomic-router"  # owner/name; private forks use this
 update_plugins   = true               # reinstall untouched default plugin wasms from the new tag after a binary update
 drain_timeout_s  = 10                 # graceful drain before an update restart, 0..=120
 minisign_pubkey  = ""                 # "" = built-in official Ed25519 minisign public key; fork override
+# env overrides: ATOMIC_ROUTER_GITHUB_TOKEN (private repos/forks; sent only to GitHub origins),
+# ATOMIC_ROUTER_GITHUB_BASE_URL (default https://github.com), ATOMIC_ROUTER_GITHUB_API_BASE_URL
+# (default https://api.github.com; prerelease REST list) — the last two are test seams.
 
 [system_prompt]            # prepend the router instruction as the first system message (D129)
 enabled = true             # false = inject nothing
@@ -1256,9 +1259,10 @@ as `COUNT(DISTINCT request_id)`. Each row carries `bucket_start` (ISO-8601 UTC
 and one key per `group_by` dimension (an empty `model` is `null`); `row_count` =
 `rows.len()`; `truncated` is true when more rows exist than `limit`. `percentiles`
 adds `latency_ms_p50` / `latency_ms_p95` / `latency_ms_p99` to `totals` and every row,
-computed on the raw `requests` table (`status = 'ok'` rows) with SQLite `percentile()`
-and limited to the raw retention window; with `source = attempts` it is 400
-`invalid_request` (`details.field = "percentiles"`). Attribution: `source = requests`
+computed on the raw `requests` table (`status = 'ok'` rows) with the Rust aggregate
+`r_percentile(value, P)` (nearest-rank, registered on the read-only reader connection,
+no SQLite compile flag, D256) and limited to the raw retention window; with
+`source = attempts` it is 400 `invalid_request` (`details.field = "percentiles"`). Attribution: `source = requests`
 reads the request-level rows (one per client operation: `cost_usd` is the sum of its
 attempts; `model` is the requested name, aliases stay as sent), `source = attempts`
 reads `request_attempts` (`plugin_id` = provider, `provider_model` = resolved model,

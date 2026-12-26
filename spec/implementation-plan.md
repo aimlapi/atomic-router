@@ -6,8 +6,9 @@ D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 real
 module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API
 plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; admin UI
 (D131, D132; name resolution, authoring docs and Hirebase usage/estimate/skill accuracy, D137–D139; tool merge modes and prompt breakdown, D140; spend budget, `/v1/models` pricing/aliases, record counts/CSV, D141); contract 0.2.0 — dynamic catalogs, dependencies, atomic-mail, jev, jobs combo, public distribution and bundled docs, D147–D153; implementation of the dynamic-catalog, dependency, plugin and distribution design, D154–D174; final integration, bundled skills and live smoke, D175–D178; release matrix D179; installer progress, busy-port fallback, CLI listener overrides, `--help` docs and service mode, D180–D183; catalog sync after a key is set and admin UI sync states, D184–D186; connect info op, Connect page and client key UX, D190–D192; alias chain merge/pre-commit stream-error failover and Aliases page help, D187–D189; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; Connect page Freehand commands/MCP warning/required-mode placeholder and admin UI clarity (plugin help map, records entry name, first-run checklist, login token), D209–D210; jobs/atomic-mail/records fixes, D206–D208; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout auth/docs/skills/release prep — `[mcp] require_token` + `admin_connect_info.mcp_requires_token`, docs/spec/skills truth pass with the bundled-skills budget raised to 48 KiB, workspace/UI/`[plugins] default` version v0.2.1, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key guidance/override/sample model, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB bundled-skills cap, docs truth pass, D231–D240; EGM core safety/performance fixes, D215–D230; test-only seams, graceful teardown and `scripts/coverage.sh`, D241; v0.3.0 prep + v0.2.1 acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245); the v0.4.0 design wave (auto-update, D247; streaming keepalive + timeout model, D248; aimlapi-only default plugins, D249; anonymous usage telemetry, D250; user usage analytics rollups + query op, D251; admin UI on the aimlapi UI kit, D252; public presentation, D253; anti-slop gates, D254); this is
-the boundary the implementation followed and the verification order that runs today.
-**ADR bound: D1–D254.**
+the boundary the implementation followed and the verification order that runs today; the
+v0.4.0 implementation streams (timeouts D248, update D247, analytics D251, UI D252,
+tooling D254) and integration (D256) followed. **ADR bound: D1–D256.**
 
 ## Workspace layout
 
@@ -583,7 +584,7 @@ tag, `/releases/latest` redirect, already installed, missing local dep, dependen
 `stage = dependency`; `call-plugin` success/undeclared/unavailable/unknown entry/depth/
 timeout/provider-error; nested attempts on one request; remove 409 `details.dependents`
 and `force`; boot transitive default install; conformance `dependencies` + `call_plugin`);
-`p13_release_version_consistency` (Cargo.toml, ui/package.json and `[plugins] default` ids share the release version, D235); `p13_distribution` (default config = 8 GitHub ids; `ATOMIC_ROUTER_GITHUB_TOKEN` sent to
+`p13_release_version_consistency` (Cargo.toml, ui/package.json and `[plugins] default` ids share the release version, D235); `p13_distribution` (default config = one aimlapi GitHub id, D249; `ATOMIC_ROUTER_GITHUB_TOKEN` sent to
 the stub and 404 message; `install.sh` fixture checksum/OS-arch/version/install-dir;
 `--version`; bundled skills 4 + ≤ 64 KiB (D212, D238); `jobs` install pulls its three dependencies and
 its first opaque call passes the conformance kit; D183: install step lines
@@ -699,7 +700,10 @@ Coverage and UI checks (not part of the ordering gate; run when touching coverag
 guest-crate excludes; needs `cargo-llvm-cov`) and `cd ui && npm ci && npm run build && npm
 run typecheck && npm run test`. CI runs clippy with `--all-targets` on the host workspace
 and the ten guest crates, all eight provider `--lib` lines (including aimlapi), the UI
-vitest suite and a coverage job.
+vitest suite and a coverage job. v0.4.0 additions (D254, D256): `cargo machete
+--skip-target-dir` and `cargo deny check bans` (advisories workflow) in Rust;
+`cd ui && npm run arch && npm run knip && npm run dup` (or `npm run check:arch`) for the
+admin UI architecture, dead-code and duplication gates.
 
 `rust-toolchain.toml` pins channel `1.100.1` with `components = ["rustfmt", "clippy"]`.
 The eleven guest crates (`atomic-router-provider-sdk`, `atomic-router-test-plugin`,
@@ -765,3 +769,10 @@ eight provider `--lib` suites (including aimlapi), `npm run test`, and the cover
 (`scripts/coverage.sh --summary-only`).
 The `--help` contract is checked by `cargo run -p atomic-router -- --help` and by
 `p14_help_documents_config_ports_readiness_and_service` (the workspace test runs it).
+
+**v0.4.0 implementation addendum (D247, D248, D251, D256).** Files added after the P0–P6
+manifest: `crates/update/**` (`atomic-router-update`), `crates/store/migrations/0005_analytics.sql`
++ `0006_timeout_ms.sql`, `crates/store/src/analytics.rs`, `crates/control/src/{analytics,update}.rs`;
+integration files `crates/atomic-router/tests/p22_keepalive_timeouts.rs` …
+`p26_mcp_update_surface.rs`. Usage telemetry (`crates/telemetry-report`) stays deferred
+(D255). Schema `user_version` is 6.

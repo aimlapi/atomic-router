@@ -675,7 +675,7 @@ async fn p15_failover_chat_streaming_connect_error() {
 
 #[tokio::test]
 async fn p15_failover_responses_non_stream_timeout() {
-    let h = Harness::start_with("[timeouts]\nfirst_event_ms = 100\n");
+    let h = Harness::start_with("[timeouts]\nnonstream_ms = 100\n");
     let (alpha, _) = install_plugin(&h, "alpha", "fa3").await;
     let (beta, _) = install_plugin(&h, "beta", "fb3").await;
     configure_plugin(&h, &alpha, "timeout").await;
@@ -692,7 +692,7 @@ async fn p15_failover_responses_non_stream_timeout() {
         .unwrap();
     assert!(
         started.elapsed() < harness::ready_timeout(),
-        "first_event_ms must preempt the spinning cheapest target"
+        "nonstream_ms must preempt the spinning cheapest target"
     );
     assert_eq!(response.status().as_u16(), 200);
     let request_id = header_str(&response, "x-request-id").expect("X-Request-Id");
@@ -798,8 +798,9 @@ async fn p15_failover_responses_streaming_precommit_error_event() {
     assert_eq!(requests, 1);
     approx(&json!(cost), 8e-6);
 
-    // Chain exhausted before commit on a single target: last failure wins as a provider
-    // error, status 502, with the event's code/message and no attempt http_status.
+    // Chain exhausted before commit on a single target: headers are already sent, so the
+    // failure is HTTP 200 + an in-protocol Responses error frame (D248), no [DONE], and the
+    // event's code/message with no attempt http_status.
     let h2 = Harness::start();
     let (only, _) = install_plugin(&h2, "only", "fa4e").await;
     configure_plugin(&h2, &only, "ok").await;
@@ -810,17 +811,21 @@ async fn p15_failover_responses_streaming_precommit_error_event() {
         .send()
         .await
         .unwrap();
-    assert_eq!(response.status(), 502);
+    assert_eq!(response.status(), 200);
     let request_id = header_str(&response, "x-request-id").expect("X-Request-Id");
-    let body: Value = response.json().await.unwrap();
-    assert_eq!(body["error"]["code"], "upstream_error", "{body}");
-    assert_eq!(
-        body["error"]["message"], "pre-commit stream error",
-        "{body}"
-    );
+    let text = response.text().await.unwrap();
+    assert!(text.starts_with("event: error\ndata: "), "{text:?}");
+    let (events, done) = sse_events(&text);
+    assert!(!done, "no [DONE] after an error frame: {text:?}");
+    assert_eq!(events.len(), 1, "{text:?}");
+    let body = &events[0];
+    assert_eq!(body["type"], "error", "{body}");
+    assert_eq!(body["code"], "upstream_error", "{body}");
+    assert_eq!(body["message"], "pre-commit stream error", "{body}");
+    assert!(body.get("param").is_some_and(Value::is_null), "{body}");
     let (request, attempts) = wait_for_request(&h2, &request_id).await;
     assert_eq!(request["status"], "error");
-    assert_eq!(request["http_status"], 502);
+    assert_eq!(request["http_status"], 200);
     assert_eq!(request["error_code"], "upstream_error");
     assert_eq!(request["error_message"], "pre-commit stream error");
     assert_eq!(request["attempts"], 1);

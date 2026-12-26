@@ -1,6 +1,6 @@
-//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 20
+//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 25
 //! admin tools), skills/resources, instructions (data-shapes §6/§7, D41, D47, D63, D64,
-//! D66, D70, D90, D99, D104, D105).
+//! D66, D70, D90, D99, D104, D105, D247).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -45,7 +45,9 @@ by `skills/list` under `skill://<owner>/<skill>/SKILL.md`; the short \
 `skill://<skill>/SKILL.md` also resolves when one owner has it). Read the relevant skills \
 with `skills/get` and `resources/read` before using the router. Use `search_tool` to find \
 catalog tools and media entries, then `tools/call` with the registered name (or the \
-declared short name when it is unambiguous).";
+declared short name when it is unambiguous). Call `admin_update_info` to check for a newer \
+router release. If a tool result includes `update.available=true`, offer the user to apply \
+it from the Admin UI (or `admin_update_apply`).";
 
 /// The MCP server handler: one cheap cloneable handle over the shared state.
 #[derive(Clone)]
@@ -120,13 +122,30 @@ impl McpServer {
             .search_tool(&query, limit)
             .map_err(internal)?;
         let mut value = search_results_json(&rows);
+        if let Some(update) = self.state.control.update_field() {
+            value["update"] = update;
+        }
         if rows.is_empty() {
             value["hint"] = json!(format!(
                 "no catalog tool matched {query:?}; try fewer or broader words (for example \"image\" or \"search\"), or call tools/list"
             ));
         }
         let text = value.to_string();
-        Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+        Ok(self.apply_update_meta(CallToolResult::success(vec![ContentBlock::text(text)])))
+    }
+
+    /// Adds `_meta["io.atomic-router/update"]` (D247) to a successful `tools/call` result
+    /// when a newer/staged update is known; error results never carry it.
+    fn apply_update_meta(&self, mut result: CallToolResult) -> CallToolResult {
+        if result.is_error == Some(true) {
+            return result;
+        }
+        if let Some(update) = self.state.control.update_meta() {
+            let mut meta = result.meta.take().map(|meta| meta.0).unwrap_or_default();
+            meta.insert("io.atomic-router/update".to_string(), update);
+            result.meta = Some(rmcp::model::MetaObject(meta));
+        }
+        result
     }
 
     async fn call_entry(
@@ -134,15 +153,28 @@ impl McpServer {
         entry: ToolEntry,
         args: Value,
         request_id: String,
-        total_deadline: tokio::time::Instant,
+        total_deadline: Option<tokio::time::Instant>,
     ) -> Result<CallToolResult, McpError> {
         let started_at = now_ms();
         let started = Instant::now();
         let tracker = call_tracker(&request_id, total_deadline);
         let attempt_index = tracker.next_attempt_index();
-        let (deadline_key, deadline_ms) = match entry.kind {
-            EntryKind::Tool => ("tool_run_ms", self.state.config.tool_run_ms),
-            EntryKind::Media => ("media_ms", self.state.config.media_ms),
+        let deadline_key = match entry.kind {
+            EntryKind::Tool => "tool_run_ms",
+            EntryKind::Media => "media_ms",
+        };
+        let config_ms = match entry.kind {
+            EntryKind::Tool => self.state.config.tool_run_ms,
+            EntryKind::Media => self.state.config.media_ms,
+        };
+        // D248: a per-entry `timeout_ms` override wins (`0` = no deadline, positive
+        // clamped to 30 days); absent falls back to the surface key (`0` = no deadline).
+        let deadline_ms = match entry.timeout_ms {
+            Some(0) => None,
+            Some(value) => {
+                Some((value.max(0) as u64).min(atomic_router_shared::validate::MAX_TIMEOUT_MS))
+            }
+            None => (config_ms > 0).then_some(config_ms),
         };
         let attempt_kind = match entry.kind {
             EntryKind::Tool => AttemptKind::Tool,
@@ -153,7 +185,7 @@ impl McpServer {
                 &entry,
                 args,
                 deadline_key,
-                deadline_ms,
+                deadline_ms.map(Duration::from_millis),
                 total_deadline,
                 &tracker,
             )
@@ -229,7 +261,7 @@ impl McpServer {
         if is_error {
             Ok(CallToolResult::error(content))
         } else {
-            Ok(CallToolResult::success(content))
+            Ok(self.apply_update_meta(CallToolResult::success(content)))
         }
     }
 
@@ -239,8 +271,8 @@ impl McpServer {
         entry: &ToolEntry,
         args: Value,
         deadline_key: &'static str,
-        deadline_ms: u64,
-        total_deadline: tokio::time::Instant,
+        deadline: Option<Duration>,
+        total_deadline: Option<tokio::time::Instant>,
         tracker: &atomic_router_telemetry::CallTracker,
     ) -> EntryOutcome {
         let slug = naming::slug(&entry.plugin_key);
@@ -300,20 +332,20 @@ impl McpServer {
             payload,
             context: tracker.context.clone(),
         };
-        let outcome = tokio::time::timeout_at(
-            total_deadline,
-            self.state.host.invoke(
-                &entry.plugin_key,
-                &wasm.bytes,
-                &data_dir,
-                &hosts,
-                &invocation,
-                Duration::from_millis(deadline_ms),
-            ),
-        )
-        .await;
+        let invoke = self.state.host.invoke_with_deadline(
+            &entry.plugin_key,
+            &wasm.bytes,
+            &data_dir,
+            &hosts,
+            &invocation,
+            deadline,
+        );
+        let outcome = match total_deadline {
+            Some(at) => tokio::time::timeout_at(at, invoke).await.ok(),
+            None => Some(invoke.await),
+        };
         match outcome {
-            Err(_elapsed) => {
+            None => {
                 let (error, status, http_status) = total_timeout();
                 EntryOutcome::Failed {
                     error,
@@ -322,7 +354,7 @@ impl McpServer {
                     usage: None,
                 }
             }
-            Ok(Err(error)) => {
+            Some(Err(error)) => {
                 let (error, status, http_status) =
                     host_error(&entry.plugin_id, error, deadline_key);
                 EntryOutcome::Failed {
@@ -332,7 +364,7 @@ impl McpServer {
                     usage: None,
                 }
             }
-            Ok(Ok(CallOutcome::Complete(bytes))) => {
+            Some(Ok(CallOutcome::Complete(bytes))) => {
                 let response = serde_json::from_slice::<Value>(&bytes)
                     .ok()
                     .filter(|value| {
@@ -372,7 +404,7 @@ impl McpServer {
                     media_output,
                 }
             }
-            Ok(Ok(CallOutcome::Stream(_))) | Ok(Ok(CallOutcome::Session(_))) => {
+            Some(Ok(CallOutcome::Stream(_))) | Some(Ok(CallOutcome::Session(_))) => {
                 let (error, status, http_status) =
                     protocol_failure("tool invoke returned a non-complete result");
                 EntryOutcome::Failed {
@@ -547,7 +579,11 @@ impl ServerHandler for McpServer {
 
         if let Some(result) = self.state.control.call_admin_op(&name, args.clone()).await {
             let result = match result {
-                Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
+                Ok(value) => {
+                    self.apply_update_meta(CallToolResult::success(vec![ContentBlock::text(
+                        value.to_string(),
+                    )]))
+                }
                 Err(error) => {
                     CallToolResult::error(vec![ContentBlock::text(error.mcp_tool_error_text())])
                 }
@@ -565,8 +601,12 @@ impl ServerHandler for McpServer {
             return Ok(self.call_search_tool(&args).await?.into());
         }
 
-        let total_deadline =
-            tokio::time::Instant::now() + Duration::from_millis(self.state.config.total_ms.max(1));
+        let total_deadline = self
+            .state
+            .config
+            .total_ms
+            .filter(|ms| *ms > 0)
+            .map(|ms| tokio::time::Instant::now() + Duration::from_millis(ms));
         let entry = match self.state.catalog.resolve_tool(&name).map_err(internal)? {
             ToolResolution::Found(entry) => entry,
             ToolResolution::Ambiguous {
@@ -576,32 +616,32 @@ impl ServerHandler for McpServer {
                 return Err(ambiguous_tool_error(&name, candidates, example));
             }
             ToolResolution::NotFound(_) => {
-                let refreshed = tokio::time::timeout_at(
-                    total_deadline,
-                    lazy_refresh(
-                        self.state.catalog.db(),
-                        &self.state.host,
-                        &self.state.managed_dir,
-                        self.state.config.refresh_min_interval_ms,
-                        now_ms(),
-                    ),
-                )
-                .await;
+                let refresh = lazy_refresh(
+                    self.state.catalog.db(),
+                    &self.state.host,
+                    &self.state.managed_dir,
+                    self.state.config.refresh_min_interval_ms,
+                    now_ms(),
+                );
+                let refreshed = match total_deadline {
+                    Some(at) => tokio::time::timeout_at(at, refresh).await.ok(),
+                    None => Some(refresh.await),
+                };
                 match refreshed {
-                    Err(_) => {
+                    None => {
                         let (error, _, _) = total_timeout();
                         return Ok(CallToolResult::error(vec![ContentBlock::text(
                             error.mcp_tool_error_text(),
                         )])
                         .into());
                     }
-                    Ok(Err(error)) => {
+                    Some(Err(error)) => {
                         return Ok(CallToolResult::error(vec![ContentBlock::text(
                             error.mcp_tool_error_text(),
                         )])
                         .into());
                     }
-                    Ok(Ok(_)) => {}
+                    Some(Ok(_)) => {}
                 }
                 match self.state.catalog.resolve_tool(&name).map_err(internal)? {
                     ToolResolution::Found(entry) => entry,

@@ -20,6 +20,7 @@ atomic-router-shared = { path = "../shared" }
 atomic-router-store = { path = "../store" }
 atomic-router-telemetry = { path = "../telemetry" }
 atomic-router-translation = { path = "../translation" }
+atomic-router-update = { path = "../update" }
 axum = { workspace = true }
 clap = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
