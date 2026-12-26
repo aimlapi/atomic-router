@@ -21,7 +21,7 @@ use serde_json::{Map, Value, json};
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.3.0";
 const DEFAULT_BASE_URL: &str = "https://queue.fal.run";
 const CATALOG_TTL_S: u32 = 86400;
 const SNAPSHOT_PATH: &str = "/data/catalog.json";
@@ -1674,7 +1674,7 @@ mod catalog_sync_tests {
         INIT.call_once(|| unsafe {
             atomic_router_provider_sdk::wit_bindgen::rt::register_import_resolver(
                 |module, name| {
-                    if module == "atomic-router:provider/host-api@0.2.0" && name == "log" {
+                    if module == "atomic-router:provider/host-api@0.3.0" && name == "log" {
                         NonNull::new(log as *mut ())
                     } else {
                         None

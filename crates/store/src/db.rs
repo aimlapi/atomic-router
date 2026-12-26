@@ -108,6 +108,11 @@ impl Db {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// The reader mutex itself (analytics bounds reader acquisition by the query deadline).
+    pub(crate) fn reader_mutex(&self) -> &Mutex<Connection> {
+        &self.reader
+    }
+
     /// Monotonic counter bumped after every catalog write (entries/models/skills/plugin
     /// rows); in-memory catalog caches key on it (H-2).
     pub fn catalog_generation(&self) -> u64 {

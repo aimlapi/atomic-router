@@ -104,6 +104,32 @@ fn mcp_result_json(response: &Value) -> Value {
     serde_json::from_str(text).expect("tool result JSON")
 }
 
+async fn wait_plugin_version(
+    admin_base: &str,
+    token: &str,
+    plugin_key: &str,
+    version: &str,
+) -> Value {
+    let deadline = Instant::now() + harness::ready_timeout();
+    loop {
+        let (status, plugins) =
+            admin_request(admin_base, token, reqwest::Method::GET, "/plugins", None).await;
+        assert_eq!(status, 200, "{plugins}");
+        if let Some(plugin) = plugins["items"]
+            .as_array()
+            .and_then(|items| items.iter().find(|p| p["plugin_key"] == plugin_key))
+            && plugin["version"] == version
+        {
+            return plugins;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "plugin {plugin_key} never reached version {version}: {plugins}"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 #[tokio::test]
 async fn p23_update_info_check_ignore_apply_lifecycle() {
     let _serial = SERIAL.lock().await;
@@ -211,6 +237,30 @@ async fn p23_update_info_check_ignore_apply_lifecycle() {
         !h.managed_dir.join("updates").join("9.9.9").exists(),
         "the ignored stage directory is removed"
     );
+
+    // {"version": null} clears ignored_version and returns UpdateInfo.
+    let (status, cleared) = admin_request(
+        &admin_base,
+        &token,
+        reqwest::Method::POST,
+        "/update/ignore",
+        Some(json!({ "version": null })),
+    )
+    .await;
+    assert_eq!(status, 200, "{cleared}");
+    assert!(cleared["ignored_version"].is_null(), "{cleared}");
+    assert_eq!(cleared["current_version"], env!("CARGO_PKG_VERSION"));
+    // Re-ignore 9.9.9 so the rest of the lifecycle below still sees it ignored.
+    let (status, ignored_again) = admin_request(
+        &admin_base,
+        &token,
+        reqwest::Method::POST,
+        "/update/ignore",
+        Some(json!({ "version": "9.9.9" })),
+    )
+    .await;
+    assert_eq!(status, 200, "{ignored_again}");
+    assert_eq!(ignored_again["ignored_version"], "9.9.9");
 
     // Bad / missing version → 400 invalid_request details.field = "version".
     for body in [json!({"version": "not-a-version"}), json!({})] {
@@ -459,7 +509,23 @@ async fn p23_update_apply_foreground_execv_restarts() {
         .to_string();
     assert!(managed_dir.join("run.json").is_file());
 
-    let ack = check_and_apply(&format!("http://{admin}"), &token).await;
+    // Check via REST, apply via MCP (admin_update_apply 202 ack content parity, M1).
+    let admin_base = format!("http://{admin}");
+    let checked: Value = reqwest::Client::new()
+        .post(format!("{admin_base}/api/v1/admin/update/check"))
+        .bearer_auth(&token)
+        .json(&json!({}))
+        .send()
+        .await
+        .expect("check")
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(checked["status"], "staged", "{checked}");
+    let mcp_url = format!("http://{mcp}/mcp");
+    let applied = mcp_call(&mcp_url, "admin_update_apply", json!({})).await;
+    assert_eq!(applied["result"]["isError"], false, "{applied}");
+    let ack = mcp_result_json(&applied);
     assert_eq!(ack["status"], "applying", "{ack}");
     assert_eq!(ack["from_version"], env!("CARGO_PKG_VERSION"), "{ack}");
     assert_eq!(ack["to_version"], "9.9.9", "{ack}");
@@ -541,7 +607,7 @@ async fn p23_update_apply_service_mode_exits_75() {
 async fn p23_update_boot_guard_rolls_back_after_failed_boots() {
     let _serial = SERIAL.lock().await;
     let home = tempfile::tempdir().expect("temp home");
-    let (config_path, managed_dir, _db, _token) =
+    let (config_path, managed_dir, db_path, _token) =
         write_config(home.path(), "[update]\nenabled = false\n");
     let bin = copy_binary(home.path());
     let backup = home.path().join("previous-atomic-router");
@@ -589,6 +655,12 @@ async fn p23_update_boot_guard_rolls_back_after_failed_boots() {
         child.stderr_lines().contains("rolled back"),
         "stderr:\n{}",
         child.stderr_lines()
+    );
+    // L4 (tests): the boot guard runs before the database opens; the rollback boot must
+    // not create or touch the database file.
+    assert!(
+        !db_path.exists(),
+        "boot guard rollback exits before opening the database"
     );
 }
 
@@ -646,14 +718,12 @@ async fn p23_update_mark_ready_refreshes_default_plugins() {
     let mut second = Spawned::spawn(home.path(), &config_path, &bin, &envs);
     let (_data, _mcp, admin) = second.wait_ready();
     let admin_base = format!("http://{admin}");
-    let (status, plugins) =
-        admin_request(&admin_base, &token, reqwest::Method::GET, "/plugins", None).await;
-    assert_eq!(status, 200, "{plugins}");
+    // mark_ready runs after the serve futures are first polled (L6), so wait for refresh.
+    let plugins = wait_plugin_version(&admin_base, &token, &plugin_key, "v0.3.1").await;
     let items = plugins["items"].as_array().expect("plugins items");
     assert_eq!(items.len(), 1, "{plugins}");
     let plugin = &items[0];
     assert_eq!(plugin["plugin_key"], plugin_key.as_str(), "{plugin}");
-    assert_eq!(plugin["version"], "v0.3.1", "{plugin}");
     assert_eq!(
         plugin["id"], "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",
         "{plugin}"
@@ -669,4 +739,271 @@ async fn p23_update_mark_ready_refreshes_default_plugins() {
     assert!(state["pending"].is_null(), "{state}");
     assert!(state["plugin_error"].is_null(), "{state}");
     second.stop();
+}
+
+#[tokio::test]
+async fn p23_foreground_with_xpc_service_name_zero_execs() {
+    // M1: macOS launchd sets XPC_SERVICE_NAME=0 for non-XPC processes; that is foreground.
+    let _serial = SERIAL.lock().await;
+    support::set_github_latest_tag(support::UPDATE_FIXTURE_TAG);
+    let base = support::base_url();
+    let home = tempfile::tempdir().expect("temp home");
+    let (config_path, _managed_dir, _db, token_path) =
+        write_config(home.path(), &update_section(""));
+    let bin = copy_binary(home.path());
+    let envs = [
+        ("ATOMIC_ROUTER_GITHUB_BASE_URL", base.as_str()),
+        ("XPC_SERVICE_NAME", "0"),
+    ];
+    let mut child = Spawned::spawn(home.path(), &config_path, &bin, &envs);
+    let (_data, _mcp, admin) = child.wait_ready();
+    let token = std::fs::read_to_string(&token_path)
+        .expect("admin token")
+        .trim()
+        .to_string();
+    let ack = check_and_apply(&format!("http://{admin}"), &token).await;
+    assert_eq!(ack["restart"], "foreground", "{ack}");
+    let status = child.wait_exit(Duration::from_secs(20));
+    assert_eq!(status.code(), Some(0), "stderr:\n{}", child.stderr_lines());
+    assert!(child.stdout_text().contains("atomic-router 9.9.9"));
+}
+
+#[tokio::test]
+async fn p23_update_disabled_apply_conflict_and_restart_required_false() {
+    let _serial = SERIAL.lock().await;
+    let home = tempfile::tempdir().expect("temp home");
+    let (config_path, managed_dir, _db, token_path) =
+        write_config(home.path(), "[update]\nenabled = false\n");
+    let updates = managed_dir.join("updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    let staged_path = updates.join("9.9.9").join("atomic-router");
+    std::fs::create_dir_all(staged_path.parent().unwrap()).unwrap();
+    std::fs::write(&staged_path, fixture_binary()).unwrap();
+    let state = json!({
+        "schema": 1,
+        "status": "staged",
+        "latest": {
+            "version": "9.9.9",
+            "tag": "v9.9.9",
+            "release_url": "https://example.test/releases/tag/v9.9.9",
+            "asset": support::update_asset(),
+            "signature_verified": true,
+        },
+        "staged": {
+            "version": "9.9.9",
+            "tag": "v9.9.9",
+            "path": staged_path.to_string_lossy(),
+            "sha256": "aa".repeat(32),
+            "size": 1,
+            "signature_verified": true,
+            "verified_at": "2026-12-26T00:00:00.000Z",
+        },
+    });
+    std::fs::write(updates.join("state.json"), state.to_string()).unwrap();
+    let bin = copy_binary(home.path());
+    let mut child = Spawned::spawn(home.path(), &config_path, &bin, &[]);
+    let (_data, _mcp, admin) = child.wait_ready();
+    let token = std::fs::read_to_string(&token_path)
+        .unwrap()
+        .trim()
+        .to_string();
+    let admin_base = format!("http://{admin}");
+    let (status, info) =
+        admin_request(&admin_base, &token, reqwest::Method::GET, "/update", None).await;
+    assert_eq!(status, 200, "{info}");
+    assert_eq!(info["enabled"], false, "{info}");
+    assert_eq!(info["status"], "idle", "{info}");
+    assert_eq!(info["restart_required"], false, "{info}");
+    let (status, body) = admin_request(
+        &admin_base,
+        &token,
+        reqwest::Method::POST,
+        "/update/apply",
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["error"]["code"], "conflict", "{body}");
+    assert_eq!(
+        body["error"]["details"]["reason"], "update_disabled",
+        "{body}"
+    );
+    assert!(
+        !updates.join("state.json").exists() || {
+            let state: Value =
+                serde_json::from_str(&std::fs::read_to_string(updates.join("state.json")).unwrap())
+                    .unwrap();
+            state["pending"].is_null()
+        }
+    );
+    child.stop();
+}
+
+#[tokio::test]
+async fn p23_sigterm_with_pending_update_is_an_update_restart() {
+    // L3: SIGTERM in the apply->restart window with a pending update (to != current) must
+    // exit 75 in service mode instead of clean exit 0.
+    let _serial = SERIAL.lock().await;
+    let home = tempfile::tempdir().expect("temp home");
+    let (config_path, managed_dir, _db, _token) =
+        write_config(home.path(), "[update]\nenabled = false\n");
+    let updates = managed_dir.join("updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    let state = json!({
+        "schema": 1,
+        "status": "applying",
+        "pending": {
+            "from_version": env!("CARGO_PKG_VERSION"),
+            "to_version": "9.9.9",
+            "boots": 0,
+            "backup_path": "/nonexistent/backup",
+            "started_at": "2026-12-26T00:00:00.000Z",
+        },
+    });
+    std::fs::write(updates.join("state.json"), state.to_string()).unwrap();
+    let bin = copy_binary(home.path());
+    let envs = [("XPC_SERVICE_NAME", "com.aimlapi.atomic-router.test")];
+    let mut child = Spawned::spawn(home.path(), &config_path, &bin, &envs);
+    let (_data, _mcp, _admin) = child.wait_ready();
+    let pid = child.child.id();
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status();
+    let status = child.wait_exit(Duration::from_secs(10));
+    assert_eq!(
+        status.code(),
+        Some(75),
+        "status {status:?}; stderr:\n{}",
+        child.stderr_lines()
+    );
+}
+
+#[tokio::test]
+async fn p23_sigterm_with_pending_update_foreground_execs_install_path() {
+    // L3 foreground path: the replaced binary at the boot-time install path is execv'd.
+    let _serial = SERIAL.lock().await;
+    let home = tempfile::tempdir().expect("temp home");
+    let (config_path, managed_dir, _db, _token) =
+        write_config(home.path(), "[update]\nenabled = false\n");
+    let updates = managed_dir.join("updates");
+    std::fs::create_dir_all(&updates).unwrap();
+    let state = json!({
+        "schema": 1,
+        "status": "applying",
+        "pending": {
+            "from_version": env!("CARGO_PKG_VERSION"),
+            "to_version": "9.9.9",
+            "boots": 0,
+            "backup_path": "/nonexistent/backup",
+            "started_at": "2026-12-26T00:00:00.000Z",
+        },
+    });
+    std::fs::write(updates.join("state.json"), state.to_string()).unwrap();
+    let bin = copy_binary(home.path());
+    let mut child = Spawned::spawn(home.path(), &config_path, &bin, &[]);
+    let (_data, _mcp, _admin) = child.wait_ready();
+    // Atomically replace the install path with the fixture script that prints its version.
+    let tmp = home.path().join("bin/atomic-router.new");
+    std::fs::write(&tmp, fixture_binary()).unwrap();
+    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(&tmp, &bin).unwrap();
+    let pid = child.child.id();
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid.to_string()])
+        .status();
+    let status = child.wait_exit(Duration::from_secs(10));
+    assert_eq!(status.code(), Some(0), "stderr:\n{}", child.stderr_lines());
+    assert!(
+        child.stdout_text().contains("atomic-router 9.9.9"),
+        "stdout: {:?}",
+        child.stdout_text()
+    );
+}
+
+#[tokio::test]
+async fn p23_restart_drain_waits_then_cuts_at_drain_timeout() {
+    // M5: an in-flight stream holds the restart until drain_timeout_s, then the router
+    // warns and restarts anyway (service mode exit 75).
+    let _serial = SERIAL.lock().await;
+    support::set_github_latest_tag(support::UPDATE_FIXTURE_TAG);
+    let base = support::base_url();
+    let home = tempfile::tempdir().expect("temp home");
+    let update = format!(
+        "[update]\nenabled = true\ncheck_interval_s = 0\nchannel = \"stable\"\nupdate_plugins = false\ndrain_timeout_s = 1\nminisign_pubkey = \"{}\"\n",
+        support::TEST_UPDATE_PUBKEY.replace('\n', "\\n")
+    );
+    let (config_path, _managed_dir, _db, token_path) = write_config(home.path(), &update);
+    let bin = copy_binary(home.path());
+    let envs = [
+        ("ATOMIC_ROUTER_GITHUB_BASE_URL", base.as_str()),
+        ("XPC_SERVICE_NAME", "com.aimlapi.atomic-router.test"),
+    ];
+    let mut child = Spawned::spawn(home.path(), &config_path, &bin, &envs);
+    let (data, _mcp, admin) = child.wait_ready();
+    let token = std::fs::read_to_string(&token_path)
+        .unwrap()
+        .trim()
+        .to_string();
+    let admin_base = format!("http://{admin}");
+    // Install the test plugin with a long stream gap so the request stays in flight.
+    let wasm_path = home.path().join("drain.wasm");
+    std::fs::write(&wasm_path, support::test_plugin_wasm_bytes()).unwrap();
+    let upstream = support::base("p23drain");
+    let (status, plugin) = admin_request(
+        &admin_base,
+        &token,
+        reqwest::Method::POST,
+        "/plugins",
+        Some(json!({
+            "source": wasm_path.to_string_lossy(),
+            "settings": { "upstream_url": upstream },
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{plugin}");
+    let plugin_id = plugin["id"].as_str().unwrap().replace(':', "%3A");
+    for (name, value) in [
+        ("api_key", json!("k")),
+        ("behavior", json!("stream_gap_10000")),
+    ] {
+        let (status, body) = admin_request(
+            &admin_base,
+            &token,
+            reqwest::Method::PUT,
+            &format!("/settings/{plugin_id}/{name}"),
+            Some(json!({ "value": value })),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+    }
+    // Open the stream (headers arrive immediately).
+    let mut stream = reqwest::Client::new()
+        .post(format!("http://{data}/v1/chat/completions"))
+        .json(&json!({
+            "model": "test-chat",
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": true,
+        }))
+        .send()
+        .await
+        .expect("stream");
+    assert_eq!(stream.status().as_u16(), 200);
+    let _first = stream.chunk().await.expect("chunk");
+    // Apply while the stream is open.
+    let ack = check_and_apply(&admin_base, &token).await;
+    assert_eq!(ack["restart"], "service", "{ack}");
+    let started = Instant::now();
+    let status = child.wait_exit(Duration::from_secs(15));
+    let elapsed = started.elapsed();
+    assert_eq!(status.code(), Some(75), "stderr:\n{}", child.stderr_lines());
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "drain timeout cut the restart in {elapsed:?}"
+    );
+    assert!(
+        child.stderr_lines().contains("drain deadline reached"),
+        "stderr:\n{}",
+        child.stderr_lines()
+    );
+    let _ = stream.chunk().await;
 }

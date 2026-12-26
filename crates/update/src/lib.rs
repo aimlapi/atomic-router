@@ -9,7 +9,7 @@
 use std::cmp::Ordering as CmpOrdering;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -80,6 +80,20 @@ pub fn is_newer_version(current_version: &str, candidate_tag: &str) -> bool {
         .is_some_and(|candidate| candidate.cmp_precedence(&current) == CmpOrdering::Greater)
 }
 
+/// L8: the admin UI renders `release_url` as an href; accept only `https://` URLs from
+/// the API and fall back to the deterministic GitHub release URL otherwise.
+pub fn https_release_url(
+    candidate: Option<&str>,
+    github_base_url: &str,
+    repo: &str,
+    tag: &str,
+) -> String {
+    match candidate {
+        Some(url) if url.starts_with("https://") => url.to_string(),
+        _ => format!("{github_base_url}/{repo}/releases/tag/{tag}"),
+    }
+}
+
 /// Resolves the path of the running executable (symlinks resolved).
 pub(crate) fn resolve_exe() -> PathBuf {
     let raw = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("atomic-router"));
@@ -130,6 +144,21 @@ pub struct UpdateService {
     internal_restart_tx: watch::Sender<bool>,
     restart_tx: Mutex<Option<watch::Sender<bool>>>,
     plugin_refresher: Mutex<Option<Arc<dyn PluginRefresher>>>,
+    /// Non-zero while this service holds the cross-process `.lock` (stage/apply).
+    lock_held: AtomicUsize,
+}
+
+/// Guard for the cross-process `.lock` held by `stage`/`apply`; decrements the service's
+/// lock counter on drop.
+pub(crate) struct HeldUpdateLock {
+    _lock: state::UpdateLock,
+    service: Arc<UpdateService>,
+}
+
+impl Drop for HeldUpdateLock {
+    fn drop(&mut self) {
+        self.service.lock_held.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 struct InFlightGuard<'a>(&'a AtomicBool);
@@ -219,6 +248,7 @@ impl UpdateService {
             internal_restart_tx,
             restart_tx: Mutex::new(None),
             plugin_refresher: Mutex::new(None),
+            lock_held: AtomicUsize::new(0),
         })
     }
 
@@ -258,6 +288,18 @@ impl UpdateService {
         &self.client
     }
 
+    /// Acquires the cross-process `.lock` for this service and remembers that it is held
+    /// so nested `with_state` calls do not try to re-acquire it (and do not depend on the
+    /// async task staying on one thread).
+    pub(crate) fn hold_lock(self: &Arc<Self>) -> Result<HeldUpdateLock, state::LockError> {
+        let lock = state::lock(&self.state_dir)?;
+        self.lock_held.fetch_add(1, Ordering::SeqCst);
+        Ok(HeldUpdateLock {
+            _lock: lock,
+            service: Arc::clone(self),
+        })
+    }
+
     /// Snapshot of the persistent state.
     pub fn state_snapshot(&self) -> UpdateState {
         self.state_read(Clone::clone)
@@ -271,23 +313,57 @@ impl UpdateService {
         f(&guard)
     }
 
-    /// Mutates the state in memory and persists it atomically.
+    /// Mutates the state in memory and persists it atomically. L10: takes the
+    /// cross-process `.lock` and reloads `state.json` before mutating so two instances on
+    /// one managed directory do not lose each other's updates.
     pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut UpdateState) -> R) -> R {
         let mut guard = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let already_held = self.lock_held.load(Ordering::SeqCst) > 0;
+        let lock = if already_held {
+            None
+        } else {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            loop {
+                match state::lock(&self.state_dir) {
+                    Ok(lock) => break Some(lock),
+                    Err(state::LockError::Locked(_)) if std::time::Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(error) => {
+                        tracing::warn!("failed to lock update state: {error}");
+                        break None;
+                    }
+                }
+            }
+        };
+        if lock.is_some() {
+            *guard = state::load(&self.state_dir);
+        }
         let result = f(&mut guard);
         if let Err(error) = state::save(&self.state_dir, &guard) {
             tracing::warn!("failed to persist update state: {error}");
         }
+        drop(lock);
         result
     }
 
     /// The `UpdateInfo` response (reads state + in-memory job only, no network).
     pub fn info(&self) -> UpdateInfo {
         let state = self.state_snapshot();
-        UpdateInfo::from_state(current_version(), &self.config, &state)
+        let mut info = UpdateInfo::from_state(current_version(), &self.config, &state);
+        if let Some(latest) = info.latest.as_mut() {
+            // L8: only ever serve an https:// release URL.
+            latest.release_url = https_release_url(
+                Some(&latest.release_url),
+                &self.github_base_url,
+                &self.config.repo,
+                &latest.tag,
+            );
+        }
+        info
     }
 
     /// Triggers an immediate check and (when a newer release exists) download + stage.
@@ -406,12 +482,12 @@ impl UpdateService {
                 .as_deref()
                 .and_then(|digest| digest.strip_prefix("sha256:"))
                 .map(|hex| hex.to_ascii_lowercase());
-            let release_url = release.html_url.clone().unwrap_or_else(|| {
-                format!(
-                    "{}/{repo}/releases/tag/{}",
-                    self.github_base_url, release.tag_name
-                )
-            });
+            let release_url = https_release_url(
+                release.html_url.as_deref(),
+                &self.github_base_url,
+                &repo,
+                &release.tag_name,
+            );
             (
                 Candidate {
                     version_string: version.to_string(),
@@ -604,6 +680,14 @@ impl UpdateService {
         Ok(self.info())
     }
 
+    /// `POST /update/ignore` with `{"version": null}`: clears `ignored_version`.
+    pub fn clear_ignored(&self) -> UpdateInfo {
+        self.with_state(|st| {
+            st.ignored_version = None;
+        });
+        self.info()
+    }
+
     /// `POST /update/apply`: validates the staged update and schedules the restart.
     pub async fn apply(self: &Arc<Self>) -> Result<ApplyAck, ApplyError> {
         apply::apply(self).await
@@ -728,5 +812,69 @@ mod tests {
     #[test]
     fn current_version_is_compiled_in() {
         assert_eq!(current_version(), env!("CARGO_PKG_VERSION"));
+    }
+
+    #[test]
+    fn https_release_url_requires_https_or_falls_back() {
+        let base = "https://github.com";
+        assert_eq!(
+            https_release_url(Some("https://example.test/r"), base, "o/r", "v1.0.0"),
+            "https://example.test/r"
+        );
+        assert_eq!(
+            https_release_url(Some("javascript:alert(1)"), base, "o/r", "v1.0.0"),
+            "https://github.com/o/r/releases/tag/v1.0.0"
+        );
+        assert_eq!(
+            https_release_url(None, base, "o/r", "v1.0.0"),
+            "https://github.com/o/r/releases/tag/v1.0.0"
+        );
+    }
+
+    #[test]
+    fn concurrent_with_state_on_shared_dir_merges_updates() {
+        let dir = tempfile::tempdir().unwrap();
+        let managed = dir.path().join("managed");
+        let cfg = UpdateConfig::default();
+        let a = UpdateService::load_with_endpoints(
+            cfg.clone(),
+            managed.clone(),
+            managed.join("bin/a"),
+            "http://127.0.0.1:1".into(),
+            "http://127.0.0.1:1".into(),
+            None,
+        );
+        let b = UpdateService::load_with_endpoints(
+            cfg,
+            managed.clone(),
+            managed.join("bin/b"),
+            "http://127.0.0.1:1".into(),
+            "http://127.0.0.1:1".into(),
+            None,
+        );
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let ba = barrier.clone();
+        let ta = std::thread::spawn(move || {
+            ba.wait();
+            for _ in 0..20 {
+                a.with_state(|st| {
+                    st.ignored_version = Some("1.1.1".to_string());
+                });
+            }
+        });
+        let bb = barrier.clone();
+        let tb = std::thread::spawn(move || {
+            bb.wait();
+            for _ in 0..20 {
+                b.with_state(|st| {
+                    st.failed_version = Some("2.2.2".to_string());
+                });
+            }
+        });
+        ta.join().unwrap();
+        tb.join().unwrap();
+        let final_state = state::load(&managed.join("updates"));
+        assert_eq!(final_state.ignored_version.as_deref(), Some("1.1.1"));
+        assert_eq!(final_state.failed_version.as_deref(), Some("2.2.2"));
     }
 }

@@ -115,7 +115,7 @@ fn server() -> &'static (String, Arc<ServerState>) {
 pub fn spawn_install_stub(label: &str) -> std::net::SocketAddr {
     let addr = std::net::SocketAddr::from(([127, 0, 0, 1], 18080));
     let mut last_error = None;
-    for _ in 0..20 {
+    for _ in 0..100 {
         match std::net::TcpListener::bind(addr) {
             Ok(listener) => {
                 listener.set_nonblocking(true).expect("nonblocking stub");
@@ -142,7 +142,7 @@ pub fn spawn_install_stub(label: &str) -> std::net::SocketAddr {
             }
             Err(error) => {
                 last_error = Some(error);
-                std::thread::sleep(Duration::from_millis(50));
+                std::thread::sleep(Duration::from_millis(100));
             }
         }
     }

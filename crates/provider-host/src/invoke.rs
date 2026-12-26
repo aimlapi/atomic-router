@@ -255,6 +255,17 @@ fn extract_stream_usage(items: &[Vec<u8>]) -> Option<serde_json::Value> {
     found
 }
 
+/// True when a wasmtime instantiation error indicates an older provider-contract WIT
+/// layout (component-model records are positional, so the old `model`/`manifest` records
+/// fail the function type conversion at instantiation).
+fn is_old_contract_trap(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("failed to convert function to given type")
+        || lower.contains("type mismatch")
+        || lower.contains("incompatible import type")
+        || lower.contains("missing export")
+}
+
 impl ProviderHost {
     /// Executes one `call-plugin` host call (D148): declared-dependency check, installed
     /// and status check, catalog entry/model check, recursion depth and deadline rules,
@@ -1004,8 +1015,15 @@ fn build_linker(
 }
 
 impl ProviderHost {
+    /// Actionable `status_error` for a module built against a pre-0.3.0 provider contract
+    /// (the D248 record-shape change): the type check or instantiation fails before
+    /// `describe()` can run.
+    pub const fn old_contract_message() -> &'static str {
+        "built for an older provider contract (expected atomic-router:provider@0.3.0); reinstall the plugin from a v0.4.0 release asset"
+    }
+
     /// Compiles the component (or reuses the cached one for the same sha256) and performs
-    /// the authoritative component-type check against `atomic-router:provider@0.2.0`.
+    /// the authoritative component-type check against `atomic-router:provider@0.3.0`.
     pub(crate) fn compile(
         &self,
         plugin_key: &str,
@@ -1099,12 +1117,13 @@ impl ProviderHost {
     ) -> Result<DescribeResult, HostError> {
         let compiled = self.compile(plugin_key, wasm)?;
         let Some(pre) = compiled.pre.clone() else {
+            let detail = compiled
+                .type_error
+                .clone()
+                .unwrap_or_else(|| "component type check failed".to_string());
             return Ok(DescribeResult::Incompatible {
                 contract: String::new(),
-                message: compiled
-                    .type_error
-                    .clone()
-                    .unwrap_or_else(|| "component type check failed".to_string()),
+                message: format!("{} ({detail})", Self::old_contract_message()),
             });
         };
         // D102: one settings snapshot per call, taken before queueing.
@@ -1119,10 +1138,23 @@ impl ProviderHost {
         )?;
         let deadline = self.config.describe_budget();
         let outcome = tokio::time::timeout(deadline, async {
-            let bindings = pre
-                .instantiate_async(&mut store)
-                .await
-                .map_err(|error| HostError::Trap(error.to_string()))?;
+            let bindings = match pre.instantiate_async(&mut store).await {
+                Ok(bindings) => bindings,
+                Err(error) => {
+                    let text = error.to_string();
+                    // D248 record-shape change: a module built against the old WIT traps
+                    // at instantiation ("failed to convert function to given type"). Treat
+                    // a type/instantiation mismatch as the incompatible outcome with an
+                    // actionable message instead of a generic install failure/502.
+                    if is_old_contract_trap(&text) {
+                        return Ok(DescribeResult::Incompatible {
+                            contract: String::new(),
+                            message: format!("{} ({text})", Self::old_contract_message()),
+                        });
+                    }
+                    return Err(HostError::Trap(text));
+                }
+            };
             let guest = bindings.atomic_router_provider_provider();
             let (result,) = guest
                 .func_describe()
@@ -1136,7 +1168,7 @@ impl ProviderHost {
                     } else {
                         Ok(DescribeResult::Incompatible {
                             message: format!(
-                                "contract mismatch: expected {CONTRACT}, got {}",
+                                "contract mismatch: expected {CONTRACT}, got {}; built for an older provider contract (expected {CONTRACT}); reinstall the plugin from a v0.4.0 release asset",
                                 descriptor.contract
                             ),
                             contract: descriptor.contract.clone(),

@@ -162,3 +162,47 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod all_assets_tests {
+    use super::*;
+    use atomic_router_shared::surface::{PluginSource, PluginStatus};
+
+    #[test]
+    fn refresh_candidates_covers_all_eight_shipped_assets() {
+        let plugins: Vec<PluginRow> = DEFAULT_PROVIDER_ASSETS
+            .iter()
+            .map(|asset| {
+                let source_ref = format!("github:aimlapi/atomic-router:v0.3.1:{asset}");
+                PluginRow {
+                    id: source_ref.clone(),
+                    plugin_key: format!("github:aimlapi/atomic-router:{asset}"),
+                    slug: asset.replace('.', "_"),
+                    source: PluginSource::Github,
+                    source_ref,
+                    version: Some("v0.3.1".into()),
+                    sha256: String::new(),
+                    status: PluginStatus::Active,
+                    status_error: None,
+                    contract: "atomic-router:provider@0.3.0".into(),
+                    hosts: Vec::new(),
+                    installed_at: 0,
+                    updated_at: 0,
+                    described_at: 0,
+                    dependencies: Vec::new(),
+                    catalog_ttl_s: 0,
+                    synced_at: 0,
+                    sync_error: None,
+                }
+            })
+            .collect();
+        let candidates = refresh_candidates(&plugins, "aimlapi/atomic-router", "v0.3.1", "v0.4.0");
+        assert_eq!(candidates.len(), 8);
+        for asset in DEFAULT_PROVIDER_ASSETS {
+            assert!(
+                candidates.iter().any(|c| c.asset == *asset),
+                "missing {asset}"
+            );
+        }
+    }
+}

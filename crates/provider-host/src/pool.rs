@@ -86,7 +86,7 @@ impl WasmCache {
 }
 
 /// A compiled component plus the typed world pre-instantiation (or the type-check error
-/// for a component not typed by `atomic-router:provider@0.2.0`).
+/// for a component not typed by `atomic-router:provider@0.3.0`).
 pub struct Compiled {
     pub sha256: String,
     pub component: Component,

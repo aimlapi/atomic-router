@@ -108,6 +108,14 @@ pub async fn verify_binary_version(
 
 /// Downloads, verifies and stages the `latest` release of `service`.
 pub async fn stage(service: &Arc<UpdateService>) -> Result<(), UpdateError> {
+    // L10: hold the cross-process `.lock` across the stage (download, verify, state) so
+    // two instances sharing a managed dir cannot clobber `.part` files or state.
+    let _lock = service.hold_lock().map_err(|error| {
+        UpdateError::new(
+            UpdateErrorKind::Other,
+            format!("another update is in progress: {error}"),
+        )
+    })?;
     let Some(latest) = service.state_read(|st| st.latest.clone()) else {
         return Err(UpdateError::new(
             UpdateErrorKind::Other,
@@ -286,6 +294,9 @@ pub async fn stage(service: &Arc<UpdateService>) -> Result<(), UpdateError> {
     let binary_bytes = tar::extract_binary(&archive, BINARY_MAX_BYTES).map_err(|error| {
         UpdateError::new(UpdateErrorKind::Other, format!("extract {asset}: {error}"))
     })?;
+    // L5: the staged `sha256` is the extracted binary's SHA-256, which `apply` re-verifies
+    // against the staged file before replacing the installed executable.
+    let binary_sha = verify::sha256_hex(&binary_bytes);
     let binary_path = release_dir.join(BINARY_NAME);
     let binary_tmp = release_dir.join(format!(
         ".{BINARY_NAME}.{}.{}.tmp",
@@ -317,7 +328,7 @@ pub async fn stage(service: &Arc<UpdateService>) -> Result<(), UpdateError> {
         version: version.clone(),
         tag: tag.clone(),
         path: binary_path.to_string_lossy().into_owned(),
-        sha256: actual.clone(),
+        sha256: binary_sha.clone(),
         size: asset_size,
         signature_verified: true,
         verified_at,

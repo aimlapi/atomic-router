@@ -983,9 +983,27 @@ impl Db {
         query: &AnalyticsQuery,
         deadline_ms: u64,
     ) -> std::result::Result<AnalyticsReport, AnalyticsError> {
-        let mut conn = self.reader();
         let started = Instant::now();
         let deadline = Duration::from_millis(deadline_ms);
+        // M3: bound reader acquisition by the query deadline (no unbounded mutex queueing);
+        // the reader is shared with every other analytics query in this process.
+        let conn = loop {
+            if started.elapsed() >= deadline {
+                return Err(AnalyticsError::Timeout);
+            }
+            match self.reader_mutex().try_lock() {
+                Ok(conn) => break conn,
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    let remaining = deadline.saturating_sub(started.elapsed());
+                    if remaining.is_zero() {
+                        return Err(AnalyticsError::Timeout);
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(2)));
+                }
+            }
+        };
+        let mut conn = conn;
         conn.progress_handler(1_000, Some(move || started.elapsed() >= deadline))
             .map_err(Self::analytics_error)?;
         let result = run_query(&conn, query);
@@ -1117,6 +1135,16 @@ fn run_query(
             .map_err(Db::analytics_error)?;
     }
 
+    // L8 (review-user): no group_by and no bucket with zero matching requests (and zero
+    // attempts for source=attempts) has no row; `totals` still carries the zeros.
+    if query.bucket == AnalyticsBucket::None
+        && query.group_by.is_empty()
+        && totals.requests == 0
+        && (query.source != AnalyticsSource::Attempts || totals.attempts.unwrap_or(0) == 0)
+    {
+        raw_rows.clear();
+    }
+
     let rows = raw_rows
         .into_iter()
         .map(|(bucket_start, dims_raw, metrics)| AnalyticsRow {
@@ -1151,13 +1179,23 @@ fn percentile_select(percentiles: &[u8]) -> String {
         .join(", ")
 }
 
+/// M3: raw percentile scans are bounded to the last 30 days of the requested range
+/// (older rows -- or ranges wider than 30 days -- contribute null percentiles; the
+/// rollup metrics still cover the full range).
+pub const PERCENTILE_WINDOW_MS: i64 = 30 * 86_400_000;
+/// M3: cap on values collected per percentile aggregate (above it the percentile is null).
+pub const PERCENTILE_MAX_VALUES: usize = 1_000_000;
+
 fn percentile_where(query: &AnalyticsQuery, args: &mut Vec<Value>) -> String {
+    let from_ms = query
+        .from_ms
+        .max(query.to_ms.saturating_sub(PERCENTILE_WINDOW_MS));
     let mut clauses = vec![
         "started_at >= ?".to_string(),
         "started_at < ?".to_string(),
         "status = 'ok'".to_string(),
     ];
-    args.push(Value::Integer(query.from_ms));
+    args.push(Value::Integer(from_ms));
     args.push(Value::Integer(query.to_ms));
     for (field, values) in &query.filters {
         let placeholders = vec!["?"; values.len()].join(", ");
@@ -1268,6 +1306,7 @@ pub(crate) struct PercentileAgg;
 struct PercentileState {
     values: Vec<i64>,
     percentile: f64,
+    overflow: bool,
 }
 
 impl Aggregate<PercentileState, Option<f64>> for PercentileAgg {
@@ -1275,13 +1314,18 @@ impl Aggregate<PercentileState, Option<f64>> for PercentileAgg {
         Ok(PercentileState {
             values: Vec::new(),
             percentile: 0.0,
+            overflow: false,
         })
     }
 
     fn step(&self, ctx: &mut Context<'_>, state: &mut PercentileState) -> rusqlite::Result<()> {
         state.percentile = ctx.get::<f64>(1)?;
         if let Some(value) = ctx.get::<Option<i64>>(0)? {
-            state.values.push(value);
+            if state.values.len() < PERCENTILE_MAX_VALUES {
+                state.values.push(value);
+            } else {
+                state.overflow = true;
+            }
         }
         Ok(())
     }
@@ -1294,7 +1338,7 @@ impl Aggregate<PercentileState, Option<f64>> for PercentileAgg {
         let Some(mut state) = state else {
             return Ok(None);
         };
-        if state.values.is_empty() {
+        if state.values.is_empty() || state.overflow {
             return Ok(None);
         }
         state.values.sort_unstable();
@@ -2102,8 +2146,10 @@ mod tests {
         assert_eq!(report.totals.latency_ms_max, None);
         assert_eq!(report.totals.cost_usd, 0.0);
         assert!(!report.truncated);
-        assert_eq!(report.rows.len(), 1); // one all-zero row with no group/bucket
-        assert_eq!(report.rows[0].metrics.requests, 0);
+        // L8 (review-user): no group_by/bucket and zero requests → rows: [] (totals keep zeros).
+        assert!(report.rows.is_empty());
+        assert_eq!(report.totals.requests, 0);
+        assert_eq!(report.totals.cost_usd, 0.0);
     }
 
     // --- ordering, limits, filters, truncation --------------------------------
@@ -2607,5 +2653,36 @@ mod tests {
             .expect("query with deadline");
         assert_eq!(report.totals.requests, 2_000);
         assert_eq!(report.totals.percentiles[&50], Some(999.0));
+    }
+
+    #[test]
+    fn reader_acquisition_is_bounded_by_query_deadline() {
+        use std::sync::Arc;
+        let (_dir, db) = open_db();
+        let db = Arc::new(db);
+        let base = 1_798_243_200_000i64;
+        let mut input = input(base, base + 86_400_000);
+        input.percentiles = Some("p50".to_string());
+        let query = AnalyticsQuery::parse(&input, base + 86_400_000).expect("query");
+        let held = db.reader_mutex().lock().unwrap();
+        let db_waiter = Arc::clone(&db);
+        let query_waiter = query.clone();
+        let handle = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            let result = db_waiter.analytics_query_with_deadline(&query_waiter, 30);
+            (result, started.elapsed())
+        });
+        let (result, elapsed) = handle.join().unwrap();
+        assert!(matches!(result, Err(AnalyticsError::Timeout)), "{result:?}");
+        assert!(
+            elapsed < std::time::Duration::from_millis(200),
+            "waited {elapsed:?} bound to the 30 ms deadline"
+        );
+        drop(held);
+        // Once the reader is free the same query succeeds.
+        let report = db
+            .analytics_query_with_deadline(&query, 5_000)
+            .expect("query after release");
+        assert_eq!(report.totals.requests, 0);
     }
 }

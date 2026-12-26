@@ -16,7 +16,7 @@ use atomic_router_provider_sdk::atomic_router::provider::types::*;
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.2.0";
+const CONTRACT: &str = "atomic-router:provider@0.3.0";
 const INCOMPATIBLE_CONTRACT: &str = "atomic-router:provider@0.1.0";
 const DYNAMIC_CATALOG_TTL_S: u32 = 3600;
 const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:18080";

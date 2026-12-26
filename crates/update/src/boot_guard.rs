@@ -158,8 +158,11 @@ pub fn mark_ready(service: &Arc<UpdateService>) {
     let Some(pending) = pending else {
         return;
     };
-    // The staged version directory for the now-running version is no longer needed.
-    let _ = fs::remove_dir_all(service.state_dir().join(&pending.to_version));
+    // The staged version directory for the now-running version is no longer needed;
+    // validate the semver before joining/removing a path from persisted state (L5).
+    if semver::Version::parse(&pending.to_version).is_ok() {
+        let _ = fs::remove_dir_all(service.state_dir().join(&pending.to_version));
+    }
     let _ = PREVIOUS_DIR_NAME; // `previous/` stays until the next successful update.
     if !service.config().update_plugins {
         return;

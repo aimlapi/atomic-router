@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use atomic_router_provider_host::{DescribeResult, ProviderHost, WasmModule};
+use atomic_router_provider_host::{DescribeResult, HostError, ProviderHost, WasmModule};
 use atomic_router_shared::error::RouterError;
 use atomic_router_shared::surface::PluginStatus;
 use atomic_router_store::Db;
@@ -156,12 +156,20 @@ async fn refresh_plugin(
                 }
             }
         }
-        Ok(DescribeResult::Incompatible { message, .. }) => {
-            mark_error(db, plugin, &format!("contract mismatch: {message}"), now_ms)?;
+        Ok(DescribeResult::Incompatible { message, contract }) => {
+            mark_incompatible(db, plugin, &message, &contract, now_ms)?;
             Ok(false)
         }
         Err(error) => {
-            mark_error(db, plugin, &error.to_string(), now_ms)?;
+            let message = error.to_string();
+            if matches!(&error, HostError::Trap(text)
+                if text.to_ascii_lowercase().contains("failed to convert function to given type")
+                    || text.to_ascii_lowercase().contains("type mismatch"))
+            {
+                mark_incompatible(db, plugin, &message, "", now_ms)?;
+            } else {
+                mark_error(db, plugin, &message, now_ms)?;
+            }
             Ok(false)
         }
     }
@@ -320,6 +328,29 @@ pub async fn sync_stale_plugins(
             tracing::debug!(plugin = %current.id, "catalog sync ok");
         }
     }
+}
+
+fn mark_incompatible(
+    db: &Db,
+    plugin: &PluginRow,
+    message: &str,
+    contract: &str,
+    now_ms: i64,
+) -> Result<(), RouterError> {
+    let mut updated = plugin.clone();
+    updated.status = PluginStatus::Incompatible;
+    updated.status_error = Some(message.to_string());
+    updated.contract = contract.to_string();
+    updated.hosts = Vec::new();
+    updated.described_at = 0;
+    updated.updated_at = now_ms;
+    updated.dependencies = Vec::new();
+    updated.catalog_ttl_s = 0;
+    updated.synced_at = 0;
+    updated.sync_error = None;
+    db.apply_plugin_incompatible(&updated)
+        .map_err(catalog_internal)?;
+    Ok(())
 }
 
 fn mark_error(db: &Db, plugin: &PluginRow, message: &str, now_ms: i64) -> Result<(), RouterError> {

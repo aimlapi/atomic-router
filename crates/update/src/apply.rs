@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::state::{
     BINARY_NAME, PREVIOUS_DIR_NAME, Pending, UpdateError, UpdateErrorKind, UpdateStatus,
-    create_dir_0700, lock, next_counter, now_rfc3339, set_mode, sync_dir, write_file_mode,
+    create_dir_0700, next_counter, now_rfc3339, set_mode, sync_dir, write_file_mode,
 };
 use crate::{UpdateService, current_version};
 
@@ -40,10 +40,12 @@ pub fn detect_mode() -> RestartMode {
 
 /// [`detect_mode`] with an injectable environment lookup (tests).
 pub fn detect_mode_with(get: impl Fn(&str) -> Option<String>) -> RestartMode {
-    if SERVICE_ENV_VARS
-        .iter()
-        .any(|name| get(name).is_some_and(|value| !value.is_empty()))
-    {
+    if SERVICE_ENV_VARS.iter().any(|name| {
+        get(name).is_some_and(|value| {
+            let value = value.trim();
+            !value.is_empty() && value != "0"
+        })
+    }) {
         RestartMode::Service
     } else {
         RestartMode::Foreground
@@ -70,6 +72,8 @@ pub enum ApplyError {
     NotWritable { path: PathBuf },
     #[error("installation is managed externally: {}", path.display())]
     ManagedExternally { path: PathBuf },
+    #[error("staged update failed verification: {0}")]
+    Verify(String),
     #[error("apply failed: {0}")]
     Io(String),
 }
@@ -81,6 +85,7 @@ impl ApplyError {
             Self::NotStaged => "update_not_staged",
             Self::NotWritable { .. } => "install_dir_not_writable",
             Self::ManagedExternally { .. } => "managed_externally",
+            Self::Verify(_) => "staged_verification_failed",
             Self::Io(_) => "update_not_staged",
         }
     }
@@ -141,6 +146,27 @@ pub async fn apply(service: &Arc<UpdateService>) -> Result<ApplyAck, ApplyError>
     if !staged_path.is_file() {
         return Err(ApplyError::NotStaged);
     }
+    // L5: re-verify the staged binary before backing up/replacing (TOC-TOU within the same
+    // user): semver version, signature flag and SHA-256 against the recorded state.
+    if semver::Version::parse(&staged.version).is_err() {
+        return Err(ApplyError::Verify(format!(
+            "staged version {:?} is not valid semver",
+            staged.version
+        )));
+    }
+    if !staged.signature_verified {
+        return Err(ApplyError::Verify(
+            "staged signature was not verified".to_string(),
+        ));
+    }
+    let actual_sha = crate::verify::sha256_file(&staged_path)
+        .map_err(|error| ApplyError::Verify(format!("hash staged binary: {error}")))?;
+    if !actual_sha.eq_ignore_ascii_case(&staged.sha256) {
+        return Err(ApplyError::Verify(format!(
+            "staged binary sha256 {actual_sha} does not match recorded {}",
+            staged.sha256
+        )));
+    }
     let install_path = service.install_path().to_path_buf();
     if is_managed_externally(&install_path) {
         return Err(ApplyError::ManagedExternally { path: install_path });
@@ -155,7 +181,9 @@ pub async fn apply(service: &Arc<UpdateService>) -> Result<ApplyAck, ApplyError>
 
     let from_version = current_version().to_string();
     let to_version = staged.version.clone();
-    let lock = lock(service.state_dir()).map_err(|error| ApplyError::Io(error.to_string()))?;
+    let lock = service
+        .hold_lock()
+        .map_err(|error| ApplyError::Io(error.to_string()))?;
 
     // 1. Backup the current binary (last known good).
     let previous_dir = service.state_dir().join(PREVIOUS_DIR_NAME);
@@ -263,6 +291,21 @@ mod tests {
         assert_eq!(
             detect_mode_with(|key| (key == "XPC_SERVICE_NAME").then(String::new)),
             RestartMode::Foreground
+        );
+        // macOS launchd sets XPC_SERVICE_NAME=0 for non-XPC processes; that is foreground.
+        assert_eq!(
+            detect_mode_with(|key| (key == "XPC_SERVICE_NAME").then(|| "0".to_string())),
+            RestartMode::Foreground
+        );
+        // A real launchd job label is service mode; INVOCATION_ID/JOURNAL_STREAM too.
+        assert_eq!(
+            detect_mode_with(|key| (key == "XPC_SERVICE_NAME")
+                .then(|| "com.aimlapi.atomic-router.abc".to_string())),
+            RestartMode::Service
+        );
+        assert_eq!(
+            detect_mode_with(|key| (key == "JOURNAL_STREAM").then(|| "8:12345".to_string())),
+            RestartMode::Service
         );
     }
 

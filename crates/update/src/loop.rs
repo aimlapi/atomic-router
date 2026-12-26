@@ -72,7 +72,7 @@ pub fn spawn_loop(
     tokio::spawn(async move { run_loop(service, shutdown).await })
 }
 
-async fn run_loop(service: Arc<UpdateService>, mut shutdown: watch::Receiver<bool>) {
+pub async fn run_loop(service: Arc<UpdateService>, mut shutdown: watch::Receiver<bool>) {
     let enabled = service.config().enabled;
     let interval_s = service.config().check_interval_s.max(0) as u64;
     if !enabled || interval_s == 0 {

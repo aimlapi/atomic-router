@@ -824,7 +824,7 @@ mod tests {
 
     fn valid_descriptor() -> Value {
         json!({
-            "contract": "atomic-router:provider@0.2.0",
+            "contract": "atomic-router:provider@0.3.0",
             "models": [{
                 "declared_name": "claude-sonnet-5.5",
                 "surface": "chat",

@@ -418,7 +418,7 @@ mod tests {
     fn descriptor(plugin_key: &str, name: &str) -> Value {
         let _ = plugin_key;
         json!({
-            "contract": "atomic-router:provider@0.2.0",
+            "contract": "atomic-router:provider@0.3.0",
             "models": [],
             "entries": [{
                 "kind": "tool",
@@ -471,7 +471,7 @@ mod tests {
             sha256: "ab".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.2.0".to_string(),
+            contract: "atomic-router:provider@0.3.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -519,7 +519,7 @@ mod tests {
             sha256: "ab".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.2.0".to_string(),
+            contract: "atomic-router:provider@0.3.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -568,7 +568,7 @@ mod tests {
             sha256: "ab".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.2.0".to_string(),
+            contract: "atomic-router:provider@0.3.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,

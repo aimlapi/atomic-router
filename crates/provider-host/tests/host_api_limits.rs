@@ -566,3 +566,144 @@ async fn ws_handle_recv_text_binary_close_closed_and_abrupt() {
         Ok(message) => assert!(message.is_none(), "{message:?}"),
     }
 }
+
+#[tokio::test]
+async fn http_fetch_strips_credentials_on_cross_origin_redirect_only() {
+    use std::sync::Mutex;
+    let read_headers = |raw: &[u8]| -> Vec<String> {
+        String::from_utf8_lossy(raw)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    };
+
+    // Server B (different port → different origin) captures the headers it receives.
+    let listener_b = TcpListener::bind("127.0.0.1:0").await.expect("bind b");
+    let cross_port = listener_b.local_addr().unwrap().port();
+    let b_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let b_capture = Arc::clone(&b_headers);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener_b.accept().await else {
+                break;
+            };
+            let b_capture = Arc::clone(&b_capture);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                let mut raw = Vec::new();
+                loop {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buffer[..n]);
+                            if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                *b_capture.lock().unwrap() = String::from_utf8_lossy(&raw)
+                    .lines()
+                    .map(str::to_string)
+                    .collect();
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let listener_a = TcpListener::bind("127.0.0.1:0").await.expect("bind a");
+    let port_a = listener_a.local_addr().unwrap().port();
+    let a_headers: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let a_capture = Arc::clone(&a_headers);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener_a.accept().await else {
+                break;
+            };
+            let a_capture = Arc::clone(&a_capture);
+            tokio::spawn(async move {
+                let mut buffer = vec![0u8; 4096];
+                let mut raw = Vec::new();
+                loop {
+                    match stream.read(&mut buffer).await {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => {
+                            raw.extend_from_slice(&buffer[..n]);
+                            if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw);
+                let path = text
+                    .lines()
+                    .next()
+                    .and_then(|line| line.split_whitespace().nth(1))
+                    .unwrap_or("/")
+                    .to_string();
+                let response = match path.as_str() {
+                    "/same" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port_a}/final\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                    "/cross" => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{cross_port}/final\r\nContent-Length: 0\r\n\r\n"
+                    ),
+                    _ => {
+                        *a_capture.lock().unwrap() = text.lines().map(str::to_string).collect();
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_string()
+                    }
+                };
+                let _ = stream.write_all(response.as_bytes()).await;
+                let _ = stream.shutdown().await;
+            });
+        }
+    });
+
+    let mut state = host_state(vec![
+        format!("127.0.0.1:{port_a}"),
+        format!("127.0.0.1:{cross_port}"),
+    ]);
+    let headers = vec![
+        ("Authorization".to_string(), "Bearer secret".to_string()),
+        ("x-api-key".to_string(), "key-secret".to_string()),
+        ("x-other".to_string(), "keep".to_string()),
+    ];
+    // Same-origin redirect: credential headers stay.
+    let response = state
+        .http_fetch(HttpRequest {
+            method: "GET".to_string(),
+            url: format!("http://127.0.0.1:{port_a}/same"),
+            headers: headers.clone(),
+            body: None,
+        })
+        .await
+        .expect("same-origin redirect");
+    assert_eq!(response.status, 200);
+    let same = a_headers.lock().unwrap().join("\n").to_ascii_lowercase();
+    assert!(same.contains("authorization: bearer secret"), "{same}");
+    assert!(same.contains("x-api-key: key-secret"), "{same}");
+    assert!(same.contains("x-other: keep"), "{same}");
+
+    // Cross-origin redirect: Authorization and x-api-key are stripped, others stay.
+    let response = state
+        .http_fetch(HttpRequest {
+            method: "GET".to_string(),
+            url: format!("http://127.0.0.1:{port_a}/cross"),
+            headers,
+            body: None,
+        })
+        .await
+        .expect("cross-origin redirect");
+    assert_eq!(response.status, 200);
+    let cross = b_headers.lock().unwrap().join("\n").to_ascii_lowercase();
+    assert!(
+        !cross.contains("authorization:") && !cross.contains("x-api-key:"),
+        "credentials must be stripped on cross-origin redirect:\n{cross}"
+    );
+    assert!(cross.contains("x-other: keep"), "{cross}");
+    let _ = read_headers;
+}

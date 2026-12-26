@@ -534,7 +534,7 @@ mod large_catalog_tests {
             sha256: "00".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.2.0".to_string(),
+            contract: "atomic-router:provider@0.3.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,

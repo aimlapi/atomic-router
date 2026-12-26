@@ -1,4 +1,4 @@
-package atomic-router:provider@0.2.0;
+package atomic-router:provider@0.3.0;
 
 interface host-api {
   use types.{surface, provider-error, call-result};

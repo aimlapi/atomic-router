@@ -110,7 +110,7 @@ async fn p1_install_local_test_plugin() {
     assert_eq!(body["source_ref"], source);
     assert!(body["version"].is_null());
     assert_eq!(body["sha256"], sha256_hex(&wasm));
-    assert_eq!(body["contract"], "atomic-router:provider@0.2.0");
+    assert_eq!(body["contract"], "atomic-router:provider@0.3.0");
     assert_eq!(body["hosts"], json!(["127.0.0.1"]));
     assert!(body["status_error"].is_null());
     assert!(body["described_at"].as_i64().unwrap() > 0);
@@ -123,7 +123,7 @@ async fn p1_install_local_test_plugin() {
     assert_eq!(get["plugin"]["id"], plugin_id);
     assert_eq!(get["plugin"]["status"], "active");
     let descriptor = &get["descriptor"];
-    assert_eq!(descriptor["contract"], "atomic-router:provider@0.2.0");
+    assert_eq!(descriptor["contract"], "atomic-router:provider@0.3.0");
     assert_eq!(descriptor["hosts"], json!(["127.0.0.1"]));
     let models = descriptor["models"].as_array().unwrap();
     assert_eq!(models.len(), 6);
@@ -312,16 +312,20 @@ async fn p1_install_incompatible_record() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["status"], "incompatible");
-    assert_eq!(body["contract"], "");
+    // Rebuilt fixture (typed 0.3.0 WIT, descriptor returns the old 0.1.0 contract string).
+    assert_eq!(body["contract"], "atomic-router:provider@0.1.0");
     assert_eq!(body["described_at"], 0);
     assert_eq!(body["hosts"], json!([]));
     assert_eq!(body["plugin_key"], "local:incompatible");
     assert_eq!(body["slug"], "local_incompatible");
     assert_eq!(body["sha256"], sha256_hex(&fixture_bytes));
     assert!(body["status_error"].is_string());
+    let status_error = body["status_error"].as_str().unwrap();
     assert!(
-        !body["status_error"].as_str().unwrap().is_empty(),
-        "type-check failure records a message: {body}"
+        status_error.contains("older provider contract")
+            && status_error.contains("atomic-router:provider@0.3.0")
+            && status_error.contains("reinstall the plugin from a v0.4.0 release asset"),
+        "contract mismatch records an actionable message: {body}"
     );
 
     // Module copied, no data dir, no catalog rows, no setting descriptors.
@@ -361,7 +365,7 @@ async fn p1_install_incompatible_record() {
     assert_eq!(body["status"], "active");
     assert_eq!(body["id"], "local:incompatible");
     assert_eq!(body["plugin_key"], "local:incompatible");
-    assert_eq!(body["contract"], "atomic-router:provider@0.2.0");
+    assert_eq!(body["contract"], "atomic-router:provider@0.3.0");
     assert_eq!(body["hosts"], json!(["127.0.0.1"]));
     assert!(body["described_at"].as_i64().unwrap() > 0);
     assert!(body["status_error"].is_null());
@@ -692,7 +696,7 @@ async fn p1_remove_deletes_all() {
 
 fn valid_descriptor() -> Value {
     json!({
-        "contract": "atomic-router:provider@0.2.0",
+        "contract": "atomic-router:provider@0.3.0",
         "models": [{
             "declared_name": "claude-sonnet-5.5",
             "surface": "chat",
@@ -1303,5 +1307,72 @@ async fn p1_admin_plugins_refresh() {
         admin_post(&h, "/plugins/local%3Aincompatible/refresh", json!({})).await;
     assert_eq!(status, 200, "{refreshed}");
     assert_eq!(refreshed["status"], "incompatible");
-    assert_eq!(refreshed["contract"], "");
+    assert_eq!(refreshed["contract"], "atomic-router:provider@0.1.0");
+}
+
+#[tokio::test]
+async fn p1_install_old_contract_wasm_is_incompatible_at_install_and_refresh() {
+    let h = Harness::start();
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../crates/conformance/fixtures/wasm/old-contract.wasm");
+    let old_bytes = std::fs::read(&fixture).expect("old-contract.wasm fixture");
+    let old_path = h.home.path().join("old-contract.wasm");
+    std::fs::write(&old_path, &old_bytes).unwrap();
+
+    // Install: a wasm typed by the 0.2.0 WIT is classified incompatible (not 502
+    // install_failed) with the actionable status_error.
+    let (status, body) = admin_post(
+        &h,
+        "/plugins",
+        json!({ "source": old_path.to_string_lossy() }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["status"], "incompatible", "{body}");
+    assert_eq!(body["contract"], "", "{body}");
+    let message = body["status_error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("older provider contract")
+            && message.contains("atomic-router:provider@0.3.0")
+            && message.contains("reinstall the plugin from a v0.4.0 release asset"),
+        "actionable status_error: {body}"
+    );
+
+    // Refresh/describe path: an active plugin whose module is replaced by the old wasm
+    // becomes incompatible on refresh with the same actionable message.
+    let base = support::base("old_refresh");
+    let source = support::test_plugin_wasm_bytes();
+    let good_path = h.home.path().join("good-refresh.wasm");
+    std::fs::write(&good_path, source).unwrap();
+    let (status, installed) = admin_post(
+        &h,
+        "/plugins",
+        json!({ "source": good_path.to_string_lossy(), "settings": { "upstream_url": base } }),
+    )
+    .await;
+    assert_eq!(status, 200, "{installed}");
+    assert_eq!(installed["status"], "active", "{installed}");
+    let slug = installed["slug"].as_str().unwrap().to_string();
+    let module = h
+        .managed_dir
+        .join("plugins")
+        .join(&slug)
+        .join("module.wasm");
+    std::fs::write(&module, &old_bytes).unwrap();
+    let (status, refreshed) = admin_post(
+        &h,
+        &format!(
+            "/plugins/{}/refresh",
+            installed["id"].as_str().unwrap().replace(':', "%3A")
+        ),
+        json!({}),
+    )
+    .await;
+    assert_eq!(status, 200, "{refreshed}");
+    assert_eq!(refreshed["status"], "incompatible", "{refreshed}");
+    let message = refreshed["status_error"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("older provider contract"),
+        "refresh status_error: {refreshed}"
+    );
 }

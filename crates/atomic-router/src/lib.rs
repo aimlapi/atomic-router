@@ -288,6 +288,14 @@ pub async fn serve(
         }
     }
 
+    // Install the SIGINT/SIGTERM handler before the readiness line so a supervisor stop
+    // that arrives immediately after readiness is handled (graceful stop or L3 restart).
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        let _ = shutdown_tx.send(true);
+    });
+
     // Tighten anything boot installs wrote (module.wasm 0600, data dirs 0700), then record
     // the actual bound addresses in <managed_dir>/run.json (D196) before the readiness line.
     tighten_managed_permissions(&resolved.managed_dir, &resolved.config_path);
@@ -296,11 +304,9 @@ pub async fn serve(
     let run_guard = runinfo::RunGuard::new(resolved.managed_dir.clone());
     tracing::info!("listening data={data_addr} mcp={mcp_addr} admin={admin_addr}");
 
-    // D247: after readiness, clear any pending update (running the plugin refresh when a
-    // binary update just completed) and start the background update task.
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    // D247: start the background update task; clearing `pending` (and the post-update
+    // plugin refresh) is deferred until the serve futures are actually polled (L6).
     let (restart_tx, restart_rx) = tokio::sync::watch::channel(false);
-    update.mark_ready();
     update.spawn_loop(restart_tx, shutdown_rx.clone());
 
     // D251: analytics rollup retention prune at boot and every 24 h (independent of the
@@ -355,18 +361,18 @@ pub async fn serve(
 
     // D196: on SIGINT/SIGTERM stop serving and remove run.json (the RunGuard also removes
     // it on any early return or serve error).
-    tokio::spawn(async move {
-        shutdown_signal().await;
-        let _ = shutdown_tx.send(true);
-    });
-
     let data_shutdown = shutdown_rx.clone();
     let data_restart = restart_rx.clone();
     let mcp_shutdown = shutdown_rx.clone();
     let mcp_restart = restart_rx.clone();
     let admin_shutdown = shutdown_rx.clone();
     let admin_restart = restart_rx.clone();
-    let servers = async {
+    let servers_ready = Arc::new(tokio::sync::Notify::new());
+    let ready_gate = servers_ready.clone();
+    let servers = async move {
+        // L6: this body starts on the first poll of the serve future, i.e. when the
+        // listeners are actually being polled/served; only then clear `pending`.
+        ready_gate.notify_one();
         tokio::try_join!(
             async {
                 axum::serve(data_listener, data_router)
@@ -389,6 +395,13 @@ pub async fn serve(
         )
     };
     tokio::pin!(servers);
+    {
+        let update = update.clone();
+        tokio::spawn(async move {
+            servers_ready.notified().await;
+            let _ = tokio::task::spawn_blocking(move || update.mark_ready()).await;
+        });
+    }
     let cause = tokio::select! {
         cause = wait_shutdown_cause(shutdown_rx.clone(), restart_rx.clone()) => cause,
         result = &mut servers => {
@@ -398,10 +411,24 @@ pub async fn serve(
             // shutdown future sees the restart watch); the restart flag still decides
             // whether this is a clean stop or an update restart (D247).
             if *restart_rx.borrow() {
-                return finish_restart(&original_args);
+                return finish_restart(&original_args, update.install_path());
             }
             return Ok(ExitOutcome::Clean);
         }
+    };
+    // L3: a stop signal that arrives during the ~300 ms apply-to-restart window must
+    // still complete the update restart (systemd `Restart=on-failure` ignores exit 0): a
+    // pending update whose target differs from the running version wins over the signal.
+    let cause = match cause {
+        ShutdownCause::Signal
+            if atomic_router_update::boot_guard_pre_restart(
+                &resolved.managed_dir,
+                env!("CARGO_PKG_VERSION"),
+            ) =>
+        {
+            ShutdownCause::Restart
+        }
+        other => other,
     };
     let serve_result = match cause {
         ShutdownCause::Signal => (&mut servers).await,
@@ -426,17 +453,20 @@ pub async fn serve(
     serve_result?;
     match cause {
         ShutdownCause::Signal => Ok(ExitOutcome::Clean),
-        ShutdownCause::Restart => finish_restart(&original_args),
+        ShutdownCause::Restart => finish_restart(&original_args, update.install_path()),
     }
 }
 
 /// Completes an update restart (D247): exit 75 under a service supervisor, or `execv`
 /// the replaced binary with the original argv in the foreground.
-fn finish_restart(original_args: &[std::ffi::OsString]) -> anyhow::Result<ExitOutcome> {
+fn finish_restart(
+    original_args: &[std::ffi::OsString],
+    install_path: &Path,
+) -> anyhow::Result<ExitOutcome> {
     match atomic_router_update::detect_mode() {
         atomic_router_update::RestartMode::Service => Ok(ExitOutcome::UpdateRestart),
         atomic_router_update::RestartMode::Foreground => {
-            restart_foreground(original_args)?;
+            restart_foreground(original_args, install_path)?;
             Ok(ExitOutcome::Clean)
         }
     }
@@ -496,25 +526,48 @@ async fn wait_shutdown_cause(
     }
 }
 
+/// Builds the foreground-restart command for `install_path` (the boot-time resolved
+/// executable path the updater replaced) with the original argv (`argv[0]` preserved).
+/// Using the boot-time path avoids Linux `/proc/self/exe` reporting `... (deleted)` after
+/// the binary was renamed over while running (M2).
+fn foreground_command(
+    install_path: &Path,
+    original_args: &[std::ffi::OsString],
+) -> std::process::Command {
+    let mut command = std::process::Command::new(install_path);
+    if let Some(arg0) = original_args.first() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.arg0(arg0);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = arg0;
+        }
+    }
+    command.args(original_args.iter().skip(1));
+    command
+}
+
 /// Foreground update restart (D247): `execv` the replaced binary with the original argv
 /// (same PID; `argv[0]` preserved). Only returns on error.
-fn restart_foreground(original_args: &[std::ffi::OsString]) -> anyhow::Result<()> {
-    let exe = std::env::current_exe().context("resolve current exe for update restart")?;
+fn restart_foreground(
+    original_args: &[std::ffi::OsString],
+    install_path: &Path,
+) -> anyhow::Result<()> {
+    let command = foreground_command(install_path, original_args);
+    let exe = command.get_program().to_os_string();
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
-        let mut command = std::process::Command::new(&exe);
-        if let Some(arg0) = original_args.first() {
-            command.arg0(arg0);
-        }
-        command.args(original_args.iter().skip(1));
+        let mut command = command;
         let error = command.exec();
-        anyhow::bail!("exec {} failed: {error}", exe.display());
+        anyhow::bail!("exec {} failed: {error}", Path::new(&exe).display());
     }
     #[cfg(not(unix))]
     {
-        let mut command = std::process::Command::new(&exe);
-        command.args(original_args.iter().skip(1));
+        let mut command = command;
         let status = command.status()?;
         std::process::exit(status.code().unwrap_or(1));
     }
@@ -1140,4 +1193,23 @@ fn init_tracing() {
         .with_ansi(false)
         .with_max_level(tracing::Level::INFO)
         .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsString;
+
+    #[test]
+    fn foreground_command_uses_explicit_install_path_and_preserves_argv() {
+        let args = vec![
+            OsString::from("my-argv0"),
+            OsString::from("-c"),
+            OsString::from("printf '%s' \"$0\""),
+        ];
+        let mut command = foreground_command(Path::new("/bin/sh"), &args);
+        let output = command.output().expect("run explicit install path");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "my-argv0");
+    }
 }

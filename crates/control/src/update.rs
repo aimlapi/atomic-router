@@ -104,12 +104,23 @@ pub struct UpdateCheckArgs {}
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct UpdateApplyArgs {}
 
+fn deserialize_present_nullable_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
 #[admin_args]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct UpdateIgnoreArgs {
     /// Version to ignore (`0.4.0` or `v0.4.0`); a newer version is offered again.
+    /// `null` clears `ignored_version`.
     #[arg(body)]
-    pub version: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_present_nullable_string")]
+    pub version: Option<Option<String>>,
 }
 
 impl Control {
@@ -148,6 +159,14 @@ impl Control {
             return Err(RouterError::new(ErrorKind::Conflict, "no update is staged")
                 .with_details(json!({ "reason": "update_not_staged" })));
         };
+        // L4: `[update] enabled = false` disables manual apply too.
+        if !service.config().enabled {
+            return Err(RouterError::new(
+                ErrorKind::Conflict,
+                "updates are disabled ([update] enabled = false)",
+            )
+            .with_details(json!({ "reason": "update_disabled" })));
+        }
         match service.apply().await {
             Ok(ack) => Ok(serde_json::to_value(ack).unwrap_or(Value::Null)),
             Err(ApplyError::Io(message)) => Err(RouterError::new(ErrorKind::Internal, message)),
@@ -166,16 +185,28 @@ impl Control {
     /// again), clears its latest/staged state and returns the resulting update info.
     /// Body {version}; a missing or malformed version is 400 invalid_request (field version).
     async fn update_ignore(&self, args: UpdateIgnoreArgs) -> Result<Value, RouterError> {
-        let version = args.version.unwrap_or_default();
         let Some(service) = self.update.clone() else {
-            let Some(parsed) = atomic_router_update::parse_tag_version(version.trim()) else {
-                return Err(version_error(&version));
-            };
             let mut info = default_update_info();
-            info["ignored_version"] = json!(parsed.to_string());
-            return Ok(info);
+            match args.version {
+                Some(None) => return Ok(info),
+                None => return Err(version_error("")),
+                Some(Some(version)) => {
+                    let Some(parsed) = atomic_router_update::parse_tag_version(version.trim())
+                    else {
+                        return Err(version_error(&version));
+                    };
+                    info["ignored_version"] = json!(parsed.to_string());
+                    return Ok(info);
+                }
+            }
         };
-        let info = service.ignore(&version).await?;
+        let info = match args.version {
+            // `{"version": null}` clears `ignored_version`.
+            Some(None) => service.clear_ignored(),
+            // Missing `version` is still invalid_request with details.field = version.
+            None => return Err(version_error("")),
+            Some(Some(version)) => service.ignore(&version).await?,
+        };
         Ok(serde_json::to_value(info).unwrap_or(Value::Null))
     }
 }

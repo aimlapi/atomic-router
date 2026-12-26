@@ -276,3 +276,35 @@ async fn p26_update_surface_present_when_staged_and_cleared_after_ignore() {
         "{bad_json}"
     );
 }
+
+#[tokio::test]
+async fn p26_mcp_update_check_and_apply_parity() {
+    support::set_github_latest_tag(support::UPDATE_FIXTURE_TAG);
+    let base = support::base_url();
+    let envs = [("ATOMIC_ROUTER_GITHUB_BASE_URL", base.as_str())];
+    let h = Harness::start_with_env(&update_section(), &envs);
+
+    // Nothing staged: MCP admin_update_apply is a conflict with details.reason.
+    let apply = mcp_call(&h, "admin_update_apply", json!({})).await;
+    assert_eq!(apply["result"]["isError"], true, "{apply}");
+    let err = content_json(&apply);
+    assert_eq!(err["error"]["code"], "conflict", "{err}");
+    assert_eq!(
+        err["error"]["details"]["reason"], "update_not_staged",
+        "{err}"
+    );
+
+    // MCP admin_update_check stages 9.9.9 and matches the REST GET /update state.
+    let checked = mcp_call(&h, "admin_update_check", json!({})).await;
+    assert_eq!(checked["result"]["isError"], false, "{checked}");
+    let mcp_checked = content_json(&checked);
+    assert_eq!(mcp_checked["status"], "staged", "{mcp_checked}");
+    assert_eq!(mcp_checked["latest"]["version"], "9.9.9", "{mcp_checked}");
+    let (status, rest_info) = admin_request(&h, reqwest::Method::GET, "/update", None).await;
+    assert_eq!(status, 200, "{rest_info}");
+    assert_eq!(mcp_checked, rest_info);
+    assert_eq!(
+        update_meta(&checked),
+        Some(&json!({"available": true, "version": "9.9.9", "staged": true}))
+    );
+}
