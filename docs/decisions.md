@@ -10066,3 +10066,91 @@ research `v04/research/{coherence,review-docs,review-security,review-user}/repor
 `p26_mcp_update_surface` (3); `p0_boot`/`p11_dynamic_catalogs` schema version 6;
 `p15` D248 200 + SSE error frame; p4/p18 counts 28/25; WIT diff against
 `wit/provider.wit`; documentation link/anchor and stale-string greps.
+
+---
+
+## D258 — v0.4.0 release: version bump, contract 0.3.0 default plugin tag v0.4.0, release contents and verification
+
+*2026-12-26*
+
+**Decision.**
+- **Version 0.4.0.** `Cargo.toml` `[workspace.package] version = "0.4.0"` (all 27 workspace
+  members inherit; `Cargo.lock` refreshed), `ui/package.json` and `ui/package-lock.json`
+  `0.4.0` (root package and `packages[""]`), `config/default.toml` `[plugins] default`
+  `github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm`,
+  `PluginsConfig::default()` and its config test, `spec/data-shapes.md` default block and
+  telemetry example `app_version` `0.4.0`. Current-version test fixtures follow the tag:
+  `p23_update_mark_ready_refreshes_default_plugins` (old tag `v0.3.0` → current `v0.4.0`)
+  and `update_flow::mark_ready_clears_pending_and_refreshes_plugins` (staged version dir
+  uses `current_version()`). Historical `v0.3.1` notes in provider-contract/usage/flow
+  docs, the `v9.9.9` update fixtures, the `plugins.rs` old-tag tests and the installer
+  stub fixtures stay unchanged. ADR bound headers move to D1–D258 (data-shapes
+  D79–D258). `ui/dist` embeds no version string and is unchanged by the bump.
+- **Contract 0.3.0.** `wit/provider.wit` and the provider host use
+  `atomic-router:provider@0.3.0` (D257); the eight shipped plugins rebuild against it.
+  Plugins built for `0.2.0` (the v0.3.1 assets) are `incompatible` with an actionable
+  `status_error` until reinstalled or refreshed by `[update] update_plugins` from the
+  `v0.4.0` release assets. The `spec/provider-contract.md` WIT block is byte-identical to
+  `wit/provider.wit` (only the markdown fence differs).
+- **Release contents.** The v0.4.0 wave D247–D257: signed self-update and boot guard
+  (D247); keepalive, timeout model, per-request overrides and contract 0.3.0 (D248, D257);
+  aimlapi-only default plugins (D249); user usage analytics rollups, query op, CSV,
+  percentiles and empty-row semantics (D251, D256, D257); admin UI on the AI/ML API UI
+  kit with the Analytics source switch, update banner/About card and the retaken
+  admin UI screenshot (D252, D257; `docs/assets/admin-ui.png` retaken 1800×1543, 633,511 B);
+  public presentation (D253); anti-slop gates (D254); integration (D256); review-wave
+  fixes and docs/coherence sweep (D257). Release assets: `atomic-router-<target>.tar.gz`
+  for the three targets (Linux x86_64; macOS aarch64, x86_64), `SHA256SUMS`, `SHA256SUMS.minisig`, `install.sh`, the eight
+  provider wasms (0.3.0) and the bundled skills.
+- **Docs/spec truth deltas.** `docs/self-hosting.md` documents that
+  `POST /update/ignore {"version": null}` clears `ignored_version`; `spec/data-shapes.md`
+  lists `staged_verification_failed` among update-apply 409 `details.reason`s, documents
+  `StagedBinary.sha256` = extracted executable SHA-256 (`latest.sha256` stays the asset
+  archive SHA-256), bounds percentiles to the last 30 days of the requested range and
+  1,000,000 `ok` values per aggregate (overflow → `null`), and names the analytics
+  deadline message `analytics query exceeded the 3000 ms deadline`
+  (`details.deadline = "analytics_query_ms"`); `docs/usage.md` §15 matches
+  (`percentiles` 30-day/1,000,000 cap, timeout 504 message and deadline); the plugin
+  issue template names `atomic-router:provider@0.3.0`.
+- **Release signing.** The release workflow signs `SHA256SUMS` with minisign 2.0.1 using
+  the Ed25519 GitHub secret `MINISIGN_SECRET_KEY` (configured; a missing secret fails the
+  step): `minisign -S -s <key_file> -m SHA256SUMS -t "atomic-router ${TAG}"
+  -x SHA256SUMS.minisig` (the key file carries Ed25519, no `-E` with `-s`). The built-in
+  public key verifies `SHA256SUMS.minisig` and the trusted comment binds the tag
+  (D247); forks override `[update] minisign_pubkey`.
+- **Telemetry.** Design-only in v0.4.0: no client, endpoint, token, `[telemetry]` usage
+  keys, admin ops or `telemetry` CLI subcommand — v0.4.0 sends nothing (D255). The
+  telemetry implementation (first-party collector, snapshot, opt-out, GitHub-native
+  baseline) is deferred out of v0.4.0 to a later release (D255).
+- **Verification summary.** `cargo fmt --check` pass; host clippy (11 excludes) and
+  guest clippy (10 wasm crates) `--all-targets -- -D warnings` pass; `cargo check
+  --workspace` (11 excludes) `--all-targets` pass; ten `wasm32-wasip2` release builds
+  pass; eight provider `--lib` suites 46/26/28/36/29/25/20/30 = 240 passed; `cargo test
+  --workspace` (11 excludes) 531 passed, 0 failed (incl. `p13_release_version_consistency`);
+  `cargo test -p atomic-router-conformance` 10 passed; UI `npm ci`, `npm run build`
+  (250 modules), `typecheck`, `test` (5 files, 39 passed), `arch`, `knip`, `dup`
+  (11 clones, 1.11%) pass and `ui/dist` stays clean; `cargo machete --skip-target-dir`
+  pass; `cargo deny --offline check bans` bans ok; banner freshness check ok; edited
+  markdown links 0 bad; four bundled skills 56,347 B ≤ 65,536 B. Screenshot verified
+  from a temp HOME with five seeded requests/attempts and matching hourly rollups:
+  `/analytics` 7d/day/group_by=model in light theme shows KPIs 5 / 20.00% / 810 in /
+  $0.003413 / 954 ms, the stacked chart, four rows and totals; Requests/Attempts
+  toggles are 80 px wide and adjacent (`277+80 == 357`) with no overlap.
+
+**Why.** Cut the v0.4.0 release from the review-wave tree: the version and default
+plugin tag must match the release tag, the contract is 0.3.0, and the docs/spec must
+state the exact behavior the code shipped.
+
+**Cost.** Fresh boots fetch the `v0.4.0` aimlapi plugin; pre-0.4.0 plugins are
+`incompatible` until refreshed; release signing requires the `MINISIGN_SECRET_KEY`
+secret; telemetry ships later (D255).
+
+**Refs.** `Cargo.toml`, `Cargo.lock`, `ui/package.json`, `ui/package-lock.json`,
+`config/default.toml`, `crates/config/src/schema.rs`, `crates/atomic-router/tests/p23_update.rs`,
+`crates/update/tests/update_flow.rs`, `spec/data-shapes.md`, `spec/provider-contract.md`,
+`spec/implementation-plan.md`, `docs/{usage,self-hosting,architecture,vision}.md`,
+`docs/assets/admin-ui.png`, `llms.txt`, `.github/ISSUE_TEMPLATE/plugin.yml`,
+`.github/workflows/release.yml`, `wit/provider.wit`.
+
+**Tests.** `p13_release_version_consistency`; `p23_update` (10); `update_flow` (25);
+`cargo test --workspace` 531; conformance 10; UI 39; full v0.4.0 gate sequence above.

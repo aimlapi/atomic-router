@@ -11,7 +11,7 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub ids
-  "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
+  "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
 
 [timeouts]                 # ms unless suffixed _s; 0 = disabled; max 30 days (D59, D82, D248)

@@ -1350,7 +1350,7 @@ async fn mark_ready_clears_pending_and_refreshes_plugins() {
     let dir = tempfile::tempdir().unwrap();
     let managed = dir.path().join("managed");
     let state_dir = managed.join("updates");
-    fs::create_dir_all(state_dir.join("0.3.1")).unwrap();
+    fs::create_dir_all(state_dir.join(current_version())).unwrap();
     let mut state = UpdateState::default();
     state.status = UpdateStatus::Applying;
     state.pending = Some(atomic_router_update::Pending {
@@ -1373,7 +1373,8 @@ async fn mark_ready_clears_pending_and_refreshes_plugins() {
         version: current_version().into(),
         tag: format!("v{}", current_version()),
         path: state_dir
-            .join("0.3.1/atomic-router")
+            .join(current_version())
+            .join("atomic-router")
             .to_string_lossy()
             .into_owned(),
         sha256: "aa".repeat(32),
@@ -1408,7 +1409,7 @@ async fn mark_ready_clears_pending_and_refreshes_plugins() {
     assert!(!state.rolled_back);
     let plugin_error = state.plugin_error.expect("plugin_error recorded");
     assert!(plugin_error.message.contains("network down"));
-    assert!(!state_dir.join("0.3.1").exists());
+    assert!(!state_dir.join(current_version()).exists());
 
     // update_plugins = false: no refresh call.
     let mut state = UpdateState::default();

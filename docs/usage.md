@@ -677,11 +677,13 @@ curl -sS -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8789/api/v1/admin/a
   analytics_retention_days` (default 400, `0` = forever) and the raw records kept for
   `[telemetry] retention_days` (default 30). A range older than the raw window is still
   answered from the rollups; `percentiles` (raw `requests` rows, `status = ok`) are
-  limited to the raw window and rejected for `source=attempts` (400).
+  limited to the last 30 days of the requested range and at most 1,000,000 ok request
+  values per aggregate (overflow → `null`), and rejected for `source=attempts` (400).
 - **Limits**: unknown dimensions, filters not valid for the source, bad timestamps or
   `limit` outside 1..=500 are 400 `invalid_request` with `details.field`; a query that
-  takes longer than 3 s is `timeout` (the reader connection is interrupted, the writer is
-  never blocked). Attribution: `source=requests` uses the requested model name (aliases
+  takes longer than 3 s is `timeout` 504 (`analytics query exceeded the 3000 ms deadline`,
+  `details.deadline = "analytics_query_ms"`; the reader connection is interrupted, the
+  writer is never blocked). Attribution: `source=requests` uses the requested model name (aliases
   stay as sent); `source=attempts` shows the provider that actually served the call and
   the tool/media entry name, and counts `requests` as a per-group distinct count — a
   request whose attempts fall in different groups is counted once in each, so rows and

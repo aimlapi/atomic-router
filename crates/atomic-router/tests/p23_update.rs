@@ -699,7 +699,7 @@ async fn p23_update_mark_ready_refreshes_default_plugins() {
     first.stop();
 
     // Phase 2: a pending update to the running version boots up, `mark_ready` clears it
-    // and reinstalls the plugin from the new tag (v0.3.1).
+    // and reinstalls the plugin from the new tag (v0.4.0).
     let updates = managed_dir.join("updates");
     std::fs::create_dir_all(&updates).unwrap();
     let state = json!({
@@ -719,13 +719,13 @@ async fn p23_update_mark_ready_refreshes_default_plugins() {
     let (_data, _mcp, admin) = second.wait_ready();
     let admin_base = format!("http://{admin}");
     // mark_ready runs after the serve futures are first polled (L6), so wait for refresh.
-    let plugins = wait_plugin_version(&admin_base, &token, &plugin_key, "v0.3.1").await;
+    let plugins = wait_plugin_version(&admin_base, &token, &plugin_key, "v0.4.0").await;
     let items = plugins["items"].as_array().expect("plugins items");
     assert_eq!(items.len(), 1, "{plugins}");
     let plugin = &items[0];
     assert_eq!(plugin["plugin_key"], plugin_key.as_str(), "{plugin}");
     assert_eq!(
-        plugin["id"], "github:aimlapi/atomic-router:v0.3.1:atomic_router_provider_aimlapi.wasm",
+        plugin["id"], "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm",
         "{plugin}"
     );
     let (status, info) =
