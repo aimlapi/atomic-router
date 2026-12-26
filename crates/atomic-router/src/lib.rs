@@ -189,10 +189,15 @@ pub async fn serve(
             resolved.managed_dir.clone(),
         ),
     );
-    let mut host = ProviderHost::new(host_config, settings_source)
-        .map_err(|error| anyhow::anyhow!(error))?
-        .with_connect_ms(timeouts.connect_ms.max(0) as u64)
-        .with_dependencies(dependencies.clone());
+    let mut host = ProviderHost::new_with_limits(
+        host_config,
+        settings_source,
+        limits,
+        &resolved.managed_dir,
+    )
+    .map_err(|error| anyhow::anyhow!(error))?
+    .with_connect_ms(timeouts.connect_ms.max(0) as u64)
+    .with_dependencies(dependencies.clone());
     host.set_oauth(oauth.clone());
     let host = Arc::new(host);
     dependencies.set_host(Arc::downgrade(&host));
@@ -329,27 +334,52 @@ pub async fn serve(
     // data-shapes §2 boot order); failures warn and the plugin stays active.
     control.repair_dependencies().await;
 
-    // Boot: describe every active plugin from its snapshot before the readiness line (no
-    // sync); failures set `status = 'error'` (kept by `describe_plugin`) and boot
-    // continues (D82, D99, D109, D147).
-    let plugins = db.list_plugins().unwrap_or_default();
-    for plugin in plugins
-        .into_iter()
+    // D268 lazy boot: readiness does no wasm compile/instantiate and no describe for a
+    // plugin with a trusted persisted descriptor snapshot (`descriptor_json` + hash, same
+    // module sha256, same contract). Its catalog is restored from the snapshot without
+    // compiling wasm (`apply_descriptor` skips the catalog write when unchanged). Plugins
+    // whose snapshot is missing/stale are described by the background descriptor sweep with
+    // bounded concurrency (`catalog_sync_concurrency`, `descriptor_sweep_interval_s`) —
+    // never serially before readiness.
+    let boot_plugins = db.list_plugins().unwrap_or_default();
+    let mut snapshot_restored = 0usize;
+    let mut snapshot_pending = 0usize;
+    for plugin in boot_plugins
+        .iter()
         .filter(|plugin| plugin.status == PluginStatus::Active)
     {
-        match control.describe_plugin(&plugin.id).await {
-            Err(error) => {
-                tracing::warn!(plugin = %plugin.id, error = %error, "boot describe failed");
+        if control.snapshot_valid(plugin) {
+            match control.restore_from_snapshot(plugin) {
+                Some(Ok(_)) => snapshot_restored += 1,
+                Some(Err(error)) => {
+                    tracing::warn!(plugin = %plugin.id, error = %error, "boot snapshot restore failed");
+                    snapshot_pending += 1;
+                }
+                None => snapshot_pending += 1,
             }
-            Ok(value) if value["status"] == "error" => {
-                tracing::warn!(
-                    plugin = %plugin.id,
-                    status_error = value["status_error"].as_str().unwrap_or_default(),
-                    "boot describe failed"
-                );
-            }
-            Ok(_) => {}
+        } else {
+            snapshot_pending += 1;
         }
+    }
+    tracing::info!(
+        restored = snapshot_restored,
+        pending = snapshot_pending,
+        "boot descriptor snapshots"
+    );
+    let sweep_interval_s = limits.descriptor_sweep_interval_s.max(0) as u64;
+    let sweep_concurrency = limits.catalog_sync_concurrency.max(1) as usize;
+    {
+        let control = control.clone();
+        tokio::spawn(async move {
+            control.sweep_describe(sweep_concurrency).await;
+            if sweep_interval_s > 0 {
+                let period = Duration::from_secs(sweep_interval_s);
+                loop {
+                    tokio::time::sleep(period).await;
+                    control.sweep_describe(sweep_concurrency).await;
+                }
+            }
+        });
     }
 
     // Install the SIGINT/SIGTERM handler before the readiness line so a supervisor stop
@@ -395,7 +425,7 @@ pub async fn serve(
             host.clone(),
             resolved.managed_dir.clone(),
             catalog_check_interval_s,
-            control.lifecycle_handle(),
+            limits.catalog_sync_concurrency.max(1) as usize,
             catalog_wake,
         );
     }
@@ -423,6 +453,7 @@ pub async fn serve(
         },
         managed_dir: resolved.managed_dir.clone(),
         rate_limiter: std::sync::Mutex::new(atomic_router_mcp::McpRateLimiter::new()),
+        skills_cache: std::sync::Mutex::new(None),
     });
     let mcp_router = atomic_router_mcp::router(mcp_state);
     let admin_router = atomic_router_admin_ui::admin_listener(control.clone(), started);

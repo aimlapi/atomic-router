@@ -18,8 +18,8 @@ use atomic_router_store::Db;
 use serde_json::Value;
 
 pub use ingest::{
-    Prepared, apply_descriptor, catalog_ttl_s_from, dependencies_from, hosts_from, prepare,
-    validate_descriptor, write_catalog,
+    Prepared, apply_descriptor, catalog_ttl_s_from, dependencies_from, descriptor_snapshot,
+    hosts_from, prepare, validate_descriptor, write_catalog,
 };
 pub use snapshot::descriptor_json;
 
@@ -144,6 +144,16 @@ fn suggest_tool_names(query: &str, entries: &[atomic_router_store::rows::EntryRo
 }
 
 type EntryMetaCache = Arc<Mutex<Option<(u64, Arc<Vec<atomic_router_store::EntryMeta>>)>>>;
+type AliasCache = Arc<Mutex<Option<(u64, Arc<std::collections::HashMap<String, String>>)>>>;
+type ChainCache = Arc<
+    Mutex<
+        Option<(
+            u64,
+            std::collections::HashMap<(Surface, String), Arc<Vec<ChainTarget>>>,
+        )>,
+    >,
+>;
+type PublicModelsCache = Arc<Mutex<Option<(u64, Arc<Vec<PublicModel>>)>>>;
 
 /// Catalog-shaped reads over the store for the data plane.
 #[derive(Clone)]
@@ -152,6 +162,12 @@ pub struct Catalog {
     /// In-memory entry-metadata cache keyed by `Db::catalog_generation` (H-2); invalidated
     /// on every catalog write.
     meta_cache: EntryMetaCache,
+    /// Generation-keyed alias map (`resolve_alias`, D268).
+    aliases_cache: AliasCache,
+    /// Generation-keyed fallback-chain cache (`chain`, D268).
+    chains_cache: ChainCache,
+    /// Generation-keyed `/v1/models` listing cache (`public_models`, D268).
+    public_models_cache: PublicModelsCache,
 }
 
 impl Catalog {
@@ -159,6 +175,9 @@ impl Catalog {
         Self {
             db,
             meta_cache: Arc::new(Mutex::new(None)),
+            aliases_cache: Arc::new(Mutex::new(None)),
+            chains_cache: Arc::new(Mutex::new(None)),
+            public_models_cache: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -191,13 +210,43 @@ impl Catalog {
         &self.db
     }
 
-    /// Applies the single-step alias map to a client model name (D72).
+    fn aliases_map(&self) -> Result<Arc<std::collections::HashMap<String, String>>, RouterError> {
+        let generation = self.db.catalog_generation();
+        {
+            let cache = self
+                .aliases_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_generation, aliases)) = cache.as_ref()
+                && *cached_generation == generation
+            {
+                return Ok(aliases.clone());
+            }
+        }
+        let aliases: std::collections::HashMap<String, String> = self
+            .db
+            .list_aliases()
+            .map_err(internal)?
+            .into_iter()
+            .map(|row| (row.alias, row.target))
+            .collect();
+        let aliases = Arc::new(aliases);
+        let mut cache = self
+            .aliases_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some((generation, aliases.clone()));
+        Ok(aliases)
+    }
+
+    /// Applies the single-step alias map to a client model name (D72), served from the
+    /// generation-keyed alias cache (D268).
     pub fn resolve_alias(&self, name: &str) -> Result<String, RouterError> {
-        let alias = self.db.get_alias(name).map_err(internal)?;
-        Ok(match alias {
-            Some(alias) => alias.target,
-            None => name.to_string(),
-        })
+        Ok(self
+            .aliases_map()?
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string()))
     }
 
     /// Fallback-chain targets for `(surface, canonical name)`: ordered by `sort_price`,
@@ -207,26 +256,64 @@ impl Catalog {
         surface: Surface,
         canonical: &str,
     ) -> Result<Vec<ChainTarget>, RouterError> {
+        let generation = self.db.catalog_generation();
+        let key = (surface, canonical.to_string());
+        {
+            let cache = self
+                .chains_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_generation, chains)) = cache.as_ref()
+                && *cached_generation == generation
+                && let Some(targets) = chains.get(&key)
+            {
+                return Ok((**targets).clone());
+            }
+        }
         let rows = self
             .db
             .chain_targets(surface, canonical)
             .map_err(internal)?;
-        Ok(rows
-            .into_iter()
-            .map(|row| ChainTarget {
-                plugin_id: row.plugin_id,
-                plugin_key: row.plugin_key,
-                surface: row.surface,
-                declared_name: row.declared_name,
-                sort_price: row.sort_price,
-                timeout_ms: row.timeout_ms,
-            })
-            .collect())
+        let targets: Arc<Vec<ChainTarget>> = Arc::new(
+            rows.into_iter()
+                .map(|row| ChainTarget {
+                    plugin_id: row.plugin_id,
+                    plugin_key: row.plugin_key,
+                    surface: row.surface,
+                    declared_name: row.declared_name,
+                    sort_price: row.sort_price,
+                    timeout_ms: row.timeout_ms,
+                })
+                .collect(),
+        );
+        let mut cache = self
+            .chains_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let stale = match cache.as_ref() {
+            Some((cached_generation, _)) => *cached_generation != generation,
+            None => true,
+        };
+        if stale {
+            *cache = Some((generation, std::collections::HashMap::new()));
+        }
+        if let Some((_, chains)) = cache.as_mut() {
+            chains.insert(key, targets.clone());
+        }
+        Ok((*targets).clone())
     }
 
-    /// Distinct canonical names of standardized-surface models, sorted ascending.
+    /// Distinct canonical names of standardized-surface models, sorted ascending
+    /// (derived from the generation-keyed `public_models` cache, D268).
     pub fn canonical_models(&self) -> Result<Vec<String>, RouterError> {
-        self.db.canonical_model_names().map_err(internal)
+        let models = self.public_models_cached()?;
+        let mut names: Vec<String> = Vec::new();
+        for model in models.iter() {
+            if names.last().map(String::as_str) != Some(model.name.as_str()) {
+                names.push(model.name.clone());
+            }
+        }
+        Ok(names)
     }
 
     /// The effective price row of one model (for attempt cost computation, D62).
@@ -265,6 +352,23 @@ impl Catalog {
     /// `plugin_key` — the first row per name is the cheapest fallback target
     /// (`/v1/models?include=pricing`, D141, D142).
     pub fn public_models(&self) -> Result<Vec<PublicModel>, RouterError> {
+        Ok((*self.public_models_cached()?).clone())
+    }
+
+    /// Generation-keyed standardized-surface model listing cache (D268).
+    pub fn public_models_cached(&self) -> Result<Arc<Vec<PublicModel>>, RouterError> {
+        let generation = self.db.catalog_generation();
+        {
+            let cache = self
+                .public_models_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((cached_generation, models)) = cache.as_ref()
+                && *cached_generation == generation
+            {
+                return Ok(models.clone());
+            }
+        }
         let plugin_ids: std::collections::HashMap<String, String> = self
             .db
             .list_plugins()
@@ -301,6 +405,12 @@ impl Catalog {
                 .then_with(|| a.surface.as_str().cmp(b.surface.as_str()))
                 .then_with(|| a.plugin_key.cmp(&b.plugin_key))
         });
+        let rows = Arc::new(rows);
+        let mut cache = self
+            .public_models_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some((generation, rows.clone()));
         Ok(rows)
     }
 
@@ -517,6 +627,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         })
         .unwrap();
         db.replace_entries("local:cache", &[entry(1), entry(2)])

@@ -66,6 +66,11 @@ early ADRs (which are append-only).
 | **Telemetry snapshot** | Planned anonymous `atomic_router.daily` event (schema `atomic_router.usage/1`): allowlist payload <= 2 KiB, one per install per 24 h, first-party collector with `json` default; design-only in v0.4.0 (nothing is sent; D250, D255; `docs/privacy.md`). |
 | **Usage rollup** | One of the two hourly aggregate tables (`analytics_requests_hourly`, `analytics_attempts_hourly`, migration 0005) upserted in the request-insert transaction and read by the analytics op (D251). |
 | **Analytics op** | `admin_analytics_query` / `GET /api/v1/admin/analytics`: the structured (whitelisted dimensions/metrics/filters, no raw SQL) usage query over the rollups, with CSV export and opt-in percentiles (D251). |
+| **Descriptor snapshot** | The canonical `descriptor_json` + `descriptor_hash` persisted in `plugins` (migration 0010); trusted on boot when the hash, the module sha256 and the contract match, so readiness skips `describe()` and restores the catalog without compiling wasm (D268). |
+| **Component cache** | Bounded count + byte LRU of compiled components (`Arc<Compiled>`, eviction-safe because `InstancePre` keeps the component alive) in `provider-host/src/pool.rs` (D267). |
+| **Precompiled cache** | Wasmtime's on-disk compiled-artifact cache under `<managed_dir>/cache/wasmtime` (`precompiled_cache`, soft limit `precompiled_cache_mib`) (D267, D269). |
+| **Descriptor sweep** | Background pass (`descriptor_sweep_interval_s`, bounded by `catalog_sync_concurrency`) describing active plugins whose descriptor snapshot is missing/stale (D268). |
+
 
 - **OAuth setting** — a plugin setting of kind `oauth`; its operator value is always
   `null`, and the host injects the current access token into the settings snapshot

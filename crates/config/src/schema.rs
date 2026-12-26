@@ -292,6 +292,22 @@ pub struct LimitsConfig {
     pub budget_usd: f64,
     /// Budget window: `day` (UTC), `month` (UTC) or `total` (all retained records).
     pub budget_period: String,
+    /// LRU byte cap on cached `module.wasm` bytes (`0` = unlimited, D267/D269).
+    pub wasm_bytes_cache_mib: i64,
+    /// LRU count cap on compiled components (`0` = unlimited, D267/D269).
+    pub component_cache_max: i64,
+    /// LRU byte cap on compiled component `size_bytes` (`0` = unlimited, D267/D269).
+    pub component_cache_bytes_mib: i64,
+    /// Wasmtime on-disk precompiled cache under `<managed_dir>/cache/wasmtime` (D267).
+    pub precompiled_cache: bool,
+    /// On-disk precompiled cache soft limit in MiB (`0` = disabled, D269).
+    pub precompiled_cache_mib: i64,
+    /// Background descriptor sweep period in seconds (`0` = off, D268).
+    pub descriptor_sweep_interval_s: i64,
+    /// Max concurrent background `sync()` calls and descriptor sweeps (D268).
+    pub catalog_sync_concurrency: i64,
+    /// Wasmtime pooling allocator; off until the N=1000 benchmark wins (D269).
+    pub wasm_pooling: bool,
 }
 
 impl Default for LimitsConfig {
@@ -310,6 +326,14 @@ impl Default for LimitsConfig {
             rate_limit_rpm: 0,
             budget_usd: 0.0,
             budget_period: "month".to_string(),
+            wasm_bytes_cache_mib: 128,
+            component_cache_max: 128,
+            component_cache_bytes_mib: 256,
+            precompiled_cache: true,
+            precompiled_cache_mib: 512,
+            descriptor_sweep_interval_s: 300,
+            catalog_sync_concurrency: 4,
+            wasm_pooling: false,
         }
     }
 }
@@ -527,6 +551,14 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "rate_limit_rpm",
             "budget_usd",
             "budget_period",
+            "wasm_bytes_cache_mib",
+            "component_cache_max",
+            "component_cache_bytes_mib",
+            "precompiled_cache",
+            "precompiled_cache_mib",
+            "descriptor_sweep_interval_s",
+            "catalog_sync_concurrency",
+            "wasm_pooling",
         ],
     ),
     ("tools", &["merge", "merge_max"]),
@@ -629,7 +661,9 @@ fn expected_type(key: &str) -> Expected {
         | "require_token"
         | "update_plugins"
         | "allow_request_override"
-        | "open_browser" => Expected::Bool,
+        | "open_browser"
+        | "precompiled_cache"
+        | "wasm_pooling" => Expected::Bool,
         "default" | "allowed_hosts" | "data_tokens" | "allowed_origins" => Expected::StringArray,
         _ => Expected::Integer,
     }
@@ -788,6 +822,39 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::new(
             "limits.budget_usd",
             format!("must be a finite number >= 0, got {}", limits.budget_usd),
+        ));
+    }
+    for (key, value) in [
+        ("wasm_bytes_cache_mib", limits.wasm_bytes_cache_mib),
+        ("component_cache_max", limits.component_cache_max),
+        (
+            "component_cache_bytes_mib",
+            limits.component_cache_bytes_mib,
+        ),
+        ("precompiled_cache_mib", limits.precompiled_cache_mib),
+    ] {
+        if value < 0 {
+            return Err(ConfigError::new(
+                format!("limits.{key}"),
+                format!("must be >= 0, got {value}"),
+            ));
+        }
+    }
+    if limits.descriptor_sweep_interval_s != 0
+        && !(30..=86400).contains(&limits.descriptor_sweep_interval_s)
+    {
+        return Err(ConfigError::new(
+            "limits.descriptor_sweep_interval_s",
+            format!(
+                "must be 0 or in 30..=86400, got {}",
+                limits.descriptor_sweep_interval_s
+            ),
+        ));
+    }
+    if !(1..=64).contains(&limits.catalog_sync_concurrency) {
+        return Err(ConfigError::new(
+            "limits.catalog_sync_concurrency",
+            format!("must be in 1..=64, got {}", limits.catalog_sync_concurrency),
         ));
     }
     if !matches!(limits.budget_period.as_str(), "day" | "month" | "total") {

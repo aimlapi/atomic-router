@@ -501,6 +501,8 @@ impl Control {
                     catalog_ttl_s: 0,
                     synced_at: 0,
                     sync_error: None,
+                    descriptor_hash: String::new(),
+                    descriptor_json: None,
                 };
                 self.db
                     .apply_plugin_incompatible(&plugin)
@@ -539,6 +541,8 @@ impl Control {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let (descriptor_hash, descriptor_json_text) =
+                    atomic_router_catalog::descriptor_snapshot(&descriptor_json);
                 let plugin = PluginRow {
                     id,
                     plugin_key: key.clone(),
@@ -561,6 +565,8 @@ impl Control {
                     catalog_ttl_s: atomic_router_catalog::catalog_ttl_s_from(&descriptor_json),
                     synced_at: 0,
                     sync_error: None,
+                    descriptor_hash,
+                    descriptor_json: Some(descriptor_json_text),
                 };
                 let previous_module = if previous.is_some() {
                     std::fs::read(&module_path).ok()

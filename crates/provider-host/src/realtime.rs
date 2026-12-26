@@ -149,7 +149,7 @@ impl ProviderHost {
         deadline: Option<Duration>,
     ) -> Result<RealtimeSession, HostError> {
         let open_deadline = deadline.map(|deadline| tokio::time::Instant::now() + deadline);
-        let compiled = self.compile(plugin_key, wasm)?;
+        let compiled = self.compile_bytes(plugin_key, wasm).await?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;

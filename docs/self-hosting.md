@@ -480,6 +480,22 @@ Raw prunes never touch the rollups, so a year of spend history survives the 30-d
 window. The rollup prune runs daily and at boot; `percentiles` are limited to the raw
 window. Back up `router.sqlite3` as usual — rollups live in the same database.
 
+## Caches, lazy boot and descriptor sync (D267–D269)
+
+Wasmtime's on-disk precompiled cache lives in `<managed_dir>/cache/wasmtime` (inside the
+0700 managed tree; backups may omit it — it rebuilds automatically). `[limits]
+precompiled_cache = true` enables it with soft limit `precompiled_cache_mib = 512` MiB
+(`0` disables); `wasm_bytes_cache_mib`, `component_cache_max` and
+`component_cache_bytes_mib` bound the in-memory module/component caches (`0` = unlimited).
+Boot trusts each active plugin's persisted descriptor snapshot (`descriptor_json` /
+`descriptor_hash`) when the module sha256 and contract match, so readiness compiles no
+wasm; missing/stale snapshots and dynamic-catalog syncs run in the background bounded by
+`catalog_sync_concurrency` (1..=64, default 4), with the descriptor sweep on
+`descriptor_sweep_interval_s` (default 300, `0` = off) and the catalog sync loop on
+`catalog_check_interval_s` (default 60, `0` = off). `GET /metrics` reports the cache,
+compile, precompiled-hit/miss and pooled-instance gauges. `wasm_pooling` stays `false` by
+default (the N=1000 benchmark decides; see `scripts/bench-plugins.sh`).
+
 ## Default plugins
 
 First boot installs only the aimlapi provider

@@ -4,4 +4,4 @@
 pub mod bootstrap;
 pub mod schema;
 
-pub use schema::{Config, ConfigError, DEFAULT_CONFIG};
+pub use schema::{Config, ConfigError, DEFAULT_CONFIG, LimitsConfig};

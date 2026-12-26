@@ -1024,6 +1024,8 @@ impl ProviderHost {
 
     /// Compiles the component (or reuses the cached one for the same sha256) and performs
     /// the authoritative component-type check against `atomic-router:provider@0.4.0`.
+    /// Synchronous helper for constructors/tests; the async paths use [`Self::compile_async`].
+    #[allow(dead_code)]
     pub(crate) fn compile(
         &self,
         plugin_key: &str,
@@ -1036,6 +1038,101 @@ impl ProviderHost {
         if let Some(compiled) = self.components.get(plugin_key, &sha256) {
             return Ok(compiled);
         }
+        self.components.record_request();
+        self.components.record_miss();
+        let precompiled = crate::engine::precompiled_cache().is_some();
+        match self.compile_blocking(plugin_key, sha256, wasm, precompiled) {
+            Ok(compiled) => {
+                self.components
+                    .insert(plugin_key.to_string(), compiled.clone());
+                Ok(compiled)
+            }
+            Err(error) => {
+                self.components.record_error();
+                Err(error)
+            }
+        }
+    }
+
+    /// Async compile path (D267): cache check → per-`(plugin_key, sha256)` single-flight
+    /// gate → `spawn_blocking` compile (consults the Wasmtime on-disk cache) → bounded
+    /// LRU insert. Returns the cached compiled component when present.
+    pub async fn compile_async(
+        &self,
+        plugin_key: &str,
+        sha256: Option<&str>,
+        wasm: Arc<[u8]>,
+    ) -> Result<std::sync::Arc<Compiled>, HostError> {
+        let sha256 = match sha256.filter(|value| !value.is_empty()) {
+            Some(sha256) => sha256.to_string(),
+            None => self
+                .wasm
+                .sha_for(plugin_key, &wasm)
+                .unwrap_or_else(|| atomic_router_shared::naming::sha256_hex(&wasm)),
+        };
+        self.components.record_request();
+        if let Some(compiled) = self.components.get(plugin_key, &sha256) {
+            return Ok(compiled);
+        }
+        let gate = self.components.inflight(plugin_key, &sha256);
+        let guard = gate.lock().await;
+        if let Some(compiled) = self.components.get(plugin_key, &sha256) {
+            drop(guard);
+            self.components.release_inflight(plugin_key, &sha256);
+            return Ok(compiled);
+        }
+        self.components.record_miss();
+        let host = self.clone();
+        let key = plugin_key.to_string();
+        let sha = sha256.clone();
+        let precompiled = crate::engine::precompiled_cache().is_some();
+        let result = tokio::task::spawn_blocking(move || {
+            host.compile_blocking(&key, sha, &wasm, precompiled)
+        })
+        .await;
+        drop(guard);
+        self.components.release_inflight(plugin_key, &sha256);
+        let compiled = match result {
+            Ok(Ok(compiled)) => compiled,
+            Ok(Err(error)) => {
+                self.components.record_error();
+                return Err(error);
+            }
+            Err(error) => {
+                self.components.record_error();
+                return Err(HostError::Protocol(format!("compile task: {error}")));
+            }
+        };
+        self.components
+            .insert(plugin_key.to_string(), compiled.clone());
+        Ok(compiled)
+    }
+
+    /// Compiles `wasm` (or returns the cached entry) before acquiring an instance permit;
+    /// the `&[u8]` entry point used by `describe`, `install`, `sync` and `invoke`.
+    pub(crate) async fn compile_bytes(
+        &self,
+        plugin_key: &str,
+        wasm: &[u8],
+    ) -> Result<std::sync::Arc<Compiled>, HostError> {
+        let sha256 = self
+            .wasm
+            .sha_for(plugin_key, wasm)
+            .unwrap_or_else(|| atomic_router_shared::naming::sha256_hex(wasm));
+        if let Some(compiled) = self.components.get(plugin_key, &sha256) {
+            return Ok(compiled);
+        }
+        let bytes: Arc<[u8]> = Arc::from(wasm);
+        self.compile_async(plugin_key, Some(&sha256), bytes).await
+    }
+
+    fn compile_blocking(
+        &self,
+        plugin_key: &str,
+        sha256: String,
+        wasm: &[u8],
+        precompiled: bool,
+    ) -> Result<std::sync::Arc<Compiled>, HostError> {
         let component = wasmtime::component::Component::new(&self.engine, wasm)
             .map_err(|error| HostError::NotComponent(error.to_string()))?;
         let linker = build_linker(&self.engine).map_err(HostError::Protocol)?;
@@ -1046,15 +1143,29 @@ impl ProviderHost {
             Ok(pre) => (Some(pre), None),
             Err(error) => (None, Some(error.to_string())),
         };
-        let compiled = std::sync::Arc::new(Compiled {
+        // D267: serialize once after compile when the precompiled cache is enabled and use
+        // the artifact length; otherwise the documented `wasm.len() * 4` estimate.
+        let size_bytes = if precompiled {
+            component
+                .serialize()
+                .map(|bytes| bytes.len())
+                .unwrap_or_else(|_| wasm.len().saturating_mul(4))
+        } else {
+            wasm.len().saturating_mul(4)
+        };
+        let compiled_at_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        let _ = plugin_key;
+        Ok(std::sync::Arc::new(Compiled {
             sha256,
             component,
             pre,
             type_error,
-        });
-        self.components
-            .insert(plugin_key.to_string(), compiled.clone());
-        Ok(compiled)
+            size_bytes,
+            compiled_at_ms,
+        }))
     }
 
     /// Creates a fresh store for one call: settings snapshot, `/data` preopen, memory limit
@@ -1115,7 +1226,7 @@ impl ProviderHost {
         data_dir: &Path,
         hosts: &[String],
     ) -> Result<DescribeResult, HostError> {
-        let compiled = self.compile(plugin_key, wasm)?;
+        let compiled = self.compile_bytes(plugin_key, wasm).await?;
         let Some(pre) = compiled.pre.clone() else {
             let detail = compiled
                 .type_error
@@ -1194,7 +1305,7 @@ impl ProviderHost {
         hosts: &[String],
         budget: Duration,
     ) -> Result<(), HostError> {
-        let compiled = self.compile(plugin_key, wasm)?;
+        let compiled = self.compile_bytes(plugin_key, wasm).await?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
@@ -1238,7 +1349,7 @@ impl ProviderHost {
         data_dir: &Path,
         hosts: &[String],
     ) -> Result<(), HostError> {
-        let compiled = self.compile(plugin_key, wasm)?;
+        let compiled = self.compile_bytes(plugin_key, wasm).await?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
@@ -1311,7 +1422,7 @@ impl ProviderHost {
         invocation: &HostInvocation,
         deadline: Option<Duration>,
     ) -> Result<CallOutcome, HostError> {
-        let compiled = self.compile(plugin_key, wasm)?;
+        let compiled = self.compile_bytes(plugin_key, wasm).await?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;

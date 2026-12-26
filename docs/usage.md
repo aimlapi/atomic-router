@@ -584,6 +584,20 @@ Timeouts surface as `timeout` 504 with `details.deadline` in the admin/MCP error
 in-stream SSE error event on HTTP 200, and after the content commit `idle_ms` / `total_ms`
 expiry is an in-stream error event with code `timeout`.
 
+**Runtime scale (D267–D269).** `[limits]` bounds the in-memory plugin caches:
+`wasm_bytes_cache_mib` (128, LRU bytes of `module.wasm`), `component_cache_max` (128,
+compiled components) and `component_cache_bytes_mib` (256, compiled `size_bytes`); `0` =
+unlimited. `precompiled_cache = true` keeps Wasmtime's on-disk compiled cache under
+`<managed_dir>/cache/wasmtime` with soft limit `precompiled_cache_mib = 512` MiB (`0` =
+disabled). Boot is lazy: readiness trusts each plugin's persisted descriptor snapshot
+(`descriptor_json` + hash, same module sha256, same contract) and compiles nothing; plugins
+whose snapshot is missing/stale are described by a background sweep
+(`descriptor_sweep_interval_s = 300`, `0` = off) with concurrency
+`catalog_sync_concurrency = 4`. `GET /metrics` exposes the cache/compile/precompiled gauges
+(`atomic_router_wasm_cache_*`, `atomic_router_component_cache_*`,
+`atomic_router_component_evictions_total, atomic_router_component_compiles_total, atomic_router_precompiled_cache_hits_total, atomic_router_precompiled_cache_misses_total, atomic_router_pool_instances_live`) and `wasm_pooling = false` keeps the on-demand allocator
+unless the scale benchmark justifies pooling.
+
 ## 14. Updates
 
 The router checks its GitHub releases once a day (`[update] repo`, default

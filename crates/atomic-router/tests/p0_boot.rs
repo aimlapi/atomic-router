@@ -63,13 +63,13 @@ async fn p0_boot_first_run() {
     );
     assert_eq!(resolved.config_path, absent);
 
-    assert_eq!(db.user_version().unwrap(), 9);
+    assert_eq!(db.user_version().unwrap(), 10);
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     drop(conn);
 
     // admin.token: 64 hex chars, mode 0600, matches what the harness read.
@@ -283,7 +283,7 @@ fn p0_config_paths_bootstrap() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 9);
+    assert_eq!(version, 10);
     // The existing --config file is not overwritten with the default.
     assert!(
         std::fs::read_to_string(&h.config_path)
@@ -313,7 +313,7 @@ fn p0_store_migration_0003_adds_media_output_preserving_rows() {
         .unwrap();
     }
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 9);
+    assert_eq!(db.user_version().unwrap(), 10);
     let old = db.get_record("old").unwrap().expect("pre-0003 row kept");
     assert_eq!(old.media_output, None);
     assert_eq!(old.prompt_tokens_router, None);
@@ -325,13 +325,13 @@ fn p0_store_migrations_cascade() {
     let path = dir.path().join("router.sqlite3");
 
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 9);
+    assert_eq!(db.user_version().unwrap(), 10);
     drop(db);
     // Migrations are idempotent.
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.user_version().unwrap(), 9);
-    assert_eq!(db.migrate().unwrap(), 9);
-    assert_eq!(db.user_version().unwrap(), 9);
+    assert_eq!(db.user_version().unwrap(), 10);
+    assert_eq!(db.migrate().unwrap(), 10);
+    assert_eq!(db.user_version().unwrap(), 10);
 
     let demo = PluginRow {
         id: "local:demo".to_string(),
@@ -352,6 +352,8 @@ fn p0_store_migrations_cascade() {
         catalog_ttl_s: 0,
         synced_at: 0,
         sync_error: None,
+        descriptor_hash: String::new(),
+        descriptor_json: None,
     };
     let other = PluginRow {
         id: "local:other".to_string(),

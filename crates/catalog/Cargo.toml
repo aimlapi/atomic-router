@@ -8,6 +8,7 @@ license.workspace = true
 atomic-router-shared = { path = "../shared" }
 atomic-router-provider-host = { path = "../provider-host" }
 atomic-router-store = { path = "../store" }
+futures-util = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }

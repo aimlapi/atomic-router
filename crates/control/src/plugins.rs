@@ -18,6 +18,7 @@ use atomic_router_shared::surface::{EntryKind, PluginSource, PluginStatus, Surfa
 use atomic_router_shared::validate::{dependency_plugin_key, validate_setting_value};
 use atomic_router_store::Db;
 use atomic_router_store::rows::{PluginRow, SettingDesc};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -74,20 +75,11 @@ fn missing_settings_by_plugin(db: &Db) -> HashMap<String, Vec<String>> {
     out
 }
 
-/// Catalog row counts per plugin key: `(models, entries)`.
+/// Catalog row counts per plugin key: `(models, entries)`, one `GROUP BY` query each
+/// (D268) instead of loading every catalog row.
 fn catalog_counts_by_plugin(db: &Db) -> (HashMap<String, usize>, HashMap<String, usize>) {
-    let mut models: HashMap<String, usize> = HashMap::new();
-    if let Ok(rows) = db.list_models() {
-        for row in rows {
-            *models.entry(row.plugin_key).or_insert(0) += 1;
-        }
-    }
-    let mut entries: HashMap<String, usize> = HashMap::new();
-    if let Ok(rows) = db.list_entries() {
-        for row in rows {
-            *entries.entry(row.plugin_key).or_insert(0) += 1;
-        }
-    }
+    let models = db.model_counts_by_plugin().unwrap_or_default();
+    let entries = db.entry_counts_by_plugin().unwrap_or_default();
     (models, entries)
 }
 
@@ -159,10 +151,12 @@ pub(crate) fn plugin_json_single(
     plugin: &PluginRow,
 ) -> Value {
     let all = db.list_plugins().unwrap_or_default();
-    let missing_settings = missing_settings_by_plugin(db)
-        .remove(&plugin.plugin_key)
+    let missing_settings = db
+        .missing_required_settings(&plugin.plugin_key)
         .unwrap_or_default();
-    let (mut models, mut entries) = catalog_counts_by_plugin(db);
+    // Per-plugin `COUNT(*)` (D268) instead of full-catalog scans.
+    let models_count = db.model_count(&plugin.plugin_key).unwrap_or(0);
+    let entries_count = db.entry_count(&plugin.plugin_key).unwrap_or(0);
     let update = db
         .get_plugin_update(&plugin.plugin_key)
         .ok()
@@ -173,8 +167,8 @@ pub(crate) fn plugin_json_single(
         plugin,
         &all,
         missing_settings,
-        models.remove(&plugin.plugin_key).unwrap_or(0),
-        entries.remove(&plugin.plugin_key).unwrap_or(0),
+        models_count,
+        entries_count,
         update,
     )
 }
@@ -1440,6 +1434,8 @@ impl Control {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
+        let (descriptor_hash, descriptor_json_text) =
+            catalog::descriptor_snapshot(&node.descriptor);
         let plugin = PluginRow {
             id,
             plugin_key: node.key.clone(),
@@ -1459,6 +1455,8 @@ impl Control {
             catalog_ttl_s: catalog::catalog_ttl_s_from(&node.descriptor),
             synced_at: 0,
             sync_error: None,
+            descriptor_hash,
+            descriptor_json: Some(descriptor_json_text),
         };
         let plugin_dir = self.managed_dir.join("plugins").join(&node.slug);
         let data_dir = plugin_dir.join("data");
@@ -2297,6 +2295,8 @@ impl Control {
                     catalog_ttl_s: 0,
                     synced_at: 0,
                     sync_error: None,
+                    descriptor_hash: String::new(),
+                    descriptor_json: None,
                 };
                 self.db
                     .apply_plugin_incompatible(&plugin)
@@ -2366,6 +2366,8 @@ impl Control {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let (descriptor_hash, descriptor_json_text) =
+                    catalog::descriptor_snapshot(&descriptor_json);
                 let plugin = PluginRow {
                     id: plugin_id,
                     plugin_key: key.clone(),
@@ -2385,6 +2387,8 @@ impl Control {
                     catalog_ttl_s: catalog::catalog_ttl_s_from(&descriptor_json),
                     synced_at: previous.as_ref().map(|p| p.synced_at).unwrap_or(0),
                     sync_error: None,
+                    descriptor_hash,
+                    descriptor_json: Some(descriptor_json_text),
                 };
                 let previous_module = if previous.is_some() {
                     std::fs::read(&module_path).ok()
@@ -2617,13 +2621,110 @@ impl Control {
     pub async fn describe_plugin(&self, plugin_id: &str) -> Result<Value, RouterError> {
         self.refresh_plugin_inner(plugin_id, false).await
     }
+    /// True when the persisted descriptor snapshot is trusted for this plugin: active,
+    /// contract equals the host contract, `descriptor_json` parses and its canonical hash
+    /// matches `descriptor_hash`, and the module file bytes hash to `plugin.sha256` (D268).
+    pub fn snapshot_valid(&self, plugin: &PluginRow) -> bool {
+        if plugin.status != PluginStatus::Active {
+            return false;
+        }
+        if plugin.contract != atomic_router_provider_host::bindings::CONTRACT
+            || plugin.descriptor_hash.is_empty()
+        {
+            return false;
+        }
+        let Some(json) = plugin.descriptor_json.as_deref() else {
+            return false;
+        };
+        let Ok(descriptor) = serde_json::from_str::<Value>(json) else {
+            return false;
+        };
+        let (hash, _) = catalog::descriptor_snapshot(&descriptor);
+        if hash != plugin.descriptor_hash {
+            return false;
+        }
+        let module_path = self
+            .managed_dir
+            .join("plugins")
+            .join(&plugin.slug)
+            .join("module.wasm");
+        let Ok(bytes) = std::fs::read(&module_path) else {
+            return false;
+        };
+        naming::sha256_hex(&bytes) == plugin.sha256
+    }
+
+    /// Active plugins whose persisted descriptor snapshot is missing or stale (module
+    /// changed, contract bumped, corrupted snapshot): candidates for the background sweep.
+    pub fn plugins_needing_describe(&self) -> Vec<PluginRow> {
+        self.db
+            .list_plugins()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|plugin| plugin.status == PluginStatus::Active && !self.snapshot_valid(plugin))
+            .collect()
+    }
+
+    /// Restores a plugin's catalog from its persisted descriptor snapshot without compiling
+    /// wasm (boot fast path, D268); `apply_descriptor` skips the catalog write when nothing
+    /// changed. Returns the updated row, or `None` when the snapshot is unusable.
+    pub fn restore_from_snapshot(
+        &self,
+        plugin: &PluginRow,
+    ) -> Option<Result<PluginRow, RouterError>> {
+        let json = plugin.descriptor_json.as_deref()?;
+        let descriptor: Value = serde_json::from_str(json).ok()?;
+        let now = now_ms();
+        Some(catalog::apply_descriptor(
+            &self.db,
+            plugin,
+            &descriptor,
+            &plugin.sha256,
+            now,
+            plugin.synced_at,
+            plugin.sync_error.clone(),
+        ))
+    }
+
+    /// One background descriptor sweep pass (D268): describe every active plugin whose
+    /// snapshot is missing/stale, at most `concurrency` concurrent describes, per-plugin
+    /// locks only. Failures mark `status = error` exactly as a boot describe would.
+    pub async fn sweep_describe(&self, concurrency: usize) {
+        let plugins = self.plugins_needing_describe();
+        if plugins.is_empty() {
+            return;
+        }
+        tracing::info!(
+            plugins = plugins.len(),
+            concurrency = concurrency.max(1),
+            "descriptor sweep"
+        );
+        futures_util::stream::iter(plugins)
+            .for_each_concurrent(concurrency.max(1), |plugin| async move {
+                match self.describe_plugin(&plugin.id).await {
+                    Err(error) => {
+                        tracing::warn!(plugin = %plugin.id, error = %error, "descriptor sweep failed");
+                    }
+                    Ok(value) if value["status"] == "error" => {
+                        tracing::warn!(
+                            plugin = %plugin.id,
+                            status_error = value["status_error"].as_str().unwrap_or_default(),
+                            "descriptor sweep failed"
+                        );
+                    }
+                    Ok(_) => {}
+                }
+            })
+            .await;
+    }
 
     async fn refresh_plugin_inner(
         &self,
         plugin_id: &str,
         sync_dynamic: bool,
     ) -> Result<Value, RouterError> {
-        let _lifecycle = self.lifecycle.lock().await;
+        // D268: describe/sync run under the per-plugin lock only (no global lifecycle lock
+        // held across `describe()`/`sync()`).
         let now = now_ms();
         let plugin = self
             .db
@@ -2669,7 +2770,7 @@ impl Control {
                     &self.db,
                     &plugin,
                     &descriptor_json,
-                    &wasm.bytes,
+                    &wasm.sha256,
                     now,
                     plugin.synced_at,
                     None,

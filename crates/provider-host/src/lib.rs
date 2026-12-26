@@ -7,7 +7,7 @@ pub mod host_api;
 pub mod invoke;
 pub mod pool;
 
-pub use pool::WasmModule;
+pub use pool::{CacheStats, Compiled, WasmModule};
 pub mod realtime;
 
 use std::collections::BTreeMap;
@@ -148,15 +148,21 @@ fn build_http_client(connect_ms: u64) -> reqwest::Client {
 
 impl ProviderHost {
     pub fn new(config: HostConfig, settings: Arc<dyn SettingsSource>) -> Result<Self, HostError> {
-        let engine = engine::build_engine().map_err(HostError::Protocol)?;
+        let engine = engine::build_engine_default()?;
+        let limits = atomic_router_config::LimitsConfig::default();
         let pool = Arc::new(pool::Pool::new(config.max_instances));
         Ok(Self {
             engine,
             config,
             settings,
             pool,
-            components: Arc::new(pool::ComponentCache::new()),
-            wasm: Arc::new(pool::WasmCache::new()),
+            components: Arc::new(pool::ComponentCache::new(
+                limits.component_cache_max.max(0) as usize,
+                limits.component_cache_bytes_mib.max(0) as usize * 1024 * 1024,
+            )),
+            wasm: Arc::new(pool::WasmCache::new(
+                limits.wasm_bytes_cache_mib.max(0) as usize * 1024 * 1024,
+            )),
             dependencies: Arc::new(NoDependencies),
             connect_ms: DEFAULT_CONNECT_MS,
             http_client: build_http_client(DEFAULT_CONNECT_MS),
@@ -169,6 +175,70 @@ impl ProviderHost {
         self.connect_ms = connect_ms;
         self.http_client = build_http_client(connect_ms);
         self
+    }
+
+    /// Builds a host with the boot `[limits]` cache/engine settings and the managed
+    /// directory for the on-disk precompiled cache (D267, D269). The engine is process-wide:
+    /// the first constructor in the process wins.
+    pub fn new_with_limits(
+        config: HostConfig,
+        settings: Arc<dyn SettingsSource>,
+        limits: &atomic_router_config::LimitsConfig,
+        managed_dir: &Path,
+    ) -> Result<Self, HostError> {
+        let engine = engine::build_engine(limits, managed_dir)?;
+        let pool = Arc::new(pool::Pool::new(config.max_instances));
+        Ok(Self {
+            engine,
+            config,
+            settings,
+            pool,
+            components: Arc::new(pool::ComponentCache::new(
+                limits.component_cache_max.max(0) as usize,
+                limits.component_cache_bytes_mib.max(0) as usize * 1024 * 1024,
+            )),
+            wasm: Arc::new(pool::WasmCache::new(
+                limits.wasm_bytes_cache_mib.max(0) as usize * 1024 * 1024,
+            )),
+            dependencies: Arc::new(NoDependencies),
+            connect_ms: DEFAULT_CONNECT_MS,
+            http_client: build_http_client(DEFAULT_CONNECT_MS),
+        })
+    }
+
+    /// A snapshot of the in-memory caches, compile counters, precompiled cache hits/misses
+    /// and live pooled instances (`/metrics`, D267).
+    pub fn cache_stats(&self) -> CacheStats {
+        let (wasm_entries, wasm_bytes, wasm_evictions) = self.wasm.stats();
+        let (
+            component_entries,
+            component_bytes,
+            component_evictions,
+            compile_requests,
+            compile_misses,
+            compile_errors,
+        ) = self.components.stats();
+        let (precompiled_hits, precompiled_misses) = engine::precompiled_cache()
+            .map(|cache| (cache.cache_hits() as u64, cache.cache_misses() as u64))
+            .unwrap_or((0, 0));
+        let instances_live = self
+            .engine
+            .pooling_allocator_metrics()
+            .map(|metrics| metrics.component_instances());
+        CacheStats {
+            wasm_entries,
+            wasm_bytes,
+            wasm_evictions,
+            component_entries,
+            component_bytes,
+            component_evictions,
+            compile_requests,
+            compile_misses,
+            compile_errors,
+            precompiled_hits,
+            precompiled_misses,
+            instances_live,
+        }
     }
 
     /// The shared `http-fetch` client (connect timeout `connect_ms`).

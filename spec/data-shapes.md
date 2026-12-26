@@ -268,8 +268,14 @@ Raw-only features (percentiles, sub-hour detail) are limited to the raw window.
 **Migration 0006 (D248).** `0006_timeout_ms.sql` adds the nullable `timeout_ms INTEGER`
 column to `models` and `entries` (`ALTER TABLE … ADD COLUMN timeout_ms INTEGER`): `NULL`
 uses the surface's global timeout key, `> 0` is the entry's attempt deadline (capped by
-`total_ms` and 30 days), `0` = no deadline (D248). No backfill. The schema version
-(`PRAGMA user_version`) is **6**.
+`total_ms` and 30 days), `0` = no deadline (D248). No backfill.
+
+**Migration 0010 (D268).** `0010_descriptor_snapshot.sql` adds `plugins.descriptor_hash
+TEXT NOT NULL DEFAULT ''` and `plugins.descriptor_json TEXT` (the persisted canonical
+descriptor snapshot, trusted on boot when its hash, the module sha256 and the contract
+match) and `CREATE INDEX plugins_due_sync ON plugins(status, catalog_ttl_s, synced_at)`
+for the due-time catalog sync query. The schema version (`PRAGMA user_version`) is **10**
+after all v0.5 migrations (0007–0010).
 
 **Migration 0009 (D271).** `0009_oauth.sql` adds the host-managed OAuth tables:
 `oauth_grants` (one row per `(plugin_key, name)`; `issuer`, `token_endpoint`,
@@ -324,7 +330,9 @@ address); `[database] path` is empty; `[paths] managed_dir` is neither
 absolute nor `~`-rooted; `[plugins] default` is not an array of plugin-id strings;
 `[limits] rate_limit_rpm` < 0; `[limits] budget_usd` negative or non-finite, or
 `budget_period` outside `"day"`/`"month"`/`"total"` (D141); `[limits] catalog_check_interval_s` < 0
-(D147); `[tools] merge` outside `"all"`/`"matching"`/`"off"` (D140) or `[tools] merge_max`
+(D147); `[limits] wasm_bytes_cache_mib`/`component_cache_max`/`component_cache_bytes_mib`/
+`precompiled_cache_mib` < 0, `descriptor_sweep_interval_s` neither `0` nor `30..=86400`,
+or `catalog_sync_concurrency` outside `1..=64` (D268, D269); `[tools] merge` outside `"all"`/`"matching"`/`"off"` (D140) or `[tools] merge_max`
 outside `0..=1024` (D147); an `[mcp] allowed_hosts` entry is not `host`/`host:port`
 (IPv6 bracketed, no scheme/path); an `[auth] data_tokens` entry is shorter than 8 ASCII
 graphic characters or contains whitespace; `[mcp] require_token = true` with an empty
@@ -381,6 +389,14 @@ catalog_check_interval_s = 60   # background sync loop period (D147); 0 = loop d
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
 budget_usd              = 0.0 # 0 = unlimited; spend cap in USD per budget_period (D141)
 budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (all retained records) (D141)
+wasm_bytes_cache_mib     = 128   # LRU byte cap on cached module.wasm bytes; 0 = unlimited (D267, D269)
+component_cache_max      = 128   # LRU count cap on compiled components; 0 = unlimited (D267, D269)
+component_cache_bytes_mib = 256  # LRU byte cap on compiled component size_bytes; 0 = unlimited (D267, D269)
+precompiled_cache        = true  # Wasmtime on-disk cache under <managed_dir>/cache/wasmtime (D267)
+precompiled_cache_mib    = 512   # on-disk cache soft limit MiB; 0 = disabled (D269)
+descriptor_sweep_interval_s = 300 # background descriptor sweep period; 0 = off; 30..=86400 (D268)
+catalog_sync_concurrency = 4     # max concurrent background sync()/descriptor sweeps; 1..=64 (D268)
+wasm_pooling             = false # Wasmtime pooling allocator; off until the N=1000 benchmark wins (D269)
 
 [tools]                    # catalog entry merge into chat `tools` (D88, D140, D147)
 merge = "matching"         # "matching" (default) | "all" | "off"
@@ -1682,7 +1698,7 @@ start; D55, D89, D109).
 | managed directory | `~/.atomic-router` | D71 |
 | database | `~/.atomic-router/router.sqlite3` | D71 |
 | timeouts | `keepalive_ms` 15000 (0 or 1000..=300000), `first_event_ms` 2700000, `idle_ms` 2700000, `nonstream_ms` 1200000, `total_ms` 0 (unlimited; was 600000 before D248), `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000, `sync_ms` 180000, `connect_ms` 10000, `allow_request_override` false; 0 disables, max 30 days (scopes, keepalive frames and overrides in §2) | D59, D82, D147, D248 |
-| limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 5000, `memory_mib` 256, `refresh_min_interval_ms` 10000, `catalog_check_interval_s` 60 (0 = background sync loop off), `rate_limit_rpm` 0, `budget_usd` 0.0 (unlimited), `budget_period` `"month"` | D59, D61, D77, D82, D136, D141, D147 |
+| limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 5000, `memory_mib` 256, `refresh_min_interval_ms` 10000, `catalog_check_interval_s` 60 (0 = background sync loop off), `rate_limit_rpm` 0, `budget_usd` 0.0 (unlimited), `budget_period` `"month"`, `wasm_bytes_cache_mib` 128, `component_cache_max` 128, `component_cache_bytes_mib` 256, `precompiled_cache` true, `precompiled_cache_mib` 512, `descriptor_sweep_interval_s` 300, `catalog_sync_concurrency` 4, `wasm_pooling` false | D59, D61, D77, D82, D136, D141, D147, D267–D269 |
 | catalog tool merge | `[tools] merge = "matching"`, `merge_max = 32` (`all` / `matching` / `off`; at most `merge_max` entries after filtering, 0 = uncapped; `X-Atomic-Router-Merged-Tools` header) | D88, D140, D147, D205 |
 | descriptor caps | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 16 MiB descriptor JSON | D84, D147, D148 |
 | dynamic catalog | `catalog_ttl_s = 0` (static; plugins that sync set 86400), background check every 60 s, `sync_ms` 180000 | D147 |

@@ -9,7 +9,7 @@ use crate::catalog::{plugin_fts_names, refresh_plugin_fts_tx, remove_plugin_fts_
 use crate::rows::{EntryRow, ModelRow, PluginRow, SettingDesc, SkillRow};
 use crate::{Db, Result};
 
-const SELECT_PLUGIN: &str = "SELECT id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error FROM plugins";
+const SELECT_PLUGIN: &str = "SELECT id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error, descriptor_hash, descriptor_json FROM plugins";
 
 impl Db {
     /// Inserts a fresh plugin record (errors on a duplicate key, slug or id).
@@ -75,6 +75,30 @@ impl Db {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// Active dynamic plugins whose catalog is due for a `sync()` at `now_ms`, oldest
+    /// `synced_at` first, at most `limit` rows: the `plugins_due_sync` index query (D268).
+    pub fn plugins_due_sync(&self, now_ms: i64, limit: usize) -> Result<Vec<PluginRow>> {
+        let conn = self.lock();
+        let sql = format!(
+            "{SELECT_PLUGIN} WHERE status = 'active' AND catalog_ttl_s > 0 AND synced_at + catalog_ttl_s * 1000 <= ?1 ORDER BY synced_at ASC LIMIT ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![now_ms, limit as i64], PluginRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Active plugins whose `described_at` is older than `cutoff_ms`, oldest first
+    /// (`lazy_refresh` query without a full plugin scan; D268).
+    pub fn plugins_due_describe(&self, cutoff_ms: i64) -> Result<Vec<PluginRow>> {
+        let conn = self.lock();
+        let sql = format!(
+            "{SELECT_PLUGIN} WHERE status = 'active' AND described_at <= ?1 ORDER BY described_at ASC"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![cutoff_ms], PluginRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Deletes the plugin row; `settings`, `models`, `entries` and `skills` cascade on
     /// `plugin_key` and the FTS index is resynced in the same transaction.
     pub fn delete_plugin(&self, plugin_key: &str) -> Result<bool> {
@@ -100,8 +124,8 @@ fn insert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
     let hosts = serde_json::to_string(&plugin.hosts)?;
     let dependencies = serde_json::to_string(&plugin.dependencies)?;
     conn.execute(
-        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error, descriptor_hash, descriptor_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![
             &plugin.id,
             &plugin.plugin_key,
@@ -121,6 +145,8 @@ fn insert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
             plugin.catalog_ttl_s,
             plugin.synced_at,
             plugin.sync_error.as_deref(),
+            &plugin.descriptor_hash,
+            plugin.descriptor_json.as_deref(),
         ],
     )?;
     Ok(())
@@ -365,8 +391,8 @@ fn upsert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
     let hosts = serde_json::to_string(&plugin.hosts)?;
     let dependencies = serde_json::to_string(&plugin.dependencies)?;
     conn.execute(
-        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+        "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error, descriptor_hash, descriptor_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
          ON CONFLICT(plugin_key) DO UPDATE SET
            id = excluded.id,
            slug = excluded.slug,
@@ -384,7 +410,9 @@ fn upsert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
            dependencies = excluded.dependencies,
            catalog_ttl_s = excluded.catalog_ttl_s,
            synced_at = excluded.synced_at,
-           sync_error = excluded.sync_error",
+           sync_error = excluded.sync_error,
+           descriptor_hash = excluded.descriptor_hash,
+           descriptor_json = excluded.descriptor_json",
         params![
             &plugin.id,
             &plugin.plugin_key,
@@ -404,6 +432,8 @@ fn upsert_plugin_conn(conn: &rusqlite::Connection, plugin: &PluginRow) -> Result
             plugin.catalog_ttl_s,
             plugin.synced_at,
             plugin.sync_error.as_deref(),
+            &plugin.descriptor_hash,
+            plugin.descriptor_json.as_deref(),
         ],
     )?;
     Ok(())
@@ -661,6 +691,8 @@ mod tests {
             catalog_ttl_s: 3600,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         };
         db.insert_plugin(&plugin).unwrap();
         let loaded = db.get_plugin("local:demo").unwrap().unwrap();

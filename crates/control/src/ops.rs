@@ -56,6 +56,75 @@ impl Control {
         out.push_str("# HELP atomic_router_entries Catalog tool/media entries.\n");
         out.push_str("# TYPE atomic_router_entries gauge\n");
         out.push_str(&format!("atomic_router_entries {}\n", metrics.entries));
+        let cache = self.host.cache_stats();
+        let gauge = |out: &mut String, name: &str, help: &str, kind: &str, value: String| {
+            out.push_str(&format!("# HELP {name} {help}\n"));
+            out.push_str(&format!("# TYPE {name} {kind}\n"));
+            out.push_str(&format!("{name} {value}\n"));
+        };
+        gauge(
+            &mut out,
+            "atomic_router_wasm_cache_bytes",
+            "Bytes of cached module.wasm bytes.",
+            "gauge",
+            cache.wasm_bytes.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_wasm_cache_entries",
+            "Entries in the bounded wasm byte LRU.",
+            "gauge",
+            cache.wasm_entries.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_component_cache_bytes",
+            "Bytes of compiled components in the bounded component LRU.",
+            "gauge",
+            cache.component_bytes.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_component_cache_entries",
+            "Entries in the bounded component LRU.",
+            "gauge",
+            cache.component_entries.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_component_evictions_total",
+            "Compiled components evicted from the component LRU.",
+            "counter",
+            cache.component_evictions.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_component_compiles_total",
+            "Component compiles (cache misses) performed.",
+            "counter",
+            cache.compile_misses.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_precompiled_cache_hits_total",
+            "Wasmtime on-disk precompiled cache hits.",
+            "counter",
+            cache.precompiled_hits.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_precompiled_cache_misses_total",
+            "Wasmtime on-disk precompiled cache misses.",
+            "counter",
+            cache.precompiled_misses.to_string(),
+        );
+        gauge(
+            &mut out,
+            "atomic_router_pool_instances_live",
+            "Live pooled component instances (0 when the pooling allocator is off).",
+            "gauge",
+            cache.instances_live.unwrap_or(0).to_string(),
+        );
         let budget = self.budget_status()?;
         let period = budget["period"].as_str().unwrap_or("month");
         out.push_str("# HELP atomic_router_budget_usd Configured spend cap in USD per period (0 = unlimited).\n");

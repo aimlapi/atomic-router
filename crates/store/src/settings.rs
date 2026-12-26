@@ -110,6 +110,17 @@ impl Db {
     }
 
     /// One setting row by `plugins.id` or `plugins.plugin_key` and setting name.
+    /// Required setting names of one plugin with neither an operator value nor a default,
+    /// ordered by name (`WHERE plugin_key = ?1`; per-plugin instead of a full scan, D268).
+    pub fn missing_required_settings(&self, plugin_key: &str) -> Result<Vec<String>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT name FROM settings WHERE plugin_key = ?1 AND required = 1 AND value IS NULL AND default_value IS NULL ORDER BY name ASC",
+        )?;
+        let rows = stmt.query_map(params![plugin_key], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<String>>>()?)
+    }
+
     pub fn get_setting(&self, id_or_key: &str, name: &str) -> Result<Option<SettingRow>> {
         let conn = self.lock();
         let sql = format!(

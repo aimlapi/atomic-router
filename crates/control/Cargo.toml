@@ -13,6 +13,7 @@ atomic-router-shared = { path = "../shared" }
 atomic-router-store = { path = "../store" }
 atomic-router-update = { path = "../update" }
 axum = { workspace = true }
+futures-util = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
 schemars = { workspace = true }
 semver = { workspace = true }

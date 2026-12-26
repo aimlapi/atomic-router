@@ -12,6 +12,7 @@ use atomic_router_shared::error::RouterError;
 use atomic_router_shared::surface::PluginStatus;
 use atomic_router_store::Db;
 use atomic_router_store::rows::PluginRow;
+use futures_util::StreamExt;
 
 use crate::apply_descriptor;
 use crate::internal as catalog_internal;
@@ -91,15 +92,10 @@ pub async fn lazy_refresh(
     min_interval_ms: u64,
     now_ms: i64,
 ) -> Result<bool, RouterError> {
-    let plugins = db.list_plugins().map_err(catalog_internal)?;
+    let cutoff = now_ms.saturating_sub(min_interval_ms as i64);
+    let plugins = db.plugins_due_describe(cutoff).map_err(catalog_internal)?;
     let mut refreshed = false;
     for plugin in plugins {
-        if plugin.status != PluginStatus::Active {
-            continue;
-        }
-        if now_ms.saturating_sub(plugin.described_at) < min_interval_ms as i64 {
-            continue;
-        }
         let lock = plugin_lock(&plugin.plugin_key);
         let _guard = lock.lock().await;
         // Another request may have refreshed this plugin while we queued behind it.
@@ -140,11 +136,45 @@ async fn refresh_plugin(
         .await
     {
         Ok(DescribeResult::Descriptor(descriptor_json)) => {
+            // A re-describe can repair catalog rows deleted out of band: force the
+            // catalog write when the stored row counts no longer match the descriptor
+            // (the unchanged-snapshot fast path would otherwise skip it).
+            let expected_models = descriptor_json
+                .get("models")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            let expected_entries = descriptor_json
+                .get("entries")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            let expected_skills = descriptor_json
+                .get("skills")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+                .unwrap_or(0);
+            let catalog_mismatch = db
+                .model_count(&plugin.plugin_key)
+                .map(|count| count != expected_models)
+                .unwrap_or(true)
+                || db
+                    .entry_count(&plugin.plugin_key)
+                    .map(|count| count != expected_entries)
+                    .unwrap_or(true)
+                || db
+                    .list_skills_for_plugin(&plugin.plugin_key)
+                    .map(|rows| rows.len() != expected_skills)
+                    .unwrap_or(true);
+            let mut effective = plugin.clone();
+            if catalog_mismatch {
+                effective.descriptor_hash.clear();
+            }
             match apply_descriptor(
                 db,
-                plugin,
+                &effective,
                 &descriptor_json,
-                &wasm.bytes,
+                &wasm.sha256,
                 now_ms,
                 plugin.synced_at,
                 plugin.sync_error.clone(),
@@ -243,7 +273,7 @@ pub async fn sync_and_ingest(
         db,
         plugin,
         &descriptor_json,
-        &wasm.bytes,
+        &wasm.sha256,
         now_ms,
         synced_at,
         None,
@@ -257,77 +287,84 @@ pub async fn sync_and_ingest(
     }
 }
 
-/// The background `catalog_sync_loop` (D147, D185): runs one pass immediately, then every
-/// `interval_s` seconds (`0` disables the loop), or immediately when `wake` is notified
-/// (`admin_settings_set` on a dynamic plugin): for each active plugin with
-/// `catalog_ttl_s > 0` and `now - synced_at >= catalog_ttl_s * 1000`, single flight,
-/// `sync()` → `describe()` → ingest; failures log WARN and set `sync_error`.
+/// Deterministic pseudo-random jitter in `0.9..=1.1` (no extra dependency).
+fn jitter_factor() -> f64 {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.subsec_nanos() as u64)
+        .unwrap_or(0);
+    0.9 + (nanos % 201) as f64 / 1000.0
+}
+
+/// The background `catalog_sync_loop` (D147, D185, D268): runs one due-time pass
+/// immediately, then sleeps `interval_s` (±10 % jitter) between passes (`0` disables the
+/// loop), or runs immediately when `wake` is notified (`admin_settings_set` on a dynamic
+/// plugin). Only due rows are queried (`plugins_due_sync`), at most
+/// `catalog_sync_concurrency` syncs run concurrently, and no global lifecycle lock is held
+/// across a `sync()`.
 pub fn spawn_catalog_sync_loop(
     db: Arc<Db>,
     host: Arc<ProviderHost>,
     managed_dir: PathBuf,
     interval_s: u64,
-    lifecycle: Arc<tokio::sync::Mutex<()>>,
+    concurrency: usize,
     wake: Arc<tokio::sync::Notify>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         if interval_s == 0 {
             return;
         }
-        let period = Duration::from_secs(interval_s.max(1));
-        let mut ticker = tokio::time::interval(period);
-        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let base = Duration::from_secs(interval_s.max(1));
         loop {
+            sync_stale_plugins(&db, &host, &managed_dir, concurrency).await;
+            let delay = base.mul_f64(jitter_factor());
             tokio::select! {
-                _ = ticker.tick() => {}
+                _ = tokio::time::sleep(delay) => {}
                 _ = wake.notified() => {}
             }
-            sync_stale_plugins(&db, &host, &managed_dir, &lifecycle).await;
         }
     })
 }
 
-/// One pass of the background sync loop (exposed for tests).
+/// One pass of the background sync loop (exposed for tests): `plugins_due_sync` query,
+/// bounded concurrency `concurrency` (semaphore-sized via `for_each_concurrent`),
+/// per-plugin lock in `sync_and_ingest`, no global lifecycle lock.
 pub async fn sync_stale_plugins(
     db: &Db,
     host: &ProviderHost,
     managed_dir: &Path,
-    lifecycle: &tokio::sync::Mutex<()>,
+    concurrency: usize,
 ) {
-    let plugins = match db.list_plugins() {
+    let now = now_ms();
+    let concurrency = concurrency.max(1);
+    let limit = concurrency.saturating_mul(16).max(1);
+    let plugins = match db.plugins_due_sync(now, limit) {
         Ok(plugins) => plugins,
         Err(error) => {
-            tracing::warn!(error = %error, "catalog sync loop: list plugins failed");
+            tracing::warn!(error = %error, "catalog sync loop: due plugin query failed");
             return;
         }
     };
-    let now = now_ms();
-    for plugin in plugins {
-        if plugin.status != PluginStatus::Active || plugin.catalog_ttl_s <= 0 {
-            continue;
-        }
-        let ttl_ms = plugin.catalog_ttl_s.saturating_mul(1000);
-        if now.saturating_sub(plugin.synced_at) < ttl_ms {
-            continue;
-        }
-        let _lifecycle = lifecycle.lock().await;
-        let Some(current) = db.get_plugin(&plugin.plugin_key).ok().flatten() else {
-            continue;
-        };
-        if current.status != PluginStatus::Active || current.catalog_ttl_s <= 0 {
-            continue;
-        }
-        let now = now_ms();
-        let ttl_ms = current.catalog_ttl_s.saturating_mul(1000);
-        if now.saturating_sub(current.synced_at) < ttl_ms {
-            continue;
-        }
-        if let Err(error) = sync_and_ingest(db, host, managed_dir, &current, now).await {
-            tracing::warn!(plugin = %current.id, error = %error, "catalog sync failed");
-        } else {
-            tracing::debug!(plugin = %current.id, "catalog sync ok");
-        }
-    }
+    futures_util::stream::iter(plugins)
+        .for_each_concurrent(concurrency, |plugin| async move {
+            let Some(current) = db.get_plugin(&plugin.plugin_key).ok().flatten() else {
+                return;
+            };
+            if current.status != PluginStatus::Active || current.catalog_ttl_s <= 0 {
+                return;
+            }
+            let now = now_ms();
+            let ttl_ms = current.catalog_ttl_s.saturating_mul(1000);
+            if now.saturating_sub(current.synced_at) < ttl_ms {
+                return;
+            }
+            if let Err(error) = sync_and_ingest(db, host, managed_dir, &current, now).await {
+                tracing::warn!(plugin = %current.id, error = %error, "catalog sync failed");
+            } else {
+                tracing::debug!(plugin = %current.id, "catalog sync ok");
+            }
+        })
+        .await;
 }
 
 fn mark_incompatible(

@@ -60,6 +60,15 @@ catalog_check_interval_s = 60   # background sync loop period (D147); 0 = loop d
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
 budget_usd              = 0.0 # 0 = unlimited; spend cap in USD per budget_period (D141)
 budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (all retained records) (D141)
+# --- runtime scale: bounded plugin caches, precompiled cache, lazy boot (D267, D268, D269) ---
+wasm_bytes_cache_mib     = 128   # LRU byte cap on cached module.wasm bytes; 0 = unlimited
+component_cache_max      = 128   # LRU count cap on compiled components; 0 = unlimited
+component_cache_bytes_mib = 256  # LRU byte cap on compiled component size_bytes; 0 = unlimited
+precompiled_cache        = true  # Wasmtime on-disk precompiled cache under <managed_dir>/cache/wasmtime
+precompiled_cache_mib    = 512   # on-disk cache soft limit in MiB; 0 = disabled
+descriptor_sweep_interval_s = 300 # background descriptor sweep period; 0 = off; otherwise 30..=86400
+catalog_sync_concurrency = 4     # max concurrent background sync()/descriptor-sweep tasks; 1..=64
+wasm_pooling             = false # Wasmtime pooling allocator; off until the N=1000 benchmark wins
 
 [tools]                    # catalog entry merge into chat `tools` (D88, D140, D147)
 merge = "matching"         # "matching" (default) | "all" | "off"; entries whose name/tags match request words

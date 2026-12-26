@@ -3,7 +3,7 @@
 //! defaults surface, 39 admin ops exist (25 base + 4 plugin updates + 6 registries +
 //! 4 oauth; no telemetry ops), MCP `tools/list` lists exactly those 39 `admin_*` tools,
 //! boot installs only the configured default plugin ids, and the database schema migrated
-//! through 0009.
+//! through 0010.
 
 mod harness;
 mod support;
@@ -268,10 +268,10 @@ async fn p25_update_info_reflects_config_and_store_schema_is_6() {
     assert!(info["latest"].is_null(), "{info}");
     assert_eq!(info["staged"], false);
 
-    // Schema: user_version 9 (0005 analytics + 0006 timeout_ms + 0007 registries
-    // + 0008 plugin_updates + 0009 oauth).
+    // Schema: user_version 10 (0005 analytics + 0006 timeout_ms + 0007 registries
+    // + 0008 plugin_updates + 0009 oauth + 0010 descriptor_snapshot).
     let db = harness::open_db(&h);
-    assert_eq!(db.user_version().unwrap(), 9);
+    assert_eq!(db.user_version().unwrap(), 10);
     drop(db);
     let conn = rusqlite::Connection::open(&h.database_path).expect("open db");
     let model_timeout: i64 = conn

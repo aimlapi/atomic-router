@@ -8,6 +8,7 @@
 //! last URI segment, and the file manifest must list that exact `SKILL.md` URI.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use rmcp::model::{
@@ -196,6 +197,18 @@ fn build_skill(
 /// Every plugin skill as a SEP-2640 `Skill`, ordered by URI.
 pub fn plugin_skills(state: &McpState) -> Result<Vec<Skill>, RouterError> {
     let db = state.catalog.db();
+    let generation = {
+        let cache = state
+            .skills_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_generation, skills)) = cache.as_ref()
+            && *cached_generation == db.catalog_generation()
+        {
+            return Ok((**skills).clone());
+        }
+        db.catalog_generation()
+    };
     let slugs: HashMap<String, String> = db
         .list_plugins()
         .map_err(internal)?
@@ -218,6 +231,11 @@ pub fn plugin_skills(state: &McpState) -> Result<Vec<Skill>, RouterError> {
         }
     }
     skills.sort_by(|a, b| a.uri.cmp(&b.uri));
+    let mut cache = state
+        .skills_cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *cache = Some((generation, Arc::new(skills.clone())));
     Ok(skills)
 }
 

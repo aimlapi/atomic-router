@@ -104,6 +104,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         }
     }
 
@@ -184,6 +186,8 @@ mod all_assets_tests {
                     catalog_ttl_s: 0,
                     synced_at: 0,
                     sync_error: None,
+                    descriptor_hash: String::new(),
+                    descriptor_json: None,
                 }
             })
             .collect();

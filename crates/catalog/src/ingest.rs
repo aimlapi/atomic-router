@@ -140,32 +140,64 @@ pub fn catalog_ttl_s_from(descriptor: &Value) -> i64 {
         .unwrap_or(0)
 }
 
+/// Canonical descriptor snapshot: `(sha256(canonical JSON), JSON text)` persisted in
+/// `plugins.descriptor_hash` / `plugins.descriptor_json` (D268). `serde_json::Value`
+/// objects are ordered maps, so the serialization is deterministic.
+pub fn descriptor_snapshot(descriptor: &Value) -> (String, String) {
+    let json = serde_json::to_string(descriptor).unwrap_or_else(|_| "null".to_string());
+    (naming::sha256_hex(json.as_bytes()), json)
+}
+
 /// Validates and ingests a described descriptor into the catalog and returns the updated
 /// plugin row (active, metadata from the descriptor, `synced_at`/`sync_error` as passed).
+/// Takes the caller's already-known module `sha256` (no re-hash, D268) and skips
+/// `prepare`/`write_catalog` when the persisted descriptor snapshot, module sha, contract,
+/// hosts, dependencies and TTL are unchanged (idempotent re-describe fast path).
 pub fn apply_descriptor(
     db: &Db,
     plugin: &PluginRow,
     descriptor: &Value,
-    wasm: &[u8],
+    sha256: &str,
     now_ms: i64,
     synced_at: i64,
     sync_error: Option<String>,
 ) -> Result<PluginRow, RouterError> {
-    let prepared = prepare(db, &plugin.plugin_key, descriptor, now_ms)?;
+    let (hash, json) = descriptor_snapshot(descriptor);
+    let hosts = hosts_from(descriptor);
+    let dependencies = dependencies_from(descriptor);
+    let catalog_ttl_s = catalog_ttl_s_from(descriptor);
+    let contract = descriptor
+        .get("contract")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(|| plugin.contract.clone());
+    let unchanged = plugin.status == PluginStatus::Active
+        && plugin.sha256 == sha256
+        && plugin.descriptor_hash == hash
+        && plugin.catalog_ttl_s == catalog_ttl_s
+        && plugin.hosts == hosts
+        && plugin.dependencies == dependencies
+        && plugin.contract == contract
+        && plugin.sync_error == sync_error;
     let mut updated = plugin.clone();
     updated.status = PluginStatus::Active;
     updated.status_error = None;
     updated.updated_at = now_ms;
     updated.described_at = now_ms;
-    updated.hosts = hosts_from(descriptor);
-    if let Some(contract) = descriptor.get("contract").and_then(Value::as_str) {
-        updated.contract = contract.to_string();
-    }
-    updated.dependencies = dependencies_from(descriptor);
-    updated.catalog_ttl_s = catalog_ttl_s_from(descriptor);
-    updated.sha256 = naming::sha256_hex(wasm);
+    updated.hosts = hosts;
+    updated.contract = contract;
+    updated.dependencies = dependencies;
+    updated.catalog_ttl_s = catalog_ttl_s;
+    updated.sha256 = sha256.to_string();
     updated.synced_at = synced_at;
     updated.sync_error = sync_error;
+    updated.descriptor_hash = hash;
+    updated.descriptor_json = Some(json);
+    if unchanged {
+        db.upsert_plugin(&updated).map_err(internal)?;
+        return Ok(updated);
+    }
+    let prepared = prepare(db, &plugin.plugin_key, descriptor, now_ms)?;
     write_catalog(db, &updated, &prepared)?;
     Ok(updated)
 }
@@ -480,6 +512,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         };
         db.insert_plugin(&plugin).unwrap();
         let mut a = descriptor("local:a", "echo");
@@ -528,6 +562,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         };
         let first = descriptor("local:first", "echo");
         let prepared = prepare(&db, "local:first", &first, 1).unwrap();
@@ -577,6 +613,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         };
         db.insert_plugin(&plugin).unwrap();
         let mut d = descriptor("local:t", "echo");
