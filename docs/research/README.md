@@ -3,7 +3,10 @@
 Dated notes. One file per question. Notes are append-only: a newer note supersedes an older
 one, the old one stays.
 
-Every note ends with **what it means for atomic-router** and its sources.
+Every note ends with **what it means for atomic-router** and its sources. Research is not
+indexed by the ADR index; notes reference ADRs by `D<n>` ID (checked by
+`scripts/check-adr-refs.py`). The ADR log is [`../decisions.md`](../decisions.md), with
+entries in [`../decisions/`](../decisions/).
 
 | Date | Note | Question |
 | --- | --- | --- |

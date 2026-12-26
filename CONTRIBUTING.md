@@ -96,8 +96,10 @@ wasm guest crates; CI has a coverage job).
 
 1. **Do the work.**
 2. **Record the decision.** If you chose something — a trade-off, a new rule, a shape, a
-   convention — append an ADR to [`docs/decisions.md`](./docs/decisions.md) (next `D<n>`).
-   The ADR log is append-only: never edit an old entry; supersede it in a new one.
+   convention — append an ADR to the owning cluster file under [`docs/decisions/`](./docs/decisions/)
+   (next free `D<n>`) and regenerate [`docs/decisions.md`](./docs/decisions.md) with
+   `scripts/gen-adr-index.py`. The ADR log is append-only: never edit an old entry; supersede
+   it in a new one.
 3. **Keep the docs true.** If `docs/architecture.md`, `docs/vision.md` or anything in
    `spec/` now lies, fix it in the same change. `spec/` layers (L0–L4, flows) and their
    Mermaid diagrams are a best-effort reading aid, always kept current (D51).
@@ -156,7 +158,8 @@ refresh them from the v0.4.0 release assets.
    ship it.
 6. Update the plugin list in [`README.md`](./README.md) and [`docs/plugins.md`](./docs/plugins.md),
    record new keys in [`docs/keys-needed.md`](./docs/keys-needed.md), and append an ADR to
-   [`docs/decisions.md`](./docs/decisions.md).
+   the owning cluster file under [`docs/decisions/`](./docs/decisions/) (next free `D<n>`),
+   regenerating [`docs/decisions.md`](./docs/decisions.md) with `scripts/gen-adr-index.py`.
 7. Test it live: boot the router, install the `.wasm` via `POST /api/v1/admin/plugins`, and
    exercise its surfaces (see [`docs/usage.md`](./docs/usage.md)).
 

@@ -9,7 +9,7 @@ example a docs-only change).
 
 - [ ] Tests added or updated for the behaviour change
 - [ ] Verification sequence run locally (see [CONTRIBUTING.md](../CONTRIBUTING.md) — the same order CI runs)
-- [ ] ADR appended to `docs/decisions.md` for any decision (`D<n>`) — no old ADR edited
+- [ ] ADR appended to the owning cluster file under `docs/decisions/` for any decision (`D<n>`) and `docs/decisions.md` regenerated — no old ADR edited; `gen-adr-index.py --check` and `check-adr-refs.py --quiet` pass
 - [ ] `docs/architecture.md`, `docs/vision.md` and `spec/` kept true (diagrams included)
 - [ ] `spec/open-questions.md` updated — closed what is answered, opened what is new
 - [ ] `ui/src` and `ui/dist` rebuilt and committed together, `npm run typecheck` clean (only if `ui/` changed)
