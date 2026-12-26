@@ -408,6 +408,93 @@ mod tests {
         assert_eq!(attempts[0].usage, Some(serde_json::json!({"measures": {}})));
     }
 
+    #[tokio::test]
+    async fn writer_task_upserts_analytics_rollups() {
+        use atomic_router_store::analytics::{AnalyticsInput, AnalyticsQuery};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = Arc::new(Db::open(&dir.path().join("router.sqlite3")).expect("db"));
+        let telemetry = Telemetry::start(db.clone(), 4);
+        let started_at = 1_798_243_200_000i64;
+        let draft = RequestDraft {
+            id: "req-rollup".to_string(),
+            started_at,
+            finished_at: started_at + 50,
+            kind: RequestKind::Chat,
+            wire_format: WireFormat::OpenaiChat,
+            model: Some("m-rollup".to_string()),
+            status: RequestStatus::Ok,
+            http_status: Some(200),
+            error_code: None,
+            error_message: None,
+            tool_rounds: 0,
+            prompt_breakdown: None,
+            media_output: None,
+            attempts: vec![
+                AttemptDraft {
+                    attempt_index: 0,
+                    kind: AttemptKind::Model,
+                    plugin_id: Some("local:a".to_string()),
+                    provider_model: Some("pm".to_string()),
+                    entry: None,
+                    status: AttemptStatus::Error,
+                    http_status: Some(500),
+                    latency_ms: 10,
+                    usage: None,
+                    price: Some(price()),
+                    error_code: Some("upstream_error".to_string()),
+                    error_message: None,
+                    started_at,
+                },
+                AttemptDraft {
+                    attempt_index: 1,
+                    kind: AttemptKind::Model,
+                    plugin_id: Some("local:b".to_string()),
+                    provider_model: Some("pm".to_string()),
+                    entry: None,
+                    status: AttemptStatus::Ok,
+                    http_status: None,
+                    latency_ms: 40,
+                    usage: Some(Usage {
+                        input_tokens: 10,
+                        output_tokens: 5,
+                        ..Usage::default()
+                    }),
+                    price: Some(price()),
+                    error_code: None,
+                    error_message: None,
+                    started_at,
+                },
+            ],
+        };
+        assert!(telemetry.record(&draft));
+
+        let mut input = AnalyticsInput {
+            from: Some((started_at - 1000).to_string()),
+            to: Some((started_at + 1000).to_string()),
+            ..AnalyticsInput::default()
+        };
+        let query = AnalyticsQuery::parse(&input, started_at).unwrap();
+        let mut report = None;
+        for _ in 0..200 {
+            let current = db.analytics_query(&query).expect("query");
+            if current.totals.requests == 1 {
+                report = Some(current);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        let report = report.expect("writer persisted rollup");
+        assert_eq!(report.totals.requests, 1);
+        assert_eq!(report.totals.cost_usd, 0.02);
+
+        input.source = Some("attempts".to_string());
+        let attempts_query = AnalyticsQuery::parse(&input, started_at).unwrap();
+        let attempts = db.analytics_query(&attempts_query).expect("query");
+        assert_eq!(attempts.totals.attempts, Some(2));
+        assert_eq!(attempts.totals.errors, 1);
+        assert_eq!(attempts.totals.requests, 2);
+    }
+
     #[test]
     fn cost_micros_handles_edges() {
         assert_eq!(cost_micros(0.0), 0);
