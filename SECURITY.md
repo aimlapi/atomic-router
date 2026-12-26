@@ -12,7 +12,7 @@ acknowledgement within a few days and a fix or mitigation plan in the advisory.
 
 ## Supported versions
 
-The project is at `0.3.x`; `main` is the supported line and fixes land there first.
+The project is at `0.4.x`; `main` is the supported line and fixes land there first.
 
 ## Security posture (brief)
 
@@ -26,7 +26,7 @@ atomic-router is a local, single-developer tool. The full threat model is
   `/mcp` too, D226).
 - **Auth is deliberately asymmetric by default.** The data plane (`:8787`) and MCP plane
   (`:8788/mcp`) accept any key or none (D15, D79) — **anything that can reach `/mcp` can
-  call all 20 `admin_*` tools** and change configuration. Options:
+  call all 25 `admin_*` tools** and change configuration. Options:
   - `[auth] data_tokens = ["<token>", …]` (each ≥ 8 ASCII graphic chars) requires
     `Authorization: Bearer <token>` or `x-api-key: <token>` on the data plane, and
     switches data-plane Connect snippets to the `<your data_token>` placeholder; MCP
@@ -35,7 +35,7 @@ atomic-router is a local, single-developer tool. The full threat model is
     same token on **every** `/mcp` request, `initialize` included (401 `unauthorized`
     otherwise). `admin_connect_info.mcp_requires_token` reports it.
   - Same token list, same scope: a data token authenticates the data plane and, when
-    `require_token = true`, the MCP plane — where it still grants all 20 `admin_*` tools.
+    `require_token = true`, the MCP plane — where it still grants all 25 `admin_*` tools.
   - `[limits] rate_limit_rpm` caps data-plane and `/mcp` requests per presented token
     per minute (429 `rate_limited` + `Retry-After`; over `/mcp` as a JSON-RPC envelope)
     and `[cors] allowed_origins` adds CORS headers / `OPTIONS` preflight to `/mcp`;
@@ -48,7 +48,7 @@ atomic-router is a local, single-developer tool. The full threat model is
     fails closed (D222): a missing, empty, unreadable or malformed file yields 401 (with
     a WARN naming the file) until a valid token is written. The admin UI's static assets and `GET /healthz`,
     `/readyz`, `/metrics` need no token; the SPA sends the token from `localStorage`.
-- **LAN MCP bind = admin on the LAN.** Binding MCP to `0.0.0.0:8788` exposes all 20
+- **LAN MCP bind = admin on the LAN.** Binding MCP to `0.0.0.0:8788` exposes all 25
   admin tools to the network unless `[mcp] require_token = true` is set (or the port is
   firewalled / fronted by an authenticating proxy). The LAN sample in
   [`docs/self-hosting.md`](./docs/self-hosting.md#exposing-beyond-loopback) shows it.
@@ -95,6 +95,6 @@ atomic-router is a local, single-developer tool. The full threat model is
 - Anyone on the loopback can spend your provider keys through the data or MCP plane — that
   is the zero-setup design (D15); set `[auth] data_tokens` to require a bearer on the data
   plane and `[mcp] require_token = true` to require one on `/mcp`. By default the MCP
-  plane stays any-key and can call all 20 `admin_*` tools.
+  plane stays any-key and can call all 25 `admin_*` tools.
 - A malicious plugin you chose to install, or a compromised upstream provider.
 - No encryption at rest beyond filesystem permissions.

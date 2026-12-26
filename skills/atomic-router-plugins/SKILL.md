@@ -5,7 +5,9 @@ description: Operate atomic-router plugins — install by GitHub id or local was
 
 # atomic-router plugins (operator guide)
 
-A plugin is a sandboxed WebAssembly provider module typed by `atomic-router:provider@0.2.0`.
+A plugin is a sandboxed WebAssembly provider module typed by `atomic-router:provider@0.3.0`.
+Plugins built for the old `0.2.0` contract are incompatible with v0.4.0 (`status =
+incompatible`); reinstall or refresh them from the v0.4.0 release assets.
 It declares models, tools/media entries, skills, settings, hosts, dependencies and
 `catalog_ttl_s`. **Catalogs are dynamic by default** (D147): the plugin syncs the
 provider's live list into a JSON snapshot under its `/data`, and `describe()` returns it —
@@ -36,7 +38,7 @@ protocol shape needs one.
   their calls answer `dependency_unavailable`).
 - Private forks: set `ATOMIC_ROUTER_GITHUB_TOKEN` for the router process (asset fetch and
   latest-tag lookup); a tokenless 404 names the env var. Released tags are the asset
-  source `[plugins] default` names (v0.3.1 here).
+  source `[plugins] default` names (the release tag, e.g. `v0.4.0`).
 - **Short plugin references** (D203): `admin_plugins_get`, `admin_plugins_refresh`,
   `admin_settings_list?plugin_id=` and `admin_settings_set` accept the plugin key, unique
   slug, unique short provider name
@@ -76,9 +78,9 @@ protocol shape needs one.
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
   dependencies, ≤ 16 MiB descriptor. A model or entry manifest may set optional `timeout_ms` (0 = no
   deadline, clamp 30 days, D248). Observed full catalogs (counts drift with upstream):
-  fal ~1,500 endpoints, aimlapi ~448 models + ~982 Agent Tools, openrouter ~532 models,
-  monid ~5,291 endpoints, hirebase 16 static tools, Atomic Mail 14 MCP tools, Jev 5
-  models. Slow syncs (fal ~45 s, monid ~80 s, openrouter ~85 s) are expected.
+  fal ~1,500 endpoints, aimlapi ~450 models + ~980 Agent Tools, openrouter ~530 chat +
+  ~40 embedding models, monid ~5,300 endpoints, hirebase 16 static tools, Atomic Mail 14
+  MCP tools, Jev 5 models. Slow syncs (fal ~45 s, monid ~80 s, openrouter ~85 s) are expected.
 - Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 25 admin tools by
   name, catalog entries by `mcp_name`; `GET /mcp` is 405 `Allow: POST`; D204);
   `search_tool` ORs terms (4+ chars prefix, shorter tokens exact), drops stopwords,

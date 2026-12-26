@@ -230,7 +230,7 @@ returns the file text.
 Bundled router skills: `atomic-router` (this guide), `atomic-router-plugins` (GitHub ids,
 default plugins, dynamic catalogs, dependencies/combo plugins, local dev),
 `atomic-router-security` (caveats, risks, secrets, what leaves the machine) and
-`add-a-plugin` (build and install a provider module: contract 0.2.0, dynamic catalogs,
+`add-a-plugin` (build and install a provider module: contract 0.3.0, dynamic catalogs,
 `call-plugin`, conformance kit). Read `atomic-router-security` before sending email or
 uploading a resume; read `atomic-router-plugins` before installing/removing plugins; read
 `add-a-plugin` to write one.
@@ -321,8 +321,9 @@ While an update is known, `search_tool` and `admin_connect_info` JSON carry `upd
 `tools/call` results carry `_meta["io.atomic-router/update"]`. **No telemetry is sent in
 v0.4.0** (design-only, D255): the planned one-per-day anonymous snapshot
 (`atomic_router.usage/1`) will go to a first-party collector with a public write-only
-token, opt out with `DO_NOT_TRACK=1` / `[telemetry] enabled = false`; `docs/privacy.md`
-is the plan. `admin_analytics_query` (REST `GET /api/v1/admin/analytics`,
+token (`atomic-router telemetry …` CLI is planned — no such subcommand exists in v0.4.0),
+opt out with `DO_NOT_TRACK=1` / `[telemetry] enabled = false`; `docs/privacy.md` is the
+plan. `admin_analytics_query` (REST `GET /api/v1/admin/analytics`,
 `?format=csv`) aggregates tokens, cost, latency and errors over a UTC range: `source`
 `requests|attempts`, `range` `24h|7d|30d|90d|all`, `bucket` `hour|day|week|month`,
 `group_by` up to 2 whitelisted dims, `percentiles=p50,p95,p99` (raw window), `limit`

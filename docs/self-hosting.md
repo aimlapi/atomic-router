@@ -297,7 +297,8 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
 ```
 
 - **MCP on the LAN is admin access.** By default `/mcp` accepts any key and exposes all
-  20 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records).
+  25 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
+  updates, analytics).
   The sample above binds MCP on `0.0.0.0` and sets `[mcp] require_token = true` with a
   configured `[auth] data_tokens`: replace `<long-random-token>` with a long random value
   and give clients that token as `Authorization: Bearer <token>` (or `x-api-key`). Anyone
@@ -410,11 +411,13 @@ Self-update (D247, [`usage.md#14-updates`](./usage.md#14-updates)) trusts a GitH
 only after verifying it:
 
 1. The release workflow builds the binaries and wasms, writes `SHA256SUMS`, then signs it
-   with the repo's Ed25519 minisign key — `minisign -S -E -m SHA256SUMS -t "atomic-router
-   ${TAG}"` — and uploads `SHA256SUMS.minisig` next to `SHA256SUMS` and the assets. The
-   secret key lives in the GitHub secret `MINISIGN_SECRET_KEY` (a CI run without it fails
-   the signing step, so no release ships unsigned). Pin the minisign version in CI: 2.x
-   defaults to SLH-DSA keys, the Ed25519 key needs `-E`.
+   with the repo's Ed25519 minisign key:
+   `minisign -S -s <key_file> -m SHA256SUMS -t "atomic-router ${TAG}" -x SHA256SUMS.minisig`
+   (`<key_file>` is a 0600 temp copy of the GitHub secret `MINISIGN_SECRET_KEY`; minisign
+   2.x rejects `-E` together with `-s` because the secret key file itself carries the
+   Ed25519 algorithm). The workflow verifies the signature with the built-in public key
+   before uploading `SHA256SUMS.minisig` next to `SHA256SUMS` and the assets. A CI run
+   without the secret fails the signing step, so no release ships unsigned.
 2. The router verifies the signature over `SHA256SUMS` with its **built-in public key**
    (`crates/update/src/pubkey.rs`), requires the trusted comment to be exactly
    `atomic-router <tag>`, then checks the asset's SHA-256 from `SHA256SUMS`, the GitHub
@@ -435,15 +438,18 @@ State lives in `<managed_dir>/updates/` (0700): `state.json` (0600), `<version>/
 the asset, `SHA256SUMS`, `SHA256SUMS.minisig` and the extracted `atomic-router` (0755),
 and `previous/atomic-router-<old>`. To re-run a check by hand:
 `curl -sS -X POST -H "Authorization: Bearer $(cat ~/.atomic-router/admin.token)"
-http://127.0.0.1:8789/api/v1/admin/update/check`. To hold checks:
-`[update] enabled = false` (nothing) or `check_interval_s = 0` (manual only); skip one
-version from the banner or `POST /update/ignore {"version":"0.4.0"}`.
+http://127.0.0.1:8789/api/v1/admin/update/check`. To hold updates:
+`[update] enabled = false` disables background checks, downloads and manual apply, and
+`check_interval_s = 0` keeps manual checks only. Skip one exact version from the banner or
+`POST /update/ignore {"version":"0.4.0"}` — it sets `ignored_version` and clears that
+version's stage (`ignored_version` is `null` until then; a newer version is offered again).
 
 ## Usage telemetry (planned, D255)
 
 **v0.4.0 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
-no endpoint, no token, no `[telemetry]` usage keys and no admin ops. When it ships it
-will be opt-out, one snapshot per install per 24 h, to a first-party collector
+no endpoint, no token, no `[telemetry]` usage keys, no admin ops and no `telemetry` CLI
+subcommand. When it ships it will be opt-out, one snapshot per install per 24 h, to a
+first-party collector
 (`https://api.aimlapi.com/v1/oss/telemetry`, fallback
 `https://telemetry.aimlapi.com/v1/ping`) with a public write-only token; the payload
 (`atomic_router.usage/1`, ≤ 2 KiB) and the full promise are in
@@ -451,10 +457,12 @@ will be opt-out, one snapshot per install per 24 h, to a first-party collector
 `[telemetry] enabled = true`, `endpoint`, `key`, `format = "json"` (`json` | `otlp-json` |
 `posthog-v1` | `posthog-legacy`), `interval_s = 86400`, `timeout_s = 10`; env overrides
 `ATOMIC_ROUTER_TELEMETRY_ENDPOINT|KEY|FORMAT`; kill switches `DO_NOT_TRACK=1` and
-`ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600); CLI
-`atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset`. Today
-the only signal is GitHub-native: release asset download counts and a snapshot of the
-GitHub 14-day traffic API (no client code, no personal data).
+`ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600); planned CLI
+`atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset` (no
+`telemetry` subcommand exists in v0.4.0; the CLI has only `rotate-admin-token`, `connect`
+and `service`). The planned GitHub-native baseline — release asset download counts and a
+periodic snapshot of the GitHub 14-day traffic API — is also not yet shipped (no client
+code, no personal data).
 
 ## Usage analytics retention
 
