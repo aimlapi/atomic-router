@@ -1,38 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="atomic-router — one local router for every agent">
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="atomic-router — one local router for every agent">
   <title>atomic-router — one local router for every agent</title>
   <defs>
     <pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="2" cy="2" r="1" fill="#1c1f25"/>
+      <circle cx="2" cy="2" r="1" fill="#282C33"/>
     </pattern>
     <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
       <stop offset="0" stop-color="#2463EB" stop-opacity="0.22"/>
       <stop offset="1" stop-color="#2463EB" stop-opacity="0"/>
     </radialGradient>
-    <clipPath id="frame"><rect width="1280" height="360"/></clipPath>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#D6FFF4"/>
+      <stop offset="0.25" stop-color="#84DBFF"/>
+      <stop offset="0.5" stop-color="#1C38FF"/>
+      <stop offset="0.75" stop-color="#B0009A"/>
+      <stop offset="1" stop-color="#FF4CE9"/>
+    </linearGradient>
   </defs>
-  <rect width="1280" height="360" fill="#0f1114"/>
-  <rect width="1280" height="360" fill="url(#dots)"/>
-  <g clip-path="url(#frame)">
-    <circle cx="1120" cy="340" r="340" fill="url(#glow)"/>
-    <polygon points="1460,180 1350,370.5 1130,370.5 1020,180 1130,-10.5 1350,-10.5" fill="none" stroke="#282c33" stroke-width="2"/>
+  <rect width="1200" height="320" fill="#0F1114"/>
+  <g id="decor">
+    <rect width="1200" height="320" fill="url(#dots)"/>
+    <circle cx="1090" cy="250" r="340" fill="url(#glow)"/>
+    <g transform="translate(920 -30) scale(12)">
+      <path d="M33.6575 13.218C34.296 14.3207 34.296 15.6793 33.6575 16.782L27.0356 28.218C26.3971 29.3207 25.2171 30 23.94 30H10.6963C9.41929 30 8.23925 29.3207 7.60073 28.218L0.97889 16.782C0.340367 15.6793 0.340371 14.3207 0.978895 13.218L7.60073 1.78204C8.23925 0.679309 9.41929 -5.56587e-08 10.6963 0L23.94 5.77212e-07C25.2171 6.3287e-07 26.3971 0.67931 27.0356 1.78204L33.6575 13.218Z" fill="none" stroke="#282C33" stroke-width="0.1667"/>
+    </g>
+    <rect width="1200" height="4" fill="url(#accent)"/>
   </g>
-
-  <!-- lockup -->
-  <rect x="80" y="44" width="32" height="32" rx="8" fill="#2463EB"/>
-  <circle cx="89" cy="60" r="3" fill="#ffffff"/>
-  <circle cx="103" cy="53" r="2.5" fill="#ffffff"/>
-  <circle cx="103" cy="67" r="2.5" fill="#ffffff"/>
-  <path d="M91.6 58.6 100.8 54.3M91.6 61.4 100.8 65.7" stroke="#ffffff" stroke-width="2" stroke-linecap="round"/>
-  <text x="124" y="69" font-family="Inter" font-size="26" font-weight="600" fill="#f4f6fa">atomic-router</text>
-
-  <!-- headline + sub -->
-  <text x="80" y="176" font-family="Inter" font-size="56" font-weight="700" fill="#f4f6fa">One local router for every agent.</text>
-  <text x="80" y="224" font-family="Inter" font-size="24" font-weight="400" fill="#c9cfd9">LLM APIs (OpenAI · Responses · Anthropic)  ·  MCP tools  ·  media  ·  skills</text>
-
-  <!-- install pill -->
-  <rect x="80" y="252" width="711" height="42" rx="21" fill="#14161a" stroke="#2463EB" stroke-width="1.5"/>
-  <text x="102" y="279" font-family="Inter" font-size="17" font-weight="500" fill="#f4f6fa">$ curl -fsSL raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh</text>
-
-  <!-- attribution -->
-  <text x="1200" y="279" text-anchor="end" font-family="Inter" font-size="17" font-weight="500" fill="#9aa1ad">by AI/ML API</text>
+  <g id="foreground">
+    <rect x="64" y="26" width="40" height="40" rx="10" fill="#2463EB"/>
+    <path d="M33.6575 13.218C34.296 14.3207 34.296 15.6793 33.6575 16.782L27.0356 28.218C26.3971 29.3207 25.2171 30 23.94 30H10.6963C9.41929 30 8.23925 29.3207 7.60073 28.218L0.97889 16.782C0.340367 15.6793 0.340371 14.3207 0.978895 13.218L7.60073 1.78204C8.23925 0.679309 9.41929 -5.56587e-08 10.6963 0L23.94 5.77212e-07C25.2171 6.3287e-07 26.3971 0.67931 27.0356 1.78204L33.6575 13.218Z" transform="translate(72 35.412) scale(0.705882)" fill="#FFFFFF"/>
+    <path fill-rule="evenodd" clip-rule="evenodd" d="M9.99264 19.9863C9.74359 19.9863 9.49298 19.9072 9.28129 19.7458C8.77073 19.3531 8.67423 18.6221 9.06804 18.113L13.7269 12.0756C13.9168 11.8289 14.1985 11.669 14.5067 11.6302C14.8211 11.5898 15.1293 11.6768 15.3737 11.8708L19.7633 15.3085L23.6033 10.3684C23.9987 9.85777 24.7303 9.7631 25.2408 10.1604C25.7514 10.5546 25.8448 11.2856 25.4494 11.7932L20.8887 17.6598C20.6988 17.9051 20.4186 18.0649 20.1104 18.1022C19.7991 18.1441 19.4909 18.0541 19.2449 17.8632L14.8585 14.427L10.9188 19.5316C10.6884 19.8296 10.3429 19.9863 9.99264 19.9863Z" transform="translate(72 35.412) scale(0.705882)" fill="#2463EB"/>
+    <text x="118" y="57" font-family="Inter" font-size="30" font-weight="600" fill="#F4F6FA">atomic-router</text>
+    <rect x="357" y="29" width="179" height="34" rx="17" fill="#14161A" stroke="#282C33" stroke-width="1.5"/>
+    <text x="367" y="51.5" font-family="Inter" font-size="20" font-weight="500" fill="#C9CFD9">WASM providers</text>
+    <rect x="544" y="29" width="136" height="34" rx="17" fill="#14161A" stroke="#282C33" stroke-width="1.5"/>
+    <text x="554" y="51.5" font-family="Inter" font-size="20" font-weight="500" fill="#C9CFD9">MCP + skills</text>
+    <rect x="688" y="29" width="138" height="34" rx="17" fill="#14161A" stroke="#282C33" stroke-width="1.5"/>
+    <text x="698" y="51.5" font-family="Inter" font-size="20" font-weight="500" fill="#C9CFD9">Local SQLite</text>
+    <rect x="834" y="29" width="302" height="34" rx="17" fill="#14161A" stroke="#282C33" stroke-width="1.5"/>
+    <text x="844" y="51.5" font-family="Inter" font-size="20" font-weight="500" fill="#C9CFD9">OpenAI/Anthropic compatible</text>
+    <text x="64" y="142" font-family="Inter" font-size="68" font-weight="700" fill="#F4F6FA">One local router for <tspan fill="#3C83F6">every agent.</tspan></text>
+    <text x="64" y="190" font-family="Inter" font-size="22" font-weight="400" fill="#C9CFD9">LLM APIs (OpenAI · Responses · Anthropic)  ·  MCP tools  ·  media  ·  skills</text>
+    <rect x="64" y="209" width="822" height="44" rx="22" fill="#14161A" stroke="#2463EB" stroke-width="1.5"/>
+    <text x="88" y="238.5" font-family="Inter" font-size="20" font-weight="500" fill="#F4F6FA">$ curl -fsSL raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh</text>
+    <text x="64" y="296" font-family="Inter" font-size="20" font-weight="400" fill="#9AA1AD">github.com/aimlapi/atomic-router</text>
+    <text x="1136" y="296" text-anchor="end" font-family="Inter" font-size="20" font-weight="500" fill="#C9CFD9">by AI/ML API</text>
+  </g>
 </svg>

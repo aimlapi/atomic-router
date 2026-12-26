@@ -1,7 +1,7 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner/banner-readme.dark.png">
-    <img src="docs/assets/banner/banner-readme.light.png" alt="atomic-router — one local router for every agent" width="1280" height="360">
+    <img src="docs/assets/banner/banner-readme.light.png" alt="atomic-router — one local router for every agent" width="1200" height="320">
   </picture>
   <h1 align="center">atomic-router</h1>
   <p align="center"><strong>One local Rust binary that every agent talks to — and that talks to everything an agent needs.</strong></p>

@@ -26,34 +26,50 @@ same palette.
 - light bg `#FCFCFC` · fg `#14181F` · muted `#6A7181` · border `#E5E7EB`
 - accent gradient (sparingly) `#D6FFF4 → #84DBFF → #1C38FF → #B0009A → #FF4CE9`
 - Font: **Inter** (SIL OFL 1.1, `docs/assets/fonts/`); resvg runs with `loadSystemFonts: false`.
-- Mark: `ui/public/favicon.svg` — 3-node glyph on a `#2463EB` rounded tile. Attribution
-  "by AI/ML API"; the AI/ML API hexagon is quiet decoration only.
-- Contrast ≥ 4.5:1 (white on `#2463EB` 5.17:1 ✓, never `#14181F` on `#2463EB` 3.44:1);
-  banner text ≥ 20 px.
+- Mark: `ui/public/favicon.svg` — the AI/ML API mark (hexagon with check cutout from
+  `app/components/icon/AppLogoMark.vue`, viewBox `0 0 34 30`) in white on a `#2463EB`
+  rounded tile (`rx="8"` at 32×32, mark 24 px wide). The banner lockup uses the same tile +
+  mark before the `atomic-router` wordmark; the oversized hexagon outline in the decor
+  group is the same shape. Attribution "by AI/ML API" stays in the footer.
+- Contrast ≥ 4.5:1 (white on `#2463EB` 5.17:1 ✓, `#3C83F6` on `#0F1114` 5.19:1 ✓,
+  `#2463EB` on `#FCFCFC` 5.04:1 ✓, `#6A7181` on `#FCFCFC` 4.77:1 ✓, never `#14181F` on
+  `#2463EB` 3.44:1); banner text ≥ 20 px native at 1200/1280 wide (≥ ~14.8 px at GitHub's
+  ~888 px README content width).
 
 ## Asset map
 
 - `docs/assets/banner/banner.{dark,light}.svg` — 1280×640 sources; `banner-social.png` is the
   dark 1280×640 render → upload to Settings → Social preview.
 - `docs/assets/banner/banner-readme.{dark,light}.svg` → `banner-readme.{dark,light}.png`
-  (1280×360) → README `<picture>`.
+  (1200×320) → README `<picture>` (`width="1200" height="320"`).
 - `docs/assets/admin-ui.png` — admin UI screenshot (1800×852), retaken after UI changes.
 - `docs/assets/fonts/Inter-{Regular,Medium,SemiBold,Bold}.ttf` + `Inter-OFL.txt`.
 - `scripts/render-banner.mjs` + `scripts/package.json` — SVG → PNG render + assertions.
 
 ## Banner recipe
 
-- Canvas 1280×640 (social) or 1280×360 (README). Safe area: 96 px sides / 72 px top /
-  40 px bottom on 640, 80 px sides on 360 — text and mark stay inside; only glow, dot grid
-  and the oversized hexagon outline may bleed off the right edge.
-- One left-aligned column: lockup (tile + `atomic-router` wordmark) → eyebrow (social only)
-  → headline ≤ 6 words / ≤ 44 chars → 1–2 sub lines → ≤ 4 chips → install pill
-  (`$ curl -fsSL …/install.sh | sh`) → footer URL + "by AI/ML API".
-- Dark is primary (social); light mirrors it with light tokens (glow 12 %, white chips,
-  `#E5E7EB` borders). README pairs them:
-  `<picture><source media="(prefers-color-scheme: dark)" srcset="…dark.png"><img src="…light.png" alt="…" width="1280" height="360"></picture>`.
-- Commit the SVG next to its PNG; edit the SVG, re-render, commit both. No remote
-  user-attachment URLs.
+- Canvas 1280×640 (social) or 1200×320 (README, 3.75:1 so it fills GitHub's ~888 px README
+  column without reading thin). Safe area — all foreground stays inside: README 56 px
+  sides / 20 px top / 16 px bottom; social 72 px sides / 48 px top / 24 px bottom. Wrap
+  content in `<g id="foreground">`; only `<g id="decor">` (dot grid `#282C33`/`#E5E7EB`,
+  brand glow 22 %/12 %, oversized hexagon outline, 4 px accent-gradient top strip) bleeds.
+- Shared system: lockup (brand `#2463EB` tile + white AI/ML API mark + `atomic-router`
+  wordmark) → headline (README single line 68 px `One local router for every agent.`;
+  social two lines 84 px) with the closing phrase in brand accent (`#3C83F6` dark,
+  `#2463EB` light) → 1–2 sub lines (22–28 px) → ≤ 4 chips (`WASM providers`, `MCP + skills`,
+  `Local SQLite`, `OpenAI/Anthropic compatible`) → install pill
+  (`$ curl -fsSL raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh`) →
+  footer URL ↔ "by AI/ML API" (20 px, opposite ends).
+- README layout: chips right-aligned in the top row beside the lockup; then full-width
+  headline → sub line → install pill → footer. Social keeps one left column: lockup →
+  eyebrow (`OPEN SOURCE · APACHE-2.0 · RUST`, social only) → headline → 2 sub lines →
+  chips → pill → footer.
+- Dark is primary (social); light mirrors it with light tokens (bg `#FCFCFC`, fg `#14181F`,
+  muted `#6A7181`, border `#E5E7EB`, white cards, glow 12 %). README pairs them:
+  `<picture><source media="(prefers-color-scheme: dark)" srcset="…dark.png"><img src="…light.png" alt="…" width="1200" height="320"></picture>`.
+- Every colour must be a listed token (or the accent gradient); text ≥ 20 px native;
+  no random hex values. Commit the SVG next to its PNG; edit the SVG, re-render, commit
+  both. No remote user-attachment URLs.
 
 ## Render & verify
 
@@ -63,8 +79,11 @@ node scripts/render-banner.mjs           # write the three PNGs
 node scripts/render-banner.mjs --check   # fail if committed PNGs are stale
 ```
 
-- Run from the repo root. The script checks SVG `width`/`height`/`viewBox`, rendered
-  dimensions, PNG IHDR, PNG signature and `< 1,000,000` bytes.
+- Run from the repo root. The script checks SVG `width`/`height`/`viewBox`, font-size
+  ≥ 20 px, colour-token allowlist, rendered dimensions, PNG IHDR, PNG signature and
+  `< 1,000,000` bytes; renders `<g id="foreground">` alone to assert its ink bounding box
+  sits inside the safe area (no clipping); asserts the favicon carries the AI/ML API mark;
+  and checks README's hero `<img>` width/height match the rendered README PNG.
 - Fallback: `npx -y sharp-cli@6.1.2 -i in.svg -o out.png` or `sips -s format png in.svg
   --out out.png` (never `qlmanage`, square canvas).
 - Look at both themes before committing: `sips -g pixelWidth -g pixelHeight`, `stat -f%z`,
