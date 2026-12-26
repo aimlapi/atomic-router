@@ -13,14 +13,15 @@ the boundary the implementation followed and the verification order that runs to
 
 Cargo workspace at the repo root. Packages are named `atomic-router-<name>`; directories are
 `crates/<name>` (so `crates/test-plugin` is package `atomic-router-test-plugin`).
-Workspace members: the 28 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
+Workspace members: the 27 crates below — the 16 P0–P6 crates plus `provider-aimlapi` (Phase C1),
 `provider-openrouter` (D125), `provider-fal` (D126), `provider-monid` (D127),
 `provider-hirebase` (D130), `admin-ui` (D131), `provider-atomic-mail` (D149),
-`provider-jev` (D150), `provider-jobs` (D151) and `test-dep-plugin` (D148), plus the two
-v0.4.0 host crates `update` (D247) and `telemetry-report` (D250); resolver = 3; edition
-2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed. The new crates are host
-crates: the verification commands below are unchanged (they are in the workspace and in
-the excluded-from-guest list like every host crate; the eleven guest excludes stay the
+`provider-jev` (D150), `provider-jobs` (D151) and `test-dep-plugin` (D148), plus the
+v0.4.0 host crate `update` (D247) — the `telemetry-report` crate is deferred with the
+rest of anonymous usage telemetry (design-only in v0.4.0, D255); resolver = 3; edition
+2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock` committed. The new crate is a host
+crate: the verification commands below are unchanged (it is in the workspace and in the
+excluded-from-guest list like every host crate; the eleven guest excludes stay the
 same).
 
 | crate dir | package | owns | component |
@@ -35,10 +36,9 @@ same).
 | `crates/provider-host` | `atomic-router-provider-host` | Wasmtime engine, WIT bindings (`wit/provider.wit`), instance pool, `describe`/`install`/`invoke`, streams, realtime sessions, host imports (settings snapshot via injected `SettingsSource`, `http-fetch` allowlist, WS, log, clock), budgets, deadlines, cancellation | `provider_host` |
 | `crates/ingress` | `atomic-router-ingress` | data-plane axum router (route table D76), wire-format detection, the system-prompt injection (D129) and catalog tool merge into chat `tools` (D88), attempt loop + commit point (D56), tool-resolution loop (D61/D88/D90), SSE/WS encoding, request id, error encoding, realtime WebSocket | `ingress` |
 | `crates/mcp` | `atomic-router-mcp` | `rmcp` 3.x Streamable HTTP server at `/mcp`: tools/list, tools/call, `search_tool`, admin tools (from `control`), skills, `instructions` | `mcp` |
-| `crates/control` | `atomic-router-control` | the 28 admin operations as annotated functions (20 + update 4 + telemetry 3 + analytics 1, D247, D250, D251), axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
+| `crates/control` | `atomic-router-control` | the 25 admin operations as annotated functions (20 + update 4 + analytics 1, D247, D251; telemetry ops planned, D255), axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
 | `crates/control-macros` | `atomic-router-control-macros` | `#[admin_op]` proc-macro: REST route + MCP tool schema from one function | `control` |
 | `crates/update` | `atomic-router-update` | self-update: GitHub release check, minisign verification of `SHA256SUMS`, staged download, apply/restart, crash-loop guard, post-update plugin refresh (D247) | `update` |
-| `crates/telemetry-report` | `atomic-router-telemetry-report` | anonymous usage telemetry: `atomic_router.usage/1` snapshot, wire serializers, sender task, `telemetry.json` (D250) | `telemetry-report` |
 | `crates/shared` | `atomic-router-shared` | `RouterError` + envelopes, surface/wire-format/kind enums, ids (UUIDv7), `price`/`sort_price`, naming/slug normalization, `validate` (D84 descriptor rules, D97), `settings::SettingsSource` (D102) | cross-cutting |
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
 | `crates/conformance` | `atomic-router-conformance` | provider conformance kit: runs the contract matrix against any `.wasm` plugin | tests |
@@ -217,9 +217,8 @@ No edge outside this table (enforced by `crates/atomic-router/tests/workspace_de
 | `routing` | `shared`, `catalog` |
 | `translation` | `shared` |
 | `control-macros` | — |
-| `control` | `shared`, `store`, `catalog`, `provider-host`, `control-macros`, `update`, `telemetry-report` |
+| `control` | `shared`, `store`, `catalog`, `provider-host`, `control-macros`, `update` |
 | `update` | `shared`, `config`, `store` |
-| `telemetry-report` | `shared`, `config`, `store` |
 | `ingress` | `shared`, `translation`, `routing`, `catalog`, `provider-host`, `telemetry` |
 | `mcp` | `shared`, `catalog`, `provider-host`, `control`, `telemetry` |
 | `provider-sdk` | — |

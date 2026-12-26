@@ -13,7 +13,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `[mcp] require_token = true` (it requires non-empty `[auth] data_tokens`, else boot
   config error `mcp.require_token`) also requires one of those tokens on **every** `/mcp`
   request, `initialize` included (401 `unauthorized` otherwise); a matching token still
-  grants all 28 `admin_*` tools and the same token list is the data-plane scope. Only the
+  grants all 25 `admin_*` tools and the same token list is the data-plane scope. Only the
   admin REST plane (`:8789/api/v1/admin`) requires the bearer token from
   `<managed_dir>/admin.token` (0600, rotate live with `atomic-router rotate-admin-token`;
   re-read per request, missing/unreadable/malformed fails closed with 401 + WARN, D222).
@@ -23,7 +23,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `required_keys_count`, `mcp_requires_token` and the token path — never the admin token
   or `data_tokens` values. Data-plane and MCP key states are reported separately: if
   `require_token` is off, `/mcp` is any-key even when `data_tokens` is set (D231).
-- **Anything reaching `/mcp` is admin.** All 28 `admin_*` tools (including
+- **Anything reaching `/mcp` is admin.** All 25 `admin_*` tools (including
   `admin_connect_info`) are callable over MCP; a local process or web page that can POST
   to `/mcp` can read settings (secrets masked; plaintext `reveal=true` only with the admin
   bearer on the request or `[mcp] reveal_secrets = true`) and change configuration
@@ -32,7 +32,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   allowed_hosts` and `[system_prompt] mcp_url` (the URL agents use on a wildcard bind; the
   derived URL maps `0.0.0.0`/`::` to loopback). `[limits] rate_limit_rpm` and `[cors]
   allowed_origins` apply to both the data plane and `/mcp` (D226). **A LAN MCP bind (`0.0.0.0:8788`)
-  without `require_token` exposes all 28 admin tools to the network.** `connect` and the Connect
+  without `require_token` exposes all 25 admin tools to the network.** `connect` and the Connect
   page fall back to configured URLs when the router is down; that is display only.
 - **Private state and backups.** Secrets live in `~/.atomic-router/router.sqlite3` (+
   `-wal`/`-shm`) — no encryption at rest. The router sets `umask(0o077)`; dirs
@@ -110,11 +110,11 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `ATOMIC_ROUTER_GITHUB_TOKEN` goes only to GitHub origins and is never logged or
   returned; update state lives in `updates/` (0700/0600, binaries 0755). Do not apply an
   update from an agent without the user's consent; the Admin UI banner is the primary path.
-- **Telemetry (D250).** Anonymous, opt-out: one `atomic_router.daily` snapshot per install
-  per 24 h (version, OS/arch, counters; no prompts, keys, model names or file paths; the
-  install id is a random UUID in `telemetry.json`), <= 2 KiB to the PostHog EU endpoint
-  (public write-only `phc_` key; empty key = inactive). Opt out with
-  `atomic-router telemetry off`, `[telemetry] enabled = false`, `DO_NOT_TRACK=1` or
-  `ATOMIC_ROUTER_NO_TELEMETRY=1`; point `endpoint`/`key`/`format` at your own collector.
-  `docs/privacy.md` is the full promise. `admin_telemetry_send {dry_run:true}` shows the
-  exact bytes.
+- **Telemetry (planned, D250/D255).** **v0.4.0 sends nothing** — design-only. The plan:
+  one opt-out anonymous `atomic_router.daily` snapshot per install per 24 h (version,
+  OS/arch, counters; no prompts, keys, model names or file paths; random install id),
+  <= 2 KiB to a first-party collector (`https://api.aimlapi.com/v1/oss/telemetry`) with
+  a public write-only token; neutral payload switchable to SigNoz/PostHog by config.
+  Once shipped, opt out with `atomic-router telemetry off`, `[telemetry] enabled =
+  false`, `DO_NOT_TRACK=1` or `ATOMIC_ROUTER_NO_TELEMETRY=1`. `docs/privacy.md` is the
+  plan; today only GitHub release download counts are read (no client code, no PII).

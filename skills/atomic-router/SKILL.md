@@ -168,7 +168,7 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `.wasm` and `atomic_router_provider_`), then a unique declared name; ambiguity lists
   priced-first candidates and a resolvable example; unknown names suggest closest and
   point at `search_tool`/`/v1/models` (D201).
-- `tools/list` order: `search_tool`, then the 28 `admin_*` tools sorted by name, then
+- `tools/list` order: `search_tool`, then the 25 `admin_*` tools sorted by name, then
   catalog entries by `mcp_name`, 100 per page (cursor = last name). Catalogs are dynamic
   (D147): a new model/tool appears without a new plugin version.
 - **MCP Streamable HTTP.** `POST /mcp` only (`GET /mcp`, `GET /mcp/` → 405 `Allow: POST`);
@@ -237,7 +237,7 @@ uploading a resume; read `atomic-router-plugins` before installing/removing plug
 
 ## Admin, records and costs
 
-Twenty-eight admin operations, available as REST under `/api/v1/admin` (bearer token) and as MCP
+Twenty-five admin operations, available as REST under `/api/v1/admin` (bearer token) and as MCP
 `admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then a
 configured data token) with the same JSON bodies and responses: `admin_plugins_list`,
 `admin_plugins_get`, `admin_plugins_install`, `admin_plugins_remove`,
@@ -246,8 +246,8 @@ configured data token) with the same JSON bodies and responses: `admin_plugins_l
 `admin_models_reset_price`; `admin_tools_list`, `admin_tools_search`,
 `admin_tools_set_price`, `admin_tools_reset_price`; `admin_records_list`,
 `admin_records_get`, `admin_connect_info`; `admin_update_info`, `admin_update_check`,
-`admin_update_apply`, `admin_update_ignore`; `admin_telemetry_info`,
-`admin_telemetry_send`, `admin_telemetry_rotate_id`; `admin_analytics_query`. Lists are
+`admin_update_apply`, `admin_update_ignore`; `admin_analytics_query`. Anonymous usage
+telemetry is design-only in v0.4.0 (no `admin_telemetry_*` ops). Lists are
 `{"items": [...]}`; `SearchItem`
 carries `price` and `sort_price`; `Record` carries `media_output` and `entry`; errors are
 `{"error": {"code", "message", "details"?}}`.
@@ -312,16 +312,17 @@ unchanged; `0` disables, max 30 days. A descriptor model/manifest may set `timeo
 (`0` = none); with `allow_request_override = true` the `x-atomic-router-{timeout,
 first-event,idle,keepalive}-ms` headers apply. `details.deadline` names the key.
 
-**Updates, telemetry, analytics (D247, D250, D251).** `admin_update_info` reports the
+**Updates and analytics (D247, D251); telemetry is planned (D250, D255).** `admin_update_info` reports the
 update state (`status`, `latest`, `staged`, `ignored_version`); `admin_update_check`
 checks now, `admin_update_apply` restarts into a staged update (202; exit 75 under the
 service, `execv` in the foreground), `admin_update_ignore {version}` skips a version.
 While an update is known, `search_tool` and `admin_connect_info` JSON carry `update
 {available, current_version, version, staged, release_url, admin_url}` and successful
-`tools/call` results carry `_meta["io.atomic-router/update"]`. `admin_telemetry_info`
-shows the anonymous daily snapshot config, `admin_telemetry_send {dry_run}` tests it,
-`admin_telemetry_rotate_id` rotates the install id (opt out: `DO_NOT_TRACK=1`,
-`[telemetry] enabled = false`). `admin_analytics_query` (REST `GET /api/v1/admin/analytics`,
+`tools/call` results carry `_meta["io.atomic-router/update"]`. **No telemetry is sent in
+v0.4.0** (design-only, D255): the planned one-per-day anonymous snapshot
+(`atomic_router.usage/1`) will go to a first-party collector with a public write-only
+token, opt out with `DO_NOT_TRACK=1` / `[telemetry] enabled = false`; `docs/privacy.md`
+is the plan. `admin_analytics_query` (REST `GET /api/v1/admin/analytics`,
 `?format=csv`) aggregates tokens, cost, latency and errors over a UTC range: `source`
 `requests|attempts`, `range` `24h|7d|30d|90d|all`, `bucket` `hour|day|week|month`,
 `group_by` up to 2 whitelisted dims, `percentiles=p50,p95,p99` (raw window), `limit`

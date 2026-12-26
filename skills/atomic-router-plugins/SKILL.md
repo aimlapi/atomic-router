@@ -79,7 +79,7 @@ protocol shape needs one.
   fal ~1,500 endpoints, aimlapi ~448 models + ~982 Agent Tools, openrouter ~532 models,
   monid ~5,291 endpoints, hirebase 16 static tools, Atomic Mail 14 MCP tools, Jev 5
   models. Slow syncs (fal ~45 s, monid ~80 s, openrouter ~85 s) are expected.
-- Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 28 admin tools by
+- Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 25 admin tools by
   name, catalog entries by `mcp_name`; `GET /mcp` is 405 `Allow: POST`; D204);
   `search_tool` ORs terms (4+ chars prefix, shorter tokens exact), drops stopwords,
   ranks known-price entries first then name/tag-weighted bm25/price/name and adds a `hint`

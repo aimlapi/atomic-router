@@ -279,18 +279,15 @@ back to `config.toml`), validated with the same rules as `[listen]`; errors name
 busy-port fallback), the readiness line, `--version`, `rotate-admin-token`, `connect` and
 the `service` subcommands with examples (D181).
 
-**Validation (D101, D247, D248, D250).** Every key is type-checked; a value is invalid
+**Validation (D101, D247, D248, D251).** Every key is type-checked; a value is invalid
 when: a timeout is negative or above its ceiling (30 days: `2_592_000_000` ms, or
 `2_592_000` for the `_s` keys; `0` disables a timeout, D248), `keepalive_ms` is neither 0
 nor in `1000..=300000`, or `cpu_budget_ms` is <= 0; `[update] channel` is outside
 `"stable"`/`"prerelease"`, `repo` is not `owner/name`, `check_interval_s` is neither 0
 nor in `3600..=604800`, `drain_timeout_s` is outside `0..=120`, or `minisign_pubkey` is
 non-empty and not an Ed25519 minisign public key (optional `untrusted comment:` line +
-56-char base64 `RW…`, D247); `[telemetry] retention_days < 0`,
-`analytics_retention_days < 0`, `format` is outside
-`"posthog-v1"`/`"posthog-legacy"`/`"otlp-json"`/`"json"`, `endpoint` is non-empty and not
-an `http://`/`https://` URL, `key` contains whitespace or control characters,
-`interval_s` is outside `0..=604800` or `timeout_s` outside `1..=120` (D250);
+56-char base64 `RW…`, D247); `[telemetry] retention_days < 0` or `analytics_retention_days < 0` (D251; the usage
+telemetry keys are planned, see §2 planned subsection, D255);
 `max_instances < 1`; `max_realtime_sessions` is outside
 `1..=max_instances`; `body_limit_bytes`, `max_plugin_bytes`, `telemetry_queue`, `memory_mib`
 or `tool_rounds` < 1; `refresh_min_interval_ms < 0` or `retention_days < 0`; `[system_prompt]
@@ -364,14 +361,8 @@ budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (al
 merge = "matching"         # "matching" (default) | "all" | "off"
 merge_max = 32             # max catalog entries merged after filtering (0 = uncapped; D147, D205)
 
-[telemetry]                # request records + anonymous usage telemetry (D248, D250, D251)
+[telemetry]                # request records + analytics rollups (D248, D251); usage telemetry is design-only (D255)
 retention_days           = 30   # raw request records in SQLite; 0 = keep forever
-enabled                  = true # anonymous daily usage snapshot; DO_NOT_TRACK=1 / ATOMIC_ROUTER_NO_TELEMETRY=1 also disable
-endpoint                 = "https://eu.i.posthog.com/i/v1/analytics/events"  # ATOMIC_ROUTER_TELEMETRY_ENDPOINT overrides
-key                      = ""   # public write-only token (phc_...), empty = inactive/no send; ATOMIC_ROUTER_TELEMETRY_KEY overrides
-format                   = "posthog-v1"  # posthog-v1 | posthog-legacy | otlp-json | json; ATOMIC_ROUTER_TELEMETRY_FORMAT overrides
-interval_s               = 86400  # snapshot cadence, 0 = disabled; a non-zero value below 3600 is honoured as 3600
-timeout_s                = 10     # per send attempt
 analytics_retention_days = 400    # hourly usage rollups for the Analytics op; 0 = keep forever (D251)
 
 [update]                   # self-update from GitHub releases (D247)
@@ -512,76 +503,103 @@ accounted by their recorded cost (`price`/`sort_price`); an entry with no positi
 is zero-priced and always runs, even over the cap (D245); an entry with no matching price
 rule costs 0.
 
-**Anonymous usage telemetry payload and wire formats (D250).** One event per install per
-24 h: `event = "atomic_router.daily"`, schema `atomic_router.usage/1`. Neutral envelope
-(the source of truth for every serializer):
+**Planned — anonymous usage telemetry (not implemented in v0.4.0, D255).** v0.4.0 sends
+**nothing**: no telemetry crate, no state file, no background task, no admin ops, no CLI
+`telemetry …` subcommand and none of the usage keys below exist in `config/default.toml`
+or `TelemetryConfig` (a config with them fails boot as unknown keys today). This
+subsection is the reserved contract for a later release (D255; D250's neutral envelope,
+allowlist and ethics; `docs/privacy.md`).
+
+*Reserved `[telemetry]` keys* (absent in v0.4.0; added when the client lands):
+`enabled = true` (kill switches `DO_NOT_TRACK=1`, `ATOMIC_ROUTER_NO_TELEMETRY=1`,
+`enabled = false`), `endpoint = "https://api.aimlapi.com/v1/oss/telemetry"` (first-party
+collector; fallback Worker `https://telemetry.aimlapi.com/v1/ping`), `key = ""` (public
+write token `arw_…`, not a secret; empty key with no baked default = inactive),
+`format = "json"` (`json` default for the first-party collector; `otlp-json`,
+`posthog-v1`, `posthog-legacy` are future serializers), `interval_s = 86400` (`0` =
+disabled; a non-zero value below 3600 is honoured as 3600), `timeout_s = 10`. Env
+overrides `ATOMIC_ROUTER_TELEMETRY_ENDPOINT`, `ATOMIC_ROUTER_TELEMETRY_KEY`,
+`ATOMIC_ROUTER_TELEMETRY_FORMAT`. Planned validation: `format` outside
+`"json"`/`"otlp-json"`/`"posthog-v1"`/`"posthog-legacy"`, `endpoint` non-empty and not an
+`http://`/`https://` URL, `key` containing whitespace/control characters, `interval_s`
+outside `0..=604800`, `timeout_s` outside `1..=120`. Planned state:
+`<managed_dir>/telemetry.json` (0600) `{schema, install_id (UUIDv4), created_at,
+notice_shown, last_attempt_at, last_ok_at, last_status, pending}`; a pending snapshot is
+kept at most 7 days. Planned background task: first snapshot 5 min after boot when the
+install is older than 24 h (or first run), then every `interval_s` ± 10 %; own tokio task,
+never blocks boot or requests. Planned CLI: `atomic-router telemetry status|preview|send
+[--dry-run]|off|on|rotate-id|reset`.
+
+*Planned payload.* `atomic_router.usage/1`, event `atomic_router.daily` — one flat
+neutral document per install per 24 h (the source of truth for every serializer):
 
 ```json
 {
+  "schema": "atomic_router.usage/1",
   "event": "atomic_router.daily",
-  "install_id": "<uuid v4 from telemetry.json>",
-  "timestamp": "2026-12-27T09:15:00.000Z",
-  "properties": {
-    "schema": "atomic_router.usage/1",
-    "$lib": "atomic-router",
-    "$lib_version": "0.3.1",
-    "version": "0.3.1",
-    "os": "macos", "os_major": "26", "arch": "aarch64",
-    "run_mode": "service",            // service | foreground | cli
-    "ci": false,
-    "install_age_days": 12, "window_h": 24, "uptime_h": 23,
-    "requests": 143, "requests_ok": 138, "requests_error": 5,
-    "requests_by_kind": { "chat": 120, "embedding": 3, "mcp_tool": 20 },
-    "errors_by_code": { "upstream_http_429": 2, "timeout": 3 },   // top 8 by count, then "other"
-    "attempts": 150,
-    "plugins_installed": 1, "plugins_used": 1, "providers_configured": 1,
-    "surfaces": { "data": true, "mcp": true, "admin_rest": true, "admin_ui": true },
-    "features": { "tools_merge": true, "budget": false, "realtime": false, "mcp_admin": true, "skills": 4 },
-    "records": 4120
-  }
+  "snapshot_at": "2026-12-27T09:15:00Z",
+  "install_id": "<uuid v4>",
+  "app_version": "0.3.1",
+  "os": "macos", "os_major": "26", "arch": "aarch64",
+  "run_mode": "service",            // service | foreground | cli
+  "ci": false,
+  "install_age_days": 12, "window_h": 24, "uptime_h": 23,
+  "requests": 143, "requests_ok": 138, "requests_error": 5,
+  "requests_by_kind": { "chat": 120, "embedding": 3, "mcp_tool": 20 },
+  "errors_by_code": { "timeout": 3, "upstream_http_429": 2 },   // top 8 by count, then "other"
+  "attempts": 150,
+  "plugins_installed": 1, "plugins_used": 1, "providers_configured": 1,
+  "surfaces": { "data": true, "mcp": true, "admin_rest": true, "admin_ui": true },
+  "features": { "tools_merge": true, "budget": false, "realtime": false, "mcp_admin": true, "skills": 4 },
+  "records": 4120
 }
 ```
 
 Allowlist only; every counter is for the last window (`requests` by `kind`, `status`,
 `error_code`; `records` = retained rows; `plugins_used` = distinct `plugin_id` in
 `request_attempts` in the window; `window_h` = hours since install on a first snapshot,
-capped at 24); zero counters are omitted; no prompt, key, model name, plugin slug,
-endpoint URL or user identity is sent; the serialized properties are hard-capped at
-2 KiB (lowest-priority buckets dropped in a fixed order). Wire formats
-(`[telemetry] format`):
+capped at 24); zero counters are omitted; deterministic key order; no prompt, key, model
+name, plugin slug, provider slug, endpoint URL or user identity is sent; the serialized
+document is hard-capped at 2 KiB client-side (lowest-priority buckets dropped in a fixed
+order: `errors_by_code` extras → `requests_by_kind` extras → `features` → `surfaces`) and
+8 KiB at the server. Planned wire formats (`[telemetry] format`):
 
-- `posthog-v1` (default): `POST <endpoint>` (`https://eu.i.posthog.com/i/v1/analytics/events`),
-  headers `Authorization: Bearer <key>`, `Content-Type: application/json`, `User-Agent:
-  atomic-router/<version>`, `PostHog-Sdk-Info: atomic-router/<version>`,
-  `PostHog-Request-Id: <uuid4>`, `PostHog-Attempt: 1`, `PostHog-Request-Timestamp:
-  <RFC 3339>`; body `{"created_at": "<now>", "batch": [{"event":
-  "atomic_router.daily", "uuid": "<uuid4>", "distinct_id": "<install_id>", "timestamp":
-  "<snapshot time>", "options": {"process_person_profile": false}, "properties": {…}}]}`;
-  200 sent; 408/429/5xx retried (max 2 attempts, then kept pending for the next day);
-  other 4xx dropped.
-- `posthog-legacy`: the same event as `POST <endpoint>/batch/` body `{"api_key": "<key>",
-  "batch": [{"event", "distinct_id", "timestamp", "properties": {"$lib",
-  "$lib_version", "distinct_id": …, …}}]}` for self-hosted PostHog older than
-  2026-10-21.
-- `otlp-json`: `POST <endpoint>` (e.g. `https://signoz.aimlapi.com/otlp/v1/logs`),
-  `Content-Type: application/json`, `signoz-ingestion-key: <key>` when a key is set;
-  body `{"resourceLogs": [{"resource": {"attributes": [service.name = "atomic-router",
-  service.version = <version>, deployment.environment = "oss"]}, "scopeLogs":
-  [{"logRecords": [{"timeUnixNano": <snapshot ns>, "body": {"stringValue":
-  "atomic_router.daily"}, "attributes": [<flattened properties + install_id as
-  string/int/bool KeyValue>]}]}]}]}`.
-- `json`: `POST <endpoint>` with the neutral envelope verbatim (`Authorization: Bearer
-  <key>` only when a key is set).
+- `json` (default, first-party): `POST <endpoint>` (`https://api.aimlapi.com/v1/oss/telemetry`;
+  fallback `https://telemetry.aimlapi.com/v1/ping`) with `Content-Type:
+  application/json`, `User-Agent: atomic-router/<version>`, `Authorization: Bearer
+  <public write token>` when a key is set, `X-Atomic-Router-Event-Id: <uuidv7>`; body is
+  the neutral document verbatim; reply `202` empty body (401 wrong token, 413 > 8 KiB body,
+  429 rate-limited); the server ignores unknown fields, dedupes Event-Id for 24 h, hashes
+  or discards the source IP and retains 400 days; any 3xx (Cloudflare Access login page)
+  → failure `access_interstitial` (follow at most once).
+- `otlp-json` (future, SigNoz): `POST <endpoint>` (e.g.
+  `https://signoz.aimlapi.com/otlp/v1/logs`), `Content-Type: application/json`,
+  `signoz-ingestion-key: <key>` when a key is set; body `{"resourceLogs": [{"resource":
+  {"attributes": [service.name = "atomic-router", service.version = <version>,
+  deployment.environment = "oss"]}, "scopeLogs": [{"logRecords": [{"timeUnixNano":
+  <snapshot ns>, "body": {"stringValue": "atomic_router.daily"}, "attributes":
+  [<flattened fields + install_id as string/int/bool KeyValue>]}]}]}]}`.
+- `posthog-v1` (future, PostHog EU): `POST <endpoint>`
+  (`https://eu.i.posthog.com/i/v1/analytics/events`), headers `Authorization: Bearer
+  <key>`, `Content-Type: application/json`, `User-Agent: atomic-router/<version>`,
+  `PostHog-Sdk-Info: atomic-router/<version>`, `PostHog-Request-Id: <uuid4>`,
+  `PostHog-Attempt: 1`, `PostHog-Request-Timestamp: <RFC 3339>`; body `{"created_at":
+  "<now>", "batch": [{"event": "atomic_router.daily", "uuid": "<uuid4>", "distinct_id":
+  "<install_id>", "timestamp": "<snapshot time>", "options": {"process_person_profile":
+  false}, "properties": {…}}]}`; 200 sent.
+- `posthog-legacy` (future, self-hosted PostHog older than 2026-10-21): the same event as
+  `POST <endpoint>/batch/` body `{"api_key": "<key>", "batch": [{"event",
+  "distinct_id", "timestamp", "properties": {…}}]}`.
 
-For `posthog-*` and `json` the default endpoint already includes the path;
-`ATOMIC_ROUTER_TELEMETRY_ENDPOINT` replaces the whole URL. The send attempt timeout is
-`[telemetry] timeout_s`; success updates `last_ok_at`/`last_status` in
-`telemetry.json`, failure keeps one pending snapshot at most 7 days old. Schedule: first
-snapshot 5 min after boot when the install is older than 24 h (or first run), then every
-`interval_s` ± 10 %; disabled by `enabled = false`, `interval_s = 0`, `DO_NOT_TRACK=1`
-or `ATOMIC_ROUTER_NO_TELEMETRY=1`; an empty `key` means inactive (no send,
-`configured: false`). First-run notice (stderr on first boot, `install.sh`, `docs/privacy.md`)
-is printed before the first send.
+Planned scheduling/failure rules: one snapshot per install per 24 h ± 10 % jitter; one
+in-flight; `timeout_s = 10`; at most 2 attempts a day (one retry after 5 s); 2xx = ok;
+408/429/5xx keep the single pending snapshot (≤ 7 days, newer replaces older); other 4xx
+dropped; response body ignored (status only); DNS/TLS/proxy error silent; 5 consecutive
+failed days → at most weekly; `endpoint = ""` and no baked default → inactive (no state
+file, no timer, no notice); opt-out clears `pending` immediately. Notice before the first
+send: stderr at first boot, `install.sh`, README, `docs/privacy.md`. Later switch path is
+config-only: `format = "otlp-json"` → SigNoz (Cloudflare Access bypass for `/otlp/*` +
+gateway ingestion key) or `format = "posthog-v1"` → PostHog EU.
 
 **Timeout scope** (D82, D248). Every key is milliseconds unless suffixed `_s`; `0`
 disables a deadline; the ceiling is 30 days.
@@ -680,9 +698,10 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
 - Permissions (D199): the process sets `umask(0o077)` at startup; boot tightens the
   managed tree (`0700` for `managed_dir`, `plugins/`, `models/`, `logs/`, `updates/` and
   its `previous/` and `<version>/`, every `plugins/<slug>/` and its `data/`; `0600` for
-  `config.toml`, `admin.token`, `run.json`, `telemetry.json`, `updates/state.json`,
-  downloaded update files and `.part` files, `router.sqlite3` + sidecars, `module.wasm`,
-  plugin `/data` files and log files; `0755` for the staged and previous update binaries);
+  `config.toml`, `admin.token`, `run.json`, `updates/state.json` (and the planned
+  `telemetry.json`, D255), downloaded update files and `.part` files, `router.sqlite3` +
+  sidecars, `module.wasm`, plugin `/data` files and log files; `0755` for the staged and
+  previous update binaries);
   install paths create plugin/data dirs `0700` and `module.wasm` `0600`. Guest-created
   `/data` files are `0600` via the process umask.
 - First-boot order: parse config (absent → embedded default) → create `managed_dir`,
@@ -709,8 +728,8 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   log INFO `listening data=<addr> mcp=<addr> admin=<addr>` once, all boot work done (the
   readiness line, D105) → start the background `catalog_sync_loop` (first pass
   immediately, D147), the update task (first check 90 s + jitter 0–90 s when `[update]
-  enabled`, D247), the telemetry task (first snapshot 5 min after boot when enabled, D250)
-  and the analytics rollup prune (daily, D251). The update boot guard runs before the
+  enabled`, D247) and the analytics rollup prune (daily, D251) (a telemetry task is
+  planned, not in v0.4.0, D255). The update boot guard runs before the
   database: a pending update increments `boots` and more than 2 failed boots restore the
   previous binary and exit 75 (D247). On clean shutdown (SIGINT/SIGTERM, e.g. service stop) the listeners
   stop gracefully and `run.json` is removed (D196). Logs go to **stderr** (D105). The
@@ -726,7 +745,6 @@ config.toml                       boot config, 0600 (it can hold data_tokens); t
 router.sqlite3                    SQLite database (+ -wal, -shm), mode 0600 (D135)
 admin.token                       admin bearer token, 32 random bytes hex, mode 0600 (first boot; `atomic-router rotate-admin-token` rewrites it)
 run.json                          runtime address file: {pid, started_at, data: "host:port", mcp, admin, version} with the ACTUAL bound addresses, 0600, written at boot after the listeners/boot work and removed on clean shutdown (D196)
-telemetry.json                    anonymous telemetry state, 0600: {schema, install_id (UUIDv4), created_at, notice_shown, last_attempt_at, last_ok_at, last_status, pending} (D250)
 updates/                          0700: state.json (0600, update state), .lock (0600), <version>/ (0700: <asset>.tar.gz, SHA256SUMS, SHA256SUMS.minisig 0600; extracted atomic-router 0755), previous/atomic-router-<old> (0755) (D247)
 plugins/<slug>/module.wasm        the copied wasm component, 0600 (D199)
 plugins/<slug>/data/              0700; the plugin's private data dir, the only WASI preopen (/data); holds plugin-owned files (JSON snapshots, profile/resume/application data), created 0600 by the router's umask (D199)
@@ -1040,7 +1058,7 @@ Realtime server `error` event + close 1011; the commit point is the first server
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79) — compared in constant time against the file re-read on each request, so
-`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 28
+`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 25
 `admin_*` MCP tools ride the MCP plane (D79): anything reaching `/mcp` can call all of
 them — any-key by default, or gated by `[mcp] require_token = true` + a configured
 `[auth] data_tokens` token (D211). Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
@@ -1126,14 +1144,6 @@ UpdateInfo   { current_version: string, enabled: bool, channel: "stable"|"prerel
                ignored_version: string|null, applying: bool, rolled_back: bool,
                restart_required: bool, last_error: UpdateError|null,
                plugin_error: { at: ISO-8601, message }|null }                               // D247
-TelemetryInfo { enabled: bool, configured: bool, disabled_by_env: bool, install_id: string,
-                endpoint: string, format: "posthog-v1"|"posthog-legacy"|"otlp-json"|"json",
-                interval_s: number, last_attempt_at: ISO-8601|null, last_ok_at: ISO-8601|null,
-                last_status: string|null, pending: bool, next_due_at: ISO-8601|null,
-                schema: "atomic_router.usage/1" }                                               // D250
-TelemetrySendResult { sent: bool, status: "sent"|"dry_run"|"disabled"|"unconfigured"|"failed",
-                      error?: string, preview?: { method: string, url: string, headers: object,
-                                                  body: object } }                              // D250
 AnalyticsResponse { source: "requests"|"attempts", from: ISO-8601, to: ISO-8601,
                     from_ms: number, to_ms: number, bucket: "none"|"hour"|"day"|"week"|"month",
                     group_by: [string], currency: "USD", totals: AnalyticsMetrics,
@@ -1207,23 +1217,19 @@ resulting `UpdateInfo` (`status: "idle"`); a newer version is offered again; a m
 malformed `version` is 400 `invalid_request` (`details.field = "version"`). Update
 responses never contain a token or secret.
 
-**Telemetry ops (D250).** `TelemetryInfo.enabled` is `[telemetry] enabled`;
-`disabled_by_env` is true when `DO_NOT_TRACK=1` or `ATOMIC_ROUTER_NO_TELEMETRY=1` wins;
-`configured` is false when the effective key is empty (the shipped default — nothing is
-sent until a key is configured, no error); `install_id` is the UUIDv4 from
-`<managed_dir>/telemetry.json`; `endpoint` and `format` are the effective (env-overridden)
-values; `interval_s` the effective cadence; `last_attempt_at` / `last_ok_at` /
-`last_status` the last send outcome (`ok`, `http_400`, `network`, …); `pending` whether an
-unsent snapshot is stored; `next_due_at` the next scheduled snapshot (RFC 3339, `null`
-when disabled); `schema` is `"atomic_router.usage/1"`. `POST /telemetry/send` with
-`{"dry_run": true}` builds the snapshot and the exact wire request and returns
-`TelemetrySendResult {sent: false, status: "dry_run", preview}` without sending;
-`preview = {method, url, headers, body}` with the token header value replaced by
-`"<key>"`; without `dry_run` it sends synchronously (≤ `timeout_s`) and returns
-`sent: true, status: "sent"` on 2xx or `sent: false, status: "failed", error: <message>`
-on failure; a disabled or unconfigured pipeline returns `sent: false` with `status:
-"disabled"` or `"unconfigured"`. `POST /telemetry/rotate_id` writes a fresh UUIDv4
-install id, drops a pending snapshot and returns the new `TelemetryInfo`.
+**Planned telemetry ops (not implemented in v0.4.0, D255; not among the 25 ops).**
+`admin_telemetry_info` (`GET /telemetry` → `TelemetryInfo`), `admin_telemetry_send`
+(`POST /telemetry/send`, body `{dry_run?: bool}` → `TelemetrySendResult`) and
+`admin_telemetry_rotate_id` (`POST /telemetry/rotate_id` → `TelemetryInfo`); shapes
+`TelemetryInfo { enabled, configured, disabled_by_env, install_id, endpoint, format:
+"json"|"otlp-json"|"posthog-v1"|"posthog-legacy", interval_s, last_attempt_at,
+last_ok_at, last_status, pending, next_due_at, schema: "atomic_router.usage/1" }`,
+`TelemetrySendResult { sent, status: "sent"|"dry_run"|"disabled"|"unconfigured"|"failed",
+error?, preview?: { method, url, headers, body } }`. `dry_run` builds the payload and the
+exact wire request without sending; a disabled or unconfigured pipeline returns
+`sent: false` with `status: "disabled"` or `"unconfigured"`; `rotate_id` writes a fresh
+UUIDv4 install id and drops a pending snapshot. Full semantics are in D250; the endpoint,
+token model and `json` default are in D255.
 
 **Analytics op (D251).** `AnalyticsArgs` (REST query params = MCP tool arguments):
 `source` = `requests` (default) | `attempts`; `range` = `24h` | `7d` | `30d` (default) |
@@ -1331,10 +1337,7 @@ the previous page), exclusive under that order (D105).
 | 22 | `admin_update_check` | POST `/update/check` | empty body → `UpdateInfo` (immediate single-flight check; a running check returns the current state; `enabled = false` returns `enabled: false`, `status: "idle"`, D247) |
 | 23 | `admin_update_apply` | POST `/update/apply` | empty body → 202 `{status: "applying", from_version, to_version, restart: "service"|"foreground", restart_in_ms: 300}`; idempotent while applying; 409 `conflict` (`details.reason = "update_not_staged" | "install_dir_not_writable" | "managed_externally"`, D247) |
 | 24 | `admin_update_ignore` | POST `/update/ignore` | body `{"version": "0.4.0"}` → `UpdateInfo` (`ignored_version` set, stage removed, `status: "idle"`; a newer version is offered again; bad/empty version → 400 `invalid_request` `details.field = "version"`, D247) |
-| 25 | `admin_telemetry_info` | GET `/telemetry` | — → `TelemetryInfo` (no network, D250) |
-| 26 | `admin_telemetry_send` | POST `/telemetry/send` | body `{"dry_run": true|false}` (optional, default false) → `TelemetrySendResult` (`dry_run` builds the payload + `preview`, sends nothing; `enabled = false`, `DO_NOT_TRACK=1` or empty `key` → `sent: false` with `status: "disabled"|"unconfigured"`, D250) |
-| 27 | `admin_telemetry_rotate_id` | POST `/telemetry/rotate_id` | empty body → `TelemetryInfo` with a fresh `install_id` (old snapshots unlinkable; pending snapshot dropped, D250) |
-| 28 | `admin_analytics_query` | GET `/analytics` | query args = `AnalyticsArgs` below → `AnalyticsResponse`; REST `format=csv` or `Accept: text/csv` → CSV (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="analytics.csv"`, RFC 4180 CRLF, capped 50,000 rows); MCP always JSON (D251) |
+| 25 | `admin_analytics_query` | GET `/analytics` | query args = `AnalyticsArgs` below → `AnalyticsResponse`; REST `format=csv` or `Accept: text/csv` → CSV (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="analytics.csv"`, RFC 4180 CRLF, capped 50,000 rows); MCP always JSON (D251) |
 
 `Record.entry` (D208) is the first non-null `request_attempts.entry` (the plugin-local tool
 entry name, e.g. `jobs_send_resume`, never the hashed `mcp_name`) for `kind = "mcp_tool"`
@@ -1492,7 +1495,7 @@ name when no other installed entry has it (D137, D201).
   "admin_url"}` (omitted when up to date — zero prompt cost in the common case); no
   other tool output is mutated, and no update footer is appended to tool content.
 - **Tools**: `tools/list` is paginated (page size 100; cursor is the last tool name of the
-  page; order is preserved across pages, D204) and lists `search_tool` first, then the 28
+  page; order is preserved across pages, D204) and lists `search_tool` first, then the 25
   `admin_*` tools sorted by name, then every catalog entry sorted by `mcp_name` with its
   manifest's `description` and `inputSchema` (object, parsed from the stored JSON text).
   Only the requested page's entry rows are loaded (SQL keyset page `mcp_name > cursor
@@ -1596,11 +1599,11 @@ start; D55, D89, D109).
 | retention | raw records 30 days (`budget_period = "total"` sums retained records only, so retention bounds the total window); analytics rollups 400 days (`[telemetry] analytics_retention_days`, 0 = forever) | D68, D141, D251 |
 | default plugins | `[plugins] default` = the aimlapi plugin only (`github:aimlapi/atomic-router:<tag>:atomic_router_provider_aimlapi.wasm`); the other seven shipped providers are installed by the user | D249 |
 | update | `[update] enabled = true`, `check_interval_s = 86400` (0 = manual, else 3600..=604800), `channel = "stable"`, `repo = "aimlapi/atomic-router"`, `update_plugins = true`, `drain_timeout_s = 10`, `minisign_pubkey = ""` (built-in Ed25519 key); state under `<managed_dir>/updates/` | D247 |
-| usage telemetry | `[telemetry] enabled = true`, `endpoint = "https://eu.i.posthog.com/i/v1/analytics/events"`, `key = ""` (empty = inactive), `format = "posthog-v1"`, `interval_s = 86400`, `timeout_s = 10`; `DO_NOT_TRACK=1` / `ATOMIC_ROUTER_NO_TELEMETRY=1` disable; `telemetry.json` 0600 | D250 |
+| usage telemetry | **planned, v0.4.0 sends nothing** (D255): reserved `[telemetry]` keys `enabled = true`, `endpoint = "https://api.aimlapi.com/v1/oss/telemetry"`, `key = ""` (public write token, empty = inactive), `format = "json"`, `interval_s = 86400`, `timeout_s = 10`; `DO_NOT_TRACK=1` / `ATOMIC_ROUTER_NO_TELEMETRY=1` disable; `telemetry.json` 0600; §2 planned subsection | D250, D255 |
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 64 KiB total | D65, D153, D212, D238 |
-| admin ops | 28 (20 + 4 update + 3 telemetry + 1 analytics) | D63, D190, D247, D250, D251 |
+| admin ops | 25 (20 + 4 update + 1 analytics); telemetry ops are planned (D255) | D63, D190, D247, D251, D255 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | MCP spend budget | `[limits] budget_usd`/`budget_period` applies to priced catalog `tools/call` entries too; zero-price entries bypass the cap | D215, D245 |
@@ -1608,7 +1611,7 @@ start; D55, D89, D109).
 | data-plane auth / rate limit / CORS | `[auth] data_tokens = []` (any key), `[limits] rate_limit_rpm = 0` (unlimited), `[cors] allowed_origins = []` (no CORS headers); rate limit and CORS also apply to `/mcp` | D136, D226 |
 | admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation; re-read fails closed on missing/empty/invalid file (401 + WARN) | D69, D136, D222 |
 | descriptor `hosts` | `host[:port]` (any scheme) or `http://`/`https://`/`ws://`/`wss://` + `host[:port]` (that scheme required) | D225 |
-| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `telemetry.json` + `updates/state.json` + update downloads + `module.wasm` + `/data` files + logs mode 0600 (staged/previous update binaries 0755); state/plugin/data/log/updates directories mode 0700; process `umask(0o077)` | D135, D199, D247, D250 |
+| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `updates/state.json` + update downloads + `module.wasm` + `/data` files + logs mode 0600 (staged/previous update binaries 0755); `telemetry.json` is planned (D255); state/plugin/data/log/updates directories mode 0700; process `umask(0o077)` | D135, D199, D247 |
 | runtime address file | `<managed_dir>/run.json` `{pid, started_at, data, mcp, admin, version}` (actual bound addresses), removed on clean shutdown | D196 |
 | service unit | launchd label `com.aimlapi.atomic-router.<8 hex of canonical config path>`; `EnvironmentVariables` HOME/PATH; `Umask 0077`; status from `run.json` + `/healthz` | D182, D197 |
 | ops endpoints | `/healthz`, `/readyz` all listeners; `/metrics` admin listener; no auth | D136 |

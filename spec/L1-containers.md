@@ -29,21 +29,19 @@ flowchart TB
         telemetry -->|"records + hourly rollups"| state
         control -->|"analytics (read-only reader)"| state
         updater["update task"] -->|"release check · signed staged binary"| gh["GitHub releases"]
-        telemetry_report["telemetry-report task"] -->|"anonymous atomic_router.daily"| collector["PostHog EU (default)"]
         updater -->|"updates/state.json"| dir
-        telemetry_report -->|"telemetry.json"| dir
     end
 
     mods["provider modules (plugins)<br/>*.wasm components"] -.->|"loaded into"| host
     host -->|"provider's own wire"| upstream["Upstream provider APIs"]
-    dir[("managed directory ~/.atomic-router<br/>config.toml · router.sqlite3 · admin.token · telemetry.json<br/>plugins/&lt;slug&gt;/module.wasm · plugins/&lt;slug&gt;/data/ · models/ · updates/")]
+    dir[("managed directory ~/.atomic-router<br/>config.toml · router.sqlite3 · admin.token<br/>plugins/&lt;slug&gt;/module.wasm · plugins/&lt;slug&gt;/data/ · models/ · updates/")]
 ```
 
 ## Annotations
 
 - **Two faces to agents.** The standardized API listeners and the MCP server (D26, D27). The
-  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 28
-  router-admin tools with feature parity with the admin HTTP API (D63, D247, D250, D251),
+  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 25
+  router-admin tools with feature parity with the admin HTTP API (D63, D247, D251; anonymous usage telemetry is design-only in v0.4.0, D255),
   Agent Skills over the MCP Skills extension (D41), and the `instructions` field pointing at
   them (D47). An available update is surfaced in `_meta["io.atomic-router/update"]` and the
   `search_tool` / `admin_connect_info` JSON only when it exists (D247).
@@ -84,13 +82,14 @@ flowchart TB
   hourly analytics rollups (D251). `store` is the only module that touches it; `control`,
   `telemetry` (append-only, incl. the rollup upserts) and `catalog` (derived) write through
   the single writer connection, and analytics reads use a dedicated read-only WAL reader.
-  Self-update state (`updates/`) and telemetry state (`telemetry.json`) are files in the
-  managed directory, written by the `update` and `telemetry-report` tasks (D247, D250). All configuration is dynamic — changing a value hot-swaps it (D73); the
+  Self-update state (`updates/`) is a directory in the managed directory, written by the
+  `update` task (D247); the planned usage telemetry state `telemetry.json` and task are
+  not in v0.4.0 (D255). All configuration is dynamic — changing a value hot-swaps it (D73); the
   boot settings file is the only configuration file and is read once at start (D33, D45,
   D71).
-- **Managed directory** `~/.atomic-router/` (D71, D196, D199, D247, D250): `config.toml`,
+- **Managed directory** `~/.atomic-router/` (D71, D196, D199, D247): `config.toml`,
   `router.sqlite3` (+ `-wal`/`-shm`), `admin.token`, `run.json` (runtime bound addresses),
-  `telemetry.json`, `updates/` (`state.json` + staged version + `previous/`)
+  `updates/` (`state.json` + staged version + `previous/`)
   — files mode 0600 (staged/previous binaries 0755; dirs 0700) — `plugins/<slug>/module.wasm` (0600),
   `plugins/<slug>/data/` (0700; the plugin's private data dir, preopened as `/data`),
   `models/` (reserved), `logs/` (0700, files 0600; login-service logs, D182); directories
@@ -102,8 +101,8 @@ flowchart TB
   face.
 - **The operator's door is the local admin HTTP API** (D19) plus the MCP admin tools that
   mirror it (D27, D63); the CLI only manages the process (`rotate-admin-token`, `service
-  install|status|start|stop|restart|uninstall`, `connect`, `telemetry ...`, listener
-  overrides — D180, D182, D192, D196, D197, D250). It is REST over the state under `/api/v1/admin` (D34, D63):
+  install|status|start|stop|restart|uninstall`, `connect`, listener overrides — D180,
+  D182, D192, D196, D197; a `telemetry ...` subcommand is planned, D255). It is REST over the state under `/api/v1/admin` (D34, D63):
   every admin operation is an annotated Rust function from which one macro generates both
   the REST route and the MCP admin tool (D37). The same listener also serves the embedded
   admin UI SPA on every non-API path (D131, D132): static files need no auth, the SPA signs

@@ -14,7 +14,7 @@ exposing beyond loopback, Docker, backups, logs) are in
 | Listener | Default | What it serves |
 | --- | --- | --- |
 | data plane | `http://127.0.0.1:8787` | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/images/generations`, `/v1/realtime`, `/v1/models`; `/healthz`, `/readyz` |
-| MCP plane | `http://127.0.0.1:8788/mcp` | Streamable HTTP MCP (revision 2026-07-28, POST only — `GET /mcp` is 405 `Allow: POST`): catalog tools and media, `search_tool`, the 28 `admin_*` tools, skills, `instructions`; `/healthz`, `/readyz` |
+| MCP plane | `http://127.0.0.1:8788/mcp` | Streamable HTTP MCP (revision 2026-07-28, POST only — `GET /mcp` is 405 `Allow: POST`): catalog tools and media, `search_tool`, the 25 `admin_*` tools, skills, `instructions`; `/healthz`, `/readyz` |
 | admin plane | `http://127.0.0.1:8789/` | embedded admin UI; REST `/api/v1/admin/*` (bearer token); `/healthz`, `/readyz`, `/metrics` |
 
 Ports and paths live in `~/.atomic-router/config.toml` (defaults in
@@ -46,7 +46,7 @@ reports the flag and `client_key.note` states both planes.
 `~/.atomic-router/admin.token`, mode 0600). The admin UI asks for it at login. The
 `admin_*` MCP tools need no admin token — anything that can reach `/mcp` can call them
 unless `[mcp] require_token = true`, in which case a configured data token (which still
-grants all 28 admin tools) is required.
+grants all 25 admin tools) is required.
 
 **Where to get the exact URLs and snippets.**
 
@@ -197,7 +197,7 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `price` (`{currency, rules}`) and `sort_price` (USD per canonical call) so you can pick
   the cheapest entry (`admin_tools_search` returns the same fields).
 - `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
-- `tools/list` lists `search_tool` first, then the 28 `admin_*` tools sorted by name,
+- `tools/list` lists `search_tool` first, then the 25 `admin_*` tools sorted by name,
   then every catalog tool ordered by `mcp_name`, paginated 100 per page with the cursor
   being the last tool name of the page (large dynamic catalogs such as monid's ~5,300
   endpoints are many pages — use `search_tool` to pick one). Catalogs are dynamic:
@@ -344,7 +344,7 @@ previews. Static assets need no token; sign in with the token from
 `<managed_dir>/admin.token`. Unknown `/api/...` paths stay JSON 404/405 and are never
 swallowed by the SPA fallback.
 
-Twenty-eight admin operations, available both as REST under `/api/v1/admin` (bearer token) and
+Twenty-five admin operations, available both as REST under `/api/v1/admin` (bearer token) and
 as MCP `admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then
 a configured data token) with the same JSON bodies and responses:
 `admin_plugins_list`, `admin_plugins_get`, `admin_plugins_install`,
@@ -355,8 +355,8 @@ a configured data token) with the same JSON bodies and responses:
 `admin_tools_reset_price`; `admin_records_list`, `admin_records_get`;
 `admin_connect_info` (`GET /api/v1/admin/connect`); `admin_update_info`,
 `admin_update_check`, `admin_update_apply`, `admin_update_ignore` (§14);
-`admin_telemetry_info`, `admin_telemetry_send`, `admin_telemetry_rotate_id` (§16);
-`admin_analytics_query` (`GET /api/v1/admin/analytics`, §15). Lists are `{"items": [...]}`; `SearchItem` carries
+`admin_analytics_query` (`GET /api/v1/admin/analytics`, §15). Anonymous usage telemetry is
+design-only in v0.4.0 (no `admin_telemetry_*` ops; §16, D255). Lists are `{"items": [...]}`; `SearchItem` carries
 `price` and `sort_price`; `Record` carries `media_output` and `entry` (the plugin-local
 tool name for `kind = "mcp_tool"` rows, `null` otherwise, D208); errors are
 `{"error": {"code", "message", "details"?}}`. Admin REST requires
@@ -372,7 +372,7 @@ plugin paths/`plugin_id?` accept short plugin references. `Plugin` records carry
 **Anything that can reach `/mcp` can call all `admin_*` tools** — treat `/mcp` as admin
 access; the bearer token only gates REST, and `[mcp] require_token = true` (with
 `[auth] data_tokens`) requires a configured data token on every `/mcp` request (that token
-still grants all 28 admin tools). `admin_settings_list` returns secret values
+still grants all 25 admin tools). `admin_settings_list` returns secret values
 masked `"••••"` (`null` when unset); `reveal=true` returns plaintext only over REST, or
 over MCP with the admin bearer on the request or `[mcp] reveal_secrets = true`.
 
@@ -448,7 +448,7 @@ Read `skill://router/atomic-router-security/SKILL.md` before sending email or up
 resume, and [`spec/security.md`](../spec/security.md) for the threat model. In brief:
 
 - **Any-key loopback.** Data and MCP accept any key or none; anything that can reach
-  `/mcp` can call all 28 admin tools (read settings masked, or plaintext with the admin
+  `/mcp` can call all 25 admin tools (read settings masked, or plaintext with the admin
   bearer / `reveal_secrets`, and change configuration). A LAN MCP bind exposes them to
   the network. Bind loopback (default), or set `[auth] data_tokens`, `[mcp]
   require_token = true`, `[mcp] allowed_hosts`, `[limits] rate_limit_rpm` and
@@ -669,7 +669,20 @@ curl -sS -H "Authorization: Bearer $TOKEN"   'http://127.0.0.1:8789/api/v1/admin
   stay as sent); `source=attempts` shows the provider that actually served the call and
   the tool/media entry name.
 
-## 16. Telemetry
+## 16. Telemetry (planned, D255)
+
+**No telemetry is sent in v0.4.0.** Anonymous usage telemetry is design-only (D255):
+there is no client, no endpoint, no `[telemetry]` usage keys and no admin ops yet. The
+planned design sends one anonymous snapshot a day (`atomic_router.usage/1`, ≤ 2 KiB:
+version, OS/arch, run mode, request/error counts, surface and feature booleans — no
+prompts, keys, model names or user ids) to a first-party collector
+(`https://api.aimlapi.com/v1/oss/telemetry`, fallback
+`https://telemetry.aimlapi.com/v1/ping`) with a public write-only token; the payload is
+vendor-neutral, so a later release can switch to SigNoz or PostHog EU by config. Once
+shipped, opt out with `DO_NOT_TRACK=1`, `ATOMIC_ROUTER_NO_TELEMETRY=1`, `[telemetry]
+enabled = false` or `atomic-router telemetry off`. Until then the project reads GitHub
+release download counts only (no client code, no personal data). The planned payload,
+what is never sent, retention and erasure: [`privacy.md`](./privacy.md).
 
 Once a day the router sends one anonymous snapshot (`atomic_router.daily`, schema
 `atomic_router.usage/1`) — version, OS/arch, run mode, counts of requests by kind,

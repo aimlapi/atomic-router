@@ -148,11 +148,11 @@ readiness line and the Connect page).
 - Three loopback listeners: data plane `127.0.0.1:8787`, MCP `127.0.0.1:8788/mcp`, admin
   `127.0.0.1:8789` (REST `/api/v1/admin/*`, admin UI, `/healthz`, `/readyz`, `/metrics`).
 - The data plane and MCP plane accept any key or none (D15); **anything that can reach
-  `/mcp` can call all 28 `admin_*` tools**, including `admin_settings_list` with
+  `/mcp` can call all 25 `admin_*` tools**, including `admin_settings_list` with
   `reveal=true` when the request carries the admin bearer token or `[mcp]
   reveal_secrets = true`. `[mcp] require_token = true` (with a non-empty
   `[auth] data_tokens`) puts the data tokens in front of every `/mcp` request (401
-  otherwise; `initialize` included), while one of those tokens still grants all 28 admin
+  otherwise; `initialize` included), while one of those tokens still grants all 25 admin
   tools. Admin REST requires `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (mode 0600).
 - File permissions (D199): the process runs with `umask(0o077)`; `managed_dir`,
@@ -269,7 +269,7 @@ headers work out of the box; add hostnames to `[mcp] allowed_hosts`.
 ```toml
 [listen]
 data  = "0.0.0.0:8787"
-mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 28 admin_* tools with any key
+mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 25 admin_* tools with any key
 admin = "127.0.0.1:8789"    # keep admin on loopback or behind the proxy
 
 [mcp]
@@ -439,34 +439,22 @@ http://127.0.0.1:8789/api/v1/admin/update/check`. To hold checks:
 `[update] enabled = false` (nothing) or `check_interval_s = 0` (manual only); skip one
 version from the banner or `POST /update/ignore {"version":"0.4.0"}`.
 
-## Usage telemetry
+## Usage telemetry (planned, D255)
 
-Anonymous, opt-out, one snapshot per install per 24 h — full payload and promise in
-[`privacy.md`](./privacy.md) (D250). Knobs:
-
-```toml
-[telemetry]
-enabled = true            # false = collect nothing, send nothing
-endpoint = "https://eu.i.posthog.com/i/v1/analytics/events"
-key = ""                  # public write-only phc_… token; empty = inactive (no send)
-format = "posthog-v1"     # posthog-v1 | posthog-legacy | otlp-json | json
-interval_s = 86400        # 0 = disabled; a non-zero value below 3600 is honoured as 3600
-timeout_s = 10
-```
-
-- Env: `ATOMIC_ROUTER_TELEMETRY_ENDPOINT`, `ATOMIC_ROUTER_TELEMETRY_KEY`,
-  `ATOMIC_ROUTER_TELEMETRY_FORMAT` override the file; `DO_NOT_TRACK=1` or
-  `ATOMIC_ROUTER_NO_TELEMETRY=1` disable telemetry regardless of the file.
-- `atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset`:
-  `off`/`on` rewrite only `[telemetry] enabled` in `config.toml` (other keys and comments
-  are preserved), `preview` prints the exact wire request, `send --dry-run` builds and
-  reports without sending, `rotate-id` writes a fresh install id.
-- State: `<managed_dir>/telemetry.json` (0600). Air-gapped host: leave `key = ""`,
-  set `enabled = false`, or set `DO_NOT_TRACK=1` for the service unit's environment.
-- The shipped `config/default.toml` has `key = ""` today: builds send nothing until the
-  maintainers create the PostHog EU project and set its public `phc_…` token (config or
-  release build). The default processor is PostHog EU Cloud (Frankfurt); the payload is
-  vendor-neutral, so switching to your own collector is the three keys above.
+**v0.4.0 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
+no endpoint, no token, no `[telemetry]` usage keys and no admin ops. When it ships it
+will be opt-out, one snapshot per install per 24 h, to a first-party collector
+(`https://api.aimlapi.com/v1/oss/telemetry`, fallback
+`https://telemetry.aimlapi.com/v1/ping`) with a public write-only token; the payload
+(`atomic_router.usage/1`, ≤ 2 KiB) and the full promise are in
+[`privacy.md`](./privacy.md). Reserved keys for the future implementation:
+`[telemetry] enabled = true`, `endpoint`, `key`, `format = "json"` (`json` | `otlp-json` |
+`posthog-v1` | `posthog-legacy`), `interval_s = 86400`, `timeout_s = 10`; env overrides
+`ATOMIC_ROUTER_TELEMETRY_ENDPOINT|KEY|FORMAT`; kill switches `DO_NOT_TRACK=1` and
+`ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600); CLI
+`atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset`. Today
+the only signal is GitHub-native: release asset download counts and a snapshot of the
+GitHub 14-day traffic API (no client code, no personal data).
 
 ## Usage analytics retention
 
