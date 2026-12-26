@@ -2,7 +2,7 @@
 //! (provider-contract.md, D69, D102, D105).
 
 use std::future::Future;
-use std::sync::{Arc, OnceLock, atomic::AtomicU64};
+use std::sync::{Arc, atomic::AtomicU64};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atomic_router_shared::settings::SettingsSnapshot;
@@ -132,20 +132,6 @@ pub fn url_allowed(url: &str, hosts: &[String]) -> Result<(), String> {
     Err(format!("host {host:?} is not in the plugin's allowlist"))
 }
 
-/// Shared reqwest client for `http-fetch` (L-8): connection pooling across host calls;
-/// redirects are followed manually so every hop is re-checked against the plugin's own
-/// allowlist (the allowlist is per-host-state, not per-client).
-fn shared_http_client() -> &'static reqwest::Client {
-    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
-}
-
 /// Timeout around one `ws-connect` upgrade and one `ws-handle.send` call (L-8).
 const WS_OPERATION_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -198,7 +184,7 @@ impl Host for HostState {
         let hosts = self.hosts.clone();
         async move {
             url_allowed(&request.url, &hosts)?;
-            let client = shared_http_client();
+            let client = self.host.http_client();
             let mut method = reqwest::Method::from_bytes(request.method.as_bytes())
                 .map_err(|error| format!("invalid method: {error}"))?;
             let mut body = request.body;

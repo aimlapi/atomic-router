@@ -23,7 +23,7 @@ use axum::response::Response;
 use serde_json::{Map, Value, json};
 
 use crate::attempts::{self, AttemptFailure};
-use crate::{IngressState, errors, now_ms, routes};
+use crate::{IngressState, errors, now_ms, opt_ms, routes};
 
 /// Fallback example used when no media entry is registered at all (D201).
 const IMAGE_ENTRY_HINT: &str = "image_generate";
@@ -34,7 +34,8 @@ pub(crate) async fn handle(
     request: Request,
 ) -> Response {
     let started_at = now_ms();
-    let total_deadline = tokio::time::Instant::now() + Duration::from_millis(state.config.total_ms);
+    let total_deadline =
+        opt_ms(state.config.total_ms).map(|duration| tokio::time::Instant::now() + duration);
     match run(
         state,
         request_id.clone(),
@@ -198,12 +199,12 @@ fn entry_arguments(entry: &ToolEntry, request: &ImageRequest) -> Result<Value, R
 async fn resolve_media_entry(
     state: &Arc<IngressState>,
     model: &str,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<ToolEntry, RouterError> {
     let lookup = |state: &Arc<IngressState>| state.catalog.resolve_tool(model);
     let mut resolution = lookup(state)?;
     if let ToolResolution::NotFound(_) = resolution {
-        let refreshed = tokio::time::timeout_at(
+        let refreshed = crate::timeout_opt(
             total_deadline,
             lazy_refresh(
                 state.catalog.db(),
@@ -218,7 +219,7 @@ async fn resolve_media_entry(
             Ok(result) => {
                 result?;
             }
-            Err(_) => {
+            Err(()) => {
                 return Err(AttemptFailure::Timeout {
                     deadline: "total_ms",
                 }
@@ -344,7 +345,7 @@ async fn invoke_entry(
     attempt_index: i64,
     started_at: i64,
     started: Instant,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
     tracker: &attempts::CallTracker,
 ) -> (ImageOutcome, AttemptDraft) {
     let slug = naming::slug(&entry.plugin_key);
@@ -413,15 +414,22 @@ async fn invoke_entry(
         payload,
         context: tracker.context.clone(),
     };
-    let outcome = tokio::time::timeout_at(
+    let attempt_deadline = match entry.timeout_ms {
+        Some(0) => None,
+        Some(value) => Some(Duration::from_millis(
+            (value.max(0) as u64).min(atomic_router_shared::validate::MAX_TIMEOUT_MS),
+        )),
+        None => opt_ms(state.config.media_ms),
+    };
+    let outcome = crate::timeout_opt(
         total_deadline,
-        state.host.invoke(
+        state.host.invoke_with_deadline(
             &entry.plugin_key,
             &wasm.bytes,
             &data_dir,
             &hosts,
             &invocation,
-            Duration::from_millis(state.config.media_ms),
+            attempt_deadline,
         ),
     )
     .await;
@@ -438,7 +446,7 @@ async fn invoke_entry(
         (ImageOutcome::Failed { failure }, draft)
     };
     match outcome {
-        Err(_elapsed) => failed(AttemptFailure::Timeout {
+        Err(()) => failed(AttemptFailure::Timeout {
             deadline: "total_ms",
         }),
         Ok(Err(host_error)) => {
@@ -446,7 +454,9 @@ async fn invoke_entry(
                 atomic_router_provider_host::HostError::Timeout => AttemptFailure::Timeout {
                     deadline: "media_ms",
                 },
-                other => attempts::classify_host_error(&entry.plugin_id, other),
+                other => {
+                    attempts::classify_host_error_with_deadline(&entry.plugin_id, other, "media_ms")
+                }
             };
             failed(failure)
         }
@@ -517,7 +527,7 @@ async fn invoke_entry(
 async fn read_json_body(
     state: &IngressState,
     request: Request,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<Value, RouterError> {
     let content_type = request
         .headers()
@@ -531,14 +541,14 @@ async fn read_json_body(
             "images requests must use Content-Type: application/json",
         ));
     }
-    let raw = match tokio::time::timeout_at(
+    let raw = match crate::timeout_opt(
         total_deadline,
         routes::read_body(request, state.config.body_limit_bytes),
     )
     .await
     {
         Ok(result) => result?,
-        Err(_) => {
+        Err(()) => {
             return Err(AttemptFailure::Timeout {
                 deadline: "total_ms",
             }
@@ -558,7 +568,7 @@ async fn run(
     request_id: String,
     request: Request,
     started_at: i64,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<Response, RouterError> {
     let body = read_json_body(&state, request, total_deadline).await?;
     let example = state
@@ -568,7 +578,7 @@ async fn run(
     let parsed = parse_request(&body, &example)?;
     let entry = resolve_media_entry(&state, &parsed.model, total_deadline).await?;
     let arguments = entry_arguments(&entry, &parsed)?;
-    let tracker = attempts::CallTracker::new(&request_id, total_deadline);
+    let tracker = attempts::CallTracker::new(&request_id, crate::tracker_deadline(total_deadline));
     let attempt_index = tracker.next_attempt_index();
     let started = Instant::now();
     let (outcome, draft) = invoke_entry(
@@ -656,6 +666,7 @@ mod tests {
                 currency: "USD".to_string(),
                 rules: vec![],
             },
+            timeout_ms: None,
         }
     }
 

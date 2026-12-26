@@ -60,6 +60,7 @@ fn chat_model(name: &str, capabilities: &[&str], input: f64, cached: f64, output
             ("output_tokens", output, 1_000_000.0),
             ("cached_input_tokens", cached, 1_000_000.0),
         ]),
+        timeout_ms: None,
     }
 }
 
@@ -69,6 +70,7 @@ fn surface_model(name: &str, surface: Surface, rules: &[(&str, f64, f64)]) -> Mo
         surface,
         capabilities: vec![],
         price: price_rules(rules),
+        timeout_ms: None,
     }
 }
 
@@ -84,6 +86,7 @@ fn entry(kind: EntryKind, name: &str, description: &str, schema: Value, tags: &[
             // Actual cost is reported as `measures.usd`; a zero `calls` rule gives a
             // finite `sort_price` for tool/media surfaces (D121).
             price: price_rules(&[("calls", 0.0, 1.0), ("usd", 1.0, 1.0)]),
+            timeout_ms: None,
         },
     }
 }

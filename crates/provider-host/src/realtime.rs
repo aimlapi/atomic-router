@@ -76,7 +76,7 @@ pub struct RealtimeSession {
     /// Dropping the sender stops the driver task (and releases the store + pool slot).
     _shutdown: tokio::sync::oneshot::Sender<()>,
     error: Arc<Mutex<Option<String>>>,
-    open_deadline: tokio::time::Instant,
+    open_deadline: Option<tokio::time::Instant>,
     committed_at: Option<tokio::time::Instant>,
     eof: bool,
 }
@@ -84,7 +84,7 @@ pub struct RealtimeSession {
 impl RealtimeSession {
     /// The open attempt's `first_event_ms` instant: it starts at the `invoke` call and
     /// includes pool-queue wait (D100).
-    pub fn deadline(&self) -> tokio::time::Instant {
+    pub fn deadline(&self) -> Option<tokio::time::Instant> {
         self.open_deadline
     }
 
@@ -146,18 +146,21 @@ impl ProviderHost {
         data_dir: &Path,
         hosts: &[String],
         invocation: &HostInvocation,
-        deadline: Duration,
+        deadline: Option<Duration>,
     ) -> Result<RealtimeSession, HostError> {
-        let open_deadline = tokio::time::Instant::now() + deadline;
+        let open_deadline = deadline.map(|deadline| tokio::time::Instant::now() + deadline);
         let compiled = self.compile(plugin_key, wasm)?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
         // D102: the settings snapshot is taken when the invocation starts, before queueing.
         let snapshot = self.settings.snapshot(plugin_key);
-        let permit = match tokio::time::timeout_at(open_deadline, self.pool.acquire()).await {
-            Ok(permit) => permit,
-            Err(_) => return Err(HostError::Timeout),
+        let permit = match open_deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, self.pool.acquire()).await {
+                Ok(permit) => permit,
+                Err(_) => return Err(HostError::Timeout),
+            },
+            None => self.pool.acquire().await,
         };
         let mut store = self.make_store(
             plugin_key,
@@ -176,7 +179,7 @@ impl ProviderHost {
             payload: invocation.payload.clone(),
             inbound: Some(reader),
         };
-        let outcome = tokio::time::timeout_at(open_deadline, async {
+        let open_future = async {
             let bindings = pre
                 .instantiate_async(&mut store)
                 .await
@@ -211,12 +214,17 @@ impl ProviderHost {
                 )),
                 Err(error) => Err(provider_error(error)),
             }
-        })
-        .await;
+        };
+        let outcome = match open_deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, open_future).await {
+                Ok(result) => result,
+                Err(_) => return Err(HostError::Timeout),
+            },
+            None => open_future.await,
+        };
         let outbound = match outcome {
-            Ok(Ok(outbound)) => outbound,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(HostError::Timeout),
+            Ok(outbound) => outbound,
+            Err(error) => return Err(error),
         };
         // S-04/M-6: bounded outbound channel with backpressure; M-7: the store's CPU
         // budget from `make_store` is cumulative across the whole session (never refilled

@@ -63,6 +63,7 @@ fn chat_model(
         surface: Surface::Chat,
         capabilities: capabilities.iter().map(|c| (*c).to_string()).collect(),
         price: price_rules(&rules),
+        timeout_ms: None,
     }
 }
 
@@ -72,6 +73,7 @@ fn embedding_model(name: &str, input: f64) -> Model {
         surface: Surface::Embedding,
         capabilities: vec![],
         price: price_rules(&[("input_tokens", input, 1_000_000.0)]),
+        timeout_ms: None,
     }
 }
 
@@ -344,6 +346,7 @@ fn model_from_json(value: &Value) -> Option<Model> {
             currency: "USD".to_string(),
             rules,
         },
+        timeout_ms: None,
     })
 }
 
@@ -518,6 +521,7 @@ fn map_chat_item(item: &Value) -> Option<Model> {
         surface: Surface::Chat,
         capabilities: chat_capabilities(item),
         price: chat_price(item),
+        timeout_ms: None,
     })
 }
 
@@ -527,6 +531,7 @@ fn map_embedding_item(item: &Value) -> Option<Model> {
         surface: Surface::Embedding,
         capabilities: Vec::new(),
         price: embedding_price(item),
+        timeout_ms: None,
     })
 }
 
@@ -2725,6 +2730,7 @@ data: [DONE]
                 surface: Surface::Embedding,
                 capabilities: vec![],
                 price: price_rules(&[]),
+                timeout_ms: None,
             },
         ];
         save_snapshot_models(&path, &models).expect("save snapshot");
@@ -2882,6 +2888,7 @@ data: [DONE]
                 surface: Surface::Chat,
                 capabilities: vec!["streaming".to_string()],
                 price: price_rules(&[]),
+                timeout_ms: None,
             }],
         )
         .expect("save");

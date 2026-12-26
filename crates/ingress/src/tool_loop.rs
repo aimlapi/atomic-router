@@ -31,7 +31,95 @@ use axum::response::Response;
 use serde_json::{Value, json};
 
 use crate::attempts::{self, AttemptFailure};
-use crate::{IngressState, errors, now_ms, routes};
+use crate::{IngressState, errors, now_ms, opt_ms, routes};
+
+/// Per-request timeout overrides resolved from the opt-in headers (D248).
+#[derive(Debug, Clone, Copy, Default)]
+struct RequestTimeouts {
+    first_event: Option<Duration>,
+    idle: Option<Duration>,
+    keepalive: Option<Duration>,
+}
+
+const HEADER_TIMEOUT_MS: &str = "x-atomic-router-timeout-ms";
+const HEADER_FIRST_EVENT_MS: &str = "x-atomic-router-first-event-ms";
+const HEADER_IDLE_MS: &str = "x-atomic-router-idle-ms";
+const HEADER_KEEPALIVE_MS: &str = "x-atomic-router-keepalive-ms";
+
+fn header_u64(headers: &axum::http::HeaderMap, name: &str) -> Option<u64> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+}
+
+/// Resolves the streaming timeout keys from config plus the opt-in request headers
+/// (D248): `0` disables, values clamp to 30 days (keepalive `1000..=300000`), a
+/// malformed value is ignored.
+fn request_timeouts(
+    config: &crate::IngressConfig,
+    headers: &axum::http::HeaderMap,
+) -> RequestTimeouts {
+    let max = atomic_router_shared::validate::MAX_TIMEOUT_MS;
+    let override_ms = |name: &str| -> Option<Option<Duration>> {
+        if !config.allow_request_override {
+            return None;
+        }
+        header_u64(headers, name).map(|value| match value {
+            0 => None,
+            value => Some(Duration::from_millis(value.min(max))),
+        })
+    };
+    let first_event = match override_ms(HEADER_FIRST_EVENT_MS) {
+        Some(value) => value,
+        None => opt_ms(config.first_event_ms),
+    };
+    let idle = match override_ms(HEADER_IDLE_MS) {
+        Some(value) => value,
+        None => opt_ms(config.idle_ms),
+    };
+    let keepalive = if config.allow_request_override
+        && let Some(value) = header_u64(headers, HEADER_KEEPALIVE_MS)
+    {
+        match value {
+            0 => None,
+            value => Some(Duration::from_millis(value.clamp(1000, 300_000))),
+        }
+    } else {
+        opt_ms(config.keepalive_ms)
+    };
+    RequestTimeouts {
+        first_event,
+        idle,
+        keepalive,
+    }
+}
+
+/// Resolves the request-level `total_ms` deadline (config plus the opt-in
+/// `x-atomic-router-timeout-ms` cap, D248).
+fn total_deadline(
+    config: &crate::IngressConfig,
+    headers: &axum::http::HeaderMap,
+) -> Option<tokio::time::Instant> {
+    let max = atomic_router_shared::validate::MAX_TIMEOUT_MS;
+    let duration = if config.allow_request_override
+        && let Some(value) = header_u64(headers, HEADER_TIMEOUT_MS)
+    {
+        match value {
+            0 => None,
+            value => {
+                let value = Duration::from_millis(value.min(max));
+                Some(match opt_ms(config.total_ms) {
+                    Some(config) => config.min(value),
+                    None => value,
+                })
+            }
+        }
+    } else {
+        opt_ms(config.total_ms)
+    };
+    duration.map(|duration| tokio::time::Instant::now() + duration)
+}
 
 /// The chat entry point for one wire format: maps early errors to the route's envelope.
 pub(crate) async fn handle(
@@ -41,7 +129,8 @@ pub(crate) async fn handle(
     wire_format: WireFormat,
 ) -> Response {
     let started_at = now_ms();
-    let total_deadline = tokio::time::Instant::now() + Duration::from_millis(state.config.total_ms);
+    let timeouts = request_timeouts(&state.config, request.headers());
+    let total_deadline = total_deadline(&state.config, request.headers());
     match run(
         state.clone(),
         request_id.clone(),
@@ -49,6 +138,7 @@ pub(crate) async fn handle(
         wire_format,
         started_at,
         total_deadline,
+        timeouts,
     )
     .await
     {
@@ -120,7 +210,7 @@ async fn prepare(
     state: &std::sync::Arc<IngressState>,
     request: Request,
     wire_format: WireFormat,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<Prepared, RouterError> {
     let content_type = request
         .headers()
@@ -134,14 +224,14 @@ async fn prepare(
             "chat requests must use Content-Type: application/json",
         ));
     }
-    let raw_body = match tokio::time::timeout_at(
+    let raw_body = match crate::timeout_opt(
         total_deadline,
         routes::read_body(request, state.config.body_limit_bytes),
     )
     .await
     {
         Ok(result) => result?,
-        Err(_) => return Err(total_timeout_error()),
+        Err(()) => return Err(total_timeout_error()),
     };
     let body: Value = serde_json::from_slice(&raw_body).map_err(|error| {
         RouterError::new(
@@ -253,7 +343,7 @@ async fn prepare(
     let plan = match atomic_router_routing::plan(state.catalog.as_ref(), Surface::Chat, &model) {
         Ok(plan) => plan,
         Err(error) if error.kind == ErrorKind::UnknownModel => {
-            let refreshed = tokio::time::timeout_at(
+            let refreshed = crate::timeout_opt(
                 total_deadline,
                 lazy_refresh(
                     state.catalog.db(),
@@ -268,7 +358,7 @@ async fn prepare(
                 Ok(result) => {
                     result?;
                 }
-                Err(_) => return Err(total_timeout_error()),
+                Err(()) => return Err(total_timeout_error()),
             }
             atomic_router_routing::plan(state.catalog.as_ref(), Surface::Chat, &model)?
         }
@@ -294,7 +384,8 @@ async fn run(
     request: Request,
     wire_format: WireFormat,
     started_at: i64,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
+    timeouts: RequestTimeouts,
 ) -> Result<Response, RouterError> {
     let prepared = prepare(&state, request, wire_format, total_deadline).await?;
     let merged_tools = prepared.merged_tools_count;
@@ -306,6 +397,7 @@ async fn run(
             prepared,
             started_at,
             total_deadline,
+            timeouts,
         )
         .await?
     } else {
@@ -612,15 +704,53 @@ fn model_meta(
     })
 }
 
+/// The attempt deadline for one chat model target (D248): a descriptor `timeout_ms`
+/// override replaces the surface key (`0` = no deadline, clamped to 30 days); absent
+/// uses `first_event_ms` (streaming) or `nonstream_ms` (non-streaming).
+fn model_attempt_deadline(
+    config_first_event: Option<Duration>,
+    config_nonstream: Option<Duration>,
+    target: &Target,
+    stream: bool,
+) -> Option<Duration> {
+    match target.timeout_ms {
+        Some(0) => None,
+        Some(value) => Some(Duration::from_millis(
+            (value.max(0) as u64).min(atomic_router_shared::validate::MAX_TIMEOUT_MS),
+        )),
+        None => {
+            if stream {
+                config_first_event
+            } else {
+                config_nonstream
+            }
+        }
+    }
+}
+
+/// The attempt deadline for one opaque tool/media entry (D248): an entry `timeout_ms`
+/// override replaces `tool_run_ms` / `media_ms` (`0` = no deadline, clamped to 30 days).
+fn entry_attempt_deadline(entry: &ToolEntry, global_ms: u64) -> Option<Duration> {
+    match entry.timeout_ms {
+        Some(0) => None,
+        Some(value) => Some(Duration::from_millis(
+            (value.max(0) as u64).min(atomic_router_shared::validate::MAX_TIMEOUT_MS),
+        )),
+        None => opt_ms(global_ms),
+    }
+}
+
 /// Invokes one chat target within `attempt_deadline` and `total_deadline` (D56, D59, D82).
+#[allow(clippy::too_many_arguments)]
 async fn invoke_model(
     state: &std::sync::Arc<IngressState>,
     target: &Target,
     meta: &InvokeMeta,
     payload: &[u8],
-    attempt_deadline: Duration,
-    total_deadline: tokio::time::Instant,
+    attempt_deadline: Option<Duration>,
+    total_deadline: Option<tokio::time::Instant>,
     expect_stream: bool,
+    deadline_label: &'static str,
 ) -> Result<ModelInvoke, RouterError> {
     let slug = naming::slug(&target.plugin_key);
     let module_path = state
@@ -652,9 +782,9 @@ async fn invoke_model(
         payload: payload.to_vec(),
         context: meta.tracker.context.clone(),
     };
-    let outcome = tokio::time::timeout_at(
+    let outcome = crate::timeout_opt(
         total_deadline,
-        state.host.invoke(
+        state.host.invoke_with_deadline(
             &target.plugin_key,
             &wasm.bytes,
             &data_dir,
@@ -665,7 +795,7 @@ async fn invoke_model(
     )
     .await;
     match outcome {
-        Err(_elapsed) => {
+        Err(()) => {
             let failure = AttemptFailure::Timeout {
                 deadline: "total_ms",
             };
@@ -673,7 +803,11 @@ async fn invoke_model(
             Ok(ModelInvoke::TimedOutTotal { failure, draft })
         }
         Ok(Err(host_error)) => {
-            let failure = attempts::classify_host_error(&target.plugin_id, host_error);
+            let failure = attempts::classify_host_error_with_deadline(
+                &target.plugin_id,
+                host_error,
+                deadline_label,
+            );
             let draft = model_failure_draft(meta, &failure, None);
             Ok(ModelInvoke::Failed { failure, draft })
         }
@@ -796,7 +930,7 @@ async fn run_tool(
     state: &std::sync::Arc<IngressState>,
     entry: &ToolEntry,
     call: &ToolCall,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
     attempt_index: i64,
     tracker: &attempts::CallTracker,
 ) -> Result<ToolInvoke, RouterError> {
@@ -806,6 +940,7 @@ async fn run_tool(
         EntryKind::Tool => (Surface::Tool, "tool_run_ms", state.config.tool_run_ms),
         EntryKind::Media => (Surface::Media, "media_ms", state.config.media_ms),
     };
+    let attempt_deadline = entry_attempt_deadline(entry, deadline_ms);
     let slug = naming::slug(&entry.plugin_key);
     let module_path = state
         .managed_dir
@@ -843,20 +978,20 @@ async fn run_tool(
         payload,
         context: tracker.context.clone(),
     };
-    let outcome = tokio::time::timeout_at(
+    let outcome = crate::timeout_opt(
         total_deadline,
-        state.host.invoke(
+        state.host.invoke_with_deadline(
             &entry.plugin_key,
             &wasm.bytes,
             &data_dir,
             &hosts,
             &invocation,
-            Duration::from_millis(deadline_ms),
+            attempt_deadline,
         ),
     )
     .await;
     match outcome {
-        Err(_elapsed) => {
+        Err(()) => {
             let failure = AttemptFailure::Timeout {
                 deadline: "total_ms",
             };
@@ -878,7 +1013,11 @@ async fn run_tool(
                 HostError::Timeout => AttemptFailure::Timeout {
                     deadline: deadline_key,
                 },
-                other => attempts::classify_host_error(&entry.plugin_id, other),
+                other => attempts::classify_host_error_with_deadline(
+                    &entry.plugin_id,
+                    other,
+                    deadline_key,
+                ),
             };
             Ok(ToolInvoke::Done(tool_error_run(
                 entry,
@@ -982,7 +1121,7 @@ async fn run_complete(
     wire_format: WireFormat,
     prepared: Prepared,
     started_at: i64,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
 ) -> Result<Response, RouterError> {
     let Prepared {
         model,
@@ -993,7 +1132,7 @@ async fn run_complete(
         ..
     } = prepared;
     let requested_model = model.clone();
-    let tracker = attempts::CallTracker::new(&request_id, total_deadline);
+    let tracker = attempts::CallTracker::new(&request_id, crate::tracker_deadline(total_deadline));
     let mut recorder = Recorder::new(
         state.clone(),
         tracker,
@@ -1029,7 +1168,7 @@ async fn run_complete(
         let mut complete: Option<Value> = None;
         let mut last_failure: Option<AttemptFailure> = None;
         for target in &plan.targets {
-            if tokio::time::Instant::now() >= total_deadline {
+            if crate::past(total_deadline) {
                 last_failure = Some(AttemptFailure::Timeout {
                     deadline: "total_ms",
                 });
@@ -1043,7 +1182,12 @@ async fn run_complete(
                 }
             };
             recorder.set_pending_model(meta.clone());
-            let deadline = Duration::from_millis(state.config.first_event_ms);
+            let deadline = model_attempt_deadline(
+                opt_ms(state.config.first_event_ms),
+                opt_ms(state.config.nonstream_ms),
+                target,
+                false,
+            );
             let outcome = match invoke_model(
                 &state,
                 target,
@@ -1052,6 +1196,7 @@ async fn run_complete(
                 deadline,
                 total_deadline,
                 false,
+                "nonstream_ms",
             )
             .await
             {
@@ -1124,7 +1269,7 @@ async fn run_complete(
             let mut tool_messages = Vec::new();
             let mut aborted: Option<RouterError> = None;
             for (call, entry) in calls.iter().zip(entries.iter()) {
-                if tokio::time::Instant::now() >= total_deadline {
+                if crate::past(total_deadline) {
                     aborted = Some(total_timeout_error());
                     break;
                 }
@@ -1222,19 +1367,22 @@ struct ChatSession {
     recorder: Recorder,
     normalized: Value,
     client_tools: HashSet<String>,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
+    timeouts: RequestTimeouts,
     encoder: ChatStreamEncoder,
     frames: VecDeque<Bytes>,
     finished: bool,
-    fatal: Option<RouterError>,
-    committed: bool,
+    /// Wire commit (headers sent): the response was returned before the first frame (D248).
+    wire_committed: bool,
+    /// Content commit (failover boundary): a real client frame was queued (D248).
+    content_committed: bool,
     total_usage: Usage,
     saw_usage: bool,
     stage: Stage,
     target_index: usize,
     last_failure: Option<AttemptFailure>,
     stream: Option<InvokeStream>,
-    attempt_deadline_at: tokio::time::Instant,
+    attempt_deadline_at: Option<tokio::time::Instant>,
     first_item: bool,
     current_meta: Option<InvokeMeta>,
     round_usage: Option<Usage>,
@@ -1242,6 +1390,17 @@ struct ChatSession {
     held_tool_events: Vec<Value>,
     round_text: String,
     pending_tools: Option<PendingTools>,
+    /// When the last real content/state frame was emitted (`idle_ms` anchor, D248).
+    idle_reset_at: Option<tokio::time::Instant>,
+}
+
+/// The per-format SSE keepalive frame (D248, r2 R1).
+pub(crate) fn keepalive_frame(wire_format: WireFormat) -> &'static [u8] {
+    match wire_format {
+        WireFormat::OpenaiResponses => b"event: keepalive\ndata: {\"type\":\"keepalive\"}\n\n",
+        WireFormat::AnthropicMessages => b"event: ping\ndata: {\"type\":\"ping\"}\n\n",
+        _ => b": keepalive\n\n",
+    }
 }
 
 impl ChatSession {
@@ -1256,11 +1415,13 @@ impl ChatSession {
         normalized: Value,
         client_tools: HashSet<String>,
         started_at: i64,
-        total_deadline: tokio::time::Instant,
+        total_deadline: Option<tokio::time::Instant>,
         prompt_breakdown: PromptBreakdown,
+        timeouts: RequestTimeouts,
     ) -> Self {
         let encoder = ChatStreamEncoder::new(wire_format, &canonical_model, extensions);
-        let tracker = attempts::CallTracker::new(&request_id, total_deadline);
+        let tracker =
+            attempts::CallTracker::new(&request_id, crate::tracker_deadline(total_deadline));
         let recorder = Recorder::new(
             state.clone(),
             tracker,
@@ -1276,18 +1437,19 @@ impl ChatSession {
             normalized,
             client_tools,
             total_deadline,
+            timeouts,
             encoder,
             frames: VecDeque::new(),
             finished: false,
-            fatal: None,
-            committed: false,
+            wire_committed: true,
+            content_committed: false,
             total_usage: Usage::default(),
             saw_usage: false,
             stage: Stage::StartRound,
             target_index: 0,
             last_failure: None,
             stream: None,
-            attempt_deadline_at: tokio::time::Instant::now(),
+            attempt_deadline_at: None,
             first_item: false,
             current_meta: None,
             round_usage: None,
@@ -1295,20 +1457,11 @@ impl ChatSession {
             held_tool_events: Vec::new(),
             round_text: String::new(),
             pending_tools: None,
+            idle_reset_at: None,
         }
     }
 
-    /// Drives until the first frame is queued or a pre-commit failure occurs.
-    async fn start(mut self) -> Result<Self, RouterError> {
-        self.advance().await;
-        if let Some(error) = self.fatal.take() {
-            self.recorder.finish_error(&error, error.status as i64);
-            return Err(error);
-        }
-        Ok(self)
-    }
-
-    /// Returns the next SSE chunk, driving further rounds/tools as needed.
+    /// Returns the next real SSE chunk, driving further rounds/tools as needed.
     async fn next_frame(&mut self) -> Option<Bytes> {
         loop {
             if let Some(frame) = self.frames.pop_front() {
@@ -1318,14 +1471,11 @@ impl ChatSession {
                 return None;
             }
             self.advance().await;
-            if self.fatal.is_some() {
-                return None;
-            }
         }
     }
 
     async fn advance(&mut self) {
-        while self.frames.is_empty() && !self.finished && self.fatal.is_none() {
+        while self.frames.is_empty() && !self.finished {
             match self.stage {
                 Stage::StartRound => self.begin_round().await,
                 Stage::Read => self.read_event().await,
@@ -1336,9 +1486,33 @@ impl ChatSession {
 
     fn push_frames(&mut self, frames: Vec<u8>) {
         if !frames.is_empty() {
-            self.committed = true;
+            self.content_committed = true;
+            self.idle_reset_at = Some(tokio::time::Instant::now());
             self.frames.push_back(Bytes::from(frames));
         }
+    }
+
+    fn emit_error_frame(&mut self, code: &str, message: &str) {
+        let frame = self.encoder.error_frame(code, message);
+        if !frame.is_empty() {
+            self.frames.push_back(Bytes::from(frame));
+        }
+    }
+
+    /// Fails the stream after the wire commit (headers already sent): in-protocol error
+    /// frame on HTTP 200, no `[DONE]` (D248).
+    fn fail_with_error(&mut self, error: RouterError) {
+        self.stream = None;
+        self.current_meta = None;
+        self.recorder.clear_pending();
+        self.emit_error_frame(&error.code, &error.message);
+        self.recorder.finish(
+            RequestStatus::Error,
+            Some(200),
+            Some(error.code.clone()),
+            Some(error.message.clone()),
+        );
+        self.finished = true;
     }
 
     fn reset_round_accumulators(&mut self) {
@@ -1351,22 +1525,12 @@ impl ChatSession {
     }
 
     fn abort_router_error(&mut self, error: RouterError) {
-        self.stream = None;
-        self.recorder.clear_pending();
-        if self.committed {
-            let frame = self.encoder.error_frame(&error.code, &error.message);
-            if !frame.is_empty() {
-                self.frames.push_back(Bytes::from(frame));
-            }
-            self.recorder.finish(
-                RequestStatus::Error,
-                Some(200),
-                Some(error.code.clone()),
-                Some(error.message.clone()),
-            );
-            self.finished = true;
+        if self.wire_committed {
+            self.fail_with_error(error);
         } else {
-            self.fatal = Some(error);
+            // Unreachable with headers sent immediately; retained for clarity.
+            self.recorder.finish_error(&error, error.status as i64);
+            self.finished = true;
         }
     }
 
@@ -1375,20 +1539,11 @@ impl ChatSession {
         self.current_meta = None;
         self.recorder.clear_pending();
         let error = failure.to_router_error();
-        if self.committed {
-            let frame = self.encoder.error_frame(&error.code, &error.message);
-            if !frame.is_empty() {
-                self.frames.push_back(Bytes::from(frame));
-            }
-            self.recorder.finish(
-                RequestStatus::Error,
-                Some(200),
-                Some(error.code.clone()),
-                Some(error.message.clone()),
-            );
-            self.finished = true;
+        if self.wire_committed {
+            self.fail_with_error(error);
         } else {
-            self.fatal = Some(error);
+            self.recorder.finish_error(&error, error.status as i64);
+            self.finished = true;
         }
     }
 
@@ -1405,19 +1560,9 @@ impl ChatSession {
             self.saw_usage = true;
             add_usage(&mut self.total_usage, usage);
         }
-        if self.committed {
+        if self.content_committed {
             let error = failure.to_router_error();
-            let frame = self.encoder.error_frame(&error.code, &error.message);
-            if !frame.is_empty() {
-                self.frames.push_back(Bytes::from(frame));
-            }
-            self.recorder.finish(
-                RequestStatus::Error,
-                Some(200),
-                Some(error.code.clone()),
-                Some(error.message.clone()),
-            );
-            self.finished = true;
+            self.fail_with_error(error);
         } else {
             self.last_failure = Some(failure);
             self.target_index += 1;
@@ -1447,7 +1592,7 @@ impl ChatSession {
             }
         };
         while self.target_index < plan.targets.len() {
-            if tokio::time::Instant::now() >= self.total_deadline {
+            if crate::past(self.total_deadline) {
                 self.round_failure(AttemptFailure::Timeout {
                     deadline: "total_ms",
                 });
@@ -1462,7 +1607,13 @@ impl ChatSession {
                 }
             };
             self.recorder.set_pending_model(meta.clone());
-            let deadline = Duration::from_millis(self.state.config.first_event_ms);
+            let deadline = model_attempt_deadline(
+                self.timeouts.first_event,
+                opt_ms(self.state.config.nonstream_ms),
+                &target,
+                true,
+            );
+            let started = tokio::time::Instant::now();
             let outcome = invoke_model(
                 &self.state,
                 &target,
@@ -1471,6 +1622,7 @@ impl ChatSession {
                 deadline,
                 self.total_deadline,
                 true,
+                "first_event_ms",
             )
             .await;
             match outcome {
@@ -1495,7 +1647,7 @@ impl ChatSession {
                 Ok(ModelInvoke::Stream { stream }) => {
                     self.stream = Some(stream);
                     self.current_meta = Some(meta);
-                    self.attempt_deadline_at = tokio::time::Instant::now() + deadline;
+                    self.attempt_deadline_at = deadline.map(|deadline| started + deadline);
                     self.first_item = true;
                     self.stage = Stage::Read;
                     return;
@@ -1518,24 +1670,23 @@ impl ChatSession {
             self.first_item = false;
             stream.next_item().await
         } else {
-            // idle_ms bounds the gap between events of an already-committed stream; pool
-            // queue wait and tool runs are bounded by total_ms and the tool deadline only.
-            let (deadline, deadline_name) = if self.committed {
-                let idle =
-                    tokio::time::Instant::now() + Duration::from_millis(self.state.config.idle_ms);
-                if idle <= self.total_deadline {
-                    (idle, "idle_ms")
-                } else {
-                    (self.total_deadline, "total_ms")
-                }
-            } else if self.attempt_deadline_at <= self.total_deadline {
-                (self.attempt_deadline_at, "first_event_ms")
+            let (deadline, deadline_name) = if self.content_committed {
+                let idle_at = self
+                    .timeouts
+                    .idle
+                    .and_then(|idle| self.idle_reset_at.map(|at| at + idle));
+                crate::earlier(idle_at, "idle_ms", self.total_deadline, "total_ms")
             } else {
-                (self.total_deadline, "total_ms")
+                crate::earlier(
+                    self.attempt_deadline_at,
+                    "first_event_ms",
+                    self.total_deadline,
+                    "total_ms",
+                )
             };
-            match tokio::time::timeout_at(deadline, stream.next_item()).await {
+            match crate::timeout_opt(deadline, stream.next_item()).await {
                 Ok(result) => result,
-                Err(_) => {
+                Err(()) => {
                     self.round_attempt_failure(AttemptFailure::Timeout {
                         deadline: deadline_name,
                     });
@@ -1552,8 +1703,17 @@ impl ChatSession {
                 return;
             }
             Err(host_error) => {
+                let deadline_name = if self.content_committed {
+                    "idle_ms"
+                } else {
+                    "first_event_ms"
+                };
                 let failure = match self.current_meta.as_ref() {
-                    Some(meta) => attempts::classify_host_error(&meta.plugin_id, host_error),
+                    Some(meta) => attempts::classify_host_error_with_deadline(
+                        &meta.plugin_id,
+                        host_error,
+                        deadline_name,
+                    ),
                     None => AttemptFailure::Protocol(host_error.to_string()),
                 };
                 self.round_attempt_failure(failure);
@@ -1622,9 +1782,10 @@ impl ChatSession {
             None => ("error".to_string(), "provider stream failed".to_string()),
         });
         if let Some((code, message)) = error {
-            if !self.committed {
-                // Nothing reached the client yet: a provider error event is a pre-commit
-                // failure, so discard the attempt and fail over (D56, D188).
+            if !self.content_committed {
+                // Nothing real reached the client yet (keepalives are not content): a
+                // provider error event is a pre-commit failure, so discard the attempt and
+                // fail over (D56, D188, D248).
                 let provider = self
                     .current_meta
                     .as_ref()
@@ -1745,7 +1906,7 @@ impl ChatSession {
         );
         let mut tool_messages = Vec::new();
         for (call, entry) in calls.iter().zip(entries.iter()) {
-            if tokio::time::Instant::now() >= self.total_deadline {
+            if crate::past(self.total_deadline) {
                 self.abort_router_error(total_timeout_error());
                 return;
             }
@@ -1797,6 +1958,10 @@ impl ChatSession {
         self.reset_round_accumulators();
         self.target_index = 0;
         self.last_failure = None;
+        // Tool time is governed by the tool deadline, not `idle_ms` (D248).
+        if self.content_committed {
+            self.idle_reset_at = Some(tokio::time::Instant::now());
+        }
         self.stage = Stage::StartRound;
     }
 }
@@ -1807,7 +1972,8 @@ async fn run_stream(
     wire_format: WireFormat,
     prepared: Prepared,
     started_at: i64,
-    total_deadline: tokio::time::Instant,
+    total_deadline: Option<tokio::time::Instant>,
+    timeouts: RequestTimeouts,
 ) -> Result<Response, RouterError> {
     let Prepared {
         model,
@@ -1830,18 +1996,63 @@ async fn run_stream(
         started_at,
         total_deadline,
         prompt_breakdown,
+        timeouts,
     );
-    let session = session.start().await?;
-    let body_stream = futures_util::stream::unfold(session, |mut session| async move {
-        session
-            .next_frame()
-            .await
-            .map(|bytes| (Ok::<Bytes, std::io::Error>(bytes), session))
+    // Headers go out immediately (D248): the session task drives the attempt loop and
+    // the body stream interleaves keepalive frames.
+    let (tx, rx) = tokio::sync::mpsc::channel::<Option<Bytes>>(16);
+    tokio::spawn(async move {
+        let mut session = session;
+        loop {
+            tokio::select! {
+                biased;
+                _ = tx.closed() => break,
+                frame = session.next_frame() => match frame {
+                    Some(bytes) => {
+                        if tx.send(Some(bytes)).await.is_err() {
+                            break;
+                        }
+                    }
+                    None => {
+                        let _ = tx.send(None).await;
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let keepalive = timeouts.keepalive;
+    let keepalive_bytes: &'static [u8] = keepalive_frame(wire_format);
+    let body_stream = futures_util::stream::unfold(rx, move |mut rx| async move {
+        match keepalive {
+            Some(interval) => {
+                let next = tokio::time::Instant::now() + interval;
+                tokio::select! {
+                    biased;
+                    item = rx.recv() => match item {
+                        Some(Some(bytes)) => Some((
+                            Ok::<Bytes, std::io::Error>(bytes),
+                            rx,
+                        )),
+                        _ => None,
+                    },
+                    _ = tokio::time::sleep_until(next) => Some((
+                        Ok::<Bytes, std::io::Error>(Bytes::from_static(keepalive_bytes)),
+                        rx,
+                    )),
+                }
+            }
+            None => match rx.recv().await {
+                Some(Some(bytes)) => Some((Ok::<Bytes, std::io::Error>(bytes), rx)),
+                _ => None,
+            },
+        }
     });
     let response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream")
         .header(header::CACHE_CONTROL, "no-cache")
+        .header("x-accel-buffering", "no")
         .body(Body::from_stream(body_stream))
         .map_err(|error| internal(format!("build stream response: {error}")))?;
     Ok(errors::with_request_id(response, &request_id))

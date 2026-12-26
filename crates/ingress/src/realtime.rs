@@ -161,23 +161,25 @@ async fn plan_realtime(state: &Arc<IngressState>, model: &str) -> Result<Plan, R
         Ok(plan) => Ok(plan),
         Err(error) if error.kind == ErrorKind::UnknownModel => {
             // L-7: bound the lazy refresh on the pre-upgrade realtime path.
-            let deadline_ms = state.config.first_event_ms.max(1);
-            match tokio::time::timeout(
-                Duration::from_millis(deadline_ms),
-                lazy_refresh(
-                    state.catalog.db(),
-                    &state.host,
-                    &state.managed_dir,
-                    state.config.refresh_min_interval_ms,
-                    now_ms(),
-                ),
-            )
-            .await
-            {
+            let deadline = crate::opt_ms(state.config.first_event_ms);
+            let refresh = lazy_refresh(
+                state.catalog.db(),
+                &state.host,
+                &state.managed_dir,
+                state.config.refresh_min_interval_ms,
+                now_ms(),
+            );
+            let refreshed = match deadline {
+                Some(deadline) => tokio::time::timeout(deadline, refresh)
+                    .await
+                    .map_err(|_| ()),
+                None => Ok(refresh.await),
+            };
+            match refreshed {
                 Ok(result) => {
                     result?;
                 }
-                Err(_) => {
+                Err(()) => {
                     return Err(RouterError::new(
                         ErrorKind::Timeout,
                         "timed out (deadline: first_event_ms)",
@@ -423,10 +425,9 @@ async fn run_session(
     _slot: SessionSlot,
 ) {
     let started_at = now_ms();
-    let tracker = attempts::CallTracker::new(
-        &request_id,
-        tokio::time::Instant::now() + Duration::from_secs(state.config.realtime_max_s),
-    );
+    let max_deadline = crate::opt_secs(state.config.realtime_max_s)
+        .map(|duration| tokio::time::Instant::now() + duration);
+    let tracker = attempts::CallTracker::new(&request_id, crate::tracker_deadline(max_deadline));
     let mut attempts: Vec<AttemptDraft> = Vec::new();
     let mut target_index = 0usize;
     let mut last_failure: Option<AttemptFailure> = None;
@@ -512,6 +513,13 @@ async fn run_session(
             payload: serde_json::to_vec(&payload).unwrap_or_default(),
             context: tracker.context.clone(),
         };
+        let target_timeout = match target.timeout_ms {
+            Some(0) => None,
+            Some(value) => Some(Duration::from_millis(
+                (value.max(0) as u64).min(atomic_router_shared::validate::MAX_TIMEOUT_MS),
+            )),
+            None => crate::opt_ms(state.config.first_event_ms),
+        };
         let mut realtime = match state
             .host
             .open_realtime(
@@ -520,7 +528,7 @@ async fn run_session(
                 &data_dir,
                 &hosts,
                 &invocation,
-                Duration::from_millis(state.config.first_event_ms),
+                target_timeout,
             )
             .await
         {
@@ -536,7 +544,7 @@ async fn run_session(
         let open_deadline = realtime.deadline();
         loop {
             let now = tokio::time::Instant::now();
-            if now >= open_deadline {
+            if open_deadline.is_some_and(|deadline| now >= deadline) {
                 let failure = AttemptFailure::Timeout {
                     deadline: "first_event_ms",
                 };
@@ -585,7 +593,10 @@ async fn run_session(
                 }
                 continue;
             }
-            let wait = POLL_WINDOW.min(open_deadline.saturating_duration_since(now));
+            let wait = match open_deadline {
+                Some(deadline) => POLL_WINDOW.min(deadline.saturating_duration_since(now)),
+                None => POLL_WINDOW,
+            };
             match realtime.next_event(wait).await {
                 Ok(RealtimePoll::Event(bytes)) => {
                     // First server event: the commit point (D56, D83).
@@ -618,18 +629,15 @@ async fn run_session(
 
     // --- committed session: relay verbatim until close, idle or max (D83, D100) ---
     let mut last_activity = committed_at;
-    let idle = Duration::from_secs(state.config.realtime_idle_s);
-    let max = Duration::from_secs(state.config.realtime_max_s);
+    let idle = crate::opt_secs(state.config.realtime_idle_s);
+    let max = crate::opt_secs(state.config.realtime_max_s);
     loop {
         let now = tokio::time::Instant::now();
-        let idle_deadline = last_activity + idle;
-        let max_deadline = committed_at + max;
-        let (deadline, reason) = if max_deadline <= idle_deadline {
-            (max_deadline, "max duration")
-        } else {
-            (idle_deadline, "idle timeout")
-        };
-        if now >= deadline {
+        let idle_deadline = idle.map(|duration| last_activity + duration);
+        let max_deadline = max.map(|duration| committed_at + duration);
+        let (deadline, reason) =
+            crate::earlier(idle_deadline, "idle timeout", max_deadline, "max duration");
+        if deadline.is_some_and(|deadline| now >= deadline) {
             let seconds = realtime.committed_seconds();
             send_close(&mut socket, 1000, reason).await;
             attempts.push(winner_draft(
@@ -711,7 +719,10 @@ async fn run_session(
             }
             continue;
         }
-        let wait = POLL_WINDOW.min(deadline.saturating_duration_since(now));
+        let wait = match deadline {
+            Some(deadline) => POLL_WINDOW.min(deadline.saturating_duration_since(now)),
+            None => POLL_WINDOW,
+        };
         match realtime.next_event(wait).await {
             Ok(RealtimePoll::Event(bytes)) => {
                 last_activity = tokio::time::Instant::now();

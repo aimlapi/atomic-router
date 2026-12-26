@@ -177,6 +177,7 @@ fn fal_schema_entry() -> Entry {
             output_schema: None,
             tags: vec!["fal".to_string(), "schema".to_string(), "openapi".to_string()],
             price: price_rules(&[("calls", 0.0, 1.0)]),
+            timeout_ms: None,
         },
     }
 }
@@ -191,6 +192,7 @@ fn dynamic_entry_to_descriptor(entry: &DynamicEntry) -> Entry {
             output_schema: None,
             tags: entry.tags.clone(),
             price: price_rules(&[]),
+            timeout_ms: None,
         },
     }
 }

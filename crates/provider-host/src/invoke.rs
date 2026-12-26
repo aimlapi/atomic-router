@@ -340,15 +340,21 @@ impl ProviderHost {
                 ));
             }
         };
-        let surface_budget = Duration::from_millis(self.surface_deadline_ms(surface).max(1));
+        let surface_budget = self
+            .attempt_deadline_ms(surface, None)
+            .map(Duration::from_millis);
         let started = tokio::time::Instant::now();
         let started_at = now_ms();
-        let mut deadline = started + surface_budget;
-        if let Some(outer) = ctx.outer_deadline
-            && outer < deadline
-        {
-            deadline = outer;
-        }
+        // D248: no surface deadline and no outer deadline = no inner deadline; the outer
+        // invocation deadline always caps a nested call.
+        let deadline = match (
+            surface_budget.map(|budget| started + budget),
+            ctx.outer_deadline,
+        ) {
+            (Some(inner), Some(outer)) => Some(inner.min(outer)),
+            (Some(inner), None) => Some(inner),
+            (None, outer) => outer,
+        };
         let attempt_kind = match surface {
             Surface::Tool => AttemptKind::Tool,
             Surface::Media => AttemptKind::Media,
@@ -526,7 +532,7 @@ impl ProviderHost {
             request_id: ctx.request_id.clone(),
             attempt_counter: ctx.attempt_counter.clone(),
             depth: nested_depth,
-            outer_deadline: Some(deadline),
+            outer_deadline: deadline,
             telemetry_sink: ctx.telemetry_sink.clone(),
         };
         let invocation = HostInvocation {
@@ -536,22 +542,28 @@ impl ProviderHost {
             payload: call.payload.clone(),
             context: nested_context,
         };
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            record(
-                AttemptStatus::Timeout,
-                None,
-                None,
-                price.clone(),
-                model_name.clone(),
-                entry_name.clone(),
-                Some("timeout".to_string()),
-                Some("timed out (deadline: outer)".to_string()),
-            );
-            return Err(call_plugin_error(504, "timeout", "dependency timed out"));
-        }
+        let remaining = match deadline {
+            Some(deadline) => {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    record(
+                        AttemptStatus::Timeout,
+                        None,
+                        None,
+                        price.clone(),
+                        model_name.clone(),
+                        entry_name.clone(),
+                        Some("timeout".to_string()),
+                        Some("timed out (deadline: outer)".to_string()),
+                    );
+                    return Err(call_plugin_error(504, "timeout", "dependency timed out"));
+                }
+                Some(remaining)
+            }
+            None => None,
+        };
         let outcome = self
-            .invoke(
+            .invoke_with_deadline(
                 &dep.plugin_key,
                 &wasm,
                 &data_dir,
@@ -596,8 +608,17 @@ impl ProviderHost {
                         });
                         break;
                     }
-                    match tokio::time::timeout_at(deadline, stream.next_item()).await {
-                        Ok(Ok(Some(item))) => {
+                    let next = match deadline {
+                        Some(deadline) => {
+                            match tokio::time::timeout_at(deadline, stream.next_item()).await {
+                                Ok(result) => result,
+                                Err(_) => Err(HostError::Timeout),
+                            }
+                        }
+                        None => stream.next_item().await,
+                    };
+                    match next {
+                        Ok(Some(item)) => {
                             total_bytes = total_bytes.saturating_add(item.len());
                             if total_bytes > MAX_NESTED_STREAM_BYTES {
                                 stream_error = Some(HostError::Provider {
@@ -611,13 +632,9 @@ impl ProviderHost {
                             }
                             items.push(item)
                         }
-                        Ok(Ok(None)) => break,
-                        Ok(Err(error)) => {
+                        Ok(None) => break,
+                        Err(error) => {
                             stream_error = Some(error);
-                            break;
-                        }
-                        Err(_) => {
-                            stream_error = Some(HostError::Timeout);
                             break;
                         }
                     }
@@ -1240,6 +1257,28 @@ impl ProviderHost {
         invocation: &HostInvocation,
         deadline: Duration,
     ) -> Result<CallOutcome, HostError> {
+        self.invoke_with_deadline(
+            plugin_key,
+            wasm,
+            data_dir,
+            hosts,
+            invocation,
+            Some(deadline),
+        )
+        .await
+    }
+
+    /// [`Self::invoke`] with an optional attempt deadline (`None` = no attempt deadline,
+    /// D248: the config key is `0`/disabled).
+    pub async fn invoke_with_deadline(
+        &self,
+        plugin_key: &str,
+        wasm: &[u8],
+        data_dir: &Path,
+        hosts: &[String],
+        invocation: &HostInvocation,
+        deadline: Option<Duration>,
+    ) -> Result<CallOutcome, HostError> {
         let compiled = self.compile(plugin_key, wasm)?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
@@ -1261,12 +1300,14 @@ impl ProviderHost {
         } else {
             None
         };
-        let attempt_deadline = tokio::time::Instant::now() + deadline;
+        let attempt_deadline = deadline.map(|deadline| tokio::time::Instant::now() + deadline);
         let mut context = invocation.context.clone();
-        context.outer_deadline = Some(match context.outer_deadline {
-            Some(outer) if outer < attempt_deadline => outer,
-            _ => attempt_deadline,
-        });
+        context.outer_deadline = match (context.outer_deadline, attempt_deadline) {
+            (Some(outer), Some(attempt)) => Some(outer.min(attempt)),
+            (Some(outer), None) => Some(outer),
+            (None, Some(attempt)) => Some(attempt),
+            (None, None) => None,
+        };
         let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot, context)?;
         let call = wit::Invocation {
             surface: surface_to_wit(invocation.surface),
@@ -1280,7 +1321,7 @@ impl ProviderHost {
             Stream(StreamReader<Vec<u8>>),
             Session(StreamReader<Vec<u8>>),
         }
-        let outcome = tokio::time::timeout_at(attempt_deadline, async {
+        let call_future = async {
             let bindings = pre
                 .instantiate_async(&mut store)
                 .await
@@ -1297,12 +1338,19 @@ impl ProviderHost {
                 Ok(wit::CallResult::Session(handle)) => Ok(Raw::Session(handle.outbound)),
                 Err(error) => Err(provider_error(error)),
             }
-        })
-        .await;
+        };
+        let outcome = match attempt_deadline {
+            Some(attempt_deadline) => {
+                match tokio::time::timeout_at(attempt_deadline, call_future).await {
+                    Ok(result) => result,
+                    Err(_) => return Err(HostError::Timeout),
+                }
+            }
+            None => call_future.await,
+        };
         let raw = match outcome {
-            Ok(Ok(raw)) => raw,
-            Ok(Err(error)) => return Err(error),
-            Err(_) => return Err(HostError::Timeout),
+            Ok(raw) => raw,
+            Err(error) => return Err(error),
         };
         match raw {
             Raw::Complete(bytes) => Ok(CallOutcome::Complete(bytes)),
@@ -1321,14 +1369,22 @@ impl ProviderHost {
                     eof: false,
                     _permit: permit,
                 };
-                match tokio::time::timeout_at(attempt_deadline, stream.next_item()).await {
-                    Ok(Ok(Some(item))) => {
+                let first = match attempt_deadline {
+                    Some(attempt_deadline) => {
+                        match tokio::time::timeout_at(attempt_deadline, stream.next_item()).await {
+                            Ok(result) => result,
+                            Err(_) => Err(HostError::Timeout),
+                        }
+                    }
+                    None => stream.next_item().await,
+                };
+                match first {
+                    Ok(Some(item)) => {
                         stream.first = Some(item);
                         Ok(CallOutcome::Stream(stream))
                     }
-                    Ok(Ok(None)) => Ok(CallOutcome::Stream(stream)),
-                    Ok(Err(error)) => Err(error),
-                    Err(_) => Err(HostError::Timeout),
+                    Ok(None) => Ok(CallOutcome::Stream(stream)),
+                    Err(error) => Err(error),
                 }
             }
             Raw::Session(outbound) => {

@@ -63,6 +63,7 @@ interface types {
     surface: surface,
     capabilities: list<string>,
     price: price,
+    timeout-ms: option<u64>, // D248: entry attempt timeout, 0 = no deadline
   }
 
   record manifest {
@@ -72,6 +73,7 @@ interface types {
     output-schema: option<string>,
     tags: list<string>,
     price: price,
+    timeout-ms: option<u64>, // D248: entry attempt timeout, 0 = no deadline
   }
   record entry { kind: entry-kind, manifest: manifest }
 
