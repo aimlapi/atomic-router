@@ -1,5 +1,6 @@
 import { Show, type JSX } from 'solid-js';
 import { Card, CardContent, CardHeader, CardTitle, Icon } from '../uikit';
+import { DocsLink } from './DocsLink';
 import type { PluginHelp } from '../lib/pluginHelp';
 
 function HelpRow(props: { label: string; children: JSX.Element }) {
@@ -43,9 +44,10 @@ export function PluginHelpCard(props: { help: PluginHelp }) {
               </Show>
             </HelpRow>
             <HelpRow label="How to set the key">
-              Open the Settings tab below, click Edit on <code class="text-foreground">api_key</code>, paste the
-              key and save. Secrets are masked in the API; saving a required key on a dynamic plugin starts its
-              catalog sync automatically.
+              In the Settings tab on this page, click Edit on <code class="text-foreground">api_key</code>, paste
+              the key and save. Secrets are masked in the API unless “Reveal secrets” is on; saving a required key
+              on a dynamic plugin starts its catalog sync automatically.{' '}
+              <DocsLink to="settingsKeys">Settings &amp; keys →</DocsLink>
             </HelpRow>
           </div>
         </div>

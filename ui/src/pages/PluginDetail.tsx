@@ -1,16 +1,21 @@
-import { A, useNavigate, useParams } from '@solidjs/router';
+import { A, useNavigate, useParams, useSearchParams } from '@solidjs/router';
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from 'solid-js';
 import { DependencyBadges } from '../components/DependencyBadges';
+import { DocsLink } from '../components/DocsLink';
+import { HelpHint } from '../components/HelpHint';
+import { OauthSettingControl } from '../components/OauthSettingControl';
 import { PageHeader } from '../components/PageHeader';
 import { PluginHelpCard } from '../components/PluginHelpCard';
 import { RemovePluginDialog } from '../components/RemovePluginDialog';
 import { SettingEditorDialog } from '../components/SettingEditor';
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Copy, DataTable, EmptyState, ErrorState, Icon, Spinner, Tabs, type Column } from '../uikit';
-import { adminApi, errorDependents, errorMessage } from '../lib/api';
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Copy, DataTable, EmptyState, ErrorState, Icon, Spinner, Tabs, Toggle, type Column } from '../uikit';
+import { adminApi, errorDependents, errorText } from '../lib/api';
 import { formatPrice, formatRelative, formatTimestamp, formatTtl, prettyJson } from '../lib/format';
 import { pluginHelp, pluginLabel } from '../lib/pluginHelp';
+import { isKeySetting } from '../lib/settings';
 import { surfaceColor } from '../lib/status';
 import { toast } from '../lib/toast';
+import { pluginUpdateReason, pluginUpdateSupported } from '../lib/update';
 import type { DescriptorEntry, DescriptorModel, DescriptorSkill, Setting } from '../lib/types';
 import {
   SYNC_POLL_MS,
@@ -22,6 +27,9 @@ import {
   refreshTooltip,
 } from '../lib/status';
 
+const DETAIL_TABS = ['models', 'entries', 'skills', 'settings', 'descriptor'] as const;
+type DetailTab = (typeof DETAIL_TABS)[number];
+
 function InfoRow(props: { label: string; children: any; mono?: boolean; title?: string }) {
   return (
     <div class="flex flex-col gap-0.5 border-b border-border py-2.5 last:border-0 sm:flex-row sm:items-start sm:gap-4">
@@ -31,32 +39,53 @@ function InfoRow(props: { label: string; children: any; mono?: boolean; title?: 
   );
 }
 
+function Panel(props: { tab: DetailTab; children: any }) {
+  return (
+    <div id={`plugin-tabs-panel-${props.tab}`} role="tabpanel" aria-labelledby={`plugin-tabs-tab-${props.tab}`}>
+      {props.children}
+    </div>
+  );
+}
+
 export function PluginDetail() {
   const params = useParams();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams<{ tab?: string }>();
   // @solidjs/router keeps the path param percent-encoded; the admin API expects the raw id
   // (it percent-decodes path segments once itself).
   const pluginId = () => decodeURIComponent(params.id ?? '');
-  const requestedTab = new URLSearchParams(window.location.search).get('tab');
-  const [tab, setTab] = createSignal(
-    requestedTab && ['models', 'entries', 'skills', 'settings', 'descriptor'].includes(requestedTab)
-      ? requestedTab
-      : 'models',
-  );
+  const [reveal, setReveal] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  const [updating, setUpdating] = createSignal(false);
   const [removeOpen, setRemoveOpen] = createSignal(false);
   const [removeDependents, setRemoveDependents] = createSignal<string[]>([]);
   const [removeError, setRemoveError] = createSignal<Error | null>(null);
   const [editing, setEditing] = createSignal<Setting | null>(null);
   const [editorOpen, setEditorOpen] = createSignal(false);
 
-  const [data, { refetch }] = createResource(pluginId, async (id) => {
-    const [detail, settings] = await Promise.all([
-      adminApi.plugins.get(id),
-      adminApi.settings.list(id).then((r) => r.items).catch(() => [] as Setting[]),
-    ]);
-    return { ...detail, settingRows: settings };
-  });
+  const [data, { refetch }] = createResource(
+    () => ({ id: pluginId(), reveal: reveal() }),
+    async ({ id, reveal: showSecrets }) => {
+      const [detail, settings] = await Promise.all([
+        adminApi.plugins.get(id),
+        adminApi.settings
+          .list(id, showSecrets)
+          .then((r) => r.items)
+          .catch(() => [] as Setting[]),
+      ]);
+      return { ...detail, settingRows: settings };
+    },
+  );
+
+  // Tab state lives in `?tab=` (D275): default is `settings` when a required setting is
+  // missing, otherwise `models`; clicking a tab writes it back to the URL.
+  const paramTab = (): DetailTab | null => {
+    const value = typeof searchParams.tab === 'string' ? searchParams.tab : null;
+    return value && (DETAIL_TABS as readonly string[]).includes(value) ? (value as DetailTab) : null;
+  };
+  const defaultTab = (): DetailTab => ((data()?.plugin.missing_settings.length ?? 0) > 0 ? 'settings' : 'models');
+  const tab = () => paramTab() ?? defaultTab();
+  const setTab = (value: string) => setSearchParams({ tab: value }, { replace: true });
 
   const syncState = () => {
     const plugin = data()?.plugin;
@@ -96,10 +125,25 @@ export function PluginDetail() {
       else toast.success('Plugin refreshed');
       await refetch();
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       await refetch();
     } finally {
       setBusy(false);
+    }
+  };
+
+  const updatePlugin = async () => {
+    const id = pluginId();
+    if (!id) return;
+    setUpdating(true);
+    try {
+      const updated = await adminApi.plugins.update(id);
+      toast.success(`Updated to ${updated.version ?? 'the new version'}`);
+      await refetch();
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setUpdating(false);
     }
   };
 
@@ -128,11 +172,16 @@ export function PluginDetail() {
     } catch (err) {
       const dependents = errorDependents(err);
       if (dependents.length > 0) setRemoveDependents(dependents);
-      else toast.error(errorMessage(err));
-      setRemoveError(err instanceof Error ? err : new Error(errorMessage(err)));
+      else toast.error(errorText(err));
+      setRemoveError(err instanceof Error ? err : new Error(errorText(err)));
     } finally {
       setBusy(false);
     }
+  };
+
+  const currentHelp = () => {
+    const plugin = data()?.plugin;
+    return plugin ? pluginHelp(plugin) : null;
   };
 
   const openSetting = (setting: Setting) => {
@@ -203,6 +252,8 @@ export function PluginDetail() {
     },
   ];
 
+  const kindColor = (kind: string) => (kind === 'secret' || kind === 'oauth' ? 'amber' : 'gray');
+
   const settingColumns: Column<Setting>[] = [
     {
       name: 'name',
@@ -212,7 +263,7 @@ export function PluginDetail() {
     {
       name: 'kind',
       label: 'Kind',
-      render: (setting) => <Badge color={setting.kind === 'secret' ? 'amber' : 'gray'}>{setting.kind}</Badge>,
+      render: (setting) => <Badge color={kindColor(setting.kind)}>{setting.kind}</Badge>,
     },
     {
       name: 'required',
@@ -243,6 +294,26 @@ export function PluginDetail() {
       render: (setting) => (
         <span class="block max-w-[280px] text-xs whitespace-normal text-muted-foreground">
           {setting.description ?? '—'}
+          <Show when={isKeySetting(setting) && currentHelp()}>
+            {(value) => (
+              <span class="mt-1 block">
+                <Show
+                  when={value().keyUrl}
+                  fallback={<span>Get the key: {value().keyHelp}</span>}
+                >
+                  <a
+                    href={value().keyUrl}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    class="inline-flex items-center gap-1 font-medium text-brand hover:underline"
+                  >
+                    Get the key: {value().keyHelp}
+                    <Icon name="ph:arrow-square-out" class="size-3" />
+                  </a>
+                </Show>
+              </span>
+            )}
+          </Show>
         </span>
       ),
     },
@@ -271,7 +342,10 @@ export function PluginDetail() {
           const entries = () => descriptor()?.entries ?? [];
           const skills = () => descriptor()?.skills ?? [];
           const settingRows = () => detail().settingRows;
+          const oauthSettings = () => settingRows().filter((setting) => setting.kind === 'oauth');
+          const plainSettings = () => settingRows().filter((setting) => setting.kind !== 'oauth');
           const help = () => pluginHelp(plugin());
+          const update = () => plugin().update;
           return (
             <>
               <PageHeader
@@ -294,6 +368,12 @@ export function PluginDetail() {
                 }
                 actions={
                   <>
+                    <Show when={pluginUpdateSupported(update())}>
+                      <Button size="sm" loading={updating()} onClick={() => void updatePlugin()}>
+                        <Icon name="ph:arrow-fat-up" />
+                        Update to {update()?.version}
+                      </Button>
+                    </Show>
                     <Button
                       variant="outline"
                       size="sm"
@@ -324,6 +404,54 @@ export function PluginDetail() {
                 </div>
               </Show>
 
+              <Show when={update()}>
+                {(value) => (
+                  <div
+                    class={`mb-4 flex flex-wrap items-center gap-3 rounded-xl border px-4 py-3 text-sm ${
+                      pluginUpdateSupported(value())
+                        ? 'border-brand/40 bg-brand/5'
+                        : 'border-warning/40 bg-warning/10'
+                    }`}
+                  >
+                    <Show
+                      when={pluginUpdateSupported(value())}
+                      fallback={
+                        <>
+                          <Icon name="ph:warning" class="size-4 shrink-0 text-warning" />
+                          <div class="min-w-0 flex-1">
+                            <div class="font-semibold text-foreground">
+                              Update {value().version} is not compatible
+                            </div>
+                            <div class="mt-0.5 text-muted-foreground">
+                              {pluginUpdateReason(value())} (running router {value().requires_router ? `≥ ${value().requires_router}` : ''})
+                              {value().contract ? ` · update contract ${value().contract}` : ''}
+                            </div>
+                          </div>
+                        </>
+                      }
+                    >
+                      <Icon name="ph:arrow-fat-up" class="size-4 shrink-0 text-brand" />
+                      <div class="min-w-0 flex-1">
+                        <div class="font-semibold text-foreground">
+                          Update available: {plugin().version ?? '—'} → {value().version}
+                        </div>
+                        <div class="mt-0.5 text-xs text-muted-foreground">
+                          {value().origin === 'registry' ? `from ${value().registry}` : 'from GitHub releases'} ·
+                          contract {value().contract ?? '—'}
+                          <Show when={value().sha256}> · sha256 {value().sha256!.slice(0, 16)}…</Show>. Settings,
+                          operator prices and data are preserved.
+                        </div>
+                      </div>
+                      <Button size="sm" loading={updating()} onClick={() => void updatePlugin()}>
+                        Update plugin
+                      </Button>
+                    </Show>
+                    <DocsLink to="pluginUpdates">Plugin updates →</DocsLink>
+                    <DocsLink to="installUpdateRemove">Install, update, remove →</DocsLink>
+                  </div>
+                )}
+              </Show>
+
               <Show when={syncState() === 'needs-settings'}>
                 <div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
                   <Icon name="ph:warning" class="size-4 shrink-0 text-warning" />
@@ -332,7 +460,7 @@ export function PluginDetail() {
                     <div class="mt-0.5 text-muted-foreground">
                       Required settings unset:{' '}
                       <span class="font-mono">{plugin().missing_settings.join(', ')}</span>. Only the static baseline
-                      is in the catalog until they are set.
+                      is in the catalog until they are set. <DocsLink to="catalogs">Dynamic catalogs &amp; sync →</DocsLink>
                     </div>
                   </div>
                   <Button size="sm" onClick={() => setTab('settings')}>
@@ -351,7 +479,8 @@ export function PluginDetail() {
                     </div>
                     <div class="mt-0.5 text-muted-foreground">
                       Sync now runs <code>sync()</code> then <code>describe()</code>. Large catalogs can take about a
-                      minute (fal ~44 s, monid ~80 s); this page refreshes automatically.
+                      minute (fal ~44 s, monid ~80 s); this page refreshes automatically.{' '}
+                      <DocsLink to="catalogs">Dynamic catalogs &amp; sync →</DocsLink>
                     </div>
                   </div>
                 </div>
@@ -367,17 +496,30 @@ export function PluginDetail() {
                 </div>
               </Show>
 
-              <Card class="mb-6">
-                <CardHeader>
-                  <CardTitle>Plugin record</CardTitle>
-                </CardHeader>
-                <CardContent>
+              <details class="mb-6 rounded-xl border border-border bg-card">
+                <summary class="cursor-pointer px-4 py-3 text-sm font-semibold text-foreground select-none">
+                  Technical details
+                </summary>
+                <div class="border-t border-border p-4">
+                  <div class="mb-3 flex flex-wrap gap-3">
+                    <DocsLink to="pluginsCaveats">Trust &amp; sandbox →</DocsLink>
+                    <DocsLink to="providerContract">Provider contract →</DocsLink>
+                  </div>
                   <div class="grid grid-cols-1 gap-x-8 lg:grid-cols-2">
                     <div>
                       <InfoRow label="Plugin key" mono>{plugin().plugin_key}</InfoRow>
                       <InfoRow label="Slug" mono>{plugin().slug}</InfoRow>
                       <InfoRow label="Source ref" mono>{plugin().source_ref}</InfoRow>
-                      <InfoRow label="Version">{plugin().version ?? '— (local)'}</InfoRow>
+                      <InfoRow label="Version">
+                        {plugin().version ?? '— (local)'}
+                        <Show when={update()}>
+                          {(value) => (
+                            <span class="ml-2 text-xs text-muted-foreground">
+                              update {value().version} {value().compatible ? 'available' : 'incompatible'}
+                            </span>
+                          )}
+                        </Show>
+                      </InfoRow>
                       <InfoRow label="Contract" mono>{plugin().contract || '—'}</InfoRow>
                       <InfoRow label="Dependencies">
                         <Show
@@ -462,10 +604,12 @@ export function PluginDetail() {
                       </InfoRow>
                     </div>
                   </div>
-                </CardContent>
-              </Card>
+                </div>
+              </details>
 
               <Tabs
+                idPrefix="plugin-tabs"
+                ariaLabel="Plugin sections"
                 class="mb-5"
                 value={tab()}
                 onChange={setTab}
@@ -479,124 +623,184 @@ export function PluginDetail() {
               />
 
               <Show when={tab() === 'models'}>
-                <Show
-                  when={models().length > 0}
-                  fallback={
-                    <EmptyState
-                      icon="ph:cpu"
-                      title="No models in the descriptor"
-                      description={
-                        descriptor() === null
-                          ? 'The plugin is incompatible, so there is no descriptor to show.'
-                          : 'This plugin declares no standardized-surface models.'
-                      }
-                    />
-                  }
-                >
-                  <DataTable columns={modelColumns} data={models()} rowKey={(model) => `${model.surface}:${model.declared_name}`} />
-                </Show>
+                <Panel tab="models">
+                  <div class="mb-3">
+                    <DocsLink to="models">Models &amp; surfaces →</DocsLink>
+                  </div>
+                  <Show
+                    when={models().length > 0}
+                    fallback={
+                      <EmptyState
+                        icon="ph:cpu"
+                        title="No models in the descriptor"
+                        description={
+                          descriptor() === null
+                            ? 'The plugin is incompatible, so there is no descriptor to show.'
+                            : 'This plugin declares no standardized-surface models.'
+                        }
+                      />
+                    }
+                  >
+                    <DataTable columns={modelColumns} data={models()} rowKey={(model) => `${model.surface}:${model.declared_name}`} />
+                  </Show>
+                </Panel>
               </Show>
 
               <Show when={tab() === 'entries'}>
-                <Show
-                  when={entries().length > 0}
-                  fallback={
-                    <EmptyState
-                      icon="ph:wrench"
-                      title="No tools or media entries"
-                      description="Opaque entries declared by this plugin's descriptor show up here."
-                    />
-                  }
-                >
-                  <DataTable columns={entryColumns} data={entries()} rowKey={(entry) => `${entry.kind}:${entry.manifest?.name ?? ''}`} />
-                </Show>
+                <Panel tab="entries">
+                  <div class="mb-3">
+                    <DocsLink to="tools">Tools &amp; media →</DocsLink>
+                  </div>
+                  <Show
+                    when={entries().length > 0}
+                    fallback={
+                      <EmptyState
+                        icon="ph:wrench"
+                        title="No tools or media entries"
+                        description="Opaque entries declared by this plugin's descriptor show up here."
+                      />
+                    }
+                  >
+                    <DataTable columns={entryColumns} data={entries()} rowKey={(entry) => `${entry.kind}:${entry.manifest?.name ?? ''}`} />
+                  </Show>
+                </Panel>
               </Show>
 
               <Show when={tab() === 'skills'}>
-                <Show
-                  when={skills().length > 0}
-                  fallback={
-                    <EmptyState
-                      icon="ph:book-open"
-                      title="No skills bundled"
-                      description="Skills are served over MCP at skill://<owner>/<skill>/SKILL.md."
-                    />
-                  }
-                >
-                  <div class="flex flex-col gap-4">
-                    <For each={skills()}>
-                      {(skill: DescriptorSkill) => (
-                        <Card>
+                <Panel tab="skills">
+                  <div class="mb-3">
+                    <DocsLink to="agents">Agent skills →</DocsLink>
+                  </div>
+                  <Show
+                    when={skills().length > 0}
+                    fallback={
+                      <EmptyState
+                        icon="ph:book-open"
+                        title="No skills bundled"
+                        description="Skills are served over MCP at skill://<owner>/<skill>/SKILL.md."
+                      />
+                    }
+                  >
+                    <div class="flex flex-col gap-4">
+                      <For each={skills()}>
+                        {(skill: DescriptorSkill) => (
+                          <Card>
+                            <CardHeader>
+                              <div class="flex flex-wrap items-center gap-2">
+                                <CardTitle>{skill.name}</CardTitle>
+                                <Badge color="gray">{skill.files?.length ?? 0} files</Badge>
+                              </div>
+                              <p class="text-sm text-muted-foreground">{skill.description}</p>
+                            </CardHeader>
+                            <CardContent>
+                              <div class="flex flex-col gap-3">
+                                <For each={skill.files ?? []}>
+                                  {(file) => (
+                                    <details class="rounded-lg border border-border bg-muted/30">
+                                      <summary class="cursor-pointer px-3 py-2 font-mono text-xs">
+                                        {file.path} · {file.contents.length} chars
+                                      </summary>
+                                      <pre class="custom-scrollbar max-h-80 overflow-auto border-t border-border p-3 text-xs whitespace-pre-wrap">
+                                        {file.contents}
+                                      </pre>
+                                    </details>
+                                  )}
+                                </For>
+                              </div>
+                            </CardContent>
+                          </Card>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </Panel>
+              </Show>
+
+              <Show when={tab() === 'settings'}>
+                <Panel tab="settings">
+                  <div class="mb-3 flex flex-wrap items-center justify-between gap-3">
+                    <div class="flex items-center gap-2">
+                      <Toggle checked={reveal()} onCheckedChange={setReveal} alt="Reveal secrets" />
+                      <span class="text-sm">Reveal secrets</span>
+                      <HelpHint label="What does reveal secrets do?">
+                        Secret values stay masked as •••• unless this is on; the settings call then asks for
+                        reveal=true. OAuth tokens are never returned.
+                      </HelpHint>
+                    </div>
+                    <div class="flex flex-wrap gap-3">
+                      <DocsLink to="settingsKeys">Settings &amp; keys →</DocsLink>
+                      <DocsLink to="keysNeeded">Keys needed →</DocsLink>
+                      <DocsLink to="oauthSettings">OAuth settings →</DocsLink>
+                    </div>
+                  </div>
+                  <Show
+                    when={settingRows().length > 0}
+                    fallback={
+                      <EmptyState
+                        icon="ph:sliders-horizontal"
+                        title="No settings declared"
+                        description="The plugin's descriptor declares no settings."
+                      />
+                    }
+                  >
+                    <For each={oauthSettings()}>
+                      {(setting) => (
+                        <Card class="mb-4">
                           <CardHeader>
                             <div class="flex flex-wrap items-center gap-2">
-                              <CardTitle>{skill.name}</CardTitle>
-                              <Badge color="gray">{skill.files?.length ?? 0} files</Badge>
+                              <CardTitle class="font-mono text-base">{setting.name}</CardTitle>
+                              <Badge color="amber">oauth</Badge>
+                              <Show when={setting.required}>
+                                <Badge color="blue">required</Badge>
+                              </Show>
                             </div>
-                            <p class="text-sm text-muted-foreground">{skill.description}</p>
+                            <Show when={setting.description}>
+                              <p class="text-sm text-muted-foreground">{setting.description}</p>
+                            </Show>
                           </CardHeader>
                           <CardContent>
-                            <div class="flex flex-col gap-3">
-                              <For each={skill.files ?? []}>
-                                {(file) => (
-                                  <details class="rounded-lg border border-border bg-muted/30">
-                                    <summary class="cursor-pointer px-3 py-2 font-mono text-xs">
-                                      {file.path} · {file.contents.length} chars
-                                    </summary>
-                                    <pre class="custom-scrollbar max-h-80 overflow-auto border-t border-border p-3 text-xs whitespace-pre-wrap">
-                                      {file.contents}
-                                    </pre>
-                                  </details>
-                                )}
-                              </For>
-                            </div>
+                            <OauthSettingControl pluginId={pluginId()} onChanged={() => void refetch()} />
                           </CardContent>
                         </Card>
                       )}
                     </For>
-                  </div>
-                </Show>
-              </Show>
-
-              <Show when={tab() === 'settings'}>
-                <Show
-                  when={settingRows().length > 0}
-                  fallback={
-                    <EmptyState
-                      icon="ph:sliders-horizontal"
-                      title="No settings declared"
-                      description="The plugin's descriptor declares no settings."
-                    />
-                  }
-                >
-                  <DataTable
-                    columns={settingColumns}
-                    data={settingRows()}
-                    rowKey={(setting) => setting.name}
-                    actions={(setting) => (
-                      <Button variant="outline" size="xs" onClick={() => openSetting(setting)}>
-                        <Icon name="ph:pencil-simple" />
-                        Edit
-                      </Button>
-                    )}
-                  />
-                </Show>
+                    <Show when={plainSettings().length > 0}>
+                      <DataTable
+                        columns={settingColumns}
+                        data={plainSettings()}
+                        rowKey={(setting) => setting.name}
+                        actions={(setting) => (
+                          <Button variant="outline" size="xs" onClick={() => openSetting(setting)}>
+                            <Icon name="ph:pencil-simple" />
+                            Edit
+                          </Button>
+                        )}
+                      />
+                    </Show>
+                  </Show>
+                </Panel>
               </Show>
 
               <Show when={tab() === 'descriptor'}>
-                <Show
-                  when={descriptor()}
-                  fallback={
-                    <EmptyState
-                      icon="ph:package"
-                      title="No descriptor"
-                      description="Incompatible plugins store no descriptor (descriptor is null)."
-                    />
-                  }
-                >
-                  <pre class="custom-scrollbar max-h-[560px] overflow-auto rounded-xl border border-border bg-card p-4 font-mono text-xs">
-                    {prettyJson(descriptor())}
-                  </pre>
-                </Show>
+                <Panel tab="descriptor">
+                  <div class="mb-3">
+                    <DocsLink to="providerContract">Provider contract →</DocsLink>
+                  </div>
+                  <Show
+                    when={descriptor()}
+                    fallback={
+                      <EmptyState
+                        icon="ph:package"
+                        title="No descriptor"
+                        description="Incompatible plugins store no descriptor (descriptor is null)."
+                      />
+                    }
+                  >
+                    <pre class="custom-scrollbar max-h-[560px] overflow-auto rounded-xl border border-border bg-card p-4 font-mono text-xs">
+                      {prettyJson(descriptor())}
+                    </pre>
+                  </Show>
+                </Panel>
               </Show>
 
               <SettingEditorDialog

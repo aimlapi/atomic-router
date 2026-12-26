@@ -1,5 +1,6 @@
 import { A, useParams } from '@solidjs/router';
 import { For, Show, createResource } from 'solid-js';
+import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, Copy, DataTable, EmptyState, ErrorState, Icon, Spinner, type Column } from '../uikit';
 import { adminApi } from '../lib/api';
@@ -157,7 +158,13 @@ export function RecordDetail() {
                     <Copy value={record().id} label="Copy request id" />
                   </div>
                 }
-                description={record().model ?? undefined}
+                description={
+                  <>
+                    {record().model ?? undefined}{' '}
+                    <DocsLink to="records">Records &amp; budgets →</DocsLink>{' '}
+                    <DocsLink to="tools">Tools &amp; media →</DocsLink>
+                  </>
+                }
                 actions={
                   <Button variant="outline" size="sm" onClick={() => void refetch()}>
                     <Icon name="ph:arrow-clockwise" />

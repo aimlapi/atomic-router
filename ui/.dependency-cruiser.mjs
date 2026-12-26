@@ -67,7 +67,7 @@ export default {
     tsPreCompilationDeps: true,
     doNotFollow: { path: 'node_modules' },
     // Tests are excluded from the cruised graph (source file types stay in the rules).
-    exclude: { path: 'node_modules|\\.test\\.ts$' },
+    exclude: { path: 'node_modules|\\.test\\.tsx?$' },
     includeOnly: '^src',
     // REQUIRED with TypeScript 7 (Go tsc has no compiler API): dependency-cruiser cannot
     // read tsconfig extensions, so declare them explicitly. Do NOT set tsConfig.

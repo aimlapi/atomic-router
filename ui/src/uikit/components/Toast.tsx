@@ -64,11 +64,11 @@ const META: Record<ToastType, { title: string; icon: string; shell: string; icon
   },
 };
 
-/** Port of aimlapi-front common/Toast.vue (top-right, kit markup, z-99999). */
+/** Port of aimlapi-front common/Toast.vue (top-right, kit markup, z-[11000]). */
 export function ToastViewport() {
   return (
     <Portal>
-      <div class="pointer-events-none fixed top-4 right-4 z-99999">
+      <div class="pointer-events-none fixed top-4 right-4 z-[11000]">
         <div class="relative flex flex-col items-end gap-2">
           <For each={toasts()}>
             {(item, index) => {

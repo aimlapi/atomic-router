@@ -1,5 +1,6 @@
 import { A } from '@solidjs/router';
 import { Show, createEffect, createSignal } from 'solid-js';
+import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
 import { adminApi, type RecordFilter } from '../lib/api';
@@ -238,7 +239,12 @@ export function Records() {
     <div>
       <PageHeader
         title="Records"
-        description="Request records (one row per client operation that reaches a provider or runs a catalog tool) and their attempts. Ordered started_at DESC, id DESC."
+        description={
+          <>
+            One row per client operation that reaches a provider or runs a catalog tool, newest first, with cost
+            and budget totals. <DocsLink to="records">Records &amp; budgets →</DocsLink>
+          </>
+        }
         actions={
           <div class="flex gap-2">
             <Button variant="outline" size="sm" loading={exporting()} onClick={() => void exportCsv()}>

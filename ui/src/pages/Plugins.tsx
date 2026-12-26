@@ -1,13 +1,17 @@
 import { A, useNavigate } from '@solidjs/router';
 import { For, Show, createEffect, createResource, createSignal, onCleanup } from 'solid-js';
 import { DependencyBadges } from '../components/DependencyBadges';
+import { DiscoverPlugins } from '../components/DiscoverPlugins';
+import { DocsLink } from '../components/DocsLink';
+import { HelpHint } from '../components/HelpHint';
 import { PageHeader } from '../components/PageHeader';
 import { RemovePluginDialog } from '../components/RemovePluginDialog';
-import { Badge, Button, DataTable, Dialog, DropdownMenu, DropdownMenuItem, EmptyState, ErrorState, Icon, Input, Label, Spinner, type Column } from '../uikit';
-import { adminApi, errorDependents, errorMessage } from '../lib/api';
+import { Badge, Button, DataTable, Dialog, DropdownMenu, DropdownMenuItem, EmptyState, ErrorState, Icon, Input, Label, Spinner, Tabs, type Column } from '../uikit';
+import { adminApi, errorDependents, errorText } from '../lib/api';
 import { formatRelative, formatTimestamp, formatTtl, shortHash } from '../lib/format';
 import { pluginLabel, pluginPurpose } from '../lib/pluginHelp';
 import { toast } from '../lib/toast';
+import { pluginUpdateBadge, pluginUpdateReason, pluginUpdateSupported, updateAllLabel } from '../lib/update';
 import type { Plugin } from '../lib/types';
 import {
   SYNC_POLL_MS,
@@ -27,7 +31,17 @@ interface SettingPair {
 export function Plugins() {
   const navigate = useNavigate();
   const [plugins, { refetch }] = createResource(async () => (await adminApi.plugins.list()).items);
+  const [updates, { mutate: mutateUpdates, refetch: refetchUpdates }] = createResource(async () => {
+    try {
+      return await adminApi.plugins.updates();
+    } catch {
+      return null;
+    }
+  });
   const [refreshing, setRefreshing] = createSignal(false);
+  const [updatesChecking, setUpdatesChecking] = createSignal(false);
+  const [updatingAll, setUpdatingAll] = createSignal(false);
+  const [updatingId, setUpdatingId] = createSignal<string | null>(null);
 
   // While a dynamic catalog sync is running (for example right after a key was set), poll so
   // "Syncing…" turns into counts without a manual refresh (D186).
@@ -39,9 +53,11 @@ export function Plugins() {
   });
 
   const [installOpen, setInstallOpen] = createSignal(false);
+  const [installTab, setInstallTab] = createSignal<'discover' | 'source'>('discover');
   const [source, setSource] = createSignal('');
   const [pairs, setPairs] = createSignal<SettingPair[]>([]);
   const [installing, setInstalling] = createSignal(false);
+  const [installingId, setInstallingId] = createSignal<string | null>(null);
   const [installError, setInstallError] = createSignal<unknown>(null);
 
   const [removeTarget, setRemoveTarget] = createSignal<Plugin | null>(null);
@@ -53,9 +69,68 @@ export function Plugins() {
   const refresh = async () => {
     setRefreshing(true);
     try {
-      await refetch();
+      await Promise.all([refetch(), refetchUpdates()]);
     } finally {
       setRefreshing(false);
+    }
+  };
+
+  const checkUpdates = async () => {
+    setUpdatesChecking(true);
+    try {
+      const next = await adminApi.plugins.updatesCheck();
+      mutateUpdates(next);
+      if (!next.enabled) toast.info('Automatic plugin update checks are disabled in config');
+      else if (next.available_count > 0) toast.info(`${next.available_count} plugin update(s) available`);
+      else toast.success('All plugins are up to date');
+      await refetch();
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setUpdatesChecking(false);
+    }
+  };
+
+  const updatePlugin = async (plugin: Plugin) => {
+    setUpdatingId(plugin.id);
+    try {
+      const updated = await adminApi.plugins.update(plugin.id);
+      toast.success(`Updated ${updated.slug} to ${updated.version ?? 'the new version'}`);
+      await Promise.all([refetch(), refetchUpdates()]);
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setUpdatingId(null);
+    }
+  };
+
+  const updateAll = async () => {
+    setUpdatingAll(true);
+    try {
+      const result = await adminApi.plugins.updateAll();
+      if (result.failed_count > 0) {
+        const failed = result.results.filter((item) => item.status === 'failed');
+        toast.error(
+          `Updated ${result.updated_count} plugin(s), ${result.failed_count} failed` +
+            (failed[0]?.error ? ` — ${failed[0].error.message}` : ''),
+        );
+      } else {
+        toast.success(`Updated ${result.updated_count} plugin(s)`);
+      }
+      await Promise.all([refetch(), refetchUpdates()]);
+    } catch (err) {
+      toast.error(errorText(err));
+    } finally {
+      setUpdatingAll(false);
+    }
+  };
+
+  const copyPluginId = async (plugin: Plugin) => {
+    try {
+      await navigator.clipboard.writeText(plugin.id);
+      toast.success('Copied plugin id');
+    } catch {
+      toast.error('Could not copy to the clipboard');
     }
   };
 
@@ -63,13 +138,25 @@ export function Plugins() {
     setSource('');
     setPairs([]);
     setInstallError(null);
+    setInstallTab('discover');
     setInstallOpen(true);
+  };
+
+  const finishInstall = async (plugin: Plugin) => {
+    toast.success(`Installed ${plugin.slug} (${plugin.status})`);
+    setInstallOpen(false);
+    await Promise.all([refetch(), refetchUpdates()]);
+    navigate(`/plugins/${encodeURIComponent(plugin.id)}?tab=settings`);
   };
 
   const submitInstall = async () => {
     const value = source().trim();
     if (!value) {
-      setInstallError(new Error('Enter a source: github:org/repo:tag:asset or /abs/path/file.wasm'));
+      setInstallError(
+        new Error(
+          'Enter a source: a GitHub release URL, github:org/repo:tag:asset, registry:<plugin-id>, file:/abs/path.wasm or /abs/path.wasm',
+        ),
+      );
       return;
     }
     const map: Record<string, string> = {};
@@ -81,15 +168,27 @@ export function Plugins() {
     setInstallError(null);
     try {
       const plugin = await adminApi.plugins.install(value, Object.keys(map).length ? map : undefined);
-      toast.success(`Installed ${plugin.slug} (${plugin.status})`);
-      setInstallOpen(false);
-      await refetch();
-      navigate(`/plugins/${encodeURIComponent(plugin.id)}`);
+      await finishInstall(plugin);
     } catch (err) {
       setInstallError(err);
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
     } finally {
       setInstalling(false);
+    }
+  };
+
+  const installFromRegistry = async (installSource: string, replace?: string) => {
+    const id = installSource.split(':').pop() ?? installSource;
+    setInstallingId(id);
+    setInstallError(null);
+    try {
+      const plugin = await adminApi.plugins.install(installSource, undefined, replace);
+      await finishInstall(plugin);
+    } catch (err) {
+      setInstallError(err);
+      toast.error(errorText(err));
+    } finally {
+      setInstallingId(null);
     }
   };
 
@@ -100,9 +199,9 @@ export function Plugins() {
       if (updated.status === 'error') toast.info(`Refreshed ${plugin.slug}: status is error`);
       else if (updated.sync_error) toast.error(`Refreshed ${plugin.slug}: sync failed — ${updated.sync_error}`);
       else toast.success(`Refreshed ${plugin.slug}`);
-      await refetch();
+      await Promise.all([refetch(), refetchUpdates()]);
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
     } finally {
       setBusyId(null);
     }
@@ -124,12 +223,12 @@ export function Plugins() {
       toast.success(`Removed ${plugin.slug}`);
       setRemoveTarget(null);
       setRemoveDependents([]);
-      await refetch();
+      await Promise.all([refetch(), refetchUpdates()]);
     } catch (err) {
       const dependents = errorDependents(err);
       if (dependents.length > 0) setRemoveDependents(dependents);
-      else toast.error(errorMessage(err));
-      setRemoveError(err instanceof Error ? err : new Error(errorMessage(err)));
+      else toast.error(errorText(err));
+      setRemoveError(err instanceof Error ? err : new Error(errorText(err)));
     } finally {
       setRemoving(false);
     }
@@ -190,7 +289,40 @@ export function Plugins() {
     {
       name: 'version',
       label: 'Version',
-      render: (plugin) => plugin.version ?? '—',
+      render: (plugin) => (
+        <div class="whitespace-nowrap">
+          <span>{plugin.version ?? '—'}</span>
+          <Show when={plugin.update}>
+            {(update) => (
+              <div class="mt-1 flex items-center gap-1.5">
+                <Show
+                  when={pluginUpdateSupported(update())}
+                  fallback={
+                    <>
+                      <Badge color="amber">incompatible</Badge>
+                      <HelpHint label="Why this update is not compatible">{pluginUpdateReason(update())}</HelpHint>
+                    </>
+                  }
+                >
+                  <Badge color="blue">{pluginUpdateBadge(update())}</Badge>
+                  <Button
+                    size="xs"
+                    loading={updatingId() === plugin.id}
+                    disabled={updatingAll()}
+                    onClick={() => void updatePlugin(plugin)}
+                  >
+                    Update
+                  </Button>
+                  <HelpHint label="Update leaves settings, prices and data intact">
+                    Installs {update().version} from {update().origin === 'registry' ? update().registry : 'GitHub'};
+                    settings, operator prices and data are preserved.
+                  </HelpHint>
+                </Show>
+              </div>
+            )}
+          </Show>
+        </div>
+      ),
     },
     {
       name: 'source',
@@ -269,24 +401,62 @@ export function Plugins() {
     },
   ];
 
+  const availableCount = () => updates()?.available_count ?? 0;
+
   return (
     <div>
       <PageHeader
         title="Plugins"
-        description="Provider modules installed into the router. Each plugin is a wasm component that declares models, tools, skills and settings."
+        description={
+          <>
+            Provider modules installed into the router. Each plugin is a wasm component that declares models,
+            tools, skills and settings.{' '}
+            <DocsLink to="plugins">What is a plugin? →</DocsLink>{' '}
+            <DocsLink to="catalogs">Dynamic catalogs &amp; sync →</DocsLink>{' '}
+            <DocsLink to="dependencies">Dependencies →</DocsLink>
+          </>
+        }
         actions={
           <>
+            <Button variant="outline" size="sm" loading={updatesChecking()} onClick={() => void checkUpdates()}>
+              <Icon name="ph:arrow-clockwise" />
+              Check for updates
+            </Button>
+            <Show when={availableCount() > 0}>
+              <Button size="sm" loading={updatingAll()} onClick={() => void updateAll()}>
+                <Icon name="ph:arrow-fat-up" />
+                {updateAllLabel(availableCount())}
+              </Button>
+            </Show>
             <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>
               <Icon name="ph:arrow-clockwise" />
               Refresh
             </Button>
             <Button size="sm" onClick={openInstall}>
               <Icon name="ph:plus" />
-              Install plugin
+              Add plugin
             </Button>
           </>
         }
       />
+
+      <Show when={updates()}>
+        {(value) => (
+          <p class="-mt-3 mb-4 text-xs text-muted-foreground">
+            Plugin updates:{' '}
+            <span class="font-medium text-foreground">{value().available_count} available</span>
+            <Show when={value().incompatible_count > 0}> · {value().incompatible_count} incompatible</Show>
+            {' · '}
+            {value().checked_at ? `last checked ${formatRelative(Date.parse(value().checked_at!))}` : 'never checked'}
+            <Show when={!value().enabled}> · automatic checks off</Show>
+            <Show when={value().last_error}>
+              {' '}
+              · <span class="text-destructive">{value().last_error!.message}</span>
+            </Show>{' '}
+            <DocsLink to="pluginUpdates">Plugin updates →</DocsLink>
+          </p>
+        )}
+      </Show>
 
       <Show when={plugins.error}>
         <ErrorState error={plugins.error} onRetry={() => void refetch()} class="mb-4" />
@@ -304,11 +474,11 @@ export function Plugins() {
               <EmptyState
                 icon="ph:plug"
                 title="No plugins installed"
-                description="Install a provider module by GitHub release id or by the absolute path of a .wasm file on this machine."
+                description="Install a provider module from the plugin registry (Discover), a GitHub release URL, or the absolute path of a .wasm file on this machine."
                 action={
                   <Button onClick={openInstall}>
                     <Icon name="ph:plus" />
-                    Install plugin
+                    Add plugin
                   </Button>
                 }
               />
@@ -331,14 +501,19 @@ export function Plugins() {
                     Refresh
                   </Button>
                   <DropdownMenu triggerLabel="Plugin actions">
+                    <Show when={pluginUpdateSupported(plugin.update)}>
+                      <DropdownMenuItem icon="ph:arrow-fat-up" onSelect={() => void updatePlugin(plugin)}>
+                        Update to {plugin.update?.version}
+                      </DropdownMenuItem>
+                    </Show>
                     <DropdownMenuItem
                       icon="ph:arrow-square-out"
                       onSelect={() => navigate(`/plugins/${encodeURIComponent(plugin.id)}`)}
                     >
                       View details
                     </DropdownMenuItem>
-                    <DropdownMenuItem icon="ph:arrow-clockwise" onSelect={() => void refreshPlugin(plugin)}>
-                      Refresh catalog
+                    <DropdownMenuItem icon="ph:copy" onSelect={() => void copyPluginId(plugin)}>
+                      Copy plugin id
                     </DropdownMenuItem>
                     <DropdownMenuItem variant="destructive" onSelect={() => openRemove(plugin)}>
                       Remove plugin
@@ -354,108 +529,148 @@ export function Plugins() {
       <Dialog
         open={installOpen()}
         onClose={() => setInstallOpen(false)}
-        title="Install plugin"
-        description="POST /api/v1/admin/plugins — the router fetches or reads the wasm itself, describes it, runs the install hook and registers its models and tools."
-        class="max-w-xl"
+        title="Add plugin"
+        description="Pick a plugin from a registry, or install from a source. The router fetches or reads the wasm itself, describes it, runs the install hook and registers its models and tools."
+        class={installTab() === 'discover' ? 'max-w-3xl' : 'max-w-xl'}
         footer={
-          <>
+          <Show
+            when={installTab() === 'source'}
+            fallback={
+              <Button variant="outline" size="md" onClick={() => setInstallOpen(false)} disabled={installingId() !== null}>
+                Close
+              </Button>
+            }
+          >
             <Button variant="outline" size="md" onClick={() => setInstallOpen(false)} disabled={installing()}>
               Cancel
             </Button>
             <Button size="md" loading={installing()} onClick={() => void submitInstall()}>
               Install
             </Button>
-          </>
+          </Show>
         }
       >
-        <div class="flex flex-col gap-4">
-          <div class="flex flex-col gap-1.5">
-            <Label for="install-source">Source</Label>
-            <Input
-              id="install-source"
-              class="font-mono"
-              placeholder="github:org/repo:tag:asset  or  /abs/path/file.wasm"
-              value={source()}
-              onInput={(event) => setSource(event.currentTarget.value)}
+        <Tabs
+          idPrefix="install-tabs"
+          ariaLabel="Add plugin methods"
+          class="mb-4"
+          value={installTab()}
+          onChange={(value) => setInstallTab(value === 'source' ? 'source' : 'discover')}
+          tabs={[
+            { label: 'Discover', value: 'discover' },
+            { label: 'From source', value: 'source' },
+          ]}
+        />
+        <Show when={installTab() === 'discover'}>
+          <div id="install-tabs-panel-discover" role="tabpanel" aria-labelledby="install-tabs-tab-discover">
+            <DiscoverPlugins
+              installingId={installingId()}
+              installError={installError()}
+              onInstall={(value, replace) => void installFromRegistry(value, replace)}
             />
-            <p class="text-xs text-muted-foreground">
-              GitHub release asset: <code>github:org/repo:tag:asset.wasm</code>. Local module: the absolute path of a{' '}
-              <code>.wasm</code> file on the router's machine (the browser cannot upload bytes — the op reads a
-              server-side path), e.g.{' '}
-              <code class="break-all">
-                /Users/you/atomic-router/target/wasm32-wasip2/release/atomic_router_test_plugin.wasm
-              </code>
-              .
-            </p>
           </div>
-
-          <div class="flex flex-col gap-2">
-            <div class="flex items-center justify-between">
-              <Label>Settings (optional)</Label>
-              <Button variant="ghost" size="xs" onClick={() => setPairs((p) => [...p, { key: '', value: '' }])}>
-                <Icon name="ph:plus" />
-                Add setting
-              </Button>
-            </div>
-            <Show
-              when={pairs().length > 0}
-              fallback={
-                <p class="text-xs text-muted-foreground">
-                  Applied before the install hook, as if set by <code>PUT /settings</code>. Unknown names are
-                  rejected.
-                </p>
-              }
-            >
-              <div class="flex flex-col gap-2">
-                <For each={pairs()}>
-                  {(pair, index) => (
-                    <div class="flex items-center gap-2">
-                      <Input
-                        size="sm"
-                        class="font-mono"
-                        placeholder="setting name"
-                        value={pair.key}
-                        onInput={(event) =>
-                          setPairs((list) =>
-                            list.map((item, i) =>
-                              i === index() ? { ...item, key: event.currentTarget.value } : item,
-                            ),
-                          )
-                        }
-                      />
-                      <Input
-                        size="sm"
-                        class="font-mono"
-                        placeholder="value"
-                        value={pair.value}
-                        onInput={(event) =>
-                          setPairs((list) =>
-                            list.map((item, i) =>
-                              i === index() ? { ...item, value: event.currentTarget.value } : item,
-                            ),
-                          )
-                        }
-                      />
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        class="size-9 shrink-0 text-muted-foreground hover:text-destructive"
-                        aria-label="Remove setting"
-                        onClick={() => setPairs((list) => list.filter((_, i) => i !== index()))}
-                      >
-                        <Icon name="ph:trash" class="size-4" />
-                      </Button>
-                    </div>
-                  )}
-                </For>
+        </Show>
+        <Show when={installTab() === 'source'}>
+          <div
+            id="install-tabs-panel-source"
+            role="tabpanel"
+            aria-labelledby="install-tabs-tab-source"
+            class="flex flex-col gap-4"
+          >
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <Label for="install-source">Source</Label>
+                <DocsLink to="installUpdateRemove">Install sources →</DocsLink>
               </div>
+              <Input
+                id="install-source"
+                class="font-mono"
+                placeholder="https://github.com/<org>/<repo>/releases/download/v0.5.0/<asset>.wasm"
+                value={source()}
+                onInput={(event) => setSource(event.currentTarget.value)}
+              />
+              <p class="text-xs text-muted-foreground">
+                or <code>file:/abs/path.wasm</code> · aliases <code>github:org/repo:tag:asset</code> and{' '}
+                <code>/abs/path.wasm</code>. Local modules are read from the router's machine (the browser cannot
+                upload bytes). Tags are exact; <code>releases/latest</code> is resolved and pinned at install.
+              </p>
+            </div>
+
+            <div class="flex flex-col gap-2">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <Label>Settings (optional)</Label>
+                  <HelpHint label="What are install settings?">
+                    Values for settings the plugin declares in its descriptor (for example <code>api_key</code>),
+                    applied before the install hook runs. Secrets stay masked in the API.
+                  </HelpHint>
+                  <DocsLink to="settingsKeys">Settings &amp; keys →</DocsLink>
+                </div>
+                <Button variant="ghost" size="xs" onClick={() => setPairs((p) => [...p, { key: '', value: '' }])}>
+                  <Icon name="ph:plus" />
+                  Add setting
+                </Button>
+              </div>
+              <Show
+                when={pairs().length > 0}
+                fallback={
+                  <p class="text-xs text-muted-foreground">
+                    Optional pre-set settings applied before the install hook (same fields as the plugin's
+                    Settings tab). Unknown names are rejected.
+                  </p>
+                }
+              >
+                <div class="flex flex-col gap-2">
+                  <For each={pairs()}>
+                    {(pair, index) => (
+                      <div class="flex items-center gap-2">
+                        <Input
+                          size="sm"
+                          class="font-mono"
+                          placeholder="setting name"
+                          value={pair.key}
+                          onInput={(event) =>
+                            setPairs((list) =>
+                              list.map((item, i) =>
+                                i === index() ? { ...item, key: event.currentTarget.value } : item,
+                              ),
+                            )
+                          }
+                        />
+                        <Input
+                          size="sm"
+                          class="font-mono"
+                          placeholder="value"
+                          value={pair.value}
+                          onInput={(event) =>
+                            setPairs((list) =>
+                              list.map((item, i) =>
+                                i === index() ? { ...item, value: event.currentTarget.value } : item,
+                              ),
+                            )
+                          }
+                        />
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          class="size-9 shrink-0 text-muted-foreground hover:text-destructive"
+                          aria-label="Remove setting"
+                          onClick={() => setPairs((list) => list.filter((_, i) => i !== index()))}
+                        >
+                          <Icon name="ph:trash" class="size-4" />
+                        </Button>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+
+            <Show when={installError()}>
+              <ErrorState error={installError()} />
             </Show>
           </div>
-
-          <Show when={installError()}>
-            <ErrorState error={installError()} />
-          </Show>
-        </div>
+        </Show>
       </Dialog>
 
       <RemovePluginDialog

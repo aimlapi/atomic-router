@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
 import { Button, Checkbox, ErrorState, Icon, Modal } from '../uikit';
+import { DocsLink } from './DocsLink';
 import type { Plugin } from '../lib/types';
 
 /** Remove-plugin confirmation: lists installed dependents and offers force removal (D148). */
@@ -58,6 +59,9 @@ export function RemovePluginDialog(props: {
                   Force removal leaves them installed with this dependency missing; their calls answer{' '}
                   <code>502 dependency_unavailable</code> until it is reinstalled.
                 </p>
+                <div class="mt-1.5">
+                  <DocsLink to="dependencies">Dependents &amp; force removal →</DocsLink>
+                </div>
                 <label class="mt-2 flex cursor-pointer items-center gap-2 text-sm">
                   <Checkbox checked={force()} onChange={setForce} />
                   Remove anyway (force = true)
@@ -66,7 +70,10 @@ export function RemovePluginDialog(props: {
             </div>
           </div>
         </Show>
-        <div class="text-xs text-muted-foreground">This action cannot be undone.</div>
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+          <span>This action cannot be undone.</span>
+          <DocsLink to="installUpdateRemove">Install, update, remove →</DocsLink>
+        </div>
         <Show when={props.error}>
           {(error) => <ErrorState error={error()} />}
         </Show>

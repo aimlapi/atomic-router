@@ -91,7 +91,7 @@ export function FloatingTooltip(props: FloatingTooltipProps) {
         <Portal>
           <span
             ref={panelRef}
-            class={cn('pointer-events-none fixed z-9999 max-w-[270px]', props.tooltipClass)}
+            class={cn('pointer-events-none fixed z-[9000] max-w-[270px]', props.tooltipClass)}
             aria-hidden={!positioned()}
             role="tooltip"
             data-positioned={positioned() ? 'true' : 'false'}

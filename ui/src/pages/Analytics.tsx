@@ -1,4 +1,5 @@
 import { For, Show, batch, createMemo, createResource, createSignal } from 'solid-js';
+import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import {
   Badge,
@@ -18,7 +19,7 @@ import {
   TR,
   type Column,
 } from '../uikit';
-import { adminApi, errorMessage } from '../lib/api';
+import { adminApi, errorText } from '../lib/api';
 import { formatMs, formatTokens, formatUsd, formatUsdFixed } from '../lib/format';
 import {
   ANALYTICS_KINDS,
@@ -150,7 +151,7 @@ export function Analytics() {
       link.remove();
       URL.revokeObjectURL(url);
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
     } finally {
       setExporting(false);
     }
@@ -303,7 +304,14 @@ export function Analytics() {
     <div>
       <PageHeader
         title="Analytics"
-        description="Usage rollups across requests and attempts — KPI totals over the filtered range, a time series, a grouped table and CSV export. Attribution: requests come from request rows; provider/tool details come from attempts (never summed together)."
+        description={
+          <>
+            Usage rollups across requests and attempts — KPI totals over the filtered range, a time series, a
+            grouped table and CSV export. Attribution: requests come from request rows; provider/tool details come
+            from attempts (never summed together). <DocsLink to="analytics">Analytics →</DocsLink>{' '}
+            <DocsLink to="analyticsRetention">Retention →</DocsLink>
+          </>
+        }
         actions={
           <>
             <Button variant="outline" size="sm" loading={exporting()} onClick={() => void exportCsv()}>

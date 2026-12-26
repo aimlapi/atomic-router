@@ -1,5 +1,6 @@
 import { A } from '@solidjs/router';
 import { For, Show, createResource, createSignal } from 'solid-js';
+import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, DataTable, EmptyState, ErrorState, Icon, MetricCard, Spinner, type Column } from '../uikit';
 import { adminApi } from '../lib/api';
@@ -146,7 +147,11 @@ export function Overview() {
     <div>
       <PageHeader
         title="Overview"
-        description="Router status and quick stats from the live admin API."
+        description={
+          <>
+            Router status and quick stats from the live admin API. <DocsLink to="quickstart">60-second quickstart →</DocsLink>
+          </>
+        }
         actions={
           <>
             <Button to="/connect" size="sm">
@@ -174,6 +179,13 @@ export function Overview() {
           const s = () => stats()!;
           const connected = () => value().records.length > 0;
           const hasKey = () => value().plugins.length > 0 && s().unsavedSettings === 0;
+          const missingPlugins = () => value().plugins.filter((plugin) => plugin.missing_settings.length > 0);
+          const step2Href = () => {
+            const missing = missingPlugins();
+            return missing.length === 1
+              ? `/plugins/${encodeURIComponent(missing[0]!.id)}?tab=settings`
+              : '/plugins';
+          };
           const firstRun = () => !connected() || !hasKey();
           const stepDone = (done: boolean) =>
             `flex size-5 shrink-0 items-center justify-center rounded-full text-xs font-bold ${
@@ -204,12 +216,13 @@ export function Overview() {
                         </div>
                         <span class="text-xs text-muted-foreground">
                           The router is started — <code class="text-foreground">atomic-router connect</code>{' '}
-                          prints its live URLs and the admin token path. On Connect, copy a ready snippet for
-                          Freehand, Claude Code, Cursor, the OpenAI SDK or any MCP client.
+                          prints its live URLs and the admin token path. On Connect, pick a client tab (Claude
+                          Code, Codex, Cursor, OpenCode, Hermes, Pi, Freehand, the OpenAI SDK or any MCP client)
+                          and copy its snippet. <DocsLink to="connect">Connect guide →</DocsLink>
                         </span>
                       </A>
                       <A
-                        href={value().plugins.length === 0 ? '/plugins' : '/settings'}
+                        href={step2Href()}
                         class="flex flex-col gap-1 rounded-lg border border-border bg-background p-3 transition-colors hover:border-brand/50"
                       >
                         <div class="flex items-center gap-2 text-sm font-medium">
@@ -225,7 +238,8 @@ export function Overview() {
                             ? 'Install a provider plugin to add chat models, tools and media entries. The default install ships the AI/ML API plugin; install more providers from Plugins.'
                             : s().unsavedSettings > 0
                               ? `${s().unsavedSettings} required setting${s().unsavedSettings === 1 ? '' : 's'} still unset. Each plugin page says what it does, what it costs and where to get its key.`
-                              : 'All required plugin keys are set.'}
+                              : 'All required plugin keys are set.'}{' '}
+                          <DocsLink to="pluginsKeys">Plugins &amp; keys →</DocsLink>
                         </span>
                       </A>
                       <A
@@ -243,7 +257,8 @@ export function Overview() {
                         <span class="text-xs text-muted-foreground">
                           {connected()
                             ? 'Requests are flowing — see them under Records.'
-                            : 'Ask your connected agent to search a tool, or call one from Tools & media over MCP. Every request shows up in Records with its cost.'}
+                            : 'Ask your connected agent to search a tool, or call one from Tools & media over MCP. Every request shows up in Records with its cost.'}{' '}
+                          <DocsLink to="records">Records &amp; budgets →</DocsLink>
                         </span>
                       </A>
                     </div>

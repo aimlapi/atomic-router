@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createSignal } from 'solid-js';
 import { Button, Dialog, Icon, Input, Label, Select } from '../uikit';
-import { ApiError, errorMessage } from '../lib/api';
+import { errorText } from '../lib/api';
 import type { Price, PriceRule } from '../lib/types';
 
 const MEASURES = ['input_tokens', 'output_tokens', 'cached_input_tokens', 'requests', 'seconds', 'images', 'calls'];
@@ -55,8 +55,7 @@ export function PriceEditorDialog(props: {
     try {
       await props.onSave({ currency: 'USD', rules: cleaned });
     } catch (err) {
-      const details = err instanceof ApiError && err.details ? ` (${JSON.stringify(err.details)})` : '';
-      setError(`${errorMessage(err)}${details}`);
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }

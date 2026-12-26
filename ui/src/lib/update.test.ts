@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
   clearIgnorePayload,
+  displayVersion,
   hasIgnoredVersion,
   ignorePayload,
   isUpdateVisible,
+  pluginUpdateBadge,
+  pluginUpdateReason,
+  pluginUpdateSupported,
   safeReleaseUrl,
+  updateAllLabel,
   updateBannerPhase,
   updateIsApplying,
   updateIsErrored,
@@ -117,5 +122,42 @@ describe('update payloads and release URL guard', () => {
     expect(updateStatusColor(info({ staged: true }))).toBe('green');
     expect(updateStatusColor(info({ status: 'available' }))).toBe('blue');
     expect(updateStatusColor(info())).toBe('gray');
+  });
+});
+
+describe('plugin update helpers', () => {
+  const base = {
+    plugin_key: 'github:o/r:a.wasm',
+    plugin_id: 'github:o/r:v1:a.wasm',
+    current_version: '0.1.0',
+    version: '0.2.0',
+    source: 'github:o/r:v0.2.0:a.wasm',
+    contract: '0.4.0',
+    compatible: true,
+    incompatibility: null,
+    requires_contract: null,
+    requires_router: null,
+    sha256: null,
+    origin: 'registry' as const,
+    registry: 'github:o/r',
+    checked_at: '2026-12-27T00:00:00Z',
+    last_error: null,
+  };
+  it('badges only compatible updates and explains incompatible ones', () => {
+    expect(pluginUpdateBadge(base)).toBe('→ v0.2.0');
+    expect(pluginUpdateBadge({ ...base, version: 'v0.2.0' })).toBe('→ v0.2.0');
+    expect(pluginUpdateBadge(null)).toBeNull();
+    expect(pluginUpdateSupported(base)).toBe(true);
+    expect(pluginUpdateSupported({ ...base, compatible: false })).toBe(false);
+    expect(pluginUpdateReason(base)).toBeNull();
+    expect(
+      pluginUpdateReason({ ...base, compatible: false, incompatibility: 'contract_mismatch', requires_contract: '0.5.0' }),
+    ).toBe('needs provider contract 0.5.0');
+    expect(
+      pluginUpdateReason({ ...base, compatible: false, incompatibility: 'router_too_old', requires_router: '0.6.0' }),
+    ).toBe('needs atomic-router ≥ 0.6.0');
+    expect(updateAllLabel(2)).toBe('Update all (2)');
+    expect(displayVersion('0.2.0')).toBe('v0.2.0');
+    expect(displayVersion(null)).toBe('—');
   });
 });
