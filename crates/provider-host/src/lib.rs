@@ -112,6 +112,21 @@ pub struct ProviderHost {
     pub(crate) components: Arc<pool::ComponentCache>,
     pub(crate) wasm: Arc<pool::WasmCache>,
     pub(crate) dependencies: Arc<dyn DependencyProvider>,
+    /// `http-fetch` connect timeout in ms (`0` = no connect timeout, D248).
+    pub(crate) connect_ms: u64,
+    /// Shared `http-fetch` client built with `connect_ms`.
+    pub(crate) http_client: reqwest::Client,
+}
+
+/// Default host `http-fetch` connect timeout when no config is wired (10 s, D248).
+pub const DEFAULT_CONNECT_MS: u64 = 10_000;
+
+fn build_http_client(connect_ms: u64) -> reqwest::Client {
+    let mut builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none());
+    if connect_ms > 0 {
+        builder = builder.connect_timeout(Duration::from_millis(connect_ms));
+    }
+    builder.build().unwrap_or_else(|_| reqwest::Client::new())
 }
 
 impl ProviderHost {
@@ -126,7 +141,21 @@ impl ProviderHost {
             components: Arc::new(pool::ComponentCache::new()),
             wasm: Arc::new(pool::WasmCache::new()),
             dependencies: Arc::new(NoDependencies),
+            connect_ms: DEFAULT_CONNECT_MS,
+            http_client: build_http_client(DEFAULT_CONNECT_MS),
         })
+    }
+
+    /// Sets the `http-fetch` connect timeout in ms (`0` = disabled, D248).
+    pub fn with_connect_ms(mut self, connect_ms: u64) -> Self {
+        self.connect_ms = connect_ms;
+        self.http_client = build_http_client(connect_ms);
+        self
+    }
+
+    /// The shared `http-fetch` client (connect timeout `connect_ms`).
+    pub fn http_client(&self) -> &reqwest::Client {
+        &self.http_client
     }
 
     /// Attaches the installed-plugin/catalog lookup used by `call-plugin` (D148).
@@ -135,9 +164,9 @@ impl ProviderHost {
         self
     }
 
-    /// The host's `call-plugin` configuration (surface deadlines, LIMIT of 8).
-    pub fn surface_deadline_ms(&self, surface: Surface) -> u64 {
-        match surface {
+    /// The host's `call-plugin` surface deadline in ms (`None` = no deadline, D248).
+    pub fn surface_deadline_ms(&self, surface: Surface) -> Option<u64> {
+        let value = match surface {
             Surface::Tool => self.config.tool_run_ms,
             Surface::Media => self.config.media_ms,
             Surface::Decision => self.config.decision_ms,
@@ -145,6 +174,24 @@ impl ProviderHost {
             Surface::Embedding => self.config.embedding_ms,
             Surface::Chat => self.config.total_ms,
             Surface::Realtime => self.config.total_ms,
+        };
+        (value > 0).then_some(value)
+    }
+
+    /// The attempt deadline in ms for one invocation (D248): an entry `timeout_ms`
+    /// override wins (`0` = no deadline; positive clamped to 30 days); absent falls back
+    /// to the surface's global key (`0` = no deadline).
+    pub fn attempt_deadline_ms(
+        &self,
+        surface: Surface,
+        entry_timeout_ms: Option<i64>,
+    ) -> Option<u64> {
+        match entry_timeout_ms {
+            Some(0) => None,
+            Some(value) => {
+                Some((value.max(0) as u64).min(atomic_router_shared::validate::MAX_TIMEOUT_MS))
+            }
+            None => self.surface_deadline_ms(surface),
         }
     }
 
@@ -198,4 +245,69 @@ impl ProviderHost {
 /// Helper shared by callers: the plugin's data dir path is `<managed_dir>/plugins/<slug>/data`.
 pub fn data_dir(managed_dir: &Path, slug: &str) -> std::path::PathBuf {
     managed_dir.join("plugins").join(slug).join("data")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> HostConfig {
+        HostConfig {
+            cpu_budget_ms: 5_000,
+            memory_mib: 256,
+            max_instances: 8,
+            describe_ms: 5_000,
+            install_ms: 30_000,
+            sync_ms: 180_000,
+            tool_run_ms: 60_000,
+            media_ms: 300_000,
+            decision_ms: 30_000,
+            audio_ms: 300_000,
+            embedding_ms: 30_000,
+            total_ms: 0,
+        }
+    }
+
+    fn make_host(config: HostConfig) -> ProviderHost {
+        struct NoSettings;
+        impl SettingsSource for NoSettings {
+            fn snapshot(
+                &self,
+                _plugin_key: &str,
+            ) -> atomic_router_shared::settings::SettingsSnapshot {
+                atomic_router_shared::settings::SettingsSnapshot::default()
+            }
+        }
+        ProviderHost::new(config, Arc::new(NoSettings)).expect("host")
+    }
+
+    #[test]
+    fn attempt_deadline_ms_honours_entry_override_zero_and_clamp() {
+        let host = make_host(config());
+        assert_eq!(host.attempt_deadline_ms(Surface::Tool, None), Some(60_000));
+        assert_eq!(
+            host.attempt_deadline_ms(Surface::Media, None),
+            Some(300_000)
+        );
+        assert_eq!(
+            host.attempt_deadline_ms(Surface::Tool, Some(604_800_000)),
+            Some(604_800_000)
+        );
+        assert_eq!(host.attempt_deadline_ms(Surface::Tool, Some(0)), None);
+        assert_eq!(
+            host.attempt_deadline_ms(Surface::Media, Some(9_999_999_999)),
+            Some(atomic_router_shared::validate::MAX_TIMEOUT_MS)
+        );
+        assert_eq!(host.attempt_deadline_ms(Surface::Chat, None), None);
+        let mut zero = config();
+        zero.media_ms = 0;
+        zero.total_ms = 600_000;
+        let host = make_host(zero);
+        assert_eq!(host.attempt_deadline_ms(Surface::Media, None), None);
+        assert_eq!(host.attempt_deadline_ms(Surface::Chat, None), Some(600_000));
+        let host = make_host(config()).with_connect_ms(0);
+        assert_eq!(host.connect_ms, 0);
+        let host = make_host(config()).with_connect_ms(2_500);
+        assert_eq!(host.connect_ms, 2_500);
+    }
 }

@@ -35,6 +35,8 @@ pub struct ChainTarget {
     pub surface: Surface,
     pub declared_name: String,
     pub sort_price: f64,
+    /// Per-entry `timeout_ms` override (`None` = absent, D248).
+    pub timeout_ms: Option<i64>,
 }
 
 /// One catalog entry to merge into a chat request's `tools` (D88, D140).
@@ -71,6 +73,8 @@ pub struct ToolEntry {
     pub mcp_name: String,
     pub input_schema: serde_json::Value,
     pub price: Price,
+    /// Per-entry `timeout_ms` override (`None` = absent, D248).
+    pub timeout_ms: Option<i64>,
 }
 
 /// The outcome of resolving a requested MCP tool name (D137, D201): the exact or
@@ -215,6 +219,7 @@ impl Catalog {
                 surface: row.surface,
                 declared_name: row.declared_name,
                 sort_price: row.sort_price,
+                timeout_ms: row.timeout_ms,
             })
             .collect())
     }
@@ -317,6 +322,10 @@ impl Catalog {
         let Some(plugin) = self.db.get_plugin(&entry.plugin_key).map_err(internal)? else {
             return Ok(None);
         };
+        let timeout_ms = self
+            .db
+            .entry_timeout_ms(&entry.plugin_key, entry.kind, &entry.local_name)
+            .map_err(internal)?;
         Ok(Some(ToolEntry {
             plugin_id: plugin.id,
             plugin_key: entry.plugin_key,
@@ -325,6 +334,7 @@ impl Catalog {
             mcp_name: entry.mcp_name,
             input_schema: entry.input_schema,
             price: entry.price,
+            timeout_ms,
         }))
     }
 

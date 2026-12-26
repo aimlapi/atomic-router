@@ -67,6 +67,7 @@ fn descriptor() -> Descriptor {
                 output_schema: None,
                 tags: vec!["echo".to_string(), "test".to_string()],
                 price: price(&[("calls", 0.01, 1.0)]),
+                timeout_ms: None,
             },
         },
         Entry {
@@ -78,6 +79,7 @@ fn descriptor() -> Descriptor {
                 output_schema: None,
                 tags: vec!["image".to_string(), "media".to_string()],
                 price: price(&[("calls", 0.01, 1.0)]),
+                timeout_ms: None,
             },
         },
     ];
@@ -93,6 +95,7 @@ fn descriptor() -> Descriptor {
                 output_schema: None,
                 tags: vec!["dependency".to_string(), "test".to_string()],
                 price: price(&[("calls", 0.0, 1.0)]),
+                timeout_ms: None,
             },
         });
         entries.push(Entry {
@@ -104,6 +107,7 @@ fn descriptor() -> Descriptor {
                 output_schema: None,
                 tags: vec!["dependency".to_string(), "test".to_string()],
                 price: price(&[("calls", 0.0, 1.0)]),
+                timeout_ms: None,
             },
         });
         entries.push(Entry {
@@ -115,6 +119,7 @@ fn descriptor() -> Descriptor {
                 output_schema: None,
                 tags: vec!["dependency".to_string(), "test".to_string()],
                 price: price(&[("calls", 0.0, 1.0)]),
+                timeout_ms: None,
             },
         });
     }
@@ -176,36 +181,42 @@ fn descriptor() -> Descriptor {
                     ("input_tokens", 1.0, 1000.0),
                     ("output_tokens", 2.0, 1000.0),
                 ]),
+                timeout_ms: None,
             },
             Model {
                 declared_name: "test-embed".to_string(),
                 surface: Surface::Embedding,
                 capabilities: vec![],
                 price: price(&[("input_tokens", 1.0, 1000.0)]),
+                timeout_ms: None,
             },
             Model {
                 declared_name: "test-decide".to_string(),
                 surface: Surface::Decision,
                 capabilities: vec![],
                 price: price(&[("requests", 0.01, 1.0)]),
+                timeout_ms: None,
             },
             Model {
                 declared_name: "test-tts".to_string(),
                 surface: Surface::AudioTts,
                 capabilities: vec![],
                 price: price(&[("seconds", 0.01, 1.0)]),
+                timeout_ms: None,
             },
             Model {
                 declared_name: "test-stt".to_string(),
                 surface: Surface::AudioStt,
                 capabilities: vec![],
                 price: price(&[("seconds", 0.01, 1.0)]),
+                timeout_ms: None,
             },
             Model {
                 declared_name: "test-realtime".to_string(),
                 surface: Surface::Realtime,
                 capabilities: vec![],
                 price: price(&[("seconds", 0.01, 1.0)]),
+                timeout_ms: None,
             },
         ],
         entries,
@@ -286,6 +297,7 @@ fn snapshot_entries() -> Vec<Entry> {
                     output_schema: None,
                     tags,
                     price: price(&[("calls", rate, 1.0)]),
+                    timeout_ms: None,
                 },
             })
         })
@@ -355,11 +367,59 @@ fn spawn_stream(items: Vec<Vec<u8>>) -> CallResult {
     CallResult::Stream(reader)
 }
 
+/// Writes `first`, spins for `gap_ms` milliseconds (a deterministic guest-side gap used
+/// by the keepalive/idle tests), then writes `rest` and closes the stream.
+fn spawn_gap_stream(first: Vec<u8>, rest: Vec<Vec<u8>>, gap_ms: u64) -> CallResult {
+    let (mut writer, reader) = atomic_router_provider_sdk::wit_stream::new::<Vec<u8>>();
+    atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
+        let _ = writer.write_all(vec![first]).await;
+        let started = host_api::now_ms();
+        while host_api::now_ms().saturating_sub(started) < gap_ms {
+            std::hint::spin_loop();
+        }
+        let _ = writer.write_all(rest).await;
+    });
+    CallResult::Stream(reader)
+}
+
 fn behavior_result(
     base: &str,
     behavior: &str,
     payload: Vec<u8>,
 ) -> Result<CallResult, ProviderError> {
+    if let Some(ms) = behavior.strip_prefix("stream_gap_") {
+        let gap_ms = ms.parse::<u64>().unwrap_or(0);
+        return Ok(spawn_gap_stream(
+            event(r#"{"schema":"atomic-router.chat.event/v1","type":"text_delta","text":"first"}"#),
+            vec![event(
+                r#"{"schema":"atomic-router.chat.event/v1","type":"finish","reason":"stop"}"#,
+            )],
+            gap_ms,
+        ));
+    }
+    if let Some(ms) = behavior.strip_prefix("error_gap_") {
+        let gap_ms = ms.parse::<u64>().unwrap_or(0);
+        let started = host_api::now_ms();
+        while host_api::now_ms().saturating_sub(started) < gap_ms {
+            std::hint::spin_loop();
+        }
+        return Err(provider_error(502, "upstream_error", "upstream error"));
+    }
+    if let Some(ms) = behavior.strip_prefix("start_gap_") {
+        let gap_ms = ms.parse::<u64>().unwrap_or(0);
+        return Ok(spawn_gap_stream(
+            event(r#"{"schema":"atomic-router.chat.event/v1","type":"start"}"#),
+            vec![
+                event(
+                    r#"{"schema":"atomic-router.chat.event/v1","type":"text_delta","text":"late"}"#,
+                ),
+                event(
+                    r#"{"schema":"atomic-router.chat.event/v1","type":"finish","reason":"stop"}"#,
+                ),
+            ],
+            gap_ms,
+        ));
+    }
     match behavior {
         "error" => Err(provider_error(500, "upstream_error", "upstream error")),
         "timeout" => loop {

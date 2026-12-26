@@ -23,6 +23,7 @@ const MIGRATIONS: &[(u32, &str)] = &[
         4,
         include_str!("../migrations/0004_dynamic_catalogs_dependencies.sql"),
     ),
+    (6, include_str!("../migrations/0006_timeout_ms.sql")),
 ];
 
 /// Mode of the database and its sidecar files (`-wal`, `-shm`) (D135).

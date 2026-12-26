@@ -458,6 +458,7 @@ pub(crate) fn entries() -> Vec<Entry> {
                         per: 1.0,
                     }],
                 },
+                timeout_ms: None,
             },
         })
         .collect()

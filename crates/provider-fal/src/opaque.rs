@@ -160,6 +160,7 @@ pub(super) fn entries() -> Vec<Entry> {
                 // is the estimated call cost; the module also reports `measures.usd` with
                 // the same value, which has no rule and costs 0 (no double count).
                 price: price_rules(&[("calls", spec.estimate_usd, 1.0)]),
+                timeout_ms: None,
             },
         })
         .collect()

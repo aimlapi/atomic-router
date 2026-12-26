@@ -348,10 +348,61 @@ impl Db {
 
     /// Fallback-chain targets for `(surface, canonical name)`: ordered by `sort_price`,
     /// ties `plugin_id`, then `declared_name` (D91).
+    /// Sets the per-entry `timeout_ms` of a model row (D248, catalog ingest).
+    pub fn set_model_timeout_ms(
+        &self,
+        plugin_key: &str,
+        surface: Surface,
+        declared_name: &str,
+        timeout_ms: Option<i64>,
+    ) -> Result<bool> {
+        let conn = self.lock();
+        let updated = conn.execute(
+            "UPDATE models SET timeout_ms = ?4
+             WHERE plugin_key = ?1 AND surface = ?2 AND declared_name = ?3",
+            params![plugin_key, surface.as_str(), declared_name, timeout_ms],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// Sets the per-entry `timeout_ms` of an entry row (D248, catalog ingest).
+    pub fn set_entry_timeout_ms(
+        &self,
+        plugin_key: &str,
+        kind: EntryKind,
+        local_name: &str,
+        timeout_ms: Option<i64>,
+    ) -> Result<bool> {
+        let conn = self.lock();
+        let updated = conn.execute(
+            "UPDATE entries SET timeout_ms = ?4
+             WHERE plugin_key = ?1 AND kind = ?2 AND local_name = ?3",
+            params![plugin_key, kind.as_str(), local_name, timeout_ms],
+        )?;
+        Ok(updated > 0)
+    }
+
+    /// One entry's per-entry `timeout_ms` override (D248); `None` = absent.
+    pub fn entry_timeout_ms(
+        &self,
+        plugin_key: &str,
+        kind: EntryKind,
+        local_name: &str,
+    ) -> Result<Option<i64>> {
+        let conn = self.lock();
+        let sql = "SELECT timeout_ms FROM entries WHERE plugin_key = ?1 AND kind = ?2 AND local_name = ?3";
+        let row = conn
+            .query_row(sql, params![plugin_key, kind.as_str(), local_name], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .optional()?;
+        Ok(row.flatten())
+    }
+
     pub fn chain_targets(&self, surface: Surface, canonical_name: &str) -> Result<Vec<TargetRow>> {
         let conn = self.lock();
         let mut stmt = conn.prepare(
-            "SELECT p.id, m.plugin_key, m.surface, m.declared_name, m.sort_price
+            "SELECT p.id, m.plugin_key, m.surface, m.declared_name, m.sort_price, m.timeout_ms
              FROM models m JOIN plugins p ON p.plugin_key = m.plugin_key
              WHERE m.surface = ?1 AND m.name = ?2
              ORDER BY m.sort_price ASC, p.id ASC, m.declared_name ASC",
@@ -364,17 +415,19 @@ impl Db {
                 surface,
                 row.get::<_, String>(3)?,
                 row.get::<_, f64>(4)?,
+                row.get::<_, Option<i64>>(5)?,
             ))
         })?;
         let mut targets = Vec::new();
         for row in rows {
-            let (plugin_id, plugin_key, surface, declared_name, sort_price) = row?;
+            let (plugin_id, plugin_key, surface, declared_name, sort_price, timeout_ms) = row?;
             targets.push(TargetRow {
                 plugin_id,
                 plugin_key,
                 surface: surface.parse().map_err(StoreError::Data)?,
                 declared_name,
                 sort_price,
+                timeout_ms,
             });
         }
         Ok(targets)

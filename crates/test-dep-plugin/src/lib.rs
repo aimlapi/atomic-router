@@ -27,6 +27,7 @@ fn descriptor() -> Descriptor {
                             per: 1.0,
                         }],
                     },
+                    timeout_ms: None,
                 },
             },
             Entry {
@@ -45,6 +46,7 @@ fn descriptor() -> Descriptor {
                             per: 1.0,
                         }],
                     },
+                    timeout_ms: None,
                 },
             },
         ],

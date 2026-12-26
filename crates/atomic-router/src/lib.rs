@@ -124,12 +124,12 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         describe_ms: timeouts.describe_ms.max(1) as u64,
         install_ms: timeouts.install_ms.max(1) as u64,
         sync_ms: timeouts.sync_ms.max(1) as u64,
-        tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
-        media_ms: timeouts.media_ms.max(1) as u64,
-        decision_ms: timeouts.decision_ms.max(1) as u64,
-        audio_ms: timeouts.audio_ms.max(1) as u64,
-        embedding_ms: timeouts.embedding_ms.max(1) as u64,
-        total_ms: effective_total_ms(timeouts.total_ms),
+        tool_run_ms: timeouts.tool_run_ms.max(0) as u64,
+        media_ms: timeouts.media_ms.max(0) as u64,
+        decision_ms: timeouts.decision_ms.max(0) as u64,
+        audio_ms: timeouts.audio_ms.max(0) as u64,
+        embedding_ms: timeouts.embedding_ms.max(0) as u64,
+        total_ms: timeouts.total_ms.max(0) as u64,
     };
     let settings_source: Arc<dyn SettingsSource> = db.clone();
     let dependencies = Arc::new(
@@ -141,6 +141,7 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
     let host = Arc::new(
         ProviderHost::new(host_config, settings_source)
             .map_err(|error| anyhow::anyhow!(error))?
+            .with_connect_ms(timeouts.connect_ms.max(0) as u64)
             .with_dependencies(dependencies.clone()),
     );
     dependencies.set_host(Arc::downgrade(&host));
@@ -183,16 +184,19 @@ pub async fn serve(resolved: ResolvedConfig) -> anyhow::Result<()> {
         telemetry: telemetry.clone(),
         config: atomic_router_ingress::IngressConfig {
             body_limit_bytes: limits.body_limit_bytes.max(1) as usize,
-            first_event_ms: timeouts.first_event_ms.max(1) as u64,
-            idle_ms: timeouts.idle_ms.max(1) as u64,
-            total_ms: effective_total_ms(timeouts.total_ms),
-            tool_run_ms: timeouts.tool_run_ms.max(1) as u64,
-            media_ms: timeouts.media_ms.max(1) as u64,
-            decision_ms: timeouts.decision_ms.max(1) as u64,
-            audio_ms: timeouts.audio_ms.max(1) as u64,
-            embedding_ms: timeouts.embedding_ms.max(1) as u64,
-            realtime_idle_s: timeouts.realtime_idle_s.max(1) as u64,
-            realtime_max_s: timeouts.realtime_max_s.max(1) as u64,
+            first_event_ms: timeouts.first_event_ms.max(0) as u64,
+            idle_ms: timeouts.idle_ms.max(0) as u64,
+            nonstream_ms: timeouts.nonstream_ms.max(0) as u64,
+            total_ms: timeouts.total_ms.max(0) as u64,
+            keepalive_ms: timeouts.keepalive_ms.max(0) as u64,
+            tool_run_ms: timeouts.tool_run_ms.max(0) as u64,
+            media_ms: timeouts.media_ms.max(0) as u64,
+            decision_ms: timeouts.decision_ms.max(0) as u64,
+            audio_ms: timeouts.audio_ms.max(0) as u64,
+            embedding_ms: timeouts.embedding_ms.max(0) as u64,
+            realtime_idle_s: timeouts.realtime_idle_s.max(0) as u64,
+            realtime_max_s: timeouts.realtime_max_s.max(0) as u64,
+            allow_request_override: timeouts.allow_request_override,
             max_realtime_sessions: limits.max_realtime_sessions.max(1) as usize,
             tool_rounds: limits.tool_rounds.max(0) as usize,
             refresh_min_interval_ms: limits.refresh_min_interval_ms.max(0) as u64,
