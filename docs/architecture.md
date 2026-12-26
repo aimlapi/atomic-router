@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D245. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-25 to D1–D246. The record is
 this document, [`decisions.md`](./decisions.md) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
 date (D51). Citations: `D<n>` is an entry in `decisions.md`, `Q<n>` a row in
@@ -24,7 +24,7 @@ an MCP server (D26, D27).
 | [`spec/L3-flows/`](../spec/L3-flows/README.md) | One sequence diagram per flow. |
 | [`spec/L4-tech.md`](../spec/L4-tech.md) | Wire formats, surfaces, routes, stack and versions. |
 | [`spec/provider-contract.md`](../spec/provider-contract.md) | The WIT world, descriptor and normalized payloads (D57, D58). |
-| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105, D147–D245). |
+| [`spec/data-shapes.md`](../spec/data-shapes.md) | SQLite DDL, boot config, data-plane routes, admin shapes, errors, MCP, pricing, records, defaults (D62–D71, D81–D105, D147–D246). |
 | [`spec/security.md`](../spec/security.md) | Threat model and security posture (D69). |
 | [`spec/implementation-plan.md`](../spec/implementation-plan.md) | Workspace, phases, test plan, verification (D78). |
 | [`spec/glossary.md`](../spec/glossary.md) | The code's names (D54). |

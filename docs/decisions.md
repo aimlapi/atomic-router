@@ -9163,3 +9163,48 @@ succeed, priced returns `budget_exceeded`),
 `p18_admin_plugin_short_refs_and_empty_body_content_type` (remove short ref, unknown 404
 candidates), `p19_admin_ambiguous_plugin_short_reference_is_409_with_candidates` (remove
 ambiguous 409, exact slug remove).
+
+---
+
+## D246 — Manager workflow skill: orchestrate big work into waves with isolated children, gates and adversarial review
+
+*2026-12-26*
+
+**Decision.** The way this project's large work has actually been run — manager keeps the map,
+child sessions do design, implementation, integration, acceptance and review — is codified
+as a repo skill, `.agents/skills/manager/SKILL.md` (symlinked at `.claude/skills/manager` and
+listed in `AGENTS.md`). It is deliberately **principles, not directions**: context is the
+budget; decide load-bearing unknowns; share context then isolate writes (disjoint ownership
+is what makes parallel writers safe); waves not a swarm; the brief is the product; one
+worktree/branch/prompt/log per child; evidence in / evidence out; integration is a stage;
+real-user and fresh-context adversarial review on the published artifact; release
+discipline; close the loop (decisions, logs, housekeeping). A short Mechanics section records
+only the harness-neutral how (non-interactive child sessions, prompt files outside the repo,
+union-merged append-only logs, rebuilt generated files) with the Freehand invocation as an
+example.
+
+It is not for small or fast tasks: a one-file fix is done directly. Its principles synthesize
+this session's workflow with external practice — Anthropic's orchestrator-workers pattern
+and multi-agent research lessons (workers need objective, output format, boundaries, and
+compress context back to the lead), Cognition's context-engineering principles ("share
+context, actions carry implicit decisions" → parallel writes need a shared plan and, in
+practice here, exclusive ownership), and LangChain/AWS notes on subagents as context-bloat
+relief.
+
+**Why.** The workflow produced v0.1.0–v0.3.1 across dozens of child sessions (design →
+parallel implementation → integration → 6 persona tryouts → EGM review 6 → fix waves →
+acceptance) and repeatedly turned multi-hour, multi-stream work into validated releases. It
+should be reusable without re-deriving it, and the repo's own agent rules (ADRs, docs truth,
+ledger) still apply to the merged result.
+
+**Cost.** One more skill to keep honest (a pointer, not a duplicate of the change flow); the
+principles are deliberately tool-agnostic so a different harness needs its own mechanics.
+
+**Refs.** `.agents/skills/manager/SKILL.md`; `.claude/skills/manager`; `AGENTS.md`;
+Anthropic orchestrator-workers (platform.claude.com/cookbook/patterns-agents-orchestrator-workers)
+and multi-agent research system (anthropic.com/engineering/multi-agent-research-system);
+Cognition "Don't Build Multi-Agents" and "Multi-Agents: What's Actually Working"
+(cognition.com/blog); `docs/research/` (prior art notes).
+
+**Tests.** None (documentation); the skill is reviewed by reading it against the workflow
+above and the change flow's existing rules.
