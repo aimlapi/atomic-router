@@ -112,9 +112,9 @@ export function DialogShell(props: DialogShellProps) {
             >
               <Show when={!props.noTitle && props.title}>
                 <div class={cn('mb-4 pr-8', props.titleClass)}>
-                  <h1 id={titleId} class="text-xl font-semibold">
+                  <h2 id={titleId} class="text-xl font-semibold">
                     {props.title}
-                  </h1>
+                  </h2>
                   <Show when={props.description}>
                     <div id={descId} class="mt-1 text-sm text-muted-foreground">
                       {props.description}

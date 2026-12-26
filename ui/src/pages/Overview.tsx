@@ -3,7 +3,8 @@ import { For, Show, createResource, createSignal } from 'solid-js';
 import { PageHeader } from '../components/PageHeader';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, DataTable, EmptyState, ErrorState, Icon, MetricCard, Spinner, type Column } from '../uikit';
 import { adminApi } from '../lib/api';
-import { formatMs, formatRelative, formatTokens, formatUsd, formatUsdFixed } from '../lib/format';
+import { formatCount, formatMs, formatRelative, formatTokens, formatUsd, formatUsdFixed } from '../lib/format';
+import { latencySummary, overviewLatencyHint } from '../lib/analytics';
 import type { Plugin, RecordRow } from '../lib/types';
 import { pluginLabel } from '../lib/pluginHelp';
 import { pluginStatusColor, recordStatusColor } from '../lib/status';
@@ -66,10 +67,7 @@ export function Overview() {
     const totalCost = value.records.reduce((sum, r) => sum + (r.cost_usd || 0), 0);
     const totalTokensIn = value.records.reduce((sum, r) => sum + (r.tokens_in || 0), 0);
     const totalTokensOut = value.records.reduce((sum, r) => sum + (r.tokens_out || 0), 0);
-    const avgLatency =
-      value.records.length > 0
-        ? value.records.reduce((sum, r) => sum + (r.latency_ms || 0), 0) / value.records.length
-        : 0;
+    const latency = latencySummary(value.records);
     const surfaces = new Map<string, number>();
     for (const model of value.models) {
       surfaces.set(model.surface, (surfaces.get(model.surface) ?? 0) + 1);
@@ -87,7 +85,7 @@ export function Overview() {
       totalCost,
       totalTokensIn,
       totalTokensOut,
-      avgLatency,
+      latency,
       surfaceList,
       maxSurface,
       canonicalModels: new Set(value.models.map((m) => m.name)).size,
@@ -280,7 +278,7 @@ export function Overview() {
                 <Kpi
                   label="Requests (latest 500)"
                   value={String(value().records.length)}
-                  hint={`${s().ok} ok · ${s().errors} error · ${s().cancelled} cancelled`}
+                  hint={`${s().ok} ok · ${formatCount(s().errors, 'error')} · ${s().cancelled} cancelled`}
                   href="/records"
                 />
                 <Kpi
@@ -295,8 +293,8 @@ export function Overview() {
                 />
                 <Kpi
                   label="Avg latency (latest 500)"
-                  value={formatMs(s().avgLatency)}
-                  hint={`${value().settings.length} settings · ${s().unsavedSettings} required unset`}
+                  value={s().latency.avg != null ? formatMs(s().latency.avg) : '—'}
+                  hint={overviewLatencyHint(s().latency)}
                 />
               </div>
 

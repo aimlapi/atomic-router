@@ -44,7 +44,8 @@ export function Login() {
             <AppLogoMark class="size-7 text-foreground" />
           </div>
           <div>
-            <h1 class="text-2xl font-bold tracking-tight">AI/ML API — atomic-router admin</h1>
+            <h1 class="text-2xl font-bold tracking-tight">atomic-router</h1>
+            <p class="mt-1 text-sm font-medium text-foreground">AI/ML API admin console</p>
             <p class="mt-1 text-sm text-muted-foreground">
               Plugins, models, tools, settings and request records — all on this binary.
             </p>

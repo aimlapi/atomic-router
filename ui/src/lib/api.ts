@@ -1,7 +1,9 @@
 // Typed client for the admin REST API under /api/v1/admin (spec/data-shapes.md §6).
 // Same-origin: the SPA is served by the admin listener itself, so paths are relative.
 
+import { analyticsSearchParams } from './analytics';
 import { signOut, token } from './auth';
+import { ignorePayload } from './update';
 import type {
   Alias,
   AnalyticsQuery,
@@ -193,30 +195,6 @@ export async function checkHealth(): Promise<boolean> {
   }
 }
 
-function analyticsParams(args: AnalyticsQuery): Record<string, string | number | undefined> {
-  return {
-    source: args.source,
-    range: args.range,
-    from: args.from as string | number | undefined,
-    to: args.to as string | number | undefined,
-    bucket: args.bucket,
-    group_by: args.group_by,
-    order_by: args.order_by,
-    order: args.order,
-    limit: args.limit,
-    percentiles: args.percentiles,
-    model: args.model,
-    kind: args.kind,
-    request_kind: args.request_kind,
-    status: args.status,
-    wire_format: args.wire_format,
-    error_code: args.error_code,
-    plugin_id: args.plugin_id,
-    provider_model: args.provider_model,
-    entry: args.entry,
-  };
-}
-
 export const adminApi = {
   connect: {
     info: () => request<ConnectInfo>('/connect'),
@@ -283,18 +261,15 @@ export const adminApi = {
     info: () => request<UpdateInfo>('/update'),
     check: () => request<UpdateInfo>('/update/check', { method: 'POST' }),
     apply: () => request<UpdateApplyResponse>('/update/apply', { method: 'POST' }),
-    ignore: (version: string) => request<UpdateInfo>('/update/ignore', { method: 'POST', body: { version } }),
+    ignore: (version: string | null) =>
+      request<UpdateInfo>('/update/ignore', { method: 'POST', body: ignorePayload(version) }),
   },
   analytics: {
     query: (args: AnalyticsQuery) =>
-      request<AnalyticsResponse>('/analytics', { query: analyticsParams(args) }),
+      request<AnalyticsResponse>('/analytics', { query: Object.fromEntries(analyticsSearchParams(args)) }),
     /** CSV export (REST `?format=csv`, D251; same args as the JSON query, MCP is JSON-only). */
     exportCsv: async (args: AnalyticsQuery): Promise<string> => {
-      const params = new URLSearchParams();
-      for (const [key, value] of Object.entries(analyticsParams(args))) {
-        if (value !== undefined && value !== null && value !== '') params.set(key, String(value));
-      }
-      params.set('format', 'csv');
+      const params = analyticsSearchParams(args, 'csv');
       const headers: Record<string, string> = { Accept: 'text/csv' };
       const current = token();
       if (current) headers.Authorization = `Bearer ${current}`;

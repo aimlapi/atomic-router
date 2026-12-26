@@ -34,6 +34,8 @@ export interface DataTableProps<T> {
   actions?: (item: T) => JSX.Element;
   /** Optional tfoot row (e.g. Analytics totals); caller builds the cells. */
   footerRow?: JSX.Element;
+  /** Compact cell padding (px-3 py-3) so wide analytics tables fit a 1512px viewport. */
+  dense?: boolean;
   class?: string;
 }
 
@@ -106,7 +108,8 @@ export function DataTable<T = any>(props: DataTableProps<T>) {
                         <th
                           scope="col"
                           class={cn(
-                            'bg-transparent px-5 py-4 text-xs font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase',
+                            'bg-transparent text-xs font-semibold tracking-wider whitespace-nowrap text-muted-foreground uppercase',
+                            props.dense ? 'px-2.5 py-3 text-[11px]' : 'px-5 py-4',
                             alignClass(column),
                             column.headerClass,
                           )}
@@ -117,7 +120,7 @@ export function DataTable<T = any>(props: DataTableProps<T>) {
                       )}
                     </For>
                     <Show when={props.actions}>
-                      <th class="bg-transparent px-5 py-4" />
+                      <th class={cn('bg-transparent', props.dense ? 'px-3 py-3' : 'px-5 py-4')} />
                     </Show>
                   </tr>
                 </thead>
@@ -174,7 +177,8 @@ export function DataTable<T = any>(props: DataTableProps<T>) {
                             {(column) => (
                               <td
                                 class={cn(
-                                  'p-4 text-sm whitespace-nowrap',
+                                  'text-sm whitespace-nowrap',
+                                  props.dense ? 'px-2.5 py-3 text-xs' : 'p-4',
                                   alignClass(column),
                                   (column.link || column.click) && 'cursor-pointer',
                                   column.classes,

@@ -8,13 +8,13 @@ const styles = tv({
     root: 'relative z-0 flex h-10 w-min overflow-hidden rounded-xl border border-border bg-muted p-0.5',
     items: 'z-20 flex',
     label: 'h-full rounded-[10px] border border-border bg-card shadow-sm transition-transform',
-    item: 'h-full w-full rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring/40',
+    item: 'h-full w-full rounded-lg px-2 whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-focus-ring/40',
   },
   variants: {
     size: {
       sm: {
-        items: '*:w-14 text-sm',
-        label: 'w-14 min-w-14 text-sm',
+        items: '*:w-20 text-sm',
+        label: 'w-20 min-w-20 text-sm',
       },
       param: {
         root: 'h-8! rounded-lg',

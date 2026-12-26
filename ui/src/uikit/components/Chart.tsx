@@ -1,33 +1,18 @@
 import { For, Show, createMemo } from 'solid-js';
 import { cn } from '../lib/cn';
 import { formatShortNumber } from '../lib/format';
+import { chartColor, chartHasData, chartTicks, type ChartSeries } from '../lib/chart';
 
-export interface ChartSeries {
-  key: string;
-  label?: string;
-  values: number[];
-  color?: string;
-}
-
-const CHART_COLORS = [
-  'hsl(var(--chart-1))',
-  'hsl(var(--chart-2))',
-  'hsl(var(--chart-3))',
-  'hsl(var(--chart-4))',
-  'hsl(var(--chart-5))',
-  'hsl(var(--chart-6))',
-  'hsl(var(--chart-others))',
-];
-
-export function chartColor(index: number): string {
-  return CHART_COLORS[index % CHART_COLORS.length]!;
-}
+export type { ChartSeries };
+export { chartColor } from '../lib/chart';
 
 /** Hand-rolled Solid SVG stacked bar chart using the --chart-1..6 / --chart-others tokens. */
 export function Chart(props: {
   labels: string[];
   series: ChartSeries[];
   height?: number;
+  /** Y-axis is a whole-number count (requests/errors/tokens) instead of a fractional scale. */
+  integer?: boolean;
   valueFormat?: (value: number) => string;
   emptyText?: string;
   class?: string;
@@ -49,14 +34,18 @@ export function Chart(props: {
     const max = Math.max(0, ...totals());
     return max > 0 ? max : 1;
   });
-  const ticks = createMemo(() => Array.from({ length: 4 }, (_, i) => (maxValue() * i) / 3));
+  const ticks = createMemo(() => chartTicks(maxValue(), 3, Boolean(props.integer)));
+  const axisMax = () => {
+    const list = ticks();
+    return list[list.length - 1] || 1;
+  };
   const band = () => (props.labels.length > 0 ? plotW / props.labels.length : plotW);
   const barW = () => Math.max(2, Math.min(28, band() * 0.68));
   const labelStep = () => Math.max(1, Math.ceil(props.labels.length / 8));
 
-  const hasData = () => props.labels.length > 0 && props.series.some((s) => s.values.some((v) => Number(v) > 0));
+  const hasData = () => chartHasData(props.labels, props.series);
 
-  const y = (value: number) => PAD.top + plotH - (value / maxValue()) * plotH;
+  const y = (value: number) => PAD.top + plotH - (value / axisMax()) * plotH;
 
   return (
     <div class={cn('w-full', props.class)}>

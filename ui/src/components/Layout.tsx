@@ -42,8 +42,11 @@ export function Layout(props: ParentProps) {
             class="flex min-w-0 items-center gap-2 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-focus-ring/40 focus-visible:ring-offset-1 focus-visible:ring-offset-sidebar"
           >
             <AppLogoMark class="h-6 w-6 text-foreground" cutoutClass="fill-sidebar" />
-            <span class="min-w-0 flex-1 truncate text-sm leading-tight font-bold tracking-tight text-foreground">
-              AI/ML API
+            <span class="min-w-0 flex-1 leading-tight">
+              <span class="block truncate text-sm font-bold tracking-tight text-foreground">atomic-router</span>
+              <span class="block truncate text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+                AI/ML API
+              </span>
             </span>
           </a>
         </div>
@@ -111,7 +114,12 @@ export function Layout(props: ParentProps) {
           </button>
           <a href="/" class="flex min-w-0 items-center gap-2">
             <AppLogoMark class="h-7 w-7 text-foreground" />
-            <span class="truncate text-base font-bold tracking-tight text-foreground">AI/ML API</span>
+            <span class="min-w-0 leading-tight">
+              <span class="block truncate text-sm font-bold tracking-tight text-foreground">atomic-router</span>
+              <span class="block truncate text-[10px] font-medium tracking-wider text-muted-foreground uppercase">
+                AI/ML API
+              </span>
+            </span>
           </a>
         </header>
         <UpdateBanner />

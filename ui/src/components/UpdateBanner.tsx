@@ -3,20 +3,12 @@ import { Button, Icon, Modal, Spinner, cn } from '../uikit';
 import { adminApi, checkHealth, errorMessage } from '../lib/api';
 import { formatBytes, formatRelative } from '../lib/format';
 import { toast } from '../lib/toast';
+import { isUpdateVisible, safeReleaseUrl } from '../lib/update';
 import type { UpdateInfo } from '../lib/types';
 
 const POLL_MS = 30_000;
 const HEALTH_POLL_MS = 500;
 const HEALTH_TIMEOUT_MS = 45_000;
-
-function isVisible(info: UpdateInfo | null): boolean {
-  if (!info) return false;
-  if (info.applying || info.status === 'applying') return true;
-  if (info.rolled_back || info.status === 'error') return true;
-  if (info.status === 'idle' && !info.latest && !info.restart_required) return false;
-  if (info.status === 'checking' && !info.latest) return false;
-  return Boolean(info.latest || info.staged || info.restart_required || info.download || info.status === 'available' || info.status === 'downloading' || info.status === 'staged');
-}
 
 /** Global update banner driven by GET /api/v1/admin/update (r1 §8.4 / r6 §7.2). */
 export function UpdateBanner() {
@@ -162,7 +154,7 @@ export function UpdateBanner() {
   const visible = () => {
     if (restarting() || timeoutError()) return true;
     const current = info();
-    if (!current || !isVisible(current)) return false;
+    if (!current || !isUpdateVisible(current)) return false;
     if (current.latest && laterVersion() === current.latest.version) return false;
     return true;
   };
@@ -260,17 +252,13 @@ export function UpdateBanner() {
                 <Button size="xs" onClick={() => setConfirmOpen(true)} disabled={busy()}>
                   Restart &amp; update
                 </Button>
-                <Show when={info()?.latest?.release_url}>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    href={info()!.latest!.release_url}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                  >
-                    Release notes
-                    <Icon name="ph:arrow-square-out" class="size-3.5" />
-                  </Button>
+                <Show when={safeReleaseUrl(info()?.latest?.release_url)}>
+                  {(url) => (
+                    <Button variant="outline" size="xs" href={url()} target="_blank" rel="noreferrer noopener">
+                      Release notes
+                      <Icon name="ph:arrow-square-out" class="size-3.5" />
+                    </Button>
+                  )}
                 </Show>
                 <Button variant="ghost" size="xs" onClick={() => setLaterVersion(latestVersion())}>
                   Later
@@ -311,17 +299,13 @@ export function UpdateBanner() {
                 </Show>
               </div>
               <div class="flex flex-wrap items-center gap-2">
-                <Show when={info()?.latest?.release_url}>
-                  <Button
-                    variant="outline"
-                    size="xs"
-                    href={info()!.latest!.release_url}
-                    target="_blank"
-                    rel="noreferrer noopener"
-                  >
-                    Release notes
-                    <Icon name="ph:arrow-square-out" class="size-3.5" />
-                  </Button>
+                <Show when={safeReleaseUrl(info()?.latest?.release_url)}>
+                  {(url) => (
+                    <Button variant="outline" size="xs" href={url()} target="_blank" rel="noreferrer noopener">
+                      Release notes
+                      <Icon name="ph:arrow-square-out" class="size-3.5" />
+                    </Button>
+                  )}
                 </Show>
                 <Button variant="ghost" size="xs" loading={busy()} onClick={() => void check()}>
                   <Icon name="ph:arrow-clockwise" />
