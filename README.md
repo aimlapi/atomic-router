@@ -52,7 +52,7 @@ Admin UI at `http://127.0.0.1:8789/` — listeners, plugins, models, usage and r
 | Surface | What |
 | --- | --- |
 | [LLM APIs](docs/usage.md#3-models-and-standardized-surfaces) | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio, decisions, images, realtime — one base URL; streaming keepalives and configurable timeouts |
-| [MCP](docs/usage.md#5-tools-and-media-over-mcp) | Streamable HTTP `/mcp`: catalog tools and media, `search_tool`, admin tools (plugins, models, records, update, telemetry, analytics), 4 bundled skills + plugin skills |
+| [MCP](docs/usage.md#5-tools-and-media-over-mcp) | Streamable HTTP `/mcp`: catalog tools and media, `search_tool`, admin tools (plugins, models, records, update, analytics), 4 bundled skills + plugin skills |
 | [Wasm providers](docs/plugins.md) | 8 shipped — `aimlapi` installed by default, 7 more installed on demand; dynamic catalogs, dependencies, install from a GitHub release or a local `.wasm`; typed by [`wit/provider.wit`](wit/provider.wit) |
 | [Routing & spend](docs/usage.md#4-fallback-aliases-and-failover) | aliases, cross-family failover before the first response event, `[limits] budget_usd` caps, rate limits, price sort, per-attempt records |
 | [Local data](docs/usage.md#9-records-costs-and-budgets) | SQLite in `~/.atomic-router/` — usage, costs, latency, hourly analytics rollups; admin UI records, charts and CSV export; backup = copy 4 paths |
@@ -113,12 +113,12 @@ One Wasmtime host, one SQLite store, three loopback listeners. Design and contra
 | [`docs/plugins.md`](docs/plugins.md) | The eight plugins, catalogs, sync, dependencies, writing your own |
 | [`docs/self-hosting.md`](docs/self-hosting.md) | Install flags, service mode, ports, connect, exposure, Docker, backups, logs, uninstall |
 | [`docs/keys-needed.md`](docs/keys-needed.md) | Keys and credentials each workflow needs |
-| [`docs/privacy.md`](docs/privacy.md) | Anonymous usage telemetry: exactly what is sent, and how to turn it off |
+| [`docs/privacy.md`](docs/privacy.md) | Anonymous usage telemetry: design, planned payload, opt-out (nothing is sent in v0.4.0) |
 | [`docs/architecture.md`](docs/architecture.md) · [`docs/vision.md`](docs/vision.md) · [`docs/decisions.md`](docs/decisions.md) | Design, target picture and the ADR log |
 | [`spec/README.md`](spec/README.md) | Layered spec, provider contract, data shapes, security, implementation plan |
 | [`llms.txt`](llms.txt) · [`AGENTS.md`](AGENTS.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) | LLM index, coding-agent rules, dev setup |
 
-Anonymous usage telemetry is one daily, key-free snapshot; opt out with `DO_NOT_TRACK=1`. What is sent: [`docs/privacy.md`](docs/privacy.md).
+**No telemetry is sent in v0.4.0.** Anonymous usage telemetry is design-only this release; the planned daily snapshot and its opt-out (`DO_NOT_TRACK=1`) are in [`docs/privacy.md`](docs/privacy.md).
 
 ## Community
 

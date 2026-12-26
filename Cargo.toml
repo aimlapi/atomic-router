@@ -5,7 +5,6 @@ members = [
   "crates/config",
   "crates/store",
   "crates/telemetry",
-  "crates/telemetry-report",
   "crates/catalog",
   "crates/routing",
   "crates/translation",

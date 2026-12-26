@@ -23,8 +23,8 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | --- | --- |
 | `docs/usage.md` | User guide — connect, surfaces, MCP, media, admin, records/costs, caveats. |
 | `docs/plugins.md` | Plugins — the eight shipped (aimlapi is the only default), catalogs/sync, dependencies, writing one. |
-| `docs/self-hosting.md` | Service mode, ports/fallback, connect, exposure, Docker, backups, logs, update signing, telemetry, analytics retention. |
-| `docs/privacy.md` | Anonymous usage telemetry — exact payload, what is never sent, opt-out, own collector, schema changelog. |
+| `docs/self-hosting.md` | Service mode, ports/fallback, connect, exposure, Docker, backups, logs, update signing, telemetry (planned), analytics retention. |
+| `docs/privacy.md` | Planned anonymous usage telemetry — v0.4.0 sends nothing; payload, what is never sent, opt-out, first-party collector, GitHub-native baseline, schema changelog. |
 | `docs/vision.md` | Target picture — why this exists. |
 | `docs/architecture.md` | The architecture — the consolidated design. |
 | `docs/decisions.md` | ADR log, append-only (`D1`, `D2`, …). |

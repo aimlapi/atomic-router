@@ -45,13 +45,12 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   (no auth); the admin listener serves `/metrics` (D136). Inside: the provider host
   (Wasmtime), the SQLite database (0600 with its `-wal`/`-shm` sidecars, D135), the boot
   settings. The managed tree is private: 0700 dirs, 0600 files (config, token, `run.json`,
-  database, modules, plugin `/data`, logs, `telemetry.json`, `updates/state.json`; `umask(0o077)`, D199). Two
-  background tasks run after readiness: the **update task** (checks `[update] repo`
+  database, modules, plugin `/data`, logs, `updates/state.json`; `umask(0o077)`, D199). Two
+  background task runs after readiness: the **update task** (checks `[update] repo`
   releases, downloads + verifies a minisign-signed tarball into
   `<managed_dir>/updates/<version>/`, stages it, and on `POST /update/apply` drains and
-  restarts by exit 75 under a service supervisor or `execv` in the foreground, D247) and
-  the **telemetry task** (one anonymous `atomic_router.daily` snapshot per 24 h to
-  `[telemetry] endpoint` in the configured wire format, D250); both never block boot. A
+  restarts by exit 75 under a service supervisor or `execv` in the foreground, D247); it
+  never blocks boot. A telemetry task is planned and not in v0.4.0 (D255). A
   busy listener port
   falls back to an OS-assigned port on the same host and the readiness line on stderr
   prints the actual addresses (`listening data=<addr> mcp=<addr> admin=<addr>`);
@@ -83,9 +82,8 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 | `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes and matching rule, prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
-| `control` | the 28 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141), update (4), telemetry (3) and analytics (1) ops (D247, D250, D251) | the data path |
+| `control` | the 25 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141), update (4) and analytics (1) ops (D247, D251); telemetry ops are planned (D255) | the data path |
 | `update` | self-update: GitHub release check (stable web redirect / prerelease REST list with ETag), target-triple asset match, minisign Ed25519 verification of `SHA256SUMS`, staged download + `--version` check, apply/restart (exit 75 vs `execv`), crash-loop guard, post-update default-plugin refresh (D247) | the data path, routing policy |
-| `telemetry_report` | the anonymous `atomic_router.usage/1` daily snapshot: install-id state, allowlist payload (2 KiB cap), four wire serializers (`posthog-v1`, `posthog-legacy`, `otlp-json`, `json`), sender task, `TelemetryInfo` (D250) | touching prompts, keys or request records |
 | `admin_ui` | the embedded admin SPA (`ui/dist` built from `ui/` with SolidJS + Vite + TypeScript + Tailwind v4, committed and `include_dir!`-ed, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with its cache headers (D132) | API logic, data |
 | `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68), hourly analytics rollup upserts in the insert transaction (D251); asynchronous, never blocks a request | blocking a request |
 | `config` | the boot settings file, read once at start (D33, D45, D71) | owning runtime state |
@@ -126,7 +124,7 @@ Invariants — the boundaries that must not leak:
     only host capabilities are the WIT `host-api` imports and the WASI clocks/random and
     single filesystem preopen (D57, D85).
 11. **The admin listener is API-first**: `/api/v1/admin/*` goes to `control` unchanged
-    (bearer, 28 ops, JSON 404/405 envelopes); all other paths are served from the embedded
+    (bearer, 25 ops, JSON 404/405 envelopes); all other paths are served from the embedded
     `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Unknown `/api/...` paths stay
     JSON 404 and are never swallowed by the SPA fallback; static files need no auth (D131,
     D132).
@@ -304,9 +302,9 @@ and the removed D128 plugin).
   literal on a wildcard bind; logged at boot; others 403, D135). Streamable HTTP requests
   must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
   `Not Acceptable: Client must accept both application/json and text/event-stream`).
-- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 28 admin
+- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 25 admin
   tools (any-key unless `[mcp] require_token = true`, D79, D211). `tools/list` order is
-  `search_tool`, then the 28 admin tools sorted by name, then catalog entries by
+  `search_tool`, then the 25 admin tools sorted by name, then catalog entries by
   `mcp_name`, paginated 100 (cursor = last tool name; D204). `GET /mcp` is 405 `Allow:
   POST`; `initialize` negotiates `2025-11-25` (also when offered `2026-07-28`).
   Standardized models are not MCP tools in v1 (D74).
@@ -447,8 +445,8 @@ and the removed D128 plugin).
   two hourly analytics rollups `analytics_requests_hourly` / `analytics_attempts_hourly`
   plus the raw covering indexes (migration 0005, D251); analytics reads use a dedicated
   read-only WAL connection. Plugin catalog snapshots live in `plugins/<slug>/data/` files,
-  not SQLite; the update state lives in `updates/state.json` and the telemetry state in
-  `telemetry.json` (D247, D250). DDL:
+  not SQLite; the update state lives in `updates/state.json` (D247); the planned usage
+  telemetry state `telemetry.json` is not in v0.4.0 (D255). DDL:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §1. Only `store` touches it (D55).
 - **Settings are dynamic** (D24, D73): a module declares the values it needs; the operator
   sets them in the database (`admin_settings_set`); a change hot-swaps without a restart.
@@ -461,9 +459,9 @@ and the removed D128 plugin).
   default plugins, timeouts (incl. `sync_ms`, D147), limits (incl. spend budget
   `[limits] budget_usd`/`budget_period`, D141, and `catalog_check_interval_s`, D147),
   catalog tool merge (`[tools] merge` default `matching`, `merge_max`, D147), telemetry
-  retention and the anonymous usage telemetry pipeline (`[telemetry] enabled/endpoint/key/
-  format/interval_s/timeout_s/analytics_retention_days`, D250, D251), self-update
-  (`[update]`, D247), refresh interval, system-prompt injection (`[system_prompt]`, D129),
+  retention (`[telemetry] retention_days` / `analytics_retention_days`, D251; the usage
+  telemetry keys are planned, D255), self-update (`[update]`, D247), refresh interval,
+  system-prompt injection (`[system_prompt]`, D129),
   MCP Host allowlist and reveal gate (`[mcp]`, D135), opt-in data-plane tokens, rate
   limit and CORS (`[auth]`, `[limits] rate_limit_rpm`, `[cors]`, D136); default contents
   in `config/default.toml`; unknown keys fail boot (D82). Managed directory layout and
@@ -499,7 +497,7 @@ and the removed D128 plugin).
   admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
-- **Parity by construction** (D37, D63, D93): the 28 operations are annotated Rust
+- **Parity by construction** (D37, D63, D93): the 25 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
   `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`,
@@ -509,16 +507,15 @@ and the removed D128 plugin).
   `admin_connect_info` (`GET /api/v1/admin/connect`, D190), returns the bound URLs, client key rule (data plane and MCP plane stated separately, D231),
   counts and client snippets (never secret values). Ops 21–24 are the update surface
   (`admin_update_info|check|apply|ignore`, `GET /update`, `POST /update/check`,
-  `POST /update/apply` → 202, `POST /update/ignore`; D247), ops 25–27 the telemetry
-  surface (`admin_telemetry_info|send|rotate_id`, `GET /telemetry`,
-  `POST /telemetry/send`, `POST /telemetry/rotate_id`; D250) and op 28 the analytics
-  query (`admin_analytics_query`, `GET /analytics`, `?format=csv`; D251). Shapes:
+  `POST /update/apply` → 202, `POST /update/ignore`; D247) and op 25 the analytics
+  query (`admin_analytics_query`, `GET /analytics`, `?format=csv`; D251). The three
+  telemetry ops are planned, not in v0.4.0 (D255). Shapes:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
   committed `ui/dist`) and packed into the binary with `include_dir!` by
-  `crates/admin-ui`, rebuilt on the aimlapi UI kit (`ui/src/uikit/`, D252). It covers all 28
-  operations plus the **Analytics** page and the update banner / telemetry card: login,
+  `crates/admin-ui`, rebuilt on the aimlapi UI kit (`ui/src/uikit/`, D252). It covers all 25
+  operations plus the **Analytics** page and the update banner: login,
   overview, connect (URLs, client key rule, client snippets, `admin_connect_info`), plugins
   (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
   (FTS search with prices, prices), aliases, records (alias/plugin/model filters, counts,
@@ -558,16 +555,16 @@ and the removed D128 plugin).
   plugins sandboxed (D31, D57); loopback by default (non-loopback binds log a WARN); data
   and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set
   (data plane) and/or `[mcp] require_token = true` (MCP plane, same tokens, D211); a LAN
-  MCP bind exposes all 28 admin tools without it; only REST admin requires the bearer
+  MCP bind exposes all 25 admin tools without it; only REST admin requires the bearer
   token; secret settings masked (`reveal` over MCP needs the admin bearer or `[mcp]
   reveal_secrets = true`); managed tree private (0700 dirs / 0600 files incl. logs and
   plugin `/data`, D199); backups are `router.sqlite3` (`.backup`), `admin.token`,
   `config.toml` and `plugins/` (D198, self-healing missing modules from the recorded
   source); plugins unsigned but sha256-recorded; the self-updater verifies a minisign
   Ed25519 signature over `SHA256SUMS` (trusted comment `atomic-router <tag>`) before
-  replacing the binary and fails closed (D247); anonymous telemetry sends an allowlisted
-  ≤ 2 KiB snapshot, never prompts/keys/model names, and is opt-out (`DO_NOT_TRACK`,
-  D250).
+  replacing the binary and fails closed (D247); anonymous telemetry is design-only in
+  v0.4.0 (nothing is sent; D255) and its planned design is an allowlisted ≤ 2 KiB
+  snapshot, never prompts/keys/model names, opt-out (`DO_NOT_TRACK`, D250).
 
 ## 12. Risks and limits
 

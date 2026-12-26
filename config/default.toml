@@ -60,14 +60,8 @@ budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (al
 merge = "matching"         # "matching" (default) | "all" | "off"; entries whose name/tags match request words
 merge_max = 32             # cap on merged catalog entries after filtering, mcp_name ascending (0 = uncapped; D147, D205)
 
-[telemetry]                # request records + anonymous usage telemetry (D248, D250)
+[telemetry]                # request records + analytics rollups (D248, D251); usage telemetry is design-only (D255)
 retention_days           = 30   # raw request records in SQLite; 0 = keep forever
-enabled                  = true # anonymous daily usage snapshot; DO_NOT_TRACK=1 / ATOMIC_ROUTER_NO_TELEMETRY=1 also disable
-endpoint                 = "https://eu.i.posthog.com/i/v1/analytics/events"  # ATOMIC_ROUTER_TELEMETRY_ENDPOINT overrides
-key                      = ""   # public write-only token (phc_...), empty = inactive/no send; ATOMIC_ROUTER_TELEMETRY_KEY overrides
-format                   = "posthog-v1"  # posthog-v1 | posthog-legacy | otlp-json | json; ATOMIC_ROUTER_TELEMETRY_FORMAT overrides
-interval_s               = 86400  # snapshot cadence, 0 = disabled; minimum honoured 3600
-timeout_s                = 10     # per send attempt
 analytics_retention_days = 400    # hourly usage rollups for the Analytics page; 0 = keep forever (D251)
 
 [update]                   # self-update from GitHub releases (D247)

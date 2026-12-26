@@ -9810,3 +9810,139 @@ run knip && npm run dup && npm run build && npm run typecheck && npm run test`; 
 machete --skip-targets`; `cargo deny check bans`; `cargo test -p atomic-router --test
 workspace_deps` (28 members and the extended allowlist); CI `verify` + `coverage`
 green on main after PR #20.
+
+---
+
+## D255 — Anonymous telemetry without SigNoz or PostHog: first-party collector design, GitHub-native interim baseline; implementation deferred from v0.4.0
+
+*2026-12-26*
+
+**Decision.** Anonymous usage telemetry is **design-only in v0.4.0**: nothing is
+implemented or wired and v0.4.0 sends **nothing** — no `crates/telemetry-report` crate, no
+usage keys in `[telemetry]` (`enabled`, `endpoint`, `key`, `format`, `interval_s`,
+`timeout_s`), no default endpoint, no `telemetry.json`, no background sender, no CLI
+`telemetry …` subcommand, no admin ops and no Telemetry card; `config/default.toml`
+`[telemetry]` keeps only `retention_days = 30` (raw records) and
+`analytics_retention_days = 400` (usage rollups, D251). This supersedes the
+PostHog-EU-default, wire-transport/vendor and v0.4.0-implementation parts of D250; D250's
+neutral `atomic_router.usage/1` envelope, allowlist/no-PII rules, 2 KiB cap, zero-counter
+omission, opt-out + first-run-notice ethics, 7-day pending/retry shape and state/CLI
+design stay as the planned contract.
+
+*Planned transport.* HTTPS `POST` JSON to a company-owned, write-only **first-party
+collector**: first choice `https://api.aimlapi.com/v1/oss/telemetry` — a new route in the
+existing Express backend (`api.aimlapi.com` is public, Cloudflare-fronted, no Cloudflare
+Access); fallback with the same contract `https://telemetry.aimlapi.com/v1/ping` — a
+Cloudflare Worker on the aimlapi.com zone writing to Workers Analytics Engine / D1 / R2.
+Request headers: `Content-Type: application/json`, `User-Agent: atomic-router/<version>`,
+`Authorization: Bearer <public write token>`, `X-Atomic-Router-Event-Id: <uuidv7>`
+(idempotency; retries reuse it). Reply `202 Accepted`, empty body, < 50 ms; `401` wrong
+token, `413` body > 8 KiB, `429` rate-limited; the client treats anything but 2xx as a
+failed attempt. Server contract: Cloudflare WAF rate-limit rule on the path (e.g.
+10 req/s/IP, 200 rps), closed-schema allowlist parse (unknown fields ignored, any
+`schema` starting `atomic_router.usage/` accepted), Event-Id dedupe 24 h, store raw JSON
+plus extracted columns in a Postgres table `oss_telemetry_events` (or NDJSON in object
+storage), hash the source IP with a daily salt (or discard it), retain 400 days.
+**Public write token**: `arw_<hex>`, *not a secret* — it sits in the source/binary, can
+only write (the server never reads it back), is rotatable server-side (old token accepted
+for a window while a new default ships in the next release), is overridable by
+`[telemetry] key` / env, and is baked later via `option_env!`/config at release; today no
+token exists and none is baked.
+
+*Planned payload.* `atomic_router.usage/1` — the flat neutral document of
+`research/telemetry-options/report.md` §6.3: `schema`, `event` (`atomic_router.daily`),
+`snapshot_at`, `install_id` (random UUIDv4), `app_version`, `os`, `os_major`, `arch`,
+`run_mode` (`service|foreground|cli`), `ci`, `install_age_days`, `window_h`, `uptime_h`,
+`requests`, `requests_ok`, `requests_error`, `requests_by_kind`, `errors_by_code` (top 8
+by count then `other`, closed error codes), `attempts`, `plugins_installed`,
+`plugins_used`, `providers_configured`, `surfaces`, `features` (booleans + `skills`
+count), `records`. Only non-zero counters; allowlist only; deterministic key order; hard
+cap 2 KiB client-side (drop order: `errors_by_code` extras → `requests_by_kind` extras →
+`features` → `surfaces`) and 8 KiB at the server; first snapshot `window_h` = hours since
+install capped at 24, sent at least 5 min after first boot; `ci` = CI env detected;
+**never** `provider_slug`, model names, plugin names/slugs, prompts/responses, keys,
+paths, hostnames, usernames, emails or request ids.
+
+*Planned scheduling and failure rules.* One snapshot per install per 24 h ± 10 % jitter,
+in its own tokio task + bounded channel, never on the request path; one in-flight request;
+`timeout_s = 10`; at most 2 attempts in a day (one retry after 5 s), then stop; 2xx = ok;
+408/429/5xx keep the single `pending` snapshot (≤ 7 days old, newer replaces older);
+other 4xx drop and record `last_status`; any 3xx (a Cloudflare Access login interstitial)
+→ failure `access_interstitial` (do not follow more than once); DNS/TLS/proxy error is
+silent (`debug` log only); after 5 consecutive failed days back off to at most one attempt
+every 7 days; `endpoint = ""` and no baked default → inactive (no state file, no timer, no
+notice); opt-out clears `pending` immediately and re-enable waits for the next window; any
+response body is ignored (status only). Opt-out + notice: default on once shipped, notice
+before the first send (stderr at first boot, `install.sh`, README, `docs/privacy.md`),
+disabled by `DO_NOT_TRACK=1`, `ATOMIC_ROUTER_NO_TELEMETRY=1`, `[telemetry] enabled =
+false`, `interval_s = 0` or `atomic-router telemetry off`. Controller: AI/ML API
+(legitimate interest, product improvement only — no ads, no sale, no cross-site tracking);
+the Worker is Cloudflare as processor under its DPA; privacy contact privacy@aimlapi.com.
+
+*Zero-infra interim baseline* (needs no endpoint and no client code; ships and stays
+regardless; no personal data): (1) GitHub release asset download counts per OS/arch and
+version plus shields.io badges, committed as a periodic snapshot by an Actions cron via a
+`telemetry/github-downloads.jsonl` file that also records the 14-day traffic API
+(clones/views/referrers/paths — the API only ever shows the last 14 days, so the cron must
+run at least weekly; needs push access) — measured 2026-12-26: 748 asset downloads (40
+binaries, 676 wasm plugin fetches, 13 `install.sh`), 5 releases, 484 clones / 103 unique /
+2 views in the window; counts are requests, not installs or people; (2)
+`.github/DISCUSSION_TEMPLATE/show-and-tell.yml` "Share your setup" discussion plus a pinned
+reaction poll "Which surfaces do you use?" (existing show-and-tell/polls categories), and
+an optional setup issue form carrying `atomic-router diagnostics export` output; (3)
+optional one-line best-effort Abacus ping in `install.sh`
+(`curl -fsS -m 3 https://abacus.jasoncameron.dev/hit/aimlapi-atomic-router/install-<version>-<os>-<arch> || true`,
+gated on `DO_NOT_TRACK` / `ATOMIC_ROUTER_NO_ANALYTICS`, read daily by cron into the repo)
+— a third-party individual-run integer counter with no DPA, removable with one env var;
+the binary's default must not depend on any counter.
+
+*Config keys reserved for the future implementation* (absent from `config/default.toml`,
+`TelemetryConfig` and validation in v0.4.0 — documented in the `spec/data-shapes.md` §2
+planned subsection): `[telemetry] enabled = true`, `endpoint` (first-party
+`https://api.aimlapi.com/v1/oss/telemetry`), `key` (public write token `arw_…`), `format`
+(`json` default — the neutral document verbatim to the first-party collector; `otlp-json`,
+`posthog-v1`, `posthog-legacy` as future serializers), `interval_s = 86400` (`0` =
+disabled, minimum honoured 3600), `timeout_s = 10`; env overrides
+`ATOMIC_ROUTER_TELEMETRY_ENDPOINT/KEY/FORMAT`; kill switches `DO_NOT_TRACK=1`,
+`ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600) `{schema,
+install_id (UUIDv4), created_at, notice_shown, last_attempt_at, last_ok_at, last_status,
+pending}`; planned (not counted in the 25 implemented ops) admin ops
+`admin_telemetry_info` (`GET /telemetry`), `admin_telemetry_send` (`POST /telemetry/send`),
+`admin_telemetry_rotate_id` (`POST /telemetry/rotate_id`); CLI `atomic-router telemetry
+status|preview|send [--dry-run]|off|on|rotate-id|reset`. *Later switch path — config only,
+no code change once the neutral serializer exists:* SigNoz = Cloudflare Access Bypass
+policy + WAF rate limit for `/otlp/*` on `signoz.aimlapi.com`, SigNoz gateway (Enterprise)
+with an ingestion key (per-signal daily/per-second caps, 12-month expiry) →
+`format = "otlp-json"`, `endpoint = "https://signoz.aimlapi.com/otlp/v1/logs"`,
+`key = "<ingestion key>"`; PostHog EU = project token `phc_…`, `format = "posthog-v1"`,
+`process_person_profile: false`, 12-month retention, client-IP discard.
+
+**Why.** SigNoz at `signoz.aimlapi.com` is behind Cloudflare Access (every path except
+`/mcp` answers 302) and has no public ingestion key, and there is no PostHog project or
+token, so D250's defaults are unusable today. A dead client or a dependency on an
+unaccounted third-party service would be less honest than shipping no telemetry: v0.4.0
+sends nothing and says so, while the design is complete. The first-party collector is
+company-owned (our uptime, retention and DPA), speaks the neutral wire SigNoz/PostHog
+would receive, and can be deployed after the release without a client rewrite; the
+GitHub-native baseline answers installs by OS/arch/version today with zero code and no
+privacy question. Research: `v04/research/telemetry-options/report.md` §0, §1, §3, §6–§8.
+
+**Cost.** No egress in v0.4.0; later a small ops task (backend route or Worker + WAF rule
++ token) and the three target serializers to build and test; `docs/privacy.md` is a
+design/plan page until the client ships; the GitHub traffic API needs push access and a
+14-day window; the optional Abacus counter is run by an individual, with no DPA, and can
+be inflated by anyone.
+
+**Refs.** `docs/decisions.md` D250; `docs/privacy.md`; `spec/data-shapes.md` §2 (planned
+subsection), §6 (25 ops), §9; `config/default.toml`; `crates/config/src/schema.rs`;
+`docs/usage.md` §16; `docs/self-hosting.md`; `docs/architecture.md`; `spec/security.md`;
+`spec/implementation-plan.md`; `README.md`; `llms.txt`; `skills/**`; research
+`v04/research/telemetry-options/report.md`; `plans/v04-plan.md`.
+
+**Tests.** v0.4.0: `cargo test -p atomic-router-config` (`[telemetry]` is only
+`retention_days` + `analytics_retention_days`; the six usage keys are rejected as unknown
+until they are added); `cargo test -p atomic-router --test workspace_deps` (27 members,
+no `telemetry-report`). When the client lands, D250's test list applies plus the
+first-party wire (`json` default), `Authorization: Bearer` +
+`X-Atomic-Router-Event-Id` headers, 202/401/413/429 handling, `access_interstitial` on a
+3xx HTML interstitial, the 8 KiB server cap and the Abacus installer ping.

@@ -331,28 +331,14 @@ pub struct CorsConfig {
     pub allowed_origins: Vec<String>,
 }
 
-/// Request-record retention and the anonymous usage telemetry pipeline (D68, D250, D251).
+/// Request-record and analytics-rollup retention (D68, D251). Anonymous usage telemetry
+/// is design-only in v0.4.0 (D255); its `enabled`/`endpoint`/`key`/`format`/`interval_s`/
+/// `timeout_s` keys are planned for a later release (`spec/data-shapes.md` §2).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelemetryConfig {
     /// Raw request records in SQLite (`0` = keep forever).
     pub retention_days: i64,
-    /// Anonymous daily usage snapshot (`DO_NOT_TRACK=1` and `ATOMIC_ROUTER_NO_TELEMETRY=1`
-    /// also disable it, D250).
-    pub enabled: bool,
-    /// Collector endpoint; env `ATOMIC_ROUTER_TELEMETRY_ENDPOINT` overrides.
-    pub endpoint: String,
-    /// Public write-only collector token (`phc_…`); empty = inactive/no send; env
-    /// `ATOMIC_ROUTER_TELEMETRY_KEY` overrides.
-    pub key: String,
-    /// Wire format: `posthog-v1` | `posthog-legacy` | `otlp-json` | `json`; env
-    /// `ATOMIC_ROUTER_TELEMETRY_FORMAT` overrides.
-    pub format: String,
-    /// Snapshot cadence in seconds (`0` = disabled; a non-zero value below 3600 is honoured
-    /// as 3600).
-    pub interval_s: i64,
-    /// Per-attempt send timeout in seconds.
-    pub timeout_s: i64,
     /// Hourly usage rollup retention for the Analytics page (`0` = keep forever, D251).
     pub analytics_retention_days: i64,
 }
@@ -361,12 +347,6 @@ impl Default for TelemetryConfig {
     fn default() -> Self {
         Self {
             retention_days: 30,
-            enabled: true,
-            endpoint: "https://eu.i.posthog.com/i/v1/analytics/events".to_string(),
-            key: String::new(),
-            format: "posthog-v1".to_string(),
-            interval_s: 86400,
-            timeout_s: 10,
             analytics_retention_days: 400,
         }
     }
@@ -495,19 +475,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     ("tools", &["merge", "merge_max"]),
-    (
-        "telemetry",
-        &[
-            "retention_days",
-            "enabled",
-            "endpoint",
-            "key",
-            "format",
-            "interval_s",
-            "timeout_s",
-            "analytics_retention_days",
-        ],
-    ),
+    ("telemetry", &["retention_days", "analytics_retention_days"]),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
     ("mcp", &["reveal_secrets", "allowed_hosts", "require_token"]),
     ("auth", &["data_tokens"]),
@@ -792,51 +760,6 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             ),
         ));
     }
-    if !matches!(
-        config.telemetry.format.as_str(),
-        "posthog-v1" | "posthog-legacy" | "otlp-json" | "json"
-    ) {
-        return Err(ConfigError::new(
-            "telemetry.format",
-            format!(
-                "must be \"posthog-v1\", \"posthog-legacy\", \"otlp-json\" or \"json\", got {:?}",
-                config.telemetry.format
-            ),
-        ));
-    }
-    if !config.telemetry.endpoint.is_empty() && !valid_http_url(&config.telemetry.endpoint) {
-        return Err(ConfigError::new(
-            "telemetry.endpoint",
-            format!(
-                "must be empty or an http:// or https:// URL, got {:?}",
-                config.telemetry.endpoint
-            ),
-        ));
-    }
-    if config
-        .telemetry
-        .key
-        .chars()
-        .any(|c| c.is_whitespace() || c.is_control())
-    {
-        return Err(ConfigError::new(
-            "telemetry.key",
-            "must not contain whitespace or control characters",
-        ));
-    }
-    if config.telemetry.interval_s < 0 || config.telemetry.interval_s > 604800 {
-        return Err(ConfigError::new(
-            "telemetry.interval_s",
-            format!("must be in 0..=604800, got {}", config.telemetry.interval_s),
-        ));
-    }
-    if !(1..=120).contains(&config.telemetry.timeout_s) {
-        return Err(ConfigError::new(
-            "telemetry.timeout_s",
-            format!("must be in 1..=120, got {}", config.telemetry.timeout_s),
-        ));
-    }
-
     let system_prompt = &config.system_prompt;
     if !system_prompt.text.is_empty() && system_prompt.text.trim().is_empty() {
         return Err(ConfigError::new(
@@ -1142,7 +1065,6 @@ mod tests {
         assert_eq!(config.timeouts.first_event_ms, 2700000);
         assert_eq!(config.update, UpdateConfig::default());
         assert_eq!(config.telemetry.retention_days, 7);
-        assert_eq!(config.telemetry.format, "posthog-v1");
         assert_eq!(config.telemetry.analytics_retention_days, 400);
         assert_eq!(config.limits.max_instances, 64);
     }
@@ -1658,31 +1580,13 @@ mod tests {
     fn telemetry_defaults_and_overrides() {
         let t = TelemetryConfig::default();
         assert_eq!(t.retention_days, 30);
-        assert!(t.enabled);
-        assert_eq!(t.endpoint, "https://eu.i.posthog.com/i/v1/analytics/events");
-        assert!(t.key.is_empty());
-        assert_eq!(t.format, "posthog-v1");
-        assert_eq!(t.interval_s, 86400);
-        assert_eq!(t.timeout_s, 10);
         assert_eq!(t.analytics_retention_days, 400);
         assert_eq!(Config::default().telemetry, t);
 
-        let parsed = parse_toml(
-            "[telemetry]\nretention_days = 0\nenabled = false\nendpoint = \"http://127.0.0.1:9999/ingest\"\nkey = \"phc_test\"\nformat = \"otlp-json\"\ninterval_s = 0\ntimeout_s = 120\nanalytics_retention_days = 0\n",
-        )
-        .unwrap();
+        let parsed =
+            parse_toml("[telemetry]\nretention_days = 0\nanalytics_retention_days = 0\n").unwrap();
         assert_eq!(parsed.telemetry.retention_days, 0);
-        assert!(!parsed.telemetry.enabled);
-        assert_eq!(parsed.telemetry.endpoint, "http://127.0.0.1:9999/ingest");
-        assert_eq!(parsed.telemetry.key, "phc_test");
-        assert_eq!(parsed.telemetry.format, "otlp-json");
-        assert_eq!(parsed.telemetry.interval_s, 0);
-        assert_eq!(parsed.telemetry.timeout_s, 120);
         assert_eq!(parsed.telemetry.analytics_retention_days, 0);
-        for format in ["posthog-v1", "posthog-legacy", "otlp-json", "json"] {
-            parse_toml(&format!("[telemetry]\nformat = \"{format}\"\n")).unwrap();
-        }
-        parse_toml("[telemetry]\nformat = \"json\"\nendpoint = \"\"\nkey = \"\"\n").unwrap();
     }
 
     #[test]
@@ -1698,27 +1602,5 @@ mod tests {
                 .contains("telemetry.analytics_retention_days"),
             "{err}"
         );
-        let err = parse_toml("[telemetry]\nformat = \"csv\"\n").unwrap_err();
-        assert!(err.to_string().contains("telemetry.format"), "{err}");
-        let err = parse_toml("[telemetry]\nendpoint = \"ftp://x\"\n").unwrap_err();
-        assert!(err.to_string().contains("telemetry.endpoint"), "{err}");
-        let err = parse_toml("[telemetry]\nkey = \"a b\"\n").unwrap_err();
-        assert!(err.to_string().contains("telemetry.key"), "{err}");
-        for bad in [-1, 604801] {
-            let err = parse_toml(&format!("[telemetry]\ninterval_s = {bad}\n")).unwrap_err();
-            assert!(
-                err.to_string().contains("telemetry.interval_s"),
-                "{bad}: {err}"
-            );
-        }
-        for bad in [0, 121] {
-            let err = parse_toml(&format!("[telemetry]\ntimeout_s = {bad}\n")).unwrap_err();
-            assert!(
-                err.to_string().contains("telemetry.timeout_s"),
-                "{bad}: {err}"
-            );
-        }
-        let err = parse_toml("[telemetry]\nenabled = \"yes\"\n").unwrap_err();
-        assert!(err.to_string().contains("telemetry.enabled"), "{err}");
     }
 }
