@@ -1,8 +1,9 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { Button, DataTable, Dialog, EmptyState, ErrorState, Icon, Input, Label, Spinner, type Column } from '../uikit';
-import { adminApi, errorMessage } from '../lib/api';
+import { adminApi, errorMessage, errorText } from '../lib/api';
 import { formatRelative, formatTimestamp } from '../lib/format';
 import { toast } from '../lib/toast';
 import type { Alias } from '../lib/types';
@@ -89,7 +90,7 @@ export function Aliases() {
       setRemoveTarget(null);
       await reload();
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
     } finally {
       setRemoving(false);
     }
@@ -126,7 +127,12 @@ export function Aliases() {
     <div>
       <PageHeader
         title="Aliases"
-        description="Single-step renames applied before catalog lookup and fallback planning. An alias either routes a new name to an existing model or shadows a real model name and folds its providers into the target's chain."
+        description={
+          <>
+            Single-step renames applied before catalog lookup and fallback planning.{' '}
+            <DocsLink to="aliases">Aliases &amp; failover →</DocsLink>
+          </>
+        }
         actions={
           <>
             <Button variant="outline" size="sm" loading={refreshing()} onClick={refresh}>

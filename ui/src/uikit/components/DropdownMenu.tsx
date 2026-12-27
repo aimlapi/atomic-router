@@ -1,5 +1,17 @@
-import { Show, createContext, createEffect, createSignal, onCleanup, splitProps, useContext, type JSX } from 'solid-js';
+import {
+  Show,
+  createContext,
+  createEffect,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  splitProps,
+  useContext,
+  type JSX,
+} from 'solid-js';
+import { Portal } from 'solid-js/web';
 import { cn } from '../lib/cn';
+import { useFloatingHelper } from '../lib/floating';
 import { Icon } from '../lib/icons';
 
 const CloseContext = createContext<() => void>(() => {});
@@ -65,12 +77,18 @@ export interface DropdownMenuProps {
   children: JSX.Element;
 }
 
-/** Port of aimlapi-front ui/DropdownMenu.vue (panel + trigger button, outside click, keyboard). */
+/** Port of aimlapi-front ui/DropdownMenu.vue: trigger button + menu panel. The panel is
+ * portaled to `document.body` and positioned `fixed` with Floating UI (flip/shift/size/hide)
+ * so a scroll/overflow container or stacking context can never clip it (D276). */
 export function DropdownMenu(props: DropdownMenuProps) {
+  const menuId = createUniqueId();
   const [open, setOpen] = createSignal(false);
+  const [positioned, setPositioned] = createSignal(false);
+  const [coords, setCoords] = createSignal({ x: 0, y: 0, maxHeight: 0, escaped: false });
   let root: HTMLDivElement | undefined;
   let triggerHost: HTMLDivElement | undefined;
   let menu: HTMLDivElement | undefined;
+  let pendingFocus: 'first' | 'last' = 'first';
 
   const trigger = () => (triggerHost?.firstElementChild as HTMLElement | null) ?? null;
   const items = () => Array.from(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
@@ -80,26 +98,64 @@ export function DropdownMenu(props: DropdownMenuProps) {
     list[(index + list.length) % list.length]?.focus();
   };
 
+  const floating = useFloatingHelper({
+    placement: props.align === 'left' ? 'bottom-start' : 'bottom-end',
+    fallbackPlacements:
+      props.align === 'left' ? ['top-start', 'bottom-end', 'top-end'] : ['top-end', 'bottom-start', 'top-start'],
+    offsetPx: 8,
+    maxHeight: true,
+    hideWhenDetached: true,
+    onPosition: (next) => {
+      setCoords({
+        x: next.x,
+        y: next.y,
+        maxHeight: next.availableHeight ?? 0,
+        escaped: Boolean(next.escaped),
+      });
+      setPositioned(true);
+    },
+  });
+
   createEffect(() => {
     const el = trigger();
     if (!el) return;
     el.setAttribute('aria-haspopup', 'menu');
     el.setAttribute('aria-expanded', String(open()));
+    el.setAttribute('aria-controls', menuId);
   });
 
   createEffect(() => {
-    if (!open()) return;
-    queueMicrotask(() => focusItem(0));
-    const onPointer = (event: MouseEvent) => {
-      if (root && !root.contains(event.target as Node)) setOpen(false);
+    if (!open()) {
+      setPositioned(false);
+      floating.stop();
+      return;
+    }
+    queueMicrotask(() => {
+      const el = trigger();
+      if (el && menu) floating.start(el, menu);
+      pendingFocus === 'last' ? focusItem(items().length - 1) : focusItem(0);
+    });
+    const onPointer = (event: PointerEvent | MouseEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (root?.contains(target) || menu?.contains(target)) return;
+      setOpen(false);
     };
     const onKey = (event: KeyboardEvent) => {
-      const list = items();
-      const current = list.indexOf(document.activeElement as HTMLElement);
       if (event.key === 'Escape') {
+        event.preventDefault();
         setOpen(false);
         trigger()?.focus();
-      } else if (event.key === 'ArrowDown') {
+        return;
+      }
+      if (event.key === 'Tab') {
+        setOpen(false);
+        return;
+      }
+      if (!menu?.contains(document.activeElement) && document.activeElement !== trigger()) return;
+      const list = items();
+      const current = list.indexOf(document.activeElement as HTMLElement);
+      if (event.key === 'ArrowDown') {
         event.preventDefault();
         focusItem(current + 1);
       } else if (event.key === 'ArrowUp') {
@@ -113,24 +169,44 @@ export function DropdownMenu(props: DropdownMenuProps) {
         focusItem(list.length - 1);
       }
     };
-    document.addEventListener('mousedown', onPointer);
+    document.addEventListener('pointerdown', onPointer, true);
+    document.addEventListener('mousedown', onPointer, true);
     document.addEventListener('keydown', onKey);
     onCleanup(() => {
-      document.removeEventListener('mousedown', onPointer);
+      document.removeEventListener('pointerdown', onPointer, true);
+      document.removeEventListener('mousedown', onPointer, true);
       document.removeEventListener('keydown', onKey);
+      floating.stop();
     });
   });
+
+  const selectClose = () => {
+    setOpen(false);
+    // APG: activation returns focus to the trigger unless it moved somewhere else.
+    queueMicrotask(() => {
+      const active = document.activeElement;
+      if (!active || active === document.body || menu?.contains(active)) trigger()?.focus();
+    });
+  };
+
+  const openWithFocus = (which: 'first' | 'last') => {
+    pendingFocus = which;
+    setOpen(true);
+  };
 
   return (
     <div ref={root} class={cn('relative shrink-0', props.rootClass)}>
       <div
         ref={triggerHost}
         class="contents"
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          pendingFocus = 'first';
+          setOpen((value) => !value);
+        }}
         onKeyDown={(event) => {
           if (!open() && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
             event.preventDefault();
-            setOpen(true);
+            openWithFocus(event.key === 'ArrowUp' ? 'last' : 'first');
           }
         }}
       >
@@ -151,18 +227,29 @@ export function DropdownMenu(props: DropdownMenuProps) {
         </Show>
       </div>
       <Show when={open()}>
-        <CloseContext.Provider value={() => setOpen(false)}>
-          <div
-            ref={menu}
-            role="menu"
-            class={cn(
-              'absolute top-full z-20 mt-2 w-max min-w-max rounded-xl border border-border bg-popover p-1 shadow-lg',
-              props.align === 'left' ? 'left-0' : 'right-0',
-              props.panelClass,
-            )}
-          >
-            {props.children}
-          </div>
+        <CloseContext.Provider value={selectClose}>
+          <Portal>
+            <div
+              ref={menu}
+              id={menuId}
+              role="menu"
+              class={cn(
+                'fixed top-0 left-0 z-[10100] w-max min-w-max max-w-[min(320px,calc(100vw-16px))] overflow-y-auto rounded-xl border border-border bg-popover p-1 shadow-lg',
+                props.panelClass,
+              )}
+              style={{
+                position: 'fixed',
+                left: `${coords().x}px`,
+                top: `${coords().y}px`,
+                'max-height': coords().maxHeight > 0 ? `${coords().maxHeight}px` : 'calc(100vh - 16px)',
+                visibility: positioned() ? 'visible' : 'hidden',
+              }}
+              data-positioned={positioned() ? 'true' : 'false'}
+              data-escaped={coords().escaped ? 'true' : 'false'}
+            >
+              {props.children}
+            </div>
+          </Portal>
         </CloseContext.Provider>
       </Show>
     </div>

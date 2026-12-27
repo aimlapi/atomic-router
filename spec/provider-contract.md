@@ -3,14 +3,14 @@
 The boundary between the router and a provider module (plugin). Decided in D57; WIT
 versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
 D105, D108, D109, D118, D119, D123, D124, D127, D128, D129, D130, D137, D138, D139; provider module notes: aimlapi D117/D121,
-OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`); contract 0.2.0 in D147 (dynamic catalogs: `sync`, `catalog_ttl_s`, `dependencies`) and D148 (`call-plugin`); provider module notes: atomic-mail D149, jev D150, jobs combo D151; `timeout_ms` optional on `model` and `manifest` in D248; contract **0.3.0** in D257 (the `timeout-ms` fields change the positional component-model record ABI — 0.2.0 wasms are `incompatible`; shipped v0.3.1 plugins are refreshed via `[update] update_plugins`). The normative file is
-`wit/provider.wit` (the block below is that file verbatim; the two `timeout-ms` fields
-marked `// D248` are the D248 amendment).
+OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`); contract 0.2.0 in D147 (dynamic catalogs: `sync`, `catalog_ttl_s`, `dependencies`) and D148 (`call-plugin`); provider module notes: atomic-mail D149, jev D150, jobs combo D151; `timeout_ms` optional on `model` and `manifest` in D248; contract **0.3.0** in D257 (the `timeout-ms` fields change the positional component-model record ABI — 0.2.0 wasms are `incompatible`; shipped v0.3.1 plugins are refreshed via `[update] update_plugins`);
+contract **0.4.0** in D270 (host-owned OAuth: `setting-kind oauth`, `oauth-flow`/`oauth-client-auth` enums, `oauth-config` and `descriptor.oauth` appended last — 0.3.0 wasms are `incompatible` with the actionable reinstall message; WIT keyword `resource` is written `%resource`), amendment range through **D281** (D260–D279 v0.5.0 decisions; D280 the additive `oauth_configs` table, D281 integration; install source grammar D263–D264, plugin updates D265–D266, runtime scale D267–D269, OAuth D270–D273, 3D D278). The normative file is
+`wit/provider.wit` (the block below is that file verbatim).
 
 ## The WIT world
 
 ```wit
-package atomic-router:provider@0.3.0;
+package atomic-router:provider@0.4.0;
 
 interface host-api {
   use types.{surface, provider-error, call-result};
@@ -57,7 +57,28 @@ interface host-api {
 interface types {
   enum surface { chat, realtime, decision, audio-tts, audio-stt, embedding, tool, media }
   enum entry-kind { tool, media }
-  enum setting-kind { %string, secret, %bool, number, url }
+  enum setting-kind { %string, secret, %bool, number, url, oauth }
+
+  enum oauth-flow { authorization-code, device-code, client-credentials }
+  enum oauth-client-auth { none, client-secret-post, client-secret-basic }
+
+  record oauth-config {
+    name: string,
+    flow: oauth-flow,
+    scopes: list<string>,
+    %resource: option<string>,
+    issuer: option<string>,
+    authorization-endpoint: option<string>,
+    token-endpoint: option<string>,
+    device-authorization-endpoint: option<string>,
+    revocation-endpoint: option<string>,
+    registration-endpoint: option<string>,
+    client-id: option<string>,
+    client-auth: oauth-client-auth,
+    client-secret-setting: option<string>,
+    redirect-uri: option<string>,
+    extra-authorize-params: list<tuple<string, string>>,
+  }
 
   record setting {
     name: string,
@@ -101,6 +122,7 @@ interface types {
     hosts: list<string>,
     dependencies: list<string>,
     catalog-ttl-s: u32,
+    oauth: option<oauth-config>,        // appended last
   }
 
   record install-report { message: option<string> }
@@ -146,7 +168,7 @@ world provider-world {
   `wit/deps/random.wit`, `wit/deps/filesystem.wit` (required for `include
   wasi:*@0.3.0`). The interface is `provider` and the world is `provider-world` (a world and
   an interface of the same name collide in one package; the exported interface is
-  `atomic-router:provider/provider@0.3.0`). WIT keywords are escaped: setting-kind cases
+  `atomic-router:provider/provider@0.4.0`). WIT keywords are escaped: setting-kind cases
   `%string`/`%bool` and call-result case `%stream`. `invoke` and `call-plugin` are
   `async func`s (with `wit-bindgen` 0.64 only a WIT-async export gets a task context for
   `spawn_local`). `describe`, `install` and `sync` stay synchronous. `host-api` uses
@@ -167,9 +189,9 @@ world provider-world {
 ## Versioning and capabilities
 
 - **Contract version** (D84, D147, D257): one exact predicate — the host instantiates only
-  components typed by the WIT package `atomic-router:provider@0.3.0` (the component-type
+  components typed by the WIT package `atomic-router:provider@0.4.0` (the component-type
   check is authoritative) **and** whose `describe().contract` equals
-  `"atomic-router:provider@0.3.0"` exactly. "0.3.x" is not accepted. A wrong-contract
+  `"atomic-router:provider@0.4.0"` exactly. "0.3.x" is not accepted. A wrong-contract
   install copies the module to `plugins/<slug>/module.wasm` and persists a plugin record
   with `status = 'incompatible'` (contract `""` when the type check failed, else the
   returned string; `hosts = '[]'`, `dependencies = '[]'`, `catalog_ttl_s = 0`,
@@ -180,10 +202,13 @@ world provider-world {
   the breaking bump from 0.2.0: `record model` and `record manifest` gained
   `timeout-ms: option<u64>` (D248); component-model records are positional, so a 0.2.0
   wasm does not type-check against the 0.4.0 host and is recorded `incompatible`. The
-  v0.4.0 release rebuilds all eight shipped providers from the new WIT and `[update]
-  update_plugins` refreshes installed plugins pinned to this repo's old tag (v0.3.1
-  plugins must be refreshed; D247, D257). Third-party providers rebuild against the 0.4.0
-  `wit/provider.wit`.
+  v0.5.0 release rebuilds the in-repo `aimlapi` provider from the new WIT; the other eight
+  providers were rebuilt against contract 0.4.0 in the plugins repo
+  `aimlapi/atomic-router-plugins` v0.1.0 (D260–D262, D273). `[update] update_plugins`
+  refreshes the default `aimlapi` plugin pinned to this repo's old tag, and plugin
+  updates / reinstall from the registry refresh the rest (0.3.0-contract plugins must be
+  reinstalled or refreshed; D247, D257, D265, D266). Third-party providers rebuild against
+  the 0.4.0 `wit/provider.wit`.
 - **Per-entry `timeout_ms` (D248; contract 0.3.0 since D257).** A
   descriptor may set an optional `timeout-ms: option<u64>` on a `model` and on an entry
   `manifest` (so both tool and media entries). Absent (`none`) → the surface's global
@@ -197,13 +222,15 @@ world provider-world {
   number (absent → `null`). **Compatibility rule (D257):** `model` and `manifest` gained
   `timeout-ms: option<u64>`, which changed the positional component-model record ABI, so
   the contract string and the `describe().contract` predicate are
-  `atomic-router:provider@0.3.0`; the host's `wit/provider.wit` is the authoritative
-  component type. A module built against the 0.2.0 WIT (pre-D248 record shape, e.g.
-  v0.3.1 providers) no longer type-checks against the 0.4.0 host and is recorded
-  `status = 'incompatible'` with an actionable `status_error` (rebuild/refresh the
-  plugin); the v0.4.0 release rebuilds every shipped provider from the new WIT and
-  `[update] update_plugins` refreshes installed plugins from this repo's old tag (v0.3.1
-  plugins must be refreshed; D247, D257).
+  `atomic-router:provider@0.4.0`; the host's `wit/provider.wit` is the authoritative
+  component type. A module built against the 0.3.0 WIT (pre-D270 record shape: no
+  `oauth` field on `descriptor`, no `oauth` setting kind) no longer type-checks against
+  the 0.4.0 host and is recorded `status = 'incompatible'` with an actionable
+  `status_error` (rebuild/refresh the plugin); the v0.5.0 release rebuilt the in-repo
+  `aimlapi` provider and the plugins repo rebuilt the other eight at v0.1.0, and
+  `[update] update_plugins` refreshes the default plugin from this repo's old tag while
+  registry plugin updates / reinstall refresh the rest (0.3.0 plugins must be refreshed;
+  D247, D257, D265, D266, D273).
 - **Capabilities** (closed set, per model): `streaming`, `tools` (function calling),
   `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`. Exposed
   in `admin_models_list` and the descriptor view (D86).
@@ -257,7 +284,15 @@ world provider-world {
   `github:<org>/<repo>:<tag>:<asset>` (pinned plugin id), `github:<org>/<repo>:<asset>`
   (plugin key; resolved at install time — same repo as the dependent → the dependent's
   tag, else the repository's latest release tag via the `/releases/latest` redirect), or
-  `local:<stem>` (must already be installed). A dependency on the plugin's own key and
+  `local:<stem>` (must already be installed). The moved providers declare their
+  dependencies on the plugins repo, e.g. `jobs` →
+  `github:aimlapi/atomic-router-plugins:atomic_router_provider_hirebase.wasm`,
+  `…atomic_mail.wasm`, `…jev.wasm` (D260, D273). A registry entry's `dependencies` list
+  uses registry plugin ids (`hirebase`, `atomic_mail`, `jev`, D261); registry installs
+  apply the same grammar and verification (`registry:<id>` /
+  `registry:<owner>/<repo>:<id>` resolve to a derived `github:<registry repo>:<asset>`
+  key with the index's `sha256`/`size_bytes` expected map, D263; the full source grammar
+  is in `data-shapes.md` §6 and `docs/registry.md#install-sources`). A dependency on the plugin's own key and
   cycles across the installed graph are rejected (`invalid_descriptor`); a missing
   `local:<stem>` dependency at install is `invalid_request` `details.field =
   "dependencies"`. Already-installed keys satisfy any dependency on the key (one installed
@@ -570,13 +605,35 @@ describe), and the background `catalog_sync_loop` does it when the TTL expires
 a dependency failure rolls the dependent back with `install_failed` (`stage =
 "dependency"`).
 
+
+## OAuth settings (contract 0.4.0, D270–D272)
+
+A plugin declares OAuth with a setting of kind `oauth` **and** a matching `descriptor.oauth`
+`oauth-config` block. The operator value of an `oauth` setting is always `null`
+(`admin_settings_list` shows `"value": null`; `admin_settings_set` with a non-null value →
+400 `invalid_request`, `details.field = "value"`, message `oauth settings are set by
+connecting an account`). The router (not the guest) runs discovery (RFC 9728 protected
+resource metadata → RFC 8414/OpenID authorization server metadata), DCR (RFC 7591), PKCE
+S256, `state`, `iss` validation (RFC 9207), the loopback callback `GET /oauth/callback` on
+the admin listener, paste-redirect completion, device code, client credentials, refresh
+single-flight with rotation and revocation (RFC 7009). See `data-shapes.md` §2/§6 and
+`security.md` "OAuth".
+
+`get_setting("oauth")` semantics: before every `describe`/`install`/`sync`/`invoke` the
+host fills kind-`oauth` settings in the settings snapshot with the plugin's **current
+access token** (single-flight refresh when `expires_at - now <= refresh_skew_s`). No grant,
+`needs_reauth`, or a failed refresh → the setting is absent (`None`) and the guest returns
+`provider_error(400, "missing_setting", "oauth")`. Tokens are never returned by any admin
+op (`OauthStatus` carries only `scope`/`token_type`/`expires_at`/`connected_at`/issuer/
+client id/redirect URI/flow), never in `admin_settings_list`, records, errors or logs.
+
 ## Descriptor JSON view
 
 The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
 
 ```json
 {
-  "contract": "atomic-router:provider@0.3.0",
+  "contract": "atomic-router:provider@0.4.0",
   "models": [{ "declared_name": "claude-sonnet-5.5", "surface": "chat",
                "capabilities": ["streaming", "tools"],
                "price": { "currency": "USD", "rules": [{ "measure": "input_tokens", "rate": 3.0, "per": 1000000 }] },
@@ -590,11 +647,22 @@ The WIT `descriptor` serializes to JSON for the admin API (snake_case, D95) as:
   "settings": [{ "name": "api_key", "kind": "secret", "required": true, "default": null, "description": "…" }],
   "hosts": ["api.example.com"],
   "dependencies": ["github:aimlapi/atomic-router:atomic_router_provider_hirebase.wasm"],
-  "catalog_ttl_s": 86400
+  "catalog_ttl_s": 86400,
+  "oauth": {
+    "name": "oauth", "flow": "authorization_code", "scopes": ["mail.read", "mail.send"],
+    "resource": "https://mcp.atomicmail.ai/mcp", "issuer": null,
+    "authorization_endpoint": null, "token_endpoint": null,
+    "device_authorization_endpoint": null, "revocation_endpoint": null,
+    "registration_endpoint": null, "client_id": null, "client_auth": "none",
+    "client_secret_setting": null, "redirect_uri": null, "extra_authorize_params": []
+  }
 }
 ```
 
 `timeout_ms` is a number or `null` (`none` in WIT), an additive optional field (D248).
+`oauth` is `null` when the descriptor declares no OAuth block (appended last, D270); flow
+tokens are `authorization_code | device_code | client_credentials`, client-auth tokens
+`none | client_secret_post | client_secret_basic`.
 `input_schema` / `output_schema` are JSON **objects** here (parsed from the WIT string;
 D85); `catalog` stores serialized JSON text, and `mcp` parses it into the object
 `inputSchema`. `skill-file.contents` is a UTF-8 string. `dependencies` and `catalog_ttl_s`
@@ -624,7 +692,8 @@ describe trap/timeout → `install_failed` (stage `describe`) for a GitHub sourc
 | model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set; optional `timeout_ms` any `u64`, clamped to `2_592_000_000` (D248) |
 | entry | `kind` in `tool\|media`; manifest `name` non-empty ≤ 128 chars; unique `(kind, name)`; normalized `mcp_name`s unique across all entries of the descriptor (D105); `input_schema` parses as a JSON object; `output_schema`, if present, parses as a JSON object; optional manifest `timeout_ms` any `u64`, clamped to `2_592_000_000` (D248) |
 | price | `currency == "USD"`; ≤ 64 rules; each: `measure` non-empty, finite `rate >= 0`, finite `per > 0`; empty `rules: []` is valid and means unknown/unavailable price (D147) |
-| setting | name non-empty and unique; kind in the closed set; `default`, if present, validates as its kind |
+| setting | name non-empty and unique; kind in the closed set (`string\|secret\|bool\|number\|url\|oauth`); `default`, if present, validates as its kind; an `oauth` setting's operator value is always `null` |
+| oauth | `oauth.name` names exactly one setting of kind `oauth`, which is `required: true` with `default: null`; `scopes` ≤ 32, each non-empty without whitespace; `resource` absolute `https` URL (loopback `http` allowed) without fragment and not ending in `/`; every endpoint and `issuer` absolute `https` (loopback `http` allowed); `client_auth != none` requires `client_secret_setting` naming a declared `secret` setting; `client_credentials` requires `client_id` and a client auth/secret; static `device_code` requires `device_authorization_endpoint` (or AS discovery advertising it, checked at flow start) |
 | skill | name non-empty and unique; `path` relative, no `..`, no leading `/`; `SKILL.md` present with `name` + `description` frontmatter; ≤ 16 skills per descriptor; ≤ 32 files and ≤ 128 KiB (UTF-8 bytes) total per skill |
 | host | `[scheme://]hostname[:port]` where scheme is optional `http`/`https`/`ws`/`wss` (D225); ASCII `[a-z0-9.-]` hostname, no path or wildcard; port 1–65535; unique; a bare host and a `host:port` entry for the same hostname may not both appear (a bare host matches every port); two distinct `host:port` entries for one hostname are allowed; a scheme-qualified entry requires that request scheme, a bare entry matches any of the four (and any port unless one is given) |
 | reserved names | a registered `mcp_name` normalizing to `search_tool` or an `admin_*` name fails install or refresh with `conflict` 409 (D86); so does a same-descriptor `mcp_name` collision (D105) |

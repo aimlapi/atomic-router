@@ -28,6 +28,19 @@ pub enum AttemptFailure {
     },
 }
 
+/// Percent-encodes one path segment for admin URLs (`[A-Za-z0-9._~-]` unreserved).
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 impl AttemptFailure {
     /// Last-failure-wins: the router error the client sees when this was the last attempt.
     pub fn to_router_error(&self) -> RouterError {
@@ -44,10 +57,18 @@ impl AttemptFailure {
             AttemptFailure::MissingSetting { plugin_id, setting } => RouterError::new(
                 ErrorKind::ConfigurationError,
                 format!(
-                    "missing required setting `{setting}` for plugin {plugin_id}; set it in the admin UI (Plugins) or call admin_settings_set (REST: PUT /api/v1/admin/settings/<plugin_id>/<name>)"
+                    "missing required setting `{setting}` for plugin {plugin_id}; set it in the admin UI (Plugins) or PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
+                    percent_encode(plugin_id),
+                    percent_encode(setting),
                 ),
             )
-            .with_details(json!({ "plugin_id": plugin_id, "setting": setting })),
+            .with_details(json!({ "plugin_id": plugin_id, "setting": setting }))
+            .with_hint("set the key on Plugins → the plugin → Settings, or call admin_settings_set")
+            .with_example(format!(
+                "PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
+                percent_encode(plugin_id),
+                percent_encode(setting),
+            )),
             AttemptFailure::Protocol(message) => {
                 RouterError::new(ErrorKind::ChainExhausted, message.clone())
             }
@@ -164,8 +185,19 @@ mod tests {
         assert_eq!(error.code, "configuration_error");
         assert_eq!(
             error.details,
-            Some(json!({"plugin_id": "local:x", "setting": "api_key"}))
+            Some(json!({
+                "plugin_id": "local:x",
+                "setting": "api_key",
+                "hint": "set the key on Plugins → the plugin → Settings, or call admin_settings_set",
+                "example": "PUT /api/v1/admin/settings/local%3Ax/api_key with {\"value\":\"<your key>\"}",
+            }))
         );
+        assert!(
+            error
+                .message
+                .contains("PUT /api/v1/admin/settings/local%3Ax/api_key")
+        );
+        assert!(!error.message.contains("<plugin_id>"));
         assert_eq!(failure.status(), AttemptStatus::Error);
         assert_eq!(failure.http_status(), Some(400));
     }

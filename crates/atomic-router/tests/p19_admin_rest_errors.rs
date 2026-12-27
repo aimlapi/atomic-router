@@ -66,7 +66,10 @@ async fn p19_admin_invalid_json_and_wrong_types_and_missing_args() {
     let (status, body) = admin_request(&h, reqwest::Method::POST, "/plugins", Some("{bad")).await;
     let error = assert_error(status, &body, 400, "invalid_request");
     assert!(
-        error["message"].as_str().unwrap().contains("invalid JSON"),
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("not valid JSON"),
         "{body}"
     );
 
@@ -100,7 +103,7 @@ async fn p19_admin_invalid_json_and_wrong_types_and_missing_args() {
             error["message"]
                 .as_str()
                 .unwrap()
-                .contains("invalid admin arguments"),
+                .contains("invalid admin request"),
             "{payload}: {body}"
         );
     }

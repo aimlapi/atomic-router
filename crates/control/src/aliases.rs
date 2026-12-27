@@ -13,10 +13,6 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("store: {error}"))
 }
 
-fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
-    RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
-}
-
 /// Alias charset (D136, D200): 1..=100 characters of `[A-Za-z0-9._:/-]` — `/` is allowed
 /// so a canonical model name such as `openai/gpt-4o-mini` can be shadowed; whitespace and
 /// control characters stay rejected. REST callers percent-encode `/` as `%2F` in the
@@ -71,13 +67,13 @@ impl Control {
     /// Sets a single-step alias to an existing canonical model name.
     async fn aliases_set(&self, args: AliasSetArgs) -> Result<Value, RouterError> {
         if !valid_alias(&args.alias) {
-            return Err(invalid_field(
+            return Err(RouterError::invalid_field(
                 "alias",
                 "alias must be 1..=100 characters of [A-Za-z0-9._:/-] (no whitespace)",
             ));
         }
         if args.alias == args.target {
-            return Err(invalid_field(
+            return Err(RouterError::invalid_field(
                 "target",
                 "alias and target must be different names",
             ));
@@ -88,7 +84,7 @@ impl Control {
             .map_err(store_internal)?
             .is_some()
         {
-            return Err(invalid_field(
+            return Err(RouterError::invalid_field(
                 "target",
                 format!(
                     "target {:?} is itself an alias key; point the alias at a canonical model",
@@ -98,10 +94,14 @@ impl Control {
         }
         let canonical = self.db.canonical_model_names().map_err(store_internal)?;
         if !canonical.iter().any(|name| name == &args.target) {
-            return Err(invalid_field(
+            return Err(RouterError::invalid_field(
                 "target",
                 format!("unknown canonical model {:?}", args.target),
-            ));
+            )
+            .with_hint(
+                "the alias target must be an existing canonical model name — list them with /v1/models or admin_models_list",
+            )
+            .with_docs(RouterError::DOCS_USAGE));
         }
         let now = now_ms();
         self.db

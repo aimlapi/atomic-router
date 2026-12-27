@@ -1,4 +1,4 @@
-import type { UpdateInfo } from './types';
+import type { PluginUpdate, UpdateInfo } from './types';
 
 /** Banner visibility state machine (D247): idle/checking without a release stay hidden. */
 export function isUpdateVisible(info: UpdateInfo | null): boolean {
@@ -81,4 +81,36 @@ export function safeReleaseUrl(url: string | null | undefined): string | null {
 
 export function hasIgnoredVersion(info: UpdateInfo | null): boolean {
   return Boolean(info?.ignored_version);
+}
+
+/** Compatible plugin-update badge text ("→ v0.2.0"); null when there is no usable update. */
+export function pluginUpdateBadge(update: PluginUpdate | null | undefined): string | null {
+  if (!update || !update.compatible) return null;
+  const version = update.version.startsWith('v') ? update.version : `v${update.version}`;
+  return `→ ${version}`;
+}
+
+/** Whether the Update button is offered for this plugin. */
+export function pluginUpdateSupported(update: PluginUpdate | null | undefined): boolean {
+  return Boolean(update?.compatible);
+}
+
+/** One-line reason an incompatible update is not offered; null when compatible/absent. */
+export function pluginUpdateReason(update: PluginUpdate | null | undefined): string | null {
+  if (!update || update.compatible) return null;
+  if (update.incompatibility === 'router_too_old') {
+    return `needs atomic-router ≥ ${update.requires_router ?? update.version}`;
+  }
+  return `needs provider contract ${update.requires_contract ?? update.contract ?? '?'}`;
+}
+
+/** "Update all (N)" label; N is the compatible count. */
+export function updateAllLabel(availableCount: number): string {
+  return `Update all (${availableCount})`;
+}
+
+/** Range-check a plugin version string for display ("v0.2.0"). */
+export function displayVersion(version: string | null | undefined): string {
+  if (!version) return '—';
+  return version.startsWith('v') ? version : `v${version}`;
 }

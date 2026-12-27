@@ -22,7 +22,7 @@ use atomic_router_translation::{
     apply_catalog_tools, assistant_message, assistant_message_from_content, complete_tool_calls,
     decode_chat_request, decode_chat_response, encode_chat_response, estimate_prompt_tokens,
     inject_system_prompt, opaque_error_text, opaque_request, parse_chat_event, request_text,
-    select_catalog_tools_for_merge, tool_result_content, tool_result_message, usage_json,
+    select_catalog_tool_indices, tool_result_content, tool_result_message, usage_json,
 };
 use axum::body::{Body, Bytes};
 use axum::extract::Request;
@@ -273,37 +273,47 @@ async fn prepare(
     // H-2: select matching entries from the cached entry metadata (no schema JSON parsed),
     // then load `input_schema` only for the selected entries (<= merge_max).
     let meta = state.catalog.entry_meta()?;
-    let catalog_tools: Vec<CatalogTool> = meta
+    // D268: borrow the cached `EntryMeta` rows for selection (no per-entry String clones),
+    // then load `input_schema` and clone only the selected entries (<= merge_max).
+    let refs: Vec<atomic_router_translation::CatalogToolRef<'_>> = meta
         .iter()
-        .map(|entry| CatalogTool {
-            mcp_name: entry.mcp_name.clone(),
-            local_name: entry.local_name.clone(),
-            description: entry.description.clone(),
-            input_schema: Value::Null,
-            tags: entry.tags.clone(),
+        .map(|entry| atomic_router_translation::CatalogToolRef {
+            mcp_name: &entry.mcp_name,
+            local_name: &entry.local_name,
+            description: &entry.description,
+            tags: &entry.tags,
         })
         .collect();
-    let mut selected = select_catalog_tools_for_merge(
+    let indices = select_catalog_tool_indices(
         &normalized,
-        &catalog_tools,
+        &refs,
         state.config.tools_merge,
         &matching_text,
         state.config.tools_merge_max,
     );
-    for tool in &mut selected {
-        match state
+    let mut selected: Vec<CatalogTool> = Vec::with_capacity(indices.len());
+    for index in indices {
+        let entry = &meta[index];
+        let input_schema = match state
             .catalog
             .db()
-            .get_entry_by_mcp_name(&tool.mcp_name)
+            .get_entry_by_mcp_name(&entry.mcp_name)
             .map_err(|error| {
                 atomic_router_shared::error::RouterError::new(
                     atomic_router_shared::error::ErrorKind::Internal,
                     format!("store: {error}"),
                 )
             })? {
-            Some(row) => tool.input_schema = row.input_schema,
-            None => tool.input_schema = serde_json::json!({"type": "object"}),
-        }
+            Some(row) => row.input_schema,
+            None => serde_json::json!({"type": "object"}),
+        };
+        selected.push(CatalogTool {
+            mcp_name: entry.mcp_name.clone(),
+            local_name: entry.local_name.clone(),
+            description: entry.description.clone(),
+            input_schema,
+            tags: entry.tags.clone(),
+        });
     }
     let merged_tools_count = apply_catalog_tools(&mut normalized, &selected);
     // Prompt breakdown (D140): estimated tokens over the serialized JSON of each part;

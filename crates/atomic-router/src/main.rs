@@ -108,7 +108,7 @@ struct Cli {
     command: Option<Command>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Subcommand)]
+#[derive(Debug, Clone, PartialEq, Eq, Subcommand)]
 enum Command {
     /// Generate a new admin token and rewrite <managed_dir>/admin.token (0600); the old
     /// token stops working immediately.
@@ -118,6 +118,29 @@ enum Command {
     /// [mcp] require_token for /mcp), the admin token path, a snippet per client (Freehand,
     /// Claude Code, Cursor, OpenAI SDK, generic MCP) and the MCP skills URI.
     Connect,
+    /// Connect a plugin's OAuth account (start, paste-redirect complete, status, disconnect).
+    Auth {
+        /// Plugin id, plugin_key, short name or slug.
+        plugin: String,
+        /// Flow override: authorization_code | device_code | client_credentials.
+        #[arg(long)]
+        flow: Option<String>,
+        /// Do not open the browser; print the authorization URL instead.
+        #[arg(long)]
+        no_browser: bool,
+        /// Complete a pending flow with the pasted redirect URL.
+        #[arg(long, value_name = "URL")]
+        complete: Option<String>,
+        /// Print the current OAuth status and exit.
+        #[arg(long)]
+        status: bool,
+        /// Disconnect the OAuth account.
+        #[arg(long)]
+        disconnect: bool,
+        /// Seconds to wait for completion (default [oauth] flow_timeout_s).
+        #[arg(long)]
+        timeout: Option<u64>,
+    },
     /// Install, remove, inspect or control the login service (macOS LaunchAgent or Linux
     /// systemd user unit) that runs `atomic-router --config <config>`.
     Service {
@@ -181,6 +204,29 @@ async fn main() {
         Some(Command::Connect) => atomic_router::connect(cli.config, overrides)
             .await
             .map(|()| atomic_router::ExitOutcome::Clean),
+        Some(Command::Auth {
+            plugin,
+            flow,
+            no_browser,
+            complete,
+            status,
+            disconnect,
+            timeout,
+        }) => atomic_router::auth(
+            cli.config,
+            overrides,
+            plugin,
+            atomic_router::AuthOptions {
+                flow,
+                no_browser,
+                complete,
+                status,
+                disconnect,
+                timeout,
+            },
+        )
+        .await
+        .map(|()| atomic_router::ExitOutcome::Clean),
         Some(Command::Service { action }) => atomic_router::service::run(action.into(), cli.config)
             .map(|()| atomic_router::ExitOutcome::Clean),
     };

@@ -1,8 +1,9 @@
 //! P25 defaults and op inventory (D247, D248, D249, D251, D255): the embedded default
 //! config ships one default plugin (aimlapi), the documented timeout/update/telemetry
-//! defaults surface, 25 admin ops exist (20 + 4 update + 1 analytics; no telemetry ops),
-//! MCP `tools/list` lists exactly those 25 `admin_*` tools, boot installs only the
-//! configured default plugin ids, and the database schema is at user_version 6.
+//! defaults surface, 39 admin ops exist (25 base + 4 plugin updates + 6 registries +
+//! 4 oauth; no telemetry ops), MCP `tools/list` lists exactly those 39 `admin_*` tools,
+//! boot installs only the configured default plugin ids, and the database schema migrated
+//! through 0010.
 
 mod harness;
 mod support;
@@ -87,6 +88,7 @@ fn p25_default_config_has_one_aimlapi_default_and_v04_defaults() {
 
     assert!(config.update.enabled);
     assert_eq!(config.update.check_interval_s, 86400);
+    assert_eq!(config.update.plugin_check_interval_s, 21600);
     assert_eq!(config.update.channel, "stable");
     assert_eq!(config.update.repo, "aimlapi/atomic-router");
     assert!(config.update.update_plugins);
@@ -110,9 +112,20 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
     let ops = atomic_router_control::Control::admin_ops();
     assert_eq!(
         ops.len(),
-        25,
-        "25 implemented admin ops (D255: no telemetry)"
+        39,
+        "39 implemented admin ops: 25 base + 4 plugin updates + 6 registries + 4 oauth"
     );
+    for expected in [
+        "admin_plugins_updates",
+        "admin_plugins_updates_check",
+        "admin_plugins_update",
+        "admin_plugins_update_all",
+    ] {
+        assert!(
+            ops.iter().any(|meta| meta.mcp == expected),
+            "missing plugin update op {expected}"
+        );
+    }
     let names: Vec<&str> = ops.iter().map(|meta| meta.mcp).collect();
     for expected in [
         "admin_update_info",
@@ -120,6 +133,16 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
         "admin_update_apply",
         "admin_update_ignore",
         "admin_analytics_query",
+        "admin_registries_list",
+        "admin_registries_get",
+        "admin_registries_add",
+        "admin_registries_remove",
+        "admin_registries_sync",
+        "admin_registries_plugins",
+        "admin_plugin_oauth_start",
+        "admin_plugin_oauth_status",
+        "admin_plugin_oauth_complete",
+        "admin_plugin_oauth_disconnect",
     ] {
         assert!(names.contains(&expected), "missing admin op {expected}");
     }
@@ -156,21 +179,153 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
         (analytics.method, analytics.path),
         ("GET", "/api/v1/admin/analytics")
     );
+    let updates = find("admin_plugins_updates");
+    assert_eq!(
+        (updates.method, updates.path),
+        ("GET", "/api/v1/admin/plugins/updates")
+    );
+    let updates_check = find("admin_plugins_updates_check");
+    assert_eq!(
+        (updates_check.method, updates_check.path),
+        ("POST", "/api/v1/admin/plugins/updates/check")
+    );
+    let update = find("admin_plugins_update");
+    assert_eq!(
+        (update.method, update.path),
+        ("POST", "/api/v1/admin/plugins/{plugin_id}/update")
+    );
+    let update_all = find("admin_plugins_update_all");
+    assert_eq!(
+        (update_all.method, update_all.path),
+        ("POST", "/api/v1/admin/plugins/update-all")
+    );
 }
 
 #[tokio::test]
-async fn p25_tools_list_has_25_admin_tools_and_26_tools_on_fresh_boot() {
+async fn p25_admin_ops_are_contiguous_in_table_order_and_match_routes_and_call_arms() {
+    let expected = [
+        "admin_plugins_list",
+        "admin_plugins_get",
+        "admin_plugins_install",
+        "admin_plugins_remove",
+        "admin_plugins_refresh",
+        "admin_settings_list",
+        "admin_settings_set",
+        "admin_aliases_list",
+        "admin_aliases_set",
+        "admin_aliases_remove",
+        "admin_models_list",
+        "admin_models_set_price",
+        "admin_models_reset_price",
+        "admin_tools_list",
+        "admin_tools_search",
+        "admin_tools_set_price",
+        "admin_tools_reset_price",
+        "admin_records_list",
+        "admin_records_get",
+        "admin_connect_info",
+        "admin_update_info",
+        "admin_update_check",
+        "admin_update_apply",
+        "admin_update_ignore",
+        "admin_analytics_query",
+        "admin_plugins_updates",
+        "admin_plugins_updates_check",
+        "admin_plugins_update",
+        "admin_plugins_update_all",
+        "admin_registries_list",
+        "admin_registries_get",
+        "admin_registries_add",
+        "admin_registries_remove",
+        "admin_registries_sync",
+        "admin_registries_plugins",
+        "admin_plugin_oauth_start",
+        "admin_plugin_oauth_status",
+        "admin_plugin_oauth_complete",
+        "admin_plugin_oauth_disconnect",
+    ];
+    let ops = atomic_router_control::Control::admin_ops();
+    let names: Vec<&str> = ops.iter().map(|meta| meta.mcp).collect();
+    assert_eq!(names, expected, "admin_ops() must stay in spec table order");
+    let routes = atomic_router_control::router::admin_routes();
+    assert_eq!(routes.len(), 39);
+    for meta in &ops {
+        assert!(
+            routes.contains(&(meta.method, meta.path)),
+            "op {} route {} {} missing from ROUTES",
+            meta.mcp,
+            meta.method,
+            meta.path
+        );
+    }
+    for (method, path) in routes {
+        assert!(
+            ops.iter()
+                .any(|meta| meta.method == *method && meta.path == *path),
+            "ROUTES entry {method} {path} has no admin op"
+        );
+    }
+    let h = Harness::start();
+    let db = std::sync::Arc::new(harness::open_db(&h));
+    let settings_source: std::sync::Arc<dyn atomic_router_shared::settings::SettingsSource> =
+        db.clone();
+    let host = std::sync::Arc::new(
+        atomic_router_provider_host::ProviderHost::new(
+            atomic_router_provider_host::HostConfig {
+                cpu_budget_ms: 5_000,
+                memory_mib: 256,
+                max_instances: 4,
+                describe_ms: 5_000,
+                install_ms: 30_000,
+                sync_ms: 30_000,
+                tool_run_ms: 10_000,
+                media_ms: 10_000,
+                decision_ms: 10_000,
+                audio_ms: 10_000,
+                embedding_ms: 10_000,
+                total_ms: 0,
+            },
+            settings_source,
+        )
+        .expect("host"),
+    );
+    let control = std::sync::Arc::new(atomic_router_control::Control::new(
+        db,
+        host,
+        h.managed_dir.clone(),
+        "token".to_string(),
+        64 * 1024 * 1024,
+        10_000,
+        1024 * 1024,
+        0.0,
+        "month".to_string(),
+        std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+    ));
+    for name in expected {
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            control.call_admin_op(name, json!({})),
+        )
+        .await
+        .ok()
+        .flatten();
+        assert!(result.is_some(), "{name} has no call_admin_op arm");
+    }
+}
+
+#[tokio::test]
+async fn p25_tools_list_has_every_admin_tool_and_search_tool_on_fresh_boot() {
     let h = Harness::start();
     let list = mcp_rpc(&h, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().expect("tools array");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 26, "{names:?}");
+    assert_eq!(names.len(), 40, "{names:?}");
     assert_eq!(names[0], "search_tool");
     let admin: Vec<&&str> = names
         .iter()
         .filter(|name| name.starts_with("admin_"))
         .collect();
-    assert_eq!(admin.len(), 25, "{names:?}");
+    assert_eq!(admin.len(), 39, "{names:?}");
     for expected in [
         "admin_update_info",
         "admin_update_check",
@@ -225,9 +380,10 @@ async fn p25_update_info_reflects_config_and_store_schema_is_6() {
     assert!(info["latest"].is_null(), "{info}");
     assert_eq!(info["staged"], false);
 
-    // Schema: user_version 6 (0005 analytics + 0006 timeout_ms) and both new columns exist.
+    // Schema: user_version 10 (0005 analytics + 0006 timeout_ms + 0007 registries
+    // + 0008 plugin_updates + 0009 oauth + 0010 descriptor_snapshot).
     let db = harness::open_db(&h);
-    assert_eq!(db.user_version().unwrap(), 6);
+    assert_eq!(db.user_version().unwrap(), 10);
     drop(db);
     let conn = rusqlite::Connection::open(&h.database_path).expect("open db");
     let model_timeout: i64 = conn
@@ -254,6 +410,14 @@ async fn p25_update_info_reflects_config_and_store_schema_is_6() {
         )
         .unwrap();
     assert_eq!(rollups, 2);
+    let update_tables: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('plugin_updates', 'plugin_update_meta', 'plugin_source_tags')",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(update_tables, 3);
 
     // Explicit `[update] enabled = true, check_interval_s = 0` (manual only, no network).
     let h = Harness::start_with("[update]\nenabled = true\ncheck_interval_s = 0\n");

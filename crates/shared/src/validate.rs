@@ -88,6 +88,7 @@ pub fn validate(plugin_key: &str, descriptor: &Value) -> Result<(), ValidationEr
     validate_models(root.get("models"), &mut errors);
     validate_entries(plugin_key, root.get("entries"), &mut errors);
     validate_settings(root.get("settings"), &mut errors);
+    validate_oauth(root.get("settings"), root.get("oauth"), &mut errors);
     validate_hosts(root.get("hosts"), &mut errors);
     validate_skills(root.get("skills"), &mut errors);
     validate_dependencies(plugin_key, root.get("dependencies"), &mut errors);
@@ -425,7 +426,7 @@ fn validate_settings(value: Option<&Value>, errors: &mut ValidationErrors) {
         if let Some(default) = setting.get("default").filter(|value| !value.is_null()) {
             match (default.as_str(), kind) {
                 (Some(text), Some(kind)) => {
-                    if !validate_setting_value(kind, text) {
+                    if validate_setting_value(kind, text).is_err() {
                         errors.descriptor.push(format!(
                             "{path}.default: {text:?} is not a valid {kind} value"
                         ));
@@ -792,12 +793,348 @@ pub fn skill_frontmatter_valid(contents: &str) -> bool {
 }
 
 /// Validates an operator value (or setting default) for `kind` (D73).
-pub fn validate_setting_value(kind: SettingKind, value: &str) -> bool {
+pub fn validate_setting_value(kind: SettingKind, value: &str) -> Result<(), &'static str> {
     match kind {
-        SettingKind::String | SettingKind::Secret => true,
-        SettingKind::Bool => value == "true" || value == "false",
-        SettingKind::Number => value.parse::<f64>().is_ok_and(f64::is_finite),
-        SettingKind::Url => is_absolute_url(value),
+        SettingKind::String => Ok(()),
+        SettingKind::Secret => {
+            if value.is_empty() {
+                Err("a non-empty string")
+            } else {
+                Ok(())
+            }
+        }
+        SettingKind::Bool => {
+            if value == "true" || value == "false" {
+                Ok(())
+            } else {
+                Err("true or false")
+            }
+        }
+        SettingKind::Number => {
+            if value.parse::<f64>().is_ok_and(f64::is_finite) {
+                Ok(())
+            } else {
+                Err("a number")
+            }
+        }
+        SettingKind::Url => {
+            if is_absolute_url(value) {
+                Ok(())
+            } else {
+                Err("a URL (http:// or https://)")
+            }
+        }
+        SettingKind::Oauth => Err("an OAuth connection (value is set by connecting an account)"),
+    }
+}
+
+/// The human expectation string for a setting kind (D264 error messages).
+pub fn setting_expectation(kind: SettingKind) -> &'static str {
+    match kind {
+        SettingKind::String => "a string",
+        SettingKind::Secret => "a non-empty string",
+        SettingKind::Bool => "true or false",
+        SettingKind::Number => "a number",
+        SettingKind::Url => "a URL (http:// or https://)",
+        SettingKind::Oauth => "an OAuth connection (value is set by connecting an account)",
+    }
+}
+
+/// OAuth descriptor validation (D270, provider-contract.md "Validation"): `oauth.name`
+/// names exactly one `oauth` setting (required, no default); scopes ≤ 32 non-empty without
+/// whitespace; `resource` HTTPS without fragment/trailing slash (loopback http allowed);
+/// endpoints/issuer absolute HTTPS (loopback http allowed); `client_auth != none` requires
+/// a declared `secret` setting; `client_credentials` requires `client_id` and a client
+/// auth/secret; static `device_code` requires a device authorization endpoint.
+fn validate_oauth(settings: Option<&Value>, value: Option<&Value>, errors: &mut ValidationErrors) {
+    let Some(oauth) = value.filter(|value| !value.is_null()) else {
+        return;
+    };
+    let Some(oauth) = oauth.as_object() else {
+        errors
+            .descriptor
+            .push("oauth: must be an object or null".to_string());
+        return;
+    };
+    let settings = settings
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let oauth_settings: Vec<&serde_json::Map<String, Value>> = settings
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|setting| setting.get("kind").and_then(Value::as_str) == Some("oauth"))
+        .collect();
+    let name = oauth.get("name").and_then(Value::as_str).unwrap_or("");
+    if name.is_empty() {
+        errors
+            .descriptor
+            .push("oauth.name: must be a string".to_string());
+    } else {
+        let matching: Vec<&&serde_json::Map<String, Value>> = oauth_settings
+            .iter()
+            .filter(|setting| setting.get("name").and_then(Value::as_str) == Some(name))
+            .collect();
+        if matching.len() != 1 {
+            errors.descriptor.push(format!(
+                "oauth.name: must name exactly one setting of kind oauth, got {} matching",
+                matching.len()
+            ));
+        } else {
+            let setting = matching[0];
+            let path = format!("settings[oauth.name={name}]");
+            if setting.get("required").and_then(Value::as_bool) != Some(true) {
+                errors
+                    .descriptor
+                    .push(format!("{path}: an oauth setting must be required: true"));
+            }
+            if setting
+                .get("default")
+                .is_some_and(|default| !default.is_null())
+            {
+                errors
+                    .descriptor
+                    .push(format!("{path}: an oauth setting must have default: null"));
+            }
+        }
+    }
+    let flow = oauth.get("flow").and_then(Value::as_str);
+    let flow = match flow {
+        Some(flow @ ("authorization_code" | "device_code" | "client_credentials")) => Some(flow),
+        Some(other) => {
+            errors
+                .descriptor
+                .push(format!("oauth.flow: unknown flow {other:?}"));
+            None
+        }
+        None => {
+            errors
+                .descriptor
+                .push("oauth.flow: must be a flow token".to_string());
+            None
+        }
+    };
+    let client_auth = oauth.get("client_auth").and_then(Value::as_str);
+    let client_auth = match client_auth {
+        Some(auth @ ("none" | "client_secret_post" | "client_secret_basic")) => Some(auth),
+        Some(other) => {
+            errors
+                .descriptor
+                .push(format!("oauth.client_auth: unknown client auth {other:?}"));
+            None
+        }
+        None => {
+            errors
+                .descriptor
+                .push("oauth.client_auth: must be a client auth token".to_string());
+            None
+        }
+    };
+    match oauth.get("scopes") {
+        Some(Value::Array(scopes)) => {
+            if scopes.len() > 32 {
+                errors.descriptor.push(format!(
+                    "oauth.scopes: at most 32 allowed, got {}",
+                    scopes.len()
+                ));
+            }
+            for (i, scope) in scopes.iter().enumerate() {
+                match scope.as_str() {
+                    Some(text) if !text.is_empty() && !text.chars().any(char::is_whitespace) => {}
+                    _ => errors.descriptor.push(format!(
+                        "oauth.scopes[{i}]: must be a non-empty string without whitespace"
+                    )),
+                }
+            }
+        }
+        Some(_) => errors
+            .descriptor
+            .push("oauth.scopes: must be an array of strings".to_string()),
+        None => errors
+            .descriptor
+            .push("oauth.scopes: must be an array of strings".to_string()),
+    }
+    if let Some(resource) = oauth.get("resource").filter(|value| !value.is_null()) {
+        match resource.as_str() {
+            Some(url) => {
+                if let Err(reason) = check_oauth_url(url, true) {
+                    errors.descriptor.push(format!("oauth.resource: {reason}"));
+                } else if url.ends_with('/') {
+                    errors
+                        .descriptor
+                        .push("oauth.resource: must not end with `/`".to_string());
+                }
+            }
+            None => errors
+                .descriptor
+                .push("oauth.resource: must be a string or null".to_string()),
+        }
+    }
+    for key in [
+        "issuer",
+        "authorization_endpoint",
+        "token_endpoint",
+        "device_authorization_endpoint",
+        "revocation_endpoint",
+        "registration_endpoint",
+    ] {
+        if let Some(url) = oauth.get(key).filter(|value| !value.is_null()) {
+            match url.as_str() {
+                Some(url) => {
+                    if let Err(reason) = check_oauth_url(url, true) {
+                        errors.descriptor.push(format!("oauth.{key}: {reason}"));
+                    }
+                }
+                None => errors
+                    .descriptor
+                    .push(format!("oauth.{key}: must be a string or null")),
+            }
+        }
+    }
+    if let Some(redirect) = oauth.get("redirect_uri").filter(|value| !value.is_null()) {
+        match redirect.as_str() {
+            Some(url) => {
+                if let Err(reason) = check_oauth_url(url, true) {
+                    errors
+                        .descriptor
+                        .push(format!("oauth.redirect_uri: {reason}"));
+                }
+            }
+            None => errors
+                .descriptor
+                .push("oauth.redirect_uri: must be a string or null".to_string()),
+        }
+    }
+    if let Some(params) = oauth
+        .get("extra_authorize_params")
+        .filter(|value| !value.is_null())
+    {
+        match params.as_array() {
+            Some(items) => {
+                for (i, item) in items.iter().enumerate() {
+                    let pair = item.as_array().filter(|pair| {
+                        pair.len() == 2 && pair.iter().all(|part| part.as_str().is_some())
+                    });
+                    let Some(pair) = pair else {
+                        errors.descriptor.push(format!(
+                            "oauth.extra_authorize_params[{i}]: must be a [name, value] string pair"
+                        ));
+                        continue;
+                    };
+                    if let Some(name) = pair[0].as_str()
+                        && matches!(
+                            name,
+                            "response_type"
+                                | "client_id"
+                                | "redirect_uri"
+                                | "state"
+                                | "code_challenge"
+                                | "code_challenge_method"
+                                | "resource"
+                        )
+                    {
+                        errors.descriptor.push(format!(
+                            "oauth.extra_authorize_params[{i}]: {name:?} is set by the router and cannot be overridden"
+                        ));
+                    }
+                }
+            }
+            None => errors
+                .descriptor
+                .push("oauth.extra_authorize_params: must be an array of string pairs".to_string()),
+        }
+    }
+    let secret_setting = oauth.get("client_secret_setting").and_then(Value::as_str);
+    if let Some(auth) = client_auth
+        && auth != "none"
+    {
+        match secret_setting {
+            Some(secret_name) => {
+                let declared = settings.iter().filter_map(Value::as_object).any(|setting| {
+                    setting.get("name").and_then(Value::as_str) == Some(secret_name)
+                        && setting.get("kind").and_then(Value::as_str) == Some("secret")
+                });
+                if !declared {
+                    errors.descriptor.push(format!(
+                        "oauth.client_secret_setting: must name a declared secret setting, got {secret_name:?}"
+                    ));
+                }
+            }
+            None => errors.descriptor.push(
+                "oauth.client_secret_setting: required when client_auth is not none".to_string(),
+            ),
+        }
+    }
+    if flow == Some("client_credentials") {
+        if oauth
+            .get("client_id")
+            .and_then(Value::as_str)
+            .is_none_or(str::is_empty)
+        {
+            errors
+                .descriptor
+                .push("oauth.client_id: client_credentials requires client_id".to_string());
+        }
+        if client_auth == Some("none") && secret_setting.is_none() {
+            errors.descriptor.push(
+                "oauth.client_auth: client_credentials requires a client auth and client_secret_setting"
+                    .to_string(),
+            );
+        }
+    }
+    if flow == Some("device_code")
+        && oauth
+            .get("device_authorization_endpoint")
+            .is_none_or(Value::is_null)
+        && oauth
+            .get("token_endpoint")
+            .is_some_and(|value| !value.is_null())
+    {
+        errors.descriptor.push(
+            "oauth.device_authorization_endpoint: device_code requires the device authorization endpoint or AS discovery"
+                .to_string(),
+        );
+    }
+}
+
+/// Checks an OAuth URL: absolute `https` URL without a fragment; loopback `http`
+/// (`127.0.0.1`, `[::1]`, `localhost`) is allowed (tests/dev) when `allow_loopback_http`.
+fn check_oauth_url(text: &str, allow_loopback_http: bool) -> Result<(), String> {
+    let Some((scheme, rest)) = text.split_once("://") else {
+        return Err(format!("{text:?} must be an absolute URL"));
+    };
+    if rest.is_empty() {
+        return Err(format!("{text:?} must be an absolute URL"));
+    }
+    if text.contains('#') {
+        return Err(format!("{text:?} must not contain a fragment"));
+    }
+    let authority = rest.split(['/', '?']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(format!("{text:?} has no host"));
+    }
+    let host = authority
+        .rsplit_once('@')
+        .map(|(_, host)| host)
+        .unwrap_or(authority);
+    let host = if host.starts_with('[') {
+        host.split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        host.split(':').next().unwrap_or("").to_string()
+    };
+    let loopback = matches!(host.as_str(), "127.0.0.1" | "[::1]" | "localhost");
+    match scheme {
+        "https" => Ok(()),
+        "http" if allow_loopback_http && loopback => Ok(()),
+        _ if scheme.eq_ignore_ascii_case("http") && !allow_loopback_http => {
+            Err(format!("{text:?} must use https"))
+        }
+        other => Err(format!(
+            "{text:?} must be an https URL, got scheme {other:?}"
+        )),
     }
 }
 
@@ -824,7 +1161,7 @@ mod tests {
 
     fn valid_descriptor() -> Value {
         json!({
-            "contract": "atomic-router:provider@0.3.0",
+            "contract": "atomic-router:provider@0.4.0",
             "models": [{
                 "declared_name": "claude-sonnet-5.5",
                 "surface": "chat",
@@ -1012,17 +1349,31 @@ mod tests {
 
     #[test]
     fn setting_values_validate_by_kind() {
-        assert!(validate_setting_value(SettingKind::Secret, ""));
-        assert!(validate_setting_value(SettingKind::Bool, "true"));
-        assert!(!validate_setting_value(SettingKind::Bool, "yes"));
-        assert!(validate_setting_value(SettingKind::Number, "1.5"));
-        assert!(!validate_setting_value(SettingKind::Number, "NaN"));
-        assert!(validate_setting_value(
-            SettingKind::Url,
-            "https://example.com"
-        ));
-        assert!(!validate_setting_value(SettingKind::Url, "/relative"));
-        assert!(!validate_setting_value(SettingKind::Url, "not a url"));
+        assert_eq!(
+            validate_setting_value(SettingKind::Secret, ""),
+            Err("a non-empty string")
+        );
+        assert_eq!(validate_setting_value(SettingKind::Secret, "s"), Ok(()));
+        assert_eq!(validate_setting_value(SettingKind::String, ""), Ok(()));
+        assert_eq!(validate_setting_value(SettingKind::Bool, "true"), Ok(()));
+        assert_eq!(
+            validate_setting_value(SettingKind::Bool, "yes"),
+            Err("true or false")
+        );
+        assert_eq!(validate_setting_value(SettingKind::Number, "1.5"), Ok(()));
+        assert_eq!(
+            validate_setting_value(SettingKind::Number, "NaN"),
+            Err("a number")
+        );
+        assert_eq!(
+            validate_setting_value(SettingKind::Url, "https://example.com"),
+            Ok(())
+        );
+        assert_eq!(
+            validate_setting_value(SettingKind::Url, "/relative"),
+            Err("a URL (http:// or https://)")
+        );
+        assert_eq!(setting_expectation(SettingKind::String), "a string");
     }
 
     #[test]
@@ -1175,6 +1526,215 @@ mod tests {
             err.descriptor
                 .iter()
                 .any(|message| message.contains("serialized size"))
+        );
+    }
+
+    fn oauth_descriptor(oauth: Value) -> Value {
+        json!({
+            "contract": "atomic-router:provider@0.4.0",
+            "models": [],
+            "entries": [],
+            "skills": [],
+            "settings": [
+                {"name": "oauth", "kind": "oauth", "required": true, "default": null, "description": "OAuth"},
+                {"name": "client_secret", "kind": "secret", "required": false, "default": null, "description": null}
+            ],
+            "hosts": [],
+            "dependencies": [],
+            "catalog_ttl_s": 0,
+            "oauth": oauth
+        })
+    }
+
+    fn oauth_block() -> Value {
+        json!({
+            "name": "oauth",
+            "flow": "authorization_code",
+            "scopes": ["mail.read", "mail.send"],
+            "resource": "https://mcp.example.test/mcp",
+            "issuer": null,
+            "authorization_endpoint": null,
+            "token_endpoint": null,
+            "device_authorization_endpoint": null,
+            "revocation_endpoint": null,
+            "registration_endpoint": null,
+            "client_id": null,
+            "client_auth": "none",
+            "client_secret_setting": null,
+            "redirect_uri": null,
+            "extra_authorize_params": []
+        })
+    }
+
+    fn oauth_errors(descriptor: &Value) -> Vec<String> {
+        match validate("local:demo", descriptor) {
+            Ok(()) => Vec::new(),
+            Err(errors) => errors.descriptor,
+        }
+    }
+
+    #[test]
+    fn oauth_descriptor_validation_rules() {
+        // Absent/null oauth block is valid (contract 0.4.0).
+        let mut d = valid_descriptor();
+        d["contract"] = json!("atomic-router:provider@0.4.0");
+        assert_eq!(validate("local:demo", &d), Ok(()));
+        assert!(oauth_errors(&oauth_descriptor(Value::Null)).is_empty());
+
+        // The exact descriptor JSON view from the plan validates.
+        assert!(oauth_errors(&oauth_descriptor(oauth_block())).is_empty());
+        // Loopback http resource/endpoints are allowed (tests/dev).
+        let mut block = oauth_block();
+        block["resource"] = json!("http://127.0.0.1:18080/mcp");
+        block["token_endpoint"] = json!("http://127.0.0.1:18080/token");
+        assert!(oauth_errors(&oauth_descriptor(block)).is_empty());
+
+        // oauth.name must name exactly one kind-oauth setting.
+        let mut block = oauth_block();
+        block["name"] = json!("other");
+        assert!(
+            oauth_errors(&oauth_descriptor(block))
+                .iter()
+                .any(|e| e.contains("oauth.name"))
+        );
+        let mut d = oauth_descriptor(oauth_block());
+        d["settings"][0]["kind"] = json!("string");
+        assert!(oauth_errors(&d).iter().any(|e| e.contains("oauth.name")));
+        let mut d = oauth_descriptor(oauth_block());
+        d["settings"][0]["required"] = json!(false);
+        d["settings"][0]["default"] = json!("x");
+        let errors = oauth_errors(&d);
+        assert!(
+            errors.iter().any(|e| e.contains("required: true")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("default: null")),
+            "{errors:?}"
+        );
+
+        // Scopes: <= 32, non-empty, no whitespace.
+        let mut block = oauth_block();
+        block["scopes"] = json!(vec!["s".to_string(); 33]);
+        assert!(
+            oauth_errors(&oauth_descriptor(block))
+                .iter()
+                .any(|e| e.contains("scopes"))
+        );
+        for bad in [json!(""), json!("a b")] {
+            let mut block = oauth_block();
+            block["scopes"] = json!([bad]);
+            assert!(
+                oauth_errors(&oauth_descriptor(block))
+                    .iter()
+                    .any(|e| e.contains("scopes"))
+            );
+        }
+
+        // Resource: https, no fragment, no trailing slash.
+        for bad in [
+            "http://mcp.example.test/mcp",
+            "https://mcp.example.test/mcp/",
+            "https://mcp.example.test/mcp#frag",
+            "not-a-url",
+        ] {
+            let mut block = oauth_block();
+            block["resource"] = json!(bad);
+            let errors = oauth_errors(&oauth_descriptor(block));
+            assert!(
+                errors.iter().any(|e| e.contains("oauth.resource")),
+                "{bad}: {errors:?}"
+            );
+        }
+
+        // Endpoints/issuer: https (loopback http allowed) and flow tokens.
+        for key in [
+            "issuer",
+            "authorization_endpoint",
+            "token_endpoint",
+            "device_authorization_endpoint",
+            "revocation_endpoint",
+            "registration_endpoint",
+        ] {
+            let mut block = oauth_block();
+            block[key] = json!("http://auth.example.test/x");
+            let errors = oauth_errors(&oauth_descriptor(block));
+            assert!(errors.iter().any(|e| e.contains(key)), "{key}: {errors:?}");
+        }
+        let mut block = oauth_block();
+        block["flow"] = json!("implicit");
+        block["client_auth"] = json!("private_key_jwt");
+        let errors = oauth_errors(&oauth_descriptor(block));
+        assert!(
+            errors.iter().any(|e| e.contains("oauth.flow")),
+            "{errors:?}"
+        );
+        assert!(
+            errors.iter().any(|e| e.contains("oauth.client_auth")),
+            "{errors:?}"
+        );
+
+        // client_auth != none requires a declared secret setting.
+        let mut block = oauth_block();
+        block["client_auth"] = json!("client_secret_post");
+        assert!(
+            oauth_errors(&oauth_descriptor(block))
+                .iter()
+                .any(|e| e.contains("client_secret_setting"))
+        );
+        let mut block = oauth_block();
+        block["client_auth"] = json!("client_secret_basic");
+        block["client_secret_setting"] = json!("missing");
+        assert!(
+            oauth_errors(&oauth_descriptor(block))
+                .iter()
+                .any(|e| e.contains("client_secret_setting"))
+        );
+        let mut block = oauth_block();
+        block["client_auth"] = json!("client_secret_basic");
+        block["client_secret_setting"] = json!("client_secret");
+        assert!(oauth_errors(&oauth_descriptor(block)).is_empty());
+
+        // client_credentials requires client_id (and a client auth/secret).
+        let mut block = oauth_block();
+        block["flow"] = json!("client_credentials");
+        let errors = oauth_errors(&oauth_descriptor(block));
+        assert!(errors.iter().any(|e| e.contains("client_id")), "{errors:?}");
+        let mut block = oauth_block();
+        block["flow"] = json!("client_credentials");
+        block["client_id"] = json!("cc-client");
+        block["client_auth"] = json!("client_secret_post");
+        block["client_secret_setting"] = json!("client_secret");
+        assert!(oauth_errors(&oauth_descriptor(block)).is_empty());
+
+        // Static device_code without a device endpoint is rejected.
+        let mut block = oauth_block();
+        block["flow"] = json!("device_code");
+        block["token_endpoint"] = json!("https://auth.example.test/token");
+        let errors = oauth_errors(&oauth_descriptor(block.clone()));
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("device_authorization_endpoint")),
+            "{errors:?}"
+        );
+        block["device_authorization_endpoint"] = json!("https://auth.example.test/device");
+        assert!(oauth_errors(&oauth_descriptor(block)).is_empty());
+
+        // Setting value validation: an oauth setting never accepts an operator value.
+        assert_eq!(
+            validate_setting_value(SettingKind::Oauth, "anything"),
+            Err("an OAuth connection (value is set by connecting an account)")
+        );
+        let mut d = valid_descriptor();
+        d["settings"][0]["kind"] = json!("oauth");
+        d["settings"][0]["default"] = json!("x");
+        assert!(
+            validate("local:demo", &d)
+                .unwrap_err()
+                .descriptor
+                .iter()
+                .any(|e| e.contains("default"))
         );
     }
 }

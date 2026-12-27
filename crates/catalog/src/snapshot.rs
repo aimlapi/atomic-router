@@ -15,9 +15,8 @@ fn setting_kind_token(kind: SettingKind) -> &'static str {
 pub fn descriptor_json(db: &Db, plugin: &PluginRow) -> atomic_router_store::Result<Value> {
     let key = &plugin.plugin_key;
     let models: Vec<Value> = db
-        .list_models()?
+        .list_models_for_plugin(key)?
         .into_iter()
-        .filter(|row| &row.plugin_key == key)
         .map(|row| {
             json!({
                 "declared_name": row.declared_name,
@@ -28,9 +27,8 @@ pub fn descriptor_json(db: &Db, plugin: &PluginRow) -> atomic_router_store::Resu
         })
         .collect();
     let entries: Vec<Value> = db
-        .list_entries()?
+        .list_entries_for_plugin(key)?
         .into_iter()
-        .filter(|row| &row.plugin_key == key)
         .map(|row| {
             json!({
                 "kind": row.kind.as_str(),
@@ -46,9 +44,8 @@ pub fn descriptor_json(db: &Db, plugin: &PluginRow) -> atomic_router_store::Resu
         })
         .collect();
     let skills: Vec<Value> = db
-        .list_skills()?
+        .list_skills_for_plugin(key)?
         .into_iter()
-        .filter(|row| &row.plugin_key == key)
         .map(|row| {
             json!({
                 "name": row.name,

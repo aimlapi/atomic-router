@@ -108,6 +108,7 @@ impl Db {
                 sort_price
             ],
         )?;
+        self.bump_catalog_generation();
         Ok(updated > 0)
     }
 
@@ -126,6 +127,7 @@ impl Db {
              WHERE plugin_key = ?1 AND surface = ?2 AND declared_name = ?3",
             params![plugin_key, surface.as_str(), declared_name, sort_price],
         )?;
+        self.bump_catalog_generation();
         Ok(updated > 0)
     }
 
@@ -151,6 +153,7 @@ impl Db {
                 sort_price
             ],
         )?;
+        self.bump_catalog_generation();
         Ok(updated > 0)
     }
 
@@ -168,6 +171,7 @@ impl Db {
              WHERE plugin_key = ?1 AND kind = ?2 AND local_name = ?3",
             params![plugin_key, kind.as_str(), local_name, sort_price],
         )?;
+        self.bump_catalog_generation();
         Ok(updated > 0)
     }
 
@@ -246,6 +250,89 @@ impl Db {
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map([], ModelRow::from_row)?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// All models of one plugin, ordered by `name`, `surface`, `declared_name` (snapshot
+    /// rebuild per plugin; D268).
+    pub fn list_models_for_plugin(&self, plugin_key: &str) -> Result<Vec<ModelRow>> {
+        let conn = self.lock();
+        let sql = format!(
+            "SELECT {} FROM models WHERE plugin_key = ?1 ORDER BY name ASC, surface ASC, declared_name ASC",
+            ModelRow::COLUMNS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![plugin_key], ModelRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// All entries of one plugin, ordered by `mcp_name` ascending (D268).
+    pub fn list_entries_for_plugin(&self, plugin_key: &str) -> Result<Vec<EntryRow>> {
+        let conn = self.lock();
+        let sql = format!(
+            "SELECT {} FROM entries WHERE plugin_key = ?1 ORDER BY mcp_name ASC",
+            EntryRow::COLUMNS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![plugin_key], EntryRow::from_row)?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count_entry_rows_read(rows.len());
+        Ok(rows)
+    }
+
+    /// All skills of one plugin, ordered by `name` ascending (D268).
+    pub fn list_skills_for_plugin(&self, plugin_key: &str) -> Result<Vec<SkillRow>> {
+        let conn = self.lock();
+        let sql = format!(
+            "SELECT {} FROM skills WHERE plugin_key = ?1 ORDER BY name ASC",
+            SkillRow::COLUMNS
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params![plugin_key], SkillRow::from_row)?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    /// Per-plugin model row counts (`GROUP BY plugin_key`, one query).
+    pub fn model_counts_by_plugin(&self) -> Result<HashMap<String, usize>> {
+        let conn = self.lock();
+        let mut stmt =
+            conn.prepare("SELECT plugin_key, COUNT(*) FROM models GROUP BY plugin_key")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
+    }
+
+    /// Per-plugin entry row counts (`GROUP BY plugin_key`, one query).
+    pub fn entry_counts_by_plugin(&self) -> Result<HashMap<String, usize>> {
+        let conn = self.lock();
+        let mut stmt =
+            conn.prepare("SELECT plugin_key, COUNT(*) FROM entries GROUP BY plugin_key")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as usize))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<HashMap<_, _>>>()?)
+    }
+
+    /// One plugin's model row count (`SELECT COUNT(*) ... WHERE plugin_key = ?1`).
+    pub fn model_count(&self, plugin_key: &str) -> Result<usize> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM models WHERE plugin_key = ?1",
+            params![plugin_key],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
+    /// One plugin's entry row count (`SELECT COUNT(*) ... WHERE plugin_key = ?1`).
+    pub fn entry_count(&self, plugin_key: &str) -> Result<usize> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM entries WHERE plugin_key = ?1",
+            params![plugin_key],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     /// All entries, ordered by `sort_price` ascending, ties `mcp_name` ascending (D105).
@@ -362,6 +449,7 @@ impl Db {
              WHERE plugin_key = ?1 AND surface = ?2 AND declared_name = ?3",
             params![plugin_key, surface.as_str(), declared_name, timeout_ms],
         )?;
+        self.bump_catalog_generation();
         Ok(updated > 0)
     }
 
@@ -379,6 +467,7 @@ impl Db {
              WHERE plugin_key = ?1 AND kind = ?2 AND local_name = ?3",
             params![plugin_key, kind.as_str(), local_name, timeout_ms],
         )?;
+        self.bump_catalog_generation();
         Ok(updated > 0)
     }
 
@@ -768,7 +857,7 @@ mod tests {
             sha256: "00".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.3.0".to_string(),
+            contract: "atomic-router:provider@0.4.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -777,6 +866,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         }
     }
 

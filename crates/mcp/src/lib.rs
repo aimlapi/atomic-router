@@ -150,6 +150,8 @@ pub struct McpState {
     pub managed_dir: PathBuf,
     /// Fixed-window limiter for `/mcp` (`rate_limit_rpm`, S-06).
     pub rate_limiter: Mutex<McpRateLimiter>,
+    /// Generation-keyed plugin-skills snapshot (D268): `(catalog_generation, skills)`.
+    pub skills_cache: Mutex<Option<(u64, Arc<Vec<rmcp::model::Skill>>)>>,
 }
 
 /// The request id allocated for one `tools/call` response (`X-Request-Id`, D68, D105).

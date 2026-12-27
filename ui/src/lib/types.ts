@@ -46,9 +46,166 @@ export interface Plugin {
   models_count: number;
   /** Tool/media entry rows in the catalog for this plugin (D186). */
   entries_count: number;
+  /** Newer compatible (or incompatible) version offered by the update service (D266); null when up to date. */
+  update: PluginUpdate | null;
 }
 
-export type SettingKind = 'string' | 'secret' | 'bool' | 'number' | 'url';
+// --- v0.5: plugin update wire shapes (spec/data-shapes.md §6, ops 26–29, D266) ---
+
+export type PluginIncompatibility = 'contract_mismatch' | 'router_too_old';
+
+export interface PluginUpdateError {
+  at: string;
+  kind: string;
+  message: string;
+}
+
+export interface PluginUpdate {
+  plugin_key: string;
+  plugin_id: string;
+  current_version: string | null;
+  version: string;
+  source: string;
+  contract: string | null;
+  compatible: boolean;
+  incompatibility: PluginIncompatibility | null;
+  requires_contract: string | null;
+  requires_router: string | null;
+  sha256: string | null;
+  verified: boolean;
+  origin: 'registry' | 'github';
+  registry: string | null;
+  checked_at: string;
+  last_error: PluginUpdateError | null;
+}
+
+export interface PluginsUpdates {
+  enabled: boolean;
+  checked_at: string | null;
+  last_success_at: string | null;
+  next_check_at: string | null;
+  last_error: { at: string; kind: string; message: string } | null;
+  available_count: number;
+  incompatible_count: number;
+  items: PluginUpdate[];
+}
+
+export interface PluginUpdateOutcome {
+  plugin_key: string;
+  plugin_id: string;
+  status: 'updated' | 'failed' | 'skipped';
+  from_version: string | null;
+  to_version: string | null;
+  reason: 'incompatible' | 'update_in_progress' | null;
+  error: { code: string; message: string; details?: unknown } | null;
+}
+
+export interface PluginUpdateAllResult {
+  results: PluginUpdateOutcome[];
+  updated_count: number;
+  failed_count: number;
+}
+
+// --- v0.5: plugin registries (spec/data-shapes.md §6, ops 30–35, D261) ---
+
+export type RegistryKind = 'default' | 'custom';
+export type RegistryState = 'active' | 'removed';
+
+export interface Registry {
+  id: string;
+  kind: RegistryKind;
+  state: RegistryState;
+  repo: string;
+  synced_at: number;
+  last_checked_at: number;
+  plugin_count: number;
+  index_sha256: string | null;
+  sync_error: string | null;
+  added_at: number;
+  updated_at: number;
+}
+
+export interface RegistryPlugin {
+  id: string;
+  name: string;
+  description: string;
+  author: string;
+  homepage?: string | null;
+  category?: string | null;
+  tags?: string[];
+  version: string;
+  contract: string;
+  min_router_version?: string | null;
+  asset: string;
+  sha256: string;
+  size_bytes?: number | null;
+  dependencies?: string[];
+  installed: boolean;
+  installed_plugin_id: string | null;
+  installed_version: string | null;
+  update_available: boolean;
+  compatible: boolean;
+  router_version_ok: boolean;
+  installed_elsewhere: boolean;
+  installed_elsewhere_plugin_id: string | null;
+}
+
+export interface RegistryPluginsResponse {
+  registry: Registry;
+  items: RegistryPlugin[];
+}
+
+// --- v0.5: OAuth setting flow (spec/data-shapes.md §6, ops 36–39, D270–D272) ---
+
+export type OauthState = 'disconnected' | 'pending' | 'connected' | 'needs_reauth' | 'failed' | 'expired';
+
+export interface OauthFlowInfo {
+  flow_id: string;
+  flow: 'authorization_code' | 'device_code' | 'client_credentials';
+  authorization_url?: string | null;
+  user_code?: string | null;
+  verification_uri?: string | null;
+  verification_uri_complete?: string | null;
+  expires_at: number;
+  interval_s?: number | null;
+}
+
+export interface OauthStatus {
+  configured: boolean;
+  connected: boolean;
+  status: OauthState;
+  scope?: string | null;
+  token_type?: 'Bearer' | null;
+  expires_at?: number | null;
+  connected_at?: number | null;
+  issuer?: string | null;
+  client_id?: string | null;
+  redirect_uri?: string | null;
+  last_error?: string | null;
+  flow?: OauthFlowInfo | null;
+}
+
+export interface OauthStartRequest {
+  flow?: 'authorization_code' | 'device_code' | 'client_credentials';
+  open_browser?: boolean;
+  scopes?: string[];
+}
+
+export interface OauthStartResult {
+  flow_id: string;
+  flow: 'authorization_code' | 'device_code' | 'client_credentials';
+  status: 'pending' | 'connected';
+  authorization_url?: string | null;
+  redirect_uri?: string | null;
+  browser_opened?: boolean | null;
+  user_code?: string | null;
+  verification_uri?: string | null;
+  verification_uri_complete?: string | null;
+  interval_s?: number | null;
+  expires_at: number;
+}
+
+export type SettingKind = 'string' | 'secret' | 'bool' | 'number' | 'url' | 'oauth';
 
 export interface SettingDesc {
   name: string;

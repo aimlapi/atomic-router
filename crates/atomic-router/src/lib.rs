@@ -45,7 +45,17 @@ pub async fn run(
     let home = std::env::var_os("HOME")
         .map(PathBuf::from)
         .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
-    let mut resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let mut resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)
+        .map_err(|error| {
+            let path = atomic_router_config::bootstrap::effective_config_path(
+                cli_config.as_deref(),
+                &home,
+            );
+            anyhow::anyhow!(
+                "{error}\nfix: edit {} (or pass --config <path>)",
+                path.display()
+            )
+        })?;
     atomic_router_config::schema::apply_listen_overrides(
         &mut resolved.config,
         overrides.data.as_deref(),
@@ -87,6 +97,27 @@ pub async fn serve(
     let data_addr = data_listener.local_addr().context("data local_addr")?;
     let mcp_addr = mcp_listener.local_addr().context("mcp local_addr")?;
     let admin_addr = admin_listener.local_addr().context("admin local_addr")?;
+    // D271: host-managed OAuth manager (discovery, DCR, PKCE, callback on the admin
+    // listener, token injection into provider settings snapshots, ops 36–39).
+    let oauth_config = atomic_router_config::schema::OauthConfig {
+        redirect_uri: if resolved.config.oauth.redirect_uri.is_empty() {
+            format!("http://127.0.0.1:{}/oauth/callback", admin_addr.port())
+        } else {
+            resolved.config.oauth.redirect_uri.clone()
+        },
+        ..resolved.config.oauth.clone()
+    };
+    let oauth_http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let oauth = std::sync::Arc::new(atomic_router_oauth::OauthManager::new(
+        db.clone(),
+        oauth_http,
+        oauth_config,
+        std::sync::Arc::new(atomic_router_oauth::OpenBrowser),
+    ));
+    oauth.startup_prune();
     // D135: the MCP Host allowlist is derived from the bound listener (`listen.mcp`) plus
     // `[mcp] allowed_hosts`: loopback always, the literal bind IP when specific, any IP
     // literal on a wildcard bind, and a non-IP `listen.mcp` hostname.
@@ -158,12 +189,13 @@ pub async fn serve(
             resolved.managed_dir.clone(),
         ),
     );
-    let host = Arc::new(
-        ProviderHost::new(host_config, settings_source)
+    let mut host =
+        ProviderHost::new_with_limits(host_config, settings_source, limits, &resolved.managed_dir)
             .map_err(|error| anyhow::anyhow!(error))?
             .with_connect_ms(timeouts.connect_ms.max(0) as u64)
-            .with_dependencies(dependencies.clone()),
-    );
+            .with_dependencies(dependencies.clone());
+    host.set_oauth(oauth.clone());
+    let host = Arc::new(host);
     dependencies.set_host(Arc::downgrade(&host));
     let telemetry = Arc::new(atomic_router_telemetry::Telemetry::start(
         db.clone(),
@@ -174,7 +206,18 @@ pub async fn serve(
         resolved.config.update.clone(),
         resolved.managed_dir.clone(),
     );
-    let control = Arc::new(
+    let plugin_check_interval_s = resolved.config.update.plugin_check_interval_s;
+    let plugin_updates_enabled = resolved.config.update.enabled;
+    let control = Arc::new_cyclic(|weak| {
+        // D265: the plugin update service (registry index wired by S1's registries).
+        let plugin_updates = Arc::new(atomic_router_control::plugin_updates::PluginUpdates::new(
+            weak.clone(),
+            plugin_check_interval_s,
+            Arc::new(atomic_router_control::registries::StoreRegistryIndex::new(
+                weak.clone(),
+            )),
+            plugin_updates_enabled,
+        ));
         atomic_router_control::Control::new(
             db.clone(),
             host.clone(),
@@ -196,8 +239,15 @@ pub async fn serve(
             data_tokens_count,
             resolved.config.mcp.require_token,
         )
-        .with_update(update.clone()),
-    );
+        .with_update(update.clone())
+        .with_registries(
+            resolved.config.registries.default.clone(),
+            resolved.config.registries.sync_interval_s,
+            timeouts.registry_sync_ms,
+        )
+        .with_oauth(oauth.clone())
+        .with_plugin_updates(plugin_updates)
+    });
     // D247: the plugin refresher reinstalls untouched default provider plugins from the
     // new release tag after a binary update (same GitHub fetch + install path as boot).
     update.set_plugin_refresher(Arc::new(
@@ -247,6 +297,21 @@ pub async fn serve(
         rate_limiter: std::sync::Mutex::new(atomic_router_ingress::security::RateLimiter::new()),
     });
 
+    // D261: seed `[registries] default` rows (a removed row stays removed) and start the
+    // background registry sync loop (every 60 s checks `sync_interval_s` due; boot never
+    // blocks on the sync).
+    control.seed_default_registries();
+    if resolved.config.registries.sync_interval_s > 0 {
+        let registry_control = control.clone();
+        tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(Duration::from_secs(60));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                ticker.tick().await;
+                registry_control.sync_due_registries().await;
+            }
+        });
+    }
     // Boot: install `[plugins] default` ids whose plugin key is missing (D43, D77, D99);
     // a failed fetch/install warns and boot continues.
     let fetch = |id: &str| {
@@ -265,34 +330,60 @@ pub async fn serve(
     // data-shapes §2 boot order); failures warn and the plugin stays active.
     control.repair_dependencies().await;
 
-    // Boot: describe every active plugin from its snapshot before the readiness line (no
-    // sync); failures set `status = 'error'` (kept by `describe_plugin`) and boot
-    // continues (D82, D99, D109, D147).
-    let plugins = db.list_plugins().unwrap_or_default();
-    for plugin in plugins
-        .into_iter()
+    // D268 lazy boot: readiness does no wasm compile/instantiate and no describe for a
+    // plugin with a trusted persisted descriptor snapshot (`descriptor_json` + hash, same
+    // module sha256, same contract). Its catalog is restored from the snapshot without
+    // compiling wasm (`apply_descriptor` skips the catalog write when unchanged). Plugins
+    // whose snapshot is missing/stale are described by the background descriptor sweep with
+    // bounded concurrency (`catalog_sync_concurrency`, `descriptor_sweep_interval_s`) —
+    // never serially before readiness.
+    let boot_plugins = db.list_plugins().unwrap_or_default();
+    let mut snapshot_restored = 0usize;
+    let mut snapshot_pending = 0usize;
+    for plugin in boot_plugins
+        .iter()
         .filter(|plugin| plugin.status == PluginStatus::Active)
     {
-        match control.describe_plugin(&plugin.id).await {
-            Err(error) => {
-                tracing::warn!(plugin = %plugin.id, error = %error, "boot describe failed");
+        if control.snapshot_valid(plugin) {
+            match control.restore_from_snapshot(plugin) {
+                Some(Ok(_)) => snapshot_restored += 1,
+                Some(Err(error)) => {
+                    tracing::warn!(plugin = %plugin.id, error = %error, "boot snapshot restore failed");
+                    snapshot_pending += 1;
+                }
+                None => snapshot_pending += 1,
             }
-            Ok(value) if value["status"] == "error" => {
-                tracing::warn!(
-                    plugin = %plugin.id,
-                    status_error = value["status_error"].as_str().unwrap_or_default(),
-                    "boot describe failed"
-                );
-            }
-            Ok(_) => {}
+        } else {
+            snapshot_pending += 1;
         }
+    }
+    tracing::info!(
+        restored = snapshot_restored,
+        pending = snapshot_pending,
+        "boot descriptor snapshots"
+    );
+    let sweep_interval_s = limits.descriptor_sweep_interval_s.max(0) as u64;
+    let sweep_concurrency = limits.catalog_sync_concurrency.max(1) as usize;
+    {
+        let control = control.clone();
+        tokio::spawn(async move {
+            control.sweep_describe(sweep_concurrency).await;
+            if sweep_interval_s > 0 {
+                let period = Duration::from_secs(sweep_interval_s);
+                loop {
+                    tokio::time::sleep(period).await;
+                    control.sweep_describe(sweep_concurrency).await;
+                }
+            }
+        });
     }
 
     // Install the SIGINT/SIGTERM handler before the readiness line so a supervisor stop
     // that arrives immediately after readiness is handled (graceful stop or L3 restart).
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let shutdown = shutdown_signal();
     tokio::spawn(async move {
-        shutdown_signal().await;
+        shutdown.await;
         let _ = shutdown_tx.send(true);
     });
 
@@ -308,6 +399,10 @@ pub async fn serve(
     // plugin refresh) is deferred until the serve futures are actually polled (L6).
     let (restart_tx, restart_rx) = tokio::sync::watch::channel(false);
     update.spawn_loop(restart_tx, shutdown_rx.clone());
+    // D265: the plugin update check loop (idle when disabled or interval = 0).
+    if let Some(plugin_updates) = control.plugin_updates.clone() {
+        plugin_updates.spawn_loop(shutdown_rx.clone());
+    }
 
     // D251: analytics rollup retention prune at boot and every 24 h (independent of the
     // raw-records retention).
@@ -327,7 +422,7 @@ pub async fn serve(
             host.clone(),
             resolved.managed_dir.clone(),
             catalog_check_interval_s,
-            control.lifecycle_handle(),
+            limits.catalog_sync_concurrency.max(1) as usize,
             catalog_wake,
         );
     }
@@ -355,6 +450,7 @@ pub async fn serve(
         },
         managed_dir: resolved.managed_dir.clone(),
         rate_limiter: std::sync::Mutex::new(atomic_router_mcp::McpRateLimiter::new()),
+        skills_cache: std::sync::Mutex::new(None),
     });
     let mcp_router = atomic_router_mcp::router(mcp_state);
     let admin_router = atomic_router_admin_ui::admin_listener(control.clone(), started);
@@ -402,15 +498,23 @@ pub async fn serve(
             let _ = tokio::task::spawn_blocking(move || update.mark_ready()).await;
         });
     }
-    let cause = tokio::select! {
+    let pending_update_wins = || {
+        atomic_router_update::boot_guard_pre_restart(
+            &resolved.managed_dir,
+            env!("CARGO_PKG_VERSION"),
+        )
+    };
+    let mut cause = tokio::select! {
         cause = wait_shutdown_cause(shutdown_rx.clone(), restart_rx.clone()) => cause,
         result = &mut servers => {
             drop(run_guard);
             result?;
             // The servers can finish in the same poll as the watch flip (the graceful
             // shutdown future sees the restart watch); the restart flag still decides
-            // whether this is a clean stop or an update restart (D247).
-            if *restart_rx.borrow() {
+            // whether this is a clean stop or an update restart (D247). A stop signal that
+            // raced ahead of the update watch (a SIGTERM right after readiness) must also
+            // take the restart path when a pending update targets another version (L3).
+            if *restart_rx.borrow() || pending_update_wins() {
                 return finish_restart(&original_args, update.install_path());
             }
             return Ok(ExitOutcome::Clean);
@@ -419,19 +523,18 @@ pub async fn serve(
     // L3: a stop signal that arrives during the ~300 ms apply-to-restart window must
     // still complete the update restart (systemd `Restart=on-failure` ignores exit 0): a
     // pending update whose target differs from the running version wins over the signal.
-    let cause = match cause {
-        ShutdownCause::Signal
-            if atomic_router_update::boot_guard_pre_restart(
-                &resolved.managed_dir,
-                env!("CARGO_PKG_VERSION"),
-            ) =>
-        {
-            ShutdownCause::Restart
-        }
-        other => other,
-    };
+    if cause == ShutdownCause::Signal && pending_update_wins() {
+        cause = ShutdownCause::Restart;
+    }
     let serve_result = match cause {
-        ShutdownCause::Signal => (&mut servers).await,
+        ShutdownCause::Signal => {
+            let result = (&mut servers).await;
+            // The pending update may have been recorded while the servers drained.
+            if pending_update_wins() {
+                cause = ShutdownCause::Restart;
+            }
+            result
+        }
         ShutdownCause::Restart => {
             // D247: stop accepting, drain up to `[update] drain_timeout_s` (race the three
             // servers against the deadline), then drop RunGuard (removes run.json) and
@@ -574,24 +677,42 @@ fn restart_foreground(
 }
 
 /// Waits for SIGINT (Ctrl-C) or SIGTERM (launchd/systemd stop).
-async fn shutdown_signal() {
+///
+/// The OS handlers are registered eagerly when this function is called (before the
+/// readiness line): `tokio::signal::unix::signal` installs the handler immediately, so a
+/// stop signal that arrives right after readiness is never lost to the default action
+/// while the spawned task is still queued.
+fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
     {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut terminate) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = terminate.recv() => {}
+        let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        let interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+        async move {
+            match (terminate, interrupt) {
+                (Ok(mut terminate), Ok(mut interrupt)) => {
+                    tokio::select! {
+                        _ = interrupt.recv() => {}
+                        _ = terminate.recv() => {}
+                    }
                 }
-            }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
+                (Ok(mut terminate), Err(_)) => {
+                    let _ = terminate.recv().await;
+                }
+                (Err(_), Ok(mut interrupt)) => {
+                    let _ = interrupt.recv().await;
+                }
+                (Err(_), Err(_)) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
             }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        let interrupt = tokio::signal::ctrl_c();
+        async move {
+            let _ = interrupt.await;
+        }
     }
 }
 
@@ -599,6 +720,10 @@ async fn shutdown_signal() {
 /// returns the asset bytes for an id; an unrecognized id, a failed fetch or a failed
 /// install logs a warning and boot continues (retried next boot or by
 /// `admin_plugins_install`). An installed version is never changed by boot.
+///
+/// Registry ids (`registry:<id>` / `registry:<owner>/<repo>:<id>`) are resolved against
+/// the synced registry index before the fetch into `(github_id, expected_sha256)` and the
+/// sha256 is verified after download (D261); a failure warns and boot continues.
 ///
 /// M-5: missing default assets are fetched in parallel (bounded to 4 concurrent fetches)
 /// before installing; a dynamic plugin's `sync()` is left to the background catalog loop
@@ -619,11 +744,68 @@ pub async fn boot_default_plugins(
         })
         .unwrap_or_default();
     let mut missing: Vec<(String, String)> = Vec::new();
+    let mut expected: std::collections::HashMap<String, std::collections::HashMap<String, String>> =
+        std::collections::HashMap::new();
     for id in ids {
-        let key = if id.starts_with("github:") {
-            atomic_router_shared::naming::github_plugin_key(id)
+        let id_used = if id.starts_with("registry:") {
+            let Some((registry, plugin_id)) =
+                atomic_router_shared::naming::parse_registry_source(id)
+            else {
+                tracing::warn!(plugin = %id, "boot default registry id is not recognized");
+                continue;
+            };
+            let resolved = control.resolve_registry_plugin(registry, &plugin_id).await;
+            let (row, index, entry) = match resolved {
+                Ok(resolved) => resolved,
+                Err(error) => {
+                    tracing::warn!(plugin = %id, error = %error, "boot default registry resolution failed");
+                    continue;
+                }
+            };
+            let host_contract = atomic_router_control::registries::host_contract_version();
+            if entry.contract != host_contract {
+                tracing::warn!(
+                    plugin = %id,
+                    contract = %entry.contract,
+                    host_contract,
+                    "boot default registry plugin is contract-incompatible"
+                );
+                continue;
+            }
+            if let Some(min) = &entry.min_router_version
+                && let (Ok(required), Ok(current)) = (
+                    semver::Version::parse(min),
+                    semver::Version::parse(env!("CARGO_PKG_VERSION")),
+                )
+                && current < required
+            {
+                tracing::warn!(
+                    plugin = %id,
+                    required = %min,
+                    current = env!("CARGO_PKG_VERSION"),
+                    "boot default registry plugin needs a newer router"
+                );
+                continue;
+            }
+            let derived = format!("github:{}:{}:{}", row.repo, entry.version, entry.asset);
+            let mut map = std::collections::HashMap::new();
+            for candidate in &index.plugins {
+                if candidate.version == entry.version {
+                    map.insert(
+                        format!("github:{}:{}", row.repo, candidate.asset),
+                        candidate.sha256.clone(),
+                    );
+                }
+            }
+            expected.insert(derived.clone(), map);
+            derived
         } else {
-            atomic_router_shared::naming::local_plugin_key(id)
+            id.clone()
+        };
+        let key = if id_used.starts_with("github:") {
+            atomic_router_shared::naming::github_plugin_key(&id_used)
+        } else {
+            atomic_router_shared::naming::local_plugin_key(&id_used)
         };
         let Some(key) = key else {
             tracing::warn!(plugin = %id, "boot default plugin id is not recognized");
@@ -632,7 +814,7 @@ pub async fn boot_default_plugins(
         if installed_keys.contains(&key) {
             continue;
         }
-        missing.push((id.clone(), key));
+        missing.push((id_used, key));
     }
     if missing.is_empty() {
         return;
@@ -675,77 +857,115 @@ pub async fn boot_default_plugins(
                 continue;
             }
         };
+        let expected_map = expected.get(&id).cloned().unwrap_or_default();
+        if let Some(want) = expected_map.get(&key)
+            && &atomic_router_shared::naming::sha256_hex(&bytes) != want
+        {
+            tracing::warn!(
+                plugin = %id,
+                "boot default plugin sha256 mismatch; skipping install"
+            );
+            continue;
+        }
         let install_ms = control.host.config().install_ms;
         let budget = Duration::from_millis(install_ms).saturating_sub(started.elapsed());
-        if let Err(error) = control.install_bytes(&id, bytes, budget).await {
+        if let Err(error) = control
+            .install_bytes_with_expected(&id, bytes, budget, &expected_map)
+            .await
+        {
             tracing::warn!(plugin = %id, plugin_key = %key, error = %error, "boot default plugin install failed");
         }
     }
 }
 
-/// Fetches one boot-default plugin asset. A `github:<org>/<repo>:<tag>:<asset>` id is an
-/// HTTP GET of `{ATOMIC_ROUTER_GITHUB_BASE_URL|https://github.com}/<org>/<repo>/releases/
-/// download/<tag>/<asset>` (redirects followed, bounded by `install_ms`, at most
-/// `max_plugin_bytes`, D99); anything else is a local `.wasm` path (D77).
+/// Fetches one boot-default plugin asset through the shared source parser (D263): a
+/// GitHub id / release URL is an HTTP GET of `{ATOMIC_ROUTER_GITHUB_BASE_URL}/
+/// <org>/<repo>/releases/download/<tag>/<asset>` (redirects followed, bounded by
+/// `install_ms`, at most `max_plugin_bytes`, D99); a local path is read from disk (D77).
+/// `releases/latest/download/<asset>` is resolved and pinned before the fetch.
 fn fetch_default_asset(
     id: &str,
     install_ms: u64,
     max_plugin_bytes: u64,
 ) -> Result<Vec<u8>, String> {
-    let bytes = if id.starts_with("github:") {
-        let (org, repo, tag, asset) = atomic_router_shared::naming::parse_github_id(id)
-            .ok_or_else(|| format!("invalid github plugin id {id:?}"))?;
-        let url = format!(
-            "{}/{org}/{repo}/releases/download/{tag}/{asset}",
-            atomic_router_control::plugins::github_base_url()
-        );
-        let deadline = Duration::from_millis(install_ms.max(1));
-        let fetch = async {
-            let response = atomic_router_control::plugins::github_fetch(
-                &url,
-                deadline,
-                max_plugin_bytes as usize,
-            )
-            .await?;
-            if !(200..300).contains(&response.status) {
-                return Err(atomic_router_control::plugins::github_status_message(
-                    &url,
-                    response.status,
-                ));
-            }
-            Ok::<Vec<u8>, String>(response.body)
-        };
-        // `serve` runs on the multi-thread runtime (`#[tokio::main]`); boot's parallel
-        // fetch workers call this from plain OS threads.
-        match tokio::runtime::Handle::try_current() {
-            Ok(handle)
-                if matches!(
-                    handle.runtime_flavor(),
-                    tokio::runtime::RuntimeFlavor::MultiThread
-                ) =>
-            {
-                tokio::task::block_in_place(|| handle.block_on(fetch))?
-            }
-            Ok(_handle) => std::thread::scope(|scope| {
-                scope
-                    .spawn(move || {
-                        tokio::runtime::Builder::new_current_thread()
-                            .enable_all()
-                            .build()
-                            .map_err(|error| error.to_string())?
-                            .block_on(fetch)
-                    })
-                    .join()
-                    .map_err(|_| "plugin fetch thread panicked".to_string())?
-            })?,
-            Err(_) => tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(|error| error.to_string())?
-                .block_on(fetch)?,
+    let parsed = atomic_router_control::plugins::parse_source(id).map_err(|e| e.message)?;
+    let bytes = match parsed {
+        atomic_router_control::plugins::ParsedSource::Local { path, .. } => {
+            std::fs::read(&path).map_err(|error| format!("read {path}: {error}"))?
         }
-    } else {
-        std::fs::read(id).map_err(|error| format!("read {id}: {error}"))?
+        atomic_router_control::plugins::ParsedSource::Registry { .. } => {
+            return Err(format!(
+                "registry plugin id {id:?} must be expanded before fetch"
+            ));
+        }
+        parsed @ (atomic_router_control::plugins::ParsedSource::Github { .. }
+        | atomic_router_control::plugins::ParsedSource::GithubLatest { .. }) => {
+            let deadline = Duration::from_millis(install_ms.max(1));
+            let fetch = async {
+                let parsed = atomic_router_control::plugins::resolve_latest_source(
+                    parsed,
+                    Instant::now() + deadline,
+                )
+                .await
+                .map_err(|error| error.message)?;
+                let atomic_router_control::plugins::ParsedSource::Github {
+                    org,
+                    repo,
+                    tag,
+                    asset,
+                    ..
+                } = parsed
+                else {
+                    return Err("unresolved plugin source".to_string());
+                };
+                let url = format!(
+                    "{}/{org}/{repo}/releases/download/{tag}/{asset}",
+                    atomic_router_control::plugins::github_base_url()
+                );
+                let response = atomic_router_control::plugins::github_fetch(
+                    &url,
+                    deadline,
+                    max_plugin_bytes as usize,
+                )
+                .await?;
+                if !(200..300).contains(&response.status) {
+                    return Err(atomic_router_control::plugins::github_status_message(
+                        &url,
+                        response.status,
+                    ));
+                }
+                Ok::<Vec<u8>, String>(response.body)
+            };
+            // `serve` runs on the multi-thread runtime (`#[tokio::main]`); boot's parallel
+            // fetch workers call this from plain OS threads.
+            match tokio::runtime::Handle::try_current() {
+                Ok(handle)
+                    if matches!(
+                        handle.runtime_flavor(),
+                        tokio::runtime::RuntimeFlavor::MultiThread
+                    ) =>
+                {
+                    tokio::task::block_in_place(|| handle.block_on(fetch))?
+                }
+                Ok(_handle) => std::thread::scope(|scope| {
+                    scope
+                        .spawn(move || {
+                            tokio::runtime::Builder::new_current_thread()
+                                .enable_all()
+                                .build()
+                                .map_err(|error| error.to_string())?
+                                .block_on(fetch)
+                        })
+                        .join()
+                        .map_err(|_| "plugin fetch thread panicked".to_string())?
+                })?,
+                Err(_) => tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?
+                    .block_on(fetch)?,
+            }
+        }
     };
     if bytes.len() as u64 > max_plugin_bytes {
         return Err(format!(
@@ -877,6 +1097,188 @@ pub fn load_or_create_admin_token(managed_dir: &Path) -> anyhow::Result<String> 
     }
     let (_path, token) = write_admin_token(managed_dir)?;
     Ok(token)
+}
+
+/// Options of `atomic-router auth <plugin>` (D272, D271).
+#[derive(Debug, Clone, Default)]
+pub struct AuthOptions {
+    pub flow: Option<String>,
+    pub no_browser: bool,
+    pub complete: Option<String>,
+    pub status: bool,
+    pub disconnect: bool,
+    pub timeout: Option<u64>,
+}
+
+fn path_segment(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// `atomic-router auth <plugin>`: drives the admin OAuth ops (`admin_plugin_oauth_*`) from
+/// the CLI — start (optionally opening the browser), paste-redirect completion, status
+/// polling and disconnect. Same REST ops as the admin UI.
+pub async fn auth(
+    cli_config: Option<PathBuf>,
+    overrides: ListenOverrides,
+    plugin: String,
+    options: AuthOptions,
+) -> anyhow::Result<()> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| anyhow::anyhow!("HOME is not set"))?;
+    let resolved = atomic_router_config::bootstrap::load(cli_config.as_deref(), &home)?;
+    let token_path = resolved.managed_dir.join("admin.token");
+    let token = std::fs::read_to_string(&token_path)
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("admin token missing at {}", token_path.display()))?;
+    let admin_addr = match runinfo::inspect(&resolved.managed_dir) {
+        runinfo::RunState::Live(live) => live.admin,
+        _ => overrides
+            .admin
+            .clone()
+            .unwrap_or_else(|| resolved.config.listen.admin.clone()),
+    };
+    if admin_addr.ends_with(":0") {
+        anyhow::bail!(
+            "admin listener address {admin_addr} is not bound; pass --admin-addr or start the router"
+        );
+    }
+    let base = format!(
+        "{}/api/v1/admin/plugins/{}",
+        atomic_router_control::connect::http_base_from_str(&admin_addr),
+        path_segment(&plugin)
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()?;
+    let call = |method: reqwest::Method, url: String, body: Option<serde_json::Value>| {
+        let client = client.clone();
+        let token = token.clone();
+        async move {
+            let mut request = client.request(method, &url).bearer_auth(&token);
+            if let Some(body) = body {
+                request = request.json(&body);
+            }
+            let response = request.send().await?;
+            let status = response.status();
+            let value: serde_json::Value = response
+                .json()
+                .await
+                .unwrap_or_else(|_| serde_json::json!({"error": {"message": "invalid response"}}));
+            if !status.is_success() {
+                anyhow::bail!(
+                    "{}: {}",
+                    status.as_u16(),
+                    value
+                        .pointer("/error/message")
+                        .and_then(|m| m.as_str())
+                        .unwrap_or("request failed")
+                );
+            }
+            Ok::<_, anyhow::Error>(value)
+        }
+    };
+    if options.status {
+        let status = call(reqwest::Method::GET, format!("{base}/oauth"), None).await?;
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    if options.disconnect {
+        let removed = call(reqwest::Method::DELETE, format!("{base}/oauth"), None).await?;
+        println!("{}", serde_json::to_string(&removed)?);
+        return Ok(());
+    }
+    if let Some(redirect_url) = options.complete {
+        let status = call(
+            reqwest::Method::POST,
+            format!("{base}/oauth/complete"),
+            Some(serde_json::json!({"redirect_url": redirect_url})),
+        )
+        .await?;
+        println!("{}", serde_json::to_string_pretty(&status)?);
+        return Ok(());
+    }
+    let started = call(
+        reqwest::Method::POST,
+        format!("{base}/oauth/start"),
+        Some(serde_json::json!({
+            "flow": options.flow,
+            "open_browser": !options.no_browser,
+        })),
+    )
+    .await?;
+    if let Some(url) = started
+        .get("authorization_url")
+        .and_then(|value| value.as_str())
+    {
+        println!("authorization_url: {url}");
+    }
+    if let Some(uri) = started
+        .get("verification_uri")
+        .and_then(|value| value.as_str())
+    {
+        println!("verification_uri: {uri}");
+    }
+    if let Some(code) = started.get("user_code").and_then(|value| value.as_str()) {
+        println!("user_code: {code}");
+    }
+    if started.get("status").and_then(|value| value.as_str()) == Some("connected") {
+        println!("connected");
+        return Ok(());
+    }
+    let flow_id = started
+        .get("flow_id")
+        .and_then(|value| value.as_str())
+        .unwrap_or_default()
+        .to_string();
+    use std::io::IsTerminal as _;
+    let interactive = std::io::stdin().is_terminal() && !options.no_browser;
+    if !interactive {
+        println!(
+            "flow_id: {flow_id}\ncomplete with: atomic-router auth {plugin} --complete '<redirect url>' (or poll --status)"
+        );
+        return Ok(());
+    }
+    let timeout_s = options
+        .timeout
+        .unwrap_or(resolved.config.oauth.flow_timeout_s.max(1) as u64);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_s);
+    loop {
+        let status = call(reqwest::Method::GET, format!("{base}/oauth"), None).await?;
+        match status.get("status").and_then(|value| value.as_str()) {
+            Some("connected") => {
+                println!("connected");
+                return Ok(());
+            }
+            Some("failed") | Some("expired") | Some("needs_reauth") => {
+                println!(
+                    "{}: {}",
+                    status["status"],
+                    status
+                        .get("last_error")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                );
+                anyhow::bail!("oauth flow did not complete");
+            }
+            _ => {}
+        }
+        if std::time::Instant::now() >= deadline {
+            anyhow::bail!("timed out waiting for authorization after {timeout_s}s");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
 /// `atomic-router connect`: prints a copy-pasteable connection summary (data/MCP/admin

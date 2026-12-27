@@ -1,4 +1,4 @@
-//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 25 admin
+//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 39 admin
 //! operations as annotated functions, the bearer token check and the axum router.
 
 pub mod aliases;
@@ -6,9 +6,12 @@ pub mod analytics;
 pub mod auth;
 pub mod connect;
 pub mod models;
+pub mod oauth;
 pub mod ops;
+pub mod plugin_updates;
 pub mod plugins;
 pub mod records;
+pub mod registries;
 pub mod router;
 pub mod settings;
 pub mod tools;
@@ -27,7 +30,7 @@ use atomic_router_shared::surface::{PluginSource, PluginStatus};
 use atomic_router_store::Db;
 use atomic_router_store::rows::PluginRow;
 use axum::Router;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub use router::router;
 
@@ -142,43 +145,6 @@ pub(crate) fn tighten_dir_tree(dir: &std::path::Path) {
     }
 }
 
-/// Parses an install source id into `(id, plugin_key, source_ref, version, source)`.
-fn parse_install_source(
-    source: &str,
-) -> Result<(String, String, String, Option<String>, PluginSource), RouterError> {
-    if let Some((org, repo, tag, asset)) = naming::parse_github_id(source) {
-        let key = format!("github:{org}/{repo}:{asset}");
-        return Ok((
-            source.to_string(),
-            key,
-            source.to_string(),
-            Some(tag.to_string()),
-            PluginSource::Github,
-        ));
-    }
-    if source.starts_with('/') && source.ends_with(".wasm") {
-        let key = naming::local_plugin_key(source).ok_or_else(|| {
-            RouterError::new(
-                ErrorKind::InvalidRequest,
-                format!("source path has no file stem: {source:?}"),
-            )
-            .with_field("source")
-        })?;
-        return Ok((
-            key.clone(),
-            key,
-            source.to_string(),
-            None,
-            PluginSource::Local,
-        ));
-    }
-    Err(RouterError::new(
-        ErrorKind::InvalidRequest,
-        format!("source must be github:org/repo:tag:asset or /abs/file.wasm, got {source:?}"),
-    )
-    .with_field("source"))
-}
-
 fn hosts_from(descriptor: &Value) -> Vec<String> {
     descriptor
         .get("hosts")
@@ -221,6 +187,19 @@ pub struct Control {
     catalog_wake: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
     /// Self-update service (D247); `None` in tests / when not wired.
     pub update: Option<Arc<atomic_router_update::UpdateService>>,
+    /// `[registries] default` (D261); `[0]` is the default registry.
+    pub(crate) registry_defaults: Vec<String>,
+    /// `[registries] sync_interval_s` (0 = manual only, D261).
+    pub(crate) registry_sync_interval_s: i64,
+    /// `[timeouts] registry_sync_ms` (D261).
+    pub(crate) registry_sync_ms: i64,
+    /// Single-flight locks per registry id (D261).
+    registry_locks:
+        std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Host-managed OAuth manager (D271); `None` in tests / when not wired.
+    pub oauth: Option<Arc<atomic_router_oauth::OauthManager>>,
+    /// Plugin update service (D265); `None` when not wired (ops report disabled).
+    pub plugin_updates: Option<Arc<plugin_updates::PluginUpdates>>,
 }
 
 impl Control {
@@ -254,12 +233,43 @@ impl Control {
             mcp_requires_token: false,
             catalog_wake: std::sync::OnceLock::new(),
             update: None,
+            registry_defaults: vec!["github:aimlapi/atomic-router-plugins".to_string()],
+            registry_sync_interval_s: 21600,
+            registry_sync_ms: 15000,
+            registry_locks: std::sync::Mutex::new(std::collections::HashMap::new()),
+            oauth: None,
+            plugin_updates: None,
         }
+    }
+
+    /// Sets the `[registries]` config and `[timeouts] registry_sync_ms` (D261).
+    pub fn with_registries(
+        mut self,
+        default: Vec<String>,
+        sync_interval_s: i64,
+        registry_sync_ms: i64,
+    ) -> Self {
+        self.registry_defaults = default;
+        self.registry_sync_interval_s = sync_interval_s;
+        self.registry_sync_ms = registry_sync_ms;
+        self
     }
 
     /// Attaches the self-update service (D247); called once at boot by the composition root.
     pub fn with_update(mut self, update: Arc<atomic_router_update::UpdateService>) -> Self {
         self.update = Some(update);
+        self
+    }
+
+    /// Attaches the host-managed OAuth manager (D271); called once at boot.
+    pub fn with_oauth(mut self, oauth: Arc<atomic_router_oauth::OauthManager>) -> Self {
+        self.oauth = Some(oauth);
+        self
+    }
+
+    /// Attaches the plugin update service (D265); called once at boot.
+    pub fn with_plugin_updates(mut self, updates: Arc<plugin_updates::PluginUpdates>) -> Self {
+        self.plugin_updates = Some(updates);
         self
     }
 
@@ -305,10 +315,49 @@ impl Control {
         bytes: Vec<u8>,
         hook_budget: Duration,
     ) -> Result<Value, RouterError> {
+        self.install_bytes_with_expected(source, bytes, hook_budget, &Default::default())
+            .await
+    }
+
+    /// [`Self::install_bytes`] with registry `expected_sha256` values for the dependency
+    /// closure (D261 boot registry expansion).
+    pub async fn install_bytes_with_expected(
+        &self,
+        source: &str,
+        bytes: Vec<u8>,
+        hook_budget: Duration,
+        expected_sha256: &std::collections::HashMap<String, String>,
+    ) -> Result<Value, RouterError> {
         let _lifecycle = self.lifecycle.lock().await;
         let now = plugins::now_ms();
         let deadline = std::time::Instant::now() + hook_budget;
-        let (id, key, source_ref, version, plugin_source) = parse_install_source(source)?;
+        let source = source.trim();
+        let parsed = plugins::parse_source(source)?;
+        let parsed = plugins::resolve_latest_source(parsed, deadline).await?;
+        let (id, key, source_ref, version, plugin_source) = match &parsed {
+            plugins::ParsedSource::Github { id, key, tag, .. } => (
+                id.clone(),
+                key.clone(),
+                id.clone(),
+                Some(tag.clone()),
+                PluginSource::Github,
+            ),
+            plugins::ParsedSource::Local { key, path } => (
+                key.clone(),
+                key.clone(),
+                path.clone(),
+                None,
+                PluginSource::Local,
+            ),
+            _ => {
+                return Err(RouterError::invalid_field(
+                    "source",
+                    format!("source {source:?} must resolve to a GitHub id or local path here"),
+                )
+                .with_hint("use admin_plugins_install for registry: sources")
+                .with_docs(RouterError::DOCS_INSTALL));
+            }
+        };
         let slug = naming::slug(&key);
         let all = self.db.list_plugins().map_err(store_internal)?;
         if let Some(other) = all
@@ -326,14 +375,20 @@ impl Control {
             None
         };
         if bytes.len() as u64 > self.max_plugin_bytes {
-            return Err(RouterError::install_failed(
+            return Err(RouterError::install_failed_hint(
                 "fetch",
                 format!(
                     "plugin is {} bytes, above max_plugin_bytes {}",
                     bytes.len(),
                     self.max_plugin_bytes
                 ),
-            ));
+                "raise [limits] max_plugin_bytes in config.toml (default 67108864) or install a smaller module",
+            )
+            .with_details(json!({
+                "bytes": bytes.len() as u64,
+                "limit": self.max_plugin_bytes,
+            }))
+            .with_docs(RouterError::DOCS_INSTALL));
         }
         let sha256 = naming::sha256_hex(&bytes);
         let plugin_dir = self.managed_dir.join("plugins").join(&slug);
@@ -358,14 +413,54 @@ impl Control {
         match describe {
             Err(error) => {
                 cleanup_new_data();
+                if let plugins::ParsedSource::Local { path, .. } = &parsed {
+                    return Err(RouterError::invalid_field_with(
+                        "source",
+                        format!("local plugin {path} is not a valid wasm component: {error}"),
+                        "make sure it is a wasm32-wasip2 component built for the provider contract (cargo build --release --target wasm32-wasip2)",
+                        Some("file:/abs/atomic_router_provider_aimlapi.wasm"),
+                    )
+                    .with_docs(RouterError::DOCS_INSTALL));
+                }
                 let stage = if matches!(error, HostError::NotComponent(_)) {
                     "fetch"
                 } else {
                     "describe"
                 };
-                Err(RouterError::install_failed(stage, error.to_string()))
+                let contract = plugins::host_contract_version();
+                let tag = match &parsed {
+                    plugins::ParsedSource::Github { tag, .. } => tag.clone(),
+                    _ => "unknown".to_string(),
+                };
+                Err(RouterError::install_failed_hint(
+                    stage,
+                    format!("describe failed for {key}: {error}"),
+                    format!(
+                        "the asset may not be a wasm32-wasip2 provider component built for contract {contract}; check the release notes of {tag}"
+                    ),
+                )
+                .with_docs(RouterError::DOCS_INSTALL))
             }
             Ok(DescribeResult::Incompatible { contract, message }) => {
+                if previous.is_some() {
+                    // Update mode (report §6.4): never clobber the working plugin's
+                    // settings, operator prices, catalog rows or module via
+                    // `apply_plugin_incompatible`; keep the previous version and reject
+                    // the incompatible candidate.
+                    cleanup_new_data();
+                    return Err(RouterError::new(
+                        ErrorKind::Conflict,
+                        format!(
+                            "downloaded {} is built for {contract}, expected {}; the previous version was kept",
+                            version.as_deref().unwrap_or("update"),
+                            atomic_router_provider_host::bindings::CONTRACT
+                        ),
+                    )
+                    .with_details(serde_json::json!({
+                        "reason": "incompatible",
+                        "requires_contract": contract,
+                    })));
+                }
                 if let Some(parent) = module_path.parent()
                     && let Err(error) = create_private_dir(parent)
                 {
@@ -406,6 +501,8 @@ impl Control {
                     catalog_ttl_s: 0,
                     synced_at: 0,
                     sync_error: None,
+                    descriptor_hash: String::new(),
+                    descriptor_json: None,
                 };
                 self.db
                     .apply_plugin_incompatible(&plugin)
@@ -418,15 +515,13 @@ impl Control {
                 ))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
-                let parsed = match plugins::parse_source(source) {
-                    Ok(parsed) => parsed,
-                    Err(error) => {
-                        cleanup_new_data();
-                        return Err(error);
-                    }
-                };
                 if let Err(error) = self
-                    .ensure_dependencies_locked(&parsed, &descriptor_json, deadline)
+                    .ensure_dependencies_locked(
+                        &parsed,
+                        &descriptor_json,
+                        deadline,
+                        expected_sha256,
+                    )
                     .await
                 {
                     cleanup_new_data();
@@ -446,6 +541,8 @@ impl Control {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
+                let (descriptor_hash, descriptor_json_text) =
+                    atomic_router_catalog::descriptor_snapshot(&descriptor_json);
                 let plugin = PluginRow {
                     id,
                     plugin_key: key.clone(),
@@ -468,6 +565,8 @@ impl Control {
                     catalog_ttl_s: atomic_router_catalog::catalog_ttl_s_from(&descriptor_json),
                     synced_at: 0,
                     sync_error: None,
+                    descriptor_hash,
+                    descriptor_json: Some(descriptor_json_text),
                 };
                 let previous_module = if previous.is_some() {
                     std::fs::read(&module_path).ok()
@@ -526,6 +625,7 @@ impl Control {
                 {
                     Ok(()) => {
                         tighten_dir_tree(&data_dir);
+                        self.remember_install_oauth(&key, &descriptor_json)?;
                         // M-5: a dynamic plugin no longer blocks install on `sync()`; it is
                         // marked due (`synced_at = 0`) and the background sync loop is woken.
                         if plugin.catalog_ttl_s > 0 {
@@ -555,7 +655,12 @@ impl Control {
                             cleanup_new_data();
                         }
                         self.host.unload(&key);
-                        Err(RouterError::install_failed("install", error.to_string()))
+                        Err(RouterError::install_failed_hint(
+                            "install",
+                            format!("install hook failed for {key}: {error}"),
+                            "check the plugin's settings/upstream and retry",
+                        )
+                        .with_docs(RouterError::DOCS_INSTALL))
                     }
                 }
             }
@@ -628,14 +733,28 @@ impl Control {
         let router = Self::__admin_op_records_list_route(router);
         let router = Self::__admin_op_records_get_route(router);
         let router = Self::__admin_op_connect_info_route(router);
-        let router = Self::__admin_op_analytics_query_route(router);
         let router = Self::__admin_op_update_info_route(router);
         let router = Self::__admin_op_update_check_route(router);
         let router = Self::__admin_op_update_apply_route(router);
-        Self::__admin_op_update_ignore_route(router)
+        let router = Self::__admin_op_update_ignore_route(router);
+        let router = Self::__admin_op_analytics_query_route(router);
+        let router = Self::__admin_op_plugins_updates_route(router);
+        let router = Self::__admin_op_plugins_updates_check_route(router);
+        let router = Self::__admin_op_plugins_update_route(router);
+        let router = Self::__admin_op_plugins_update_all_route(router);
+        let router = Self::__admin_op_registries_list_route(router);
+        let router = Self::__admin_op_registries_get_route(router);
+        let router = Self::__admin_op_registries_add_route(router);
+        let router = Self::__admin_op_registries_remove_route(router);
+        let router = Self::__admin_op_registries_sync_route(router);
+        let router = Self::__admin_op_registries_plugins_route(router);
+        let router = Self::__admin_op_plugin_oauth_start_route(router);
+        let router = Self::__admin_op_plugin_oauth_status_route(router);
+        let router = Self::__admin_op_plugin_oauth_complete_route(router);
+        Self::__admin_op_plugin_oauth_disconnect_route(router)
     }
 
-    /// Metadata of all 25 admin operations (data-shapes §6), in table order: the MCP
+    /// Metadata of all 39 admin operations (data-shapes §6), in table order: the MCP
     /// admin tool name, REST method/path, description (doc comment) and flat input schema.
     pub fn admin_ops() -> Vec<router::AdminOpMeta> {
         vec![
@@ -664,6 +783,20 @@ impl Control {
             Self::__admin_op_update_apply_meta(),
             Self::__admin_op_update_ignore_meta(),
             Self::__admin_op_analytics_query_meta(),
+            Self::__admin_op_plugins_updates_meta(),
+            Self::__admin_op_plugins_updates_check_meta(),
+            Self::__admin_op_plugins_update_meta(),
+            Self::__admin_op_plugins_update_all_meta(),
+            Self::__admin_op_registries_list_meta(),
+            Self::__admin_op_registries_get_meta(),
+            Self::__admin_op_registries_add_meta(),
+            Self::__admin_op_registries_remove_meta(),
+            Self::__admin_op_registries_sync_meta(),
+            Self::__admin_op_registries_plugins_meta(),
+            Self::__admin_op_plugin_oauth_start_meta(),
+            Self::__admin_op_plugin_oauth_status_meta(),
+            Self::__admin_op_plugin_oauth_complete_meta(),
+            Self::__admin_op_plugin_oauth_disconnect_meta(),
         ]
     }
 
@@ -713,6 +846,42 @@ impl Control {
             "admin_update_ignore" => Some(Self::__admin_op_update_ignore_call(self, args).await),
             "admin_analytics_query" => {
                 Some(Self::__admin_op_analytics_query_call(self, args).await)
+            }
+            "admin_plugins_updates" => {
+                Some(Self::__admin_op_plugins_updates_call(self, args).await)
+            }
+            "admin_plugins_updates_check" => {
+                Some(Self::__admin_op_plugins_updates_check_call(self, args).await)
+            }
+            "admin_plugins_update" => Some(Self::__admin_op_plugins_update_call(self, args).await),
+            "admin_plugins_update_all" => {
+                Some(Self::__admin_op_plugins_update_all_call(self, args).await)
+            }
+            "admin_registries_list" => {
+                Some(Self::__admin_op_registries_list_call(self, args).await)
+            }
+            "admin_registries_get" => Some(Self::__admin_op_registries_get_call(self, args).await),
+            "admin_registries_add" => Some(Self::__admin_op_registries_add_call(self, args).await),
+            "admin_registries_remove" => {
+                Some(Self::__admin_op_registries_remove_call(self, args).await)
+            }
+            "admin_registries_sync" => {
+                Some(Self::__admin_op_registries_sync_call(self, args).await)
+            }
+            "admin_registries_plugins" => {
+                Some(Self::__admin_op_registries_plugins_call(self, args).await)
+            }
+            "admin_plugin_oauth_start" => {
+                Some(Self::__admin_op_plugin_oauth_start_call(self, args).await)
+            }
+            "admin_plugin_oauth_status" => {
+                Some(Self::__admin_op_plugin_oauth_status_call(self, args).await)
+            }
+            "admin_plugin_oauth_complete" => {
+                Some(Self::__admin_op_plugin_oauth_complete_call(self, args).await)
+            }
+            "admin_plugin_oauth_disconnect" => {
+                Some(Self::__admin_op_plugin_oauth_disconnect_call(self, args).await)
             }
             _ => None,
         }
@@ -779,7 +948,7 @@ mod tests {
         let error = crate::plugins::github_fetch(&url, Duration::from_secs(5), 16)
             .await
             .expect_err("over cap");
-        assert!(error.contains("16 byte cap"), "{error}");
+        assert!(error.contains("exceeds 16 bytes"), "{error}");
         let _ = server.await;
 
         // A body without Content-Length is cut off while streaming.

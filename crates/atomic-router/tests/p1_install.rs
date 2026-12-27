@@ -110,7 +110,7 @@ async fn p1_install_local_test_plugin() {
     assert_eq!(body["source_ref"], source);
     assert!(body["version"].is_null());
     assert_eq!(body["sha256"], sha256_hex(&wasm));
-    assert_eq!(body["contract"], "atomic-router:provider@0.3.0");
+    assert_eq!(body["contract"], "atomic-router:provider@0.4.0");
     assert_eq!(body["hosts"], json!(["127.0.0.1"]));
     assert!(body["status_error"].is_null());
     assert!(body["described_at"].as_i64().unwrap() > 0);
@@ -123,7 +123,7 @@ async fn p1_install_local_test_plugin() {
     assert_eq!(get["plugin"]["id"], plugin_id);
     assert_eq!(get["plugin"]["status"], "active");
     let descriptor = &get["descriptor"];
-    assert_eq!(descriptor["contract"], "atomic-router:provider@0.3.0");
+    assert_eq!(descriptor["contract"], "atomic-router:provider@0.4.0");
     assert_eq!(descriptor["hosts"], json!(["127.0.0.1"]));
     let models = descriptor["models"].as_array().unwrap();
     assert_eq!(models.len(), 6);
@@ -323,8 +323,8 @@ async fn p1_install_incompatible_record() {
     let status_error = body["status_error"].as_str().unwrap();
     assert!(
         status_error.contains("older provider contract")
-            && status_error.contains("atomic-router:provider@0.3.0")
-            && status_error.contains("reinstall the plugin from a v0.4.0 release asset"),
+            && status_error.contains("atomic-router:provider@0.4.0")
+            && status_error.contains("reinstall the plugin from a v0.5.0 release asset"),
         "contract mismatch records an actionable message: {body}"
     );
 
@@ -365,7 +365,7 @@ async fn p1_install_incompatible_record() {
     assert_eq!(body["status"], "active");
     assert_eq!(body["id"], "local:incompatible");
     assert_eq!(body["plugin_key"], "local:incompatible");
-    assert_eq!(body["contract"], "atomic-router:provider@0.3.0");
+    assert_eq!(body["contract"], "atomic-router:provider@0.4.0");
     assert_eq!(body["hosts"], json!(["127.0.0.1"]));
     assert!(body["described_at"].as_i64().unwrap() > 0);
     assert!(body["status_error"].is_null());
@@ -696,7 +696,7 @@ async fn p1_remove_deletes_all() {
 
 fn valid_descriptor() -> Value {
     json!({
-        "contract": "atomic-router:provider@0.3.0",
+        "contract": "atomic-router:provider@0.4.0",
         "models": [{
             "declared_name": "claude-sonnet-5.5",
             "surface": "chat",
@@ -946,8 +946,8 @@ fn p1_descriptor_validation() {
             json!({"name": "n", "kind": kind, "required": false, "default": default});
         assert_eq!(validate("local:demo", &d), Ok(()), "{kind}={default}");
     }
-    assert!(validate_setting_value(SettingKind::Bool, "true"));
-    assert!(!validate_setting_value(SettingKind::Bool, "1"));
+    assert!(validate_setting_value(SettingKind::Bool, "true").is_ok());
+    assert!(validate_setting_value(SettingKind::Bool, "1").is_err());
 
     // Skill rules.
     let mut d = valid_descriptor();
@@ -1333,8 +1333,8 @@ async fn p1_install_old_contract_wasm_is_incompatible_at_install_and_refresh() {
     let message = body["status_error"].as_str().unwrap_or_default();
     assert!(
         message.contains("older provider contract")
-            && message.contains("atomic-router:provider@0.3.0")
-            && message.contains("reinstall the plugin from a v0.4.0 release asset"),
+            && message.contains("atomic-router:provider@0.4.0")
+            && message.contains("reinstall the plugin from a v0.5.0 release asset"),
         "actionable status_error: {body}"
     );
 

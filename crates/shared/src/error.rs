@@ -174,14 +174,88 @@ impl RouterError {
         }
     }
 
+    /// Merges `details` into the existing details object (an existing object keeps its
+    /// keys; a non-object value is replaced).
     pub fn with_details(mut self, details: Value) -> Self {
-        self.details = Some(details);
+        match (self.details.as_mut(), details) {
+            (Some(Value::Object(existing)), Value::Object(new)) => {
+                for (key, value) in new {
+                    existing.insert(key, value);
+                }
+            }
+            (_, details) => self.details = Some(details),
+        }
         self
     }
 
-    /// `invalid_request` with `details { field }`.
+    /// Merges one key into the `details` object (creating it when absent).
+    fn with_detail(mut self, key: &str, value: Value) -> Self {
+        match self.details.as_mut() {
+            Some(Value::Object(existing)) => {
+                existing.insert(key.to_string(), value);
+            }
+            _ => {
+                let mut map = Map::new();
+                map.insert(key.to_string(), value);
+                self.details = Some(Value::Object(map));
+            }
+        }
+        self
+    }
+
+    /// `invalid_request` with `details { field }` (merges into existing details).
     pub fn with_field(self, field: &str) -> Self {
-        self.with_details(json!({ "field": field }))
+        self.with_detail("field", Value::String(field.to_string()))
+    }
+
+    /// Actionable fix for the error: `details.hint` (merges into existing details; D264).
+    pub fn with_hint(self, hint: impl Into<String>) -> Self {
+        self.with_detail("hint", Value::String(hint.into()))
+    }
+
+    /// One copy-pasteable corrected value: `details.example` (merges; D264).
+    pub fn with_example(self, example: impl Into<String>) -> Self {
+        self.with_detail("example", Value::String(example.into()))
+    }
+
+    /// Documentation URL for the error: `details.docs` (merges; D264).
+    pub fn with_docs(self, docs: impl Into<String>) -> Self {
+        self.with_detail("docs", Value::String(docs.into()))
+    }
+
+    /// Documentation anchor for install/source errors (D264).
+    pub const DOCS_INSTALL: &'static str =
+        "https://github.com/aimlapi/atomic-router/blob/main/docs/plugins.md#install-update-remove";
+    /// Documentation root for usage/admin errors (D264).
+    pub const DOCS_USAGE: &'static str =
+        "https://github.com/aimlapi/atomic-router/blob/main/docs/usage.md";
+
+    /// `invalid_request` 400 with `details { field }` (D264).
+    pub fn invalid_field(field: &str, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::InvalidRequest, message).with_field(field)
+    }
+
+    /// `invalid_request` 400 with `details { field, hint, example? }` (D264).
+    pub fn invalid_field_with(
+        field: &str,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+        example: Option<&str>,
+    ) -> Self {
+        let error = Self::invalid_field(field, message).with_hint(hint);
+        match example {
+            Some(example) => error.with_example(example),
+            None => error,
+        }
+    }
+
+    /// `install_failed` 502 with `details { stage, hint }` (D264).
+    pub fn install_failed_hint(
+        stage: &str,
+        message: impl Into<String>,
+        hint: impl Into<String>,
+    ) -> Self {
+        Self::install_failed(stage, message).with_hint(hint)
     }
 
     /// `invalid_descriptor` 400 with `details { errors }` (D84, D108).
@@ -210,6 +284,9 @@ impl RouterError {
             format!("mcp_name already registered: {mcp_name}"),
         )
         .with_details(json!({ "mcp_name": mcp_name }))
+        .with_hint(format!(
+            "two plugins declare the same tool name \"{mcp_name}\" — remove or rename one of the plugins"
+        ))
     }
 
     /// `conflict` 409 for a plugin slug owned by another plugin, `details { slug }` (D105).
@@ -220,6 +297,9 @@ impl RouterError {
             format!("plugin slug already taken: {slug}"),
         )
         .with_details(json!({ "slug": slug }))
+        .with_hint(
+            "another plugin with the same file stem or asset is installed — remove it first (admin_plugins_remove <plugin id>) or rename the file",
+        )
     }
 
     /// `install_failed` 502 with `details { stage }` (`fetch` | `describe` | `install`, D109).
@@ -385,6 +465,68 @@ mod tests {
             RouterError::new(ErrorKind::Internal, "x").anthropic_envelope()["error"]["type"],
             "api_error"
         );
+    }
+
+    #[test]
+    fn details_helpers_merge_into_one_object() {
+        let err = RouterError::invalid_field_with(
+            "source",
+            "bad source",
+            "fix the source",
+            Some("file:/abs/a.wasm"),
+        )
+        .with_docs(RouterError::DOCS_INSTALL);
+        let admin = err.admin_envelope();
+        let details = &admin["error"]["details"];
+        assert_eq!(details["field"], "source");
+        assert_eq!(details["hint"], "fix the source");
+        assert_eq!(details["example"], "file:/abs/a.wasm");
+        assert_eq!(details["docs"], RouterError::DOCS_INSTALL);
+
+        let merged = RouterError::new(ErrorKind::InvalidRequest, "x")
+            .with_details(json!({ "field": "source" }))
+            .with_details(json!({ "bytes": 12 }))
+            .with_hint("hi")
+            .with_example("ex")
+            .with_field("value");
+        assert_eq!(
+            merged.details,
+            Some(json!({
+                "field": "value",
+                "bytes": 12,
+                "hint": "hi",
+                "example": "ex",
+            }))
+        );
+        assert_eq!(merged.admin_envelope()["error"]["details"]["hint"], "hi");
+        // Data-plane envelopes stay unchanged: no details key.
+        let openai = merged.openai_envelope();
+        assert!(openai["error"].get("details").is_none());
+        let anthropic = merged.anthropic_envelope();
+        assert!(anthropic["error"].get("details").is_none());
+        let decisions = merged.decisions_envelope();
+        assert!(decisions["error"].get("details").is_none());
+    }
+
+    #[test]
+    fn invalid_field_and_install_failed_helpers() {
+        let invalid = RouterError::invalid_field("model", "missing");
+        assert_eq!(invalid.kind, ErrorKind::InvalidRequest);
+        assert_eq!(invalid.status, 400);
+        assert_eq!(invalid.details, Some(json!({ "field": "model" })));
+
+        let failed = RouterError::install_failed_hint("fetch", "boom", "retry later");
+        assert_eq!(failed.kind, ErrorKind::InstallFailed);
+        assert_eq!(failed.status, 502);
+        assert_eq!(
+            failed.details,
+            Some(json!({ "stage": "fetch", "hint": "retry later" }))
+        );
+
+        let slug = RouterError::conflict_slug("s");
+        assert!(slug.details.as_ref().unwrap()["hint"].is_string());
+        let mcp = RouterError::conflict_mcp_name("n");
+        assert!(mcp.details.as_ref().unwrap()["hint"].is_string());
     }
 
     #[test]

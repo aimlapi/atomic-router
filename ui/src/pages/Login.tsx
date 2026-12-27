@@ -2,6 +2,7 @@ import { Show, createSignal } from 'solid-js';
 import { AppLogoMark, Button, Card, Copy, Icon, KitInput, Label } from '../uikit';
 import { ApiError, checkToken, errorMessage } from '../lib/api';
 import { signIn } from '../lib/auth';
+import { DocsLink } from '../components/DocsLink';
 
 export function Login() {
   const [value, setValue] = createSignal('');
@@ -123,13 +124,16 @@ export function Login() {
             <code class="text-foreground">~/.atomic-router/admin.token</code>. Run{' '}
             <code class="text-foreground">atomic-router connect</code> in a terminal to print the live
             URLs, the exact token path and the <code class="text-foreground">cat</code> command; rotate it
-            with <code class="text-foreground">atomic-router rotate-admin-token</code>.
+            with <code class="text-foreground">atomic-router rotate-admin-token</code>.{' '}
+            <DocsLink to="adminTokenRotation">Token path &amp; rotation →</DocsLink>{' '}
+            <DocsLink to="listeners">Listeners &amp; URLs →</DocsLink>
           </p>
           <p class="mt-2 text-xs text-muted-foreground">
             The token stays in this browser's localStorage and is sent as{' '}
             <code class="text-foreground">Authorization: Bearer &lt;token&gt;</code>; a 401 returns
             here. After signing in, open <span class="font-medium text-foreground">Connect</span> for
-            copy-paste client setup (Freehand, Claude Code, Cursor, OpenAI SDK, MCP).
+            copy-paste client setup (Claude Code, Codex, Cursor, OpenCode, Hermes, Pi, Freehand, OpenAI SDK,
+            MCP).
           </p>
         </div>
       </div>

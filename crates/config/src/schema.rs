@@ -49,6 +49,7 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub paths: PathsConfig,
     pub plugins: PluginsConfig,
+    pub registries: RegistriesConfig,
     pub timeouts: TimeoutsConfig,
     pub update: UpdateConfig,
     pub limits: LimitsConfig,
@@ -58,6 +59,7 @@ pub struct Config {
     pub mcp: McpConfig,
     pub auth: AuthConfig,
     pub cors: CorsConfig,
+    pub oauth: OauthConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -116,9 +118,28 @@ impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
             default: vec![
-                "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm"
+                "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm"
                     .to_string(),
             ],
+        }
+    }
+}
+
+/// Plugin registries (D261): boot-seeded default registries and the background sync
+/// period. `default[0]` is the default registry for `registry:<plugin-id>` installs.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RegistriesConfig {
+    pub default: Vec<String>,
+    /// Background re-check period in seconds; `0` = manual only, else `3600..=604800`.
+    pub sync_interval_s: i64,
+}
+
+impl Default for RegistriesConfig {
+    fn default() -> Self {
+        Self {
+            default: vec!["github:aimlapi/atomic-router-plugins".to_string()],
+            sync_interval_s: 21600,
         }
     }
 }
@@ -143,6 +164,8 @@ pub struct TimeoutsConfig {
     pub describe_ms: i64,
     pub install_ms: i64,
     pub sync_ms: i64,
+    /// Plugin registry index sync timeout in ms (`1000..=120000`, D261).
+    pub registry_sync_ms: i64,
     /// Host `http-fetch` connect timeout in ms (`0` = disabled, D248).
     pub connect_ms: i64,
     /// Honour the opt-in `x-atomic-router-*-ms` per-request timeout headers (D248).
@@ -161,7 +184,7 @@ pub const KEEPALIVE_MAX_MS: i64 = 300_000;
 impl TimeoutsConfig {
     /// Every time timeout as `(key, value, max)` for validation and naming (`max` is the
     /// 30-day ceiling in the key's own unit; `_s` keys are seconds, the rest ms, D248).
-    pub fn entries(&self) -> [(&'static str, i64, i64); 16] {
+    pub fn entries(&self) -> [(&'static str, i64, i64); 17] {
         [
             ("keepalive_ms", self.keepalive_ms, KEEPALIVE_MAX_MS),
             ("first_event_ms", self.first_event_ms, MAX_TIMEOUT_MS),
@@ -178,6 +201,7 @@ impl TimeoutsConfig {
             ("describe_ms", self.describe_ms, MAX_TIMEOUT_MS),
             ("install_ms", self.install_ms, MAX_TIMEOUT_MS),
             ("sync_ms", self.sync_ms, MAX_TIMEOUT_MS),
+            ("registry_sync_ms", self.registry_sync_ms, MAX_TIMEOUT_MS),
             ("connect_ms", self.connect_ms, MAX_TIMEOUT_MS),
         ]
     }
@@ -201,6 +225,7 @@ impl Default for TimeoutsConfig {
             describe_ms: 5000,
             install_ms: 30000,
             sync_ms: 180000,
+            registry_sync_ms: 15000,
             connect_ms: 10000,
             allow_request_override: false,
         }
@@ -217,6 +242,9 @@ pub struct UpdateConfig {
     pub enabled: bool,
     /// Background check period in seconds (`0` = manual check only; else `3600..=604800`).
     pub check_interval_s: i64,
+    /// Periodic plugin update check period in seconds (`0` = manual
+    /// `POST /plugins/updates/check` only; else `3600..=604800`; D265).
+    pub plugin_check_interval_s: i64,
     /// `"stable"` (default, release-tag web redirect) or `"prerelease"` (GitHub REST list).
     pub channel: String,
     /// `owner/name` of the GitHub repository.
@@ -234,6 +262,7 @@ impl Default for UpdateConfig {
         Self {
             enabled: true,
             check_interval_s: 86400,
+            plugin_check_interval_s: 21600,
             channel: "stable".to_string(),
             repo: "aimlapi/atomic-router".to_string(),
             update_plugins: true,
@@ -263,6 +292,22 @@ pub struct LimitsConfig {
     pub budget_usd: f64,
     /// Budget window: `day` (UTC), `month` (UTC) or `total` (all retained records).
     pub budget_period: String,
+    /// LRU byte cap on cached `module.wasm` bytes (`0` = unlimited, D267/D269).
+    pub wasm_bytes_cache_mib: i64,
+    /// LRU count cap on compiled components (`0` = unlimited, D267/D269).
+    pub component_cache_max: i64,
+    /// LRU byte cap on compiled component `size_bytes` (`0` = unlimited, D267/D269).
+    pub component_cache_bytes_mib: i64,
+    /// Wasmtime on-disk precompiled cache under `<managed_dir>/cache/wasmtime` (D267).
+    pub precompiled_cache: bool,
+    /// On-disk precompiled cache soft limit in MiB (`0` = disabled, D269).
+    pub precompiled_cache_mib: i64,
+    /// Background descriptor sweep period in seconds (`0` = off, D268).
+    pub descriptor_sweep_interval_s: i64,
+    /// Max concurrent background `sync()` calls and descriptor sweeps (D268).
+    pub catalog_sync_concurrency: i64,
+    /// Wasmtime pooling allocator; off until the N=1000 benchmark wins (D269).
+    pub wasm_pooling: bool,
 }
 
 impl Default for LimitsConfig {
@@ -281,6 +326,14 @@ impl Default for LimitsConfig {
             rate_limit_rpm: 0,
             budget_usd: 0.0,
             budget_period: "month".to_string(),
+            wasm_bytes_cache_mib: 128,
+            component_cache_max: 128,
+            component_cache_bytes_mib: 256,
+            precompiled_cache: true,
+            precompiled_cache_mib: 512,
+            descriptor_sweep_interval_s: 300,
+            catalog_sync_concurrency: 4,
+            wasm_pooling: false,
         }
     }
 }
@@ -348,6 +401,29 @@ impl Default for TelemetryConfig {
         Self {
             retention_days: 30,
             analytics_retention_days: 400,
+        }
+    }
+}
+
+/// Host-managed OAuth settings (D271): browser launch, authorization-code flow lifetime,
+/// refresh skew, and the loopback callback override (`""` = the admin listener's
+/// `/oauth/callback` on its bound port).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OauthConfig {
+    pub open_browser: bool,
+    pub flow_timeout_s: i64,
+    pub refresh_skew_s: i64,
+    pub redirect_uri: String,
+}
+
+impl Default for OauthConfig {
+    fn default() -> Self {
+        Self {
+            open_browser: true,
+            flow_timeout_s: 600,
+            refresh_skew_s: 60,
+            redirect_uri: String::new(),
         }
     }
 }
@@ -422,6 +498,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("database", &["path"]),
     ("paths", &["managed_dir"]),
     ("plugins", &["default"]),
+    ("registries", &["default", "sync_interval_s"]),
     (
         "timeouts",
         &[
@@ -440,6 +517,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "describe_ms",
             "install_ms",
             "sync_ms",
+            "registry_sync_ms",
             "connect_ms",
             "allow_request_override",
         ],
@@ -449,6 +527,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
         &[
             "enabled",
             "check_interval_s",
+            "plugin_check_interval_s",
             "channel",
             "repo",
             "update_plugins",
@@ -472,12 +551,29 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "rate_limit_rpm",
             "budget_usd",
             "budget_period",
+            "wasm_bytes_cache_mib",
+            "component_cache_max",
+            "component_cache_bytes_mib",
+            "precompiled_cache",
+            "precompiled_cache_mib",
+            "descriptor_sweep_interval_s",
+            "catalog_sync_concurrency",
+            "wasm_pooling",
         ],
     ),
     ("tools", &["merge", "merge_max"]),
     ("telemetry", &["retention_days", "analytics_retention_days"]),
     ("system_prompt", &["enabled", "text", "mcp_url"]),
     ("mcp", &["reveal_secrets", "allowed_hosts", "require_token"]),
+    (
+        "oauth",
+        &[
+            "open_browser",
+            "flow_timeout_s",
+            "refresh_skew_s",
+            "redirect_uri",
+        ],
+    ),
     ("auth", &["data_tokens"]),
     ("cors", &["allowed_origins"]),
 ];
@@ -558,13 +654,16 @@ fn expected_type(key: &str) -> Expected {
     match key {
         "data" | "mcp" | "admin" | "path" | "managed_dir" | "text" | "mcp_url" | "merge"
         | "budget_period" | "channel" | "repo" | "minisign_pubkey" | "endpoint" | "key"
-        | "format" => Expected::String,
+        | "format" | "redirect_uri" => Expected::String,
         "budget_usd" => Expected::Number,
         "enabled"
         | "reveal_secrets"
         | "require_token"
         | "update_plugins"
-        | "allow_request_override" => Expected::Bool,
+        | "allow_request_override"
+        | "open_browser"
+        | "precompiled_cache"
+        | "wasm_pooling" => Expected::Bool,
         "default" | "allowed_hosts" | "data_tokens" | "allowed_origins" => Expected::StringArray,
         _ => Expected::Integer,
     }
@@ -590,6 +689,35 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
                 format!("must be 0 or in {KEEPALIVE_MIN_MS}..={KEEPALIVE_MAX_MS}, got {value}"),
             ));
         }
+        if key == "registry_sync_ms" && !(1000..=120_000).contains(&value) {
+            return Err(ConfigError::new(
+                "timeouts.registry_sync_ms",
+                format!("must be in 1000..=120000, got {value}"),
+            ));
+        }
+    }
+
+    let oauth = &config.oauth;
+    if !(60..=3600).contains(&oauth.flow_timeout_s) {
+        return Err(ConfigError::new(
+            "oauth.flow_timeout_s",
+            format!("must be in 60..=3600, got {}", oauth.flow_timeout_s),
+        ));
+    }
+    if !(0..=600).contains(&oauth.refresh_skew_s) {
+        return Err(ConfigError::new(
+            "oauth.refresh_skew_s",
+            format!("must be in 0..=600, got {}", oauth.refresh_skew_s),
+        ));
+    }
+    if !oauth.redirect_uri.is_empty() && !valid_oauth_redirect_uri(&oauth.redirect_uri) {
+        return Err(ConfigError::new(
+            "oauth.redirect_uri",
+            format!(
+                "must be empty, https://, or http://127.0.0.1:<port>/…, got {:?}",
+                oauth.redirect_uri
+            ),
+        ));
     }
 
     let update = &config.update;
@@ -614,6 +742,17 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
             format!(
                 "must be 0 or in 3600..=604800, got {}",
                 update.check_interval_s
+            ),
+        ));
+    }
+    if update.plugin_check_interval_s != 0
+        && !(3600..=604800).contains(&update.plugin_check_interval_s)
+    {
+        return Err(ConfigError::new(
+            "update.plugin_check_interval_s",
+            format!(
+                "must be 0 or in 3600..=604800, got {}",
+                update.plugin_check_interval_s
             ),
         ));
     }
@@ -683,6 +822,39 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::new(
             "limits.budget_usd",
             format!("must be a finite number >= 0, got {}", limits.budget_usd),
+        ));
+    }
+    for (key, value) in [
+        ("wasm_bytes_cache_mib", limits.wasm_bytes_cache_mib),
+        ("component_cache_max", limits.component_cache_max),
+        (
+            "component_cache_bytes_mib",
+            limits.component_cache_bytes_mib,
+        ),
+        ("precompiled_cache_mib", limits.precompiled_cache_mib),
+    ] {
+        if value < 0 {
+            return Err(ConfigError::new(
+                format!("limits.{key}"),
+                format!("must be >= 0, got {value}"),
+            ));
+        }
+    }
+    if limits.descriptor_sweep_interval_s != 0
+        && !(30..=86400).contains(&limits.descriptor_sweep_interval_s)
+    {
+        return Err(ConfigError::new(
+            "limits.descriptor_sweep_interval_s",
+            format!(
+                "must be 0 or in 30..=86400, got {}",
+                limits.descriptor_sweep_interval_s
+            ),
+        ));
+    }
+    if !(1..=64).contains(&limits.catalog_sync_concurrency) {
+        return Err(ConfigError::new(
+            "limits.catalog_sync_concurrency",
+            format!("must be in 1..=64, got {}", limits.catalog_sync_concurrency),
         ));
     }
     if !matches!(limits.budget_period.as_str(), "day" | "month" | "total") {
@@ -793,6 +965,21 @@ pub fn validate(config: &Config) -> Result<(), ConfigError> {
         return Err(ConfigError::new(
             "paths.managed_dir",
             format!("must be absolute or ~-rooted, got {managed:?}"),
+        ));
+    }
+    for (i, id) in config.registries.default.iter().enumerate() {
+        if atomic_router_shared::naming::parse_registry_id(id).is_none() {
+            return Err(ConfigError::new(
+                "registries.default",
+                format!("entry {i} is not a registry id: {id:?}"),
+            ));
+        }
+    }
+    let sync_interval_s = config.registries.sync_interval_s;
+    if sync_interval_s != 0 && !(3600..=604800).contains(&sync_interval_s) {
+        return Err(ConfigError::new(
+            "registries.sync_interval_s",
+            format!("must be 0 or in 3600..=604800, got {sync_interval_s}"),
         ));
     }
     for (i, id) in config.plugins.default.iter().enumerate() {
@@ -1026,6 +1213,9 @@ fn parse_listen(value: &str) -> Result<(&str, u16), String> {
 }
 
 fn valid_plugin_id(id: &str) -> bool {
+    if id.starts_with("registry:") {
+        return atomic_router_shared::naming::parse_registry_source(id).is_some();
+    }
     if let Some(rest) = id.strip_prefix("github:") {
         let mut parts = rest.split(':');
         let (Some(repo_path), Some(tag), Some(asset), None) =
@@ -1046,9 +1236,81 @@ fn valid_plugin_id(id: &str) -> bool {
     }
 }
 
+/// `[oauth] redirect_uri`: empty, an `https://` URL, or a loopback `http://` URL
+/// (`127.0.0.1`, `localhost`, `[::1]`) with a path.
+fn valid_oauth_redirect_uri(value: &str) -> bool {
+    if value.chars().any(char::is_whitespace) || value.contains('#') {
+        return false;
+    }
+    if let Some(rest) = value.strip_prefix("https://") {
+        return !rest.is_empty() && rest.contains('/');
+    }
+    let Some(rest) = value
+        .strip_prefix("http://127.0.0.1")
+        .or_else(|| value.strip_prefix("http://localhost"))
+        .or_else(|| value.strip_prefix("http://[::1]"))
+    else {
+        return false;
+    };
+    let Some((port, path)) = rest.split_once('/') else {
+        return false;
+    };
+    let port = port.strip_prefix(':').unwrap_or("");
+    if !port.is_empty() && port.parse::<u16>().is_err() {
+        return false;
+    }
+    !path.is_empty()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn registries_config_defaults_and_bounds() {
+        let config = Config::default();
+        assert_eq!(
+            config.registries.default,
+            vec!["github:aimlapi/atomic-router-plugins".to_string()]
+        );
+        assert_eq!(config.registries.sync_interval_s, 21600);
+        assert_eq!(config.timeouts.registry_sync_ms, 15000);
+        let parsed = parse_toml(
+            "[registries]\ndefault = [\"aimlapi/atomic-router-plugins\", \"https://github.com/o/r\"]\nsync_interval_s = 3600\n[timeouts]\nregistry_sync_ms = 1000\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.registries.default.len(), 2);
+        assert_eq!(parsed.registries.sync_interval_s, 3600);
+        assert_eq!(parsed.timeouts.registry_sync_ms, 1000);
+        let parsed = parse_toml("[registries]\nsync_interval_s = 0\n").unwrap();
+        assert_eq!(parsed.registries.sync_interval_s, 0);
+        let err = parse_toml("[registries]\ndefault = [\"not a registry\"]\n").unwrap_err();
+        assert!(err.to_string().contains("registries.default"), "{err}");
+        let err = parse_toml("[registries]\nsync_interval_s = 10\n").unwrap_err();
+        assert!(
+            err.to_string().contains("registries.sync_interval_s"),
+            "{err}"
+        );
+        let err = parse_toml("[registries]\nbogus = 1\n").unwrap_err();
+        assert!(err.to_string().contains("registries.bogus"), "{err}");
+        let err = parse_toml("[timeouts]\nregistry_sync_ms = 999\n").unwrap_err();
+        assert!(
+            err.to_string().contains("timeouts.registry_sync_ms"),
+            "{err}"
+        );
+        let err = parse_toml("[timeouts]\nregistry_sync_ms = 120001\n").unwrap_err();
+        assert!(
+            err.to_string().contains("timeouts.registry_sync_ms"),
+            "{err}"
+        );
+        let parsed = parse_toml(
+            "[plugins]\ndefault = [\"registry:fal\", \"registry:aimlapi/atomic-router-plugins:jobs\"]\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.plugins.default.len(), 2);
+        let err = parse_toml("[plugins]\ndefault = [\"registry:Bad\"]\n").unwrap_err();
+        assert!(err.to_string().contains("plugins.default"), "{err}");
+    }
 
     #[test]
     fn default_toml_matches_default_config() {
@@ -1345,9 +1607,34 @@ mod tests {
     #[test]
     fn default_plugin_list_is_only_the_aimlapi_plugin() {
         let config = parse_toml(DEFAULT_CONFIG).unwrap();
-        let expected = ["github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm"];
+        let expected = ["github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm"];
         assert_eq!(config.plugins.default, expected);
         assert_eq!(config.plugins.default, PluginsConfig::default().default);
+    }
+
+    #[test]
+    fn oauth_config_defaults_and_validation() {
+        let config = Config::default();
+        assert!(config.oauth.open_browser);
+        assert_eq!(config.oauth.flow_timeout_s, 600);
+        assert_eq!(config.oauth.refresh_skew_s, 60);
+        assert_eq!(config.oauth.redirect_uri, "");
+        let parsed = parse_toml(
+            "[oauth]\nopen_browser = false\nflow_timeout_s = 120\nrefresh_skew_s = 0\nredirect_uri = \"https://example.com/cb\"\n",
+        )
+        .unwrap();
+        assert!(!parsed.oauth.open_browser);
+        assert_eq!(parsed.oauth.flow_timeout_s, 120);
+        assert_eq!(parsed.oauth.redirect_uri, "https://example.com/cb");
+        assert!(parse_toml("[oauth]\nflow_timeout_s = 59\n").is_err());
+        assert!(parse_toml("[oauth]\nflow_timeout_s = 3601\n").is_err());
+        assert!(parse_toml("[oauth]\nrefresh_skew_s = 601\n").is_err());
+        assert!(parse_toml("[oauth]\nredirect_uri = \"http://example.com/cb\"\n").is_err());
+        assert!(
+            parse_toml("[oauth]\nredirect_uri = \"http://127.0.0.1:8789/oauth/callback\"\n")
+                .is_ok()
+        );
+        assert!(parse_toml("[oauth]\nbogus = 1\n").is_err());
     }
 
     #[test]
@@ -1493,6 +1780,7 @@ mod tests {
         let update = UpdateConfig::default();
         assert!(update.enabled);
         assert_eq!(update.check_interval_s, 86400);
+        assert_eq!(update.plugin_check_interval_s, 21600);
         assert_eq!(update.channel, "stable");
         assert_eq!(update.repo, "aimlapi/atomic-router");
         assert!(update.update_plugins);
@@ -1525,6 +1813,13 @@ mod tests {
         assert_eq!(parsed.update.check_interval_s, 604800);
         let parsed = parse_toml("[update]\ncheck_interval_s = 3600\n").unwrap();
         assert_eq!(parsed.update.check_interval_s, 3600);
+
+        let parsed = parse_toml("[update]\nplugin_check_interval_s = 0\n").unwrap();
+        assert_eq!(parsed.update.plugin_check_interval_s, 0);
+        let parsed = parse_toml("[update]\nplugin_check_interval_s = 3600\n").unwrap();
+        assert_eq!(parsed.update.plugin_check_interval_s, 3600);
+        let parsed = parse_toml("[update]\nplugin_check_interval_s = 604800\n").unwrap();
+        assert_eq!(parsed.update.plugin_check_interval_s, 604800);
     }
 
     #[test]
@@ -1549,6 +1844,14 @@ mod tests {
             let err = parse_toml(&format!("[update]\ncheck_interval_s = {bad}\n")).unwrap_err();
             assert!(
                 err.to_string().contains("update.check_interval_s"),
+                "{bad}: {err}"
+            );
+        }
+        for bad in [-1, 1, 3599, 604801] {
+            let err =
+                parse_toml(&format!("[update]\nplugin_check_interval_s = {bad}\n")).unwrap_err();
+            assert!(
+                err.to_string().contains("update.plugin_check_interval_s"),
                 "{bad}: {err}"
             );
         }

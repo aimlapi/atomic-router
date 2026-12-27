@@ -1,9 +1,11 @@
+import { A } from '@solidjs/router';
 import { Show, createResource, createSignal } from 'solid-js';
 import { Badge, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorState, Icon } from '../uikit';
-import { adminApi, errorMessage } from '../lib/api';
+import { adminApi, errorText } from '../lib/api';
+import { DocsLink } from './DocsLink';
 import { formatRelative } from '../lib/format';
 import { formatLocalTimestamp } from '../lib/time';
-import { safeReleaseUrl, updateStatusColor } from '../lib/update';
+import { safeReleaseUrl, updateAllLabel, updateStatusColor } from '../lib/update';
 import { toast } from '../lib/toast';
 
 /** Settings / About area: router version, last check, and manual `POST /update/check`. */
@@ -11,6 +13,53 @@ export function UpdateAboutCard() {
   const [info, { mutate, refetch }] = createResource(async () => await adminApi.update.info());
   const [checking, setChecking] = createSignal(false);
   const [restoring, setRestoring] = createSignal(false);
+  const [pluginUpdates, { mutate: mutatePlugins, refetch: refetchPlugins }] = createResource(async () => {
+    try {
+      return await adminApi.plugins.updates();
+    } catch {
+      return null;
+    }
+  });
+  const [checkingPlugins, setCheckingPlugins] = createSignal(false);
+  const [updatingPlugins, setUpdatingPlugins] = createSignal(false);
+
+  const checkPlugins = async () => {
+    setCheckingPlugins(true);
+    try {
+      const next = await adminApi.plugins.updatesCheck();
+      mutatePlugins(next);
+      if (!next.enabled) toast.info('Automatic plugin update checks are disabled in config');
+      else if (next.available_count > 0) toast.info(`${next.available_count} plugin update(s) available`);
+      else toast.success('All plugins are up to date');
+    } catch (err) {
+      toast.error(errorText(err));
+      void refetchPlugins();
+    } finally {
+      setCheckingPlugins(false);
+    }
+  };
+
+  const updateAllPlugins = async () => {
+    setUpdatingPlugins(true);
+    try {
+      const result = await adminApi.plugins.updateAll();
+      if (result.failed_count > 0) {
+        const failed = result.results.filter((item) => item.status === 'failed');
+        toast.error(
+          `Updated ${result.updated_count} plugin(s), ${result.failed_count} failed` +
+            (failed[0]?.error ? ` — ${failed[0].error.message}` : ''),
+        );
+      } else {
+        toast.success(`Updated ${result.updated_count} plugin(s)`);
+      }
+      await refetchPlugins();
+    } catch (err) {
+      toast.error(errorText(err));
+      void refetchPlugins();
+    } finally {
+      setUpdatingPlugins(false);
+    }
+  };
 
   const check = async () => {
     setChecking(true);
@@ -22,7 +71,7 @@ export function UpdateAboutCard() {
       else if (next.status === 'error' && next.last_error) toast.error(next.last_error.message);
       else toast.success('You are on the latest version');
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       void refetch();
     } finally {
       setChecking(false);
@@ -40,7 +89,7 @@ export function UpdateAboutCard() {
           : 'Skipped version cleared — this version is offered again',
       );
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       void refetch();
     } finally {
       setRestoring(false);
@@ -54,7 +103,7 @@ export function UpdateAboutCard() {
           <CardTitle>About &amp; updates</CardTitle>
           <CardDescription class="mt-1.5">
             Router version, update channel and the last automatic update check. Updates never restart the router
-            without confirmation.
+            without confirmation. <DocsLink to="updates">Updates →</DocsLink> <DocsLink to="releaseSigning">Signing →</DocsLink>
           </CardDescription>
         </div>
         <Button variant="outline" size="sm" loading={checking()} onClick={() => void check()}>
@@ -163,6 +212,51 @@ export function UpdateAboutCard() {
             </div>
           )}
         </Show>
+        <div class="mt-4 flex flex-col gap-2 rounded-lg border border-border bg-muted/30 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+          <div class="min-w-0 text-sm">
+            <span class="font-medium text-foreground">Plugin updates</span>{' '}
+            <Show
+              when={pluginUpdates()}
+              fallback={<span class="text-xs text-muted-foreground">unavailable</span>}
+            >
+              {(value) => (
+                <span class="text-xs text-muted-foreground">
+                  {value().available_count} available
+                  <Show when={value().incompatible_count > 0}> · {value().incompatible_count} incompatible</Show>
+                  {' · '}
+                  {value().checked_at ? `last checked ${formatRelative(Date.parse(value().checked_at!))}` : 'never checked'}
+                  <Show when={!value().enabled}> · auto checks off</Show>
+                </span>
+              )}
+            </Show>
+            <div class="mt-0.5 text-xs">
+              <DocsLink to="pluginUpdates">Plugin updates →</DocsLink>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="xs"
+              loading={checkingPlugins()}
+              onClick={() => void checkPlugins()}
+            >
+              <Icon name="ph:arrow-clockwise" />
+              Check plugins
+            </Button>
+            <Show when={(pluginUpdates()?.available_count ?? 0) > 0}>
+              <Button size="xs" loading={updatingPlugins()} onClick={() => void updateAllPlugins()}>
+                <Icon name="ph:arrow-fat-up" />
+                {updateAllLabel(pluginUpdates()!.available_count)}
+              </Button>
+            </Show>
+            <A
+              href="/plugins"
+              class="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-brand hover:underline"
+            >
+              Open Plugins →
+            </A>
+          </div>
+        </div>
         <Show when={info.loading && !info()}>
           <div class="h-16 animate-pulse rounded-lg bg-muted" />
         </Show>

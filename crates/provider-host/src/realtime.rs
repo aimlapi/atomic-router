@@ -149,12 +149,12 @@ impl ProviderHost {
         deadline: Option<Duration>,
     ) -> Result<RealtimeSession, HostError> {
         let open_deadline = deadline.map(|deadline| tokio::time::Instant::now() + deadline);
-        let compiled = self.compile(plugin_key, wasm)?;
+        let compiled = self.compile_bytes(plugin_key, wasm).await?;
         let pre = compiled.pre.clone().ok_or_else(|| {
             HostError::Protocol("component is not typed by the provider contract".to_string())
         })?;
         // D102: the settings snapshot is taken when the invocation starts, before queueing.
-        let snapshot = self.settings.snapshot(plugin_key);
+        let snapshot = self.snapshot_with_oauth(plugin_key).await;
         let permit = match open_deadline {
             Some(deadline) => match tokio::time::timeout_at(deadline, self.pool.acquire()).await {
                 Ok(permit) => permit,

@@ -36,7 +36,7 @@ sequenceDiagram
 
     Ad->>Ctl: plugins_install(source)
     Ctl->>Ctl: fetch GitHub asset (≤64 MiB) or copy local .wasm · sha256
-    Ctl->>H: instantiate (component type atomic-router:provider@0.3.0 exact) · describe() (describe_ms)
+    Ctl->>H: instantiate (component type atomic-router:provider@0.4.0 exact) · describe() (describe_ms)
     H->>P: describe()
     P-->>H: descriptor
     alt wrong contract / type
@@ -66,10 +66,10 @@ sequenceDiagram
 ## Failure paths
 
 - **Wrong contract (package version or `describe().contract` not exactly
-  `atomic-router:provider@0.3.0`, D84, D147, D257)**: install copies the module, persists a
-  plugin record with `status = 'incompatible'`, an actionable `status_error` (a pre-0.3.0
-  wasm must be rebuilt/refreshed — v0.3.1 plugins are refreshed by `[update]
-  update_plugins` from this repo's old tag), `hosts = '[]'`, `described_at = 0`, no catalog
+  `atomic-router:provider@0.4.0`, D84, D147, D257, D270)**: install copies the module, persists a
+  plugin record with `status = 'incompatible'`, an actionable `status_error` (a 0.3.0
+  wasm must be rebuilt/refreshed — the default aimlapi plugin is refreshed by `[update]
+  update_plugins` from this repo's old tag, the other eight by registry reinstall/update), `hosts = '[]'`, `described_at = 0`, no catalog
   rows, `install()` not run; reinstall (update) replaces it. **Invalid
   descriptor/skill**: 400 `invalid_descriptor` / `invalid_skill` (`details.errors`), or 409
   `conflict` for a reserved name / same-descriptor `mcp_name` collision; on install,
@@ -136,3 +136,48 @@ sequenceDiagram
   the caller, which decides.
 - **Remove**: 409 `conflict` with `details.dependents` unless `force=true`; forced removal
   leaves dependents installed with `missing_dependencies`.
+
+## v0.5.0 additions (best-effort, D51): registry install, plugin update, lazy boot, OAuth
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Ad as Admin (REST / MCP)
+    participant Ctl as control (plugins · registries · plugin_updates · oauth)
+    participant Reg as registry index (GitHub raw/HEAD)
+    participant H as provider_host
+    participant O as crates/oauth
+    participant S as store
+
+    Note over Ctl: boot: seed [registries] default (github:aimlapi/atomic-router-plugins) · seed registry table (0007) · sync when stale (IF-NONE-MATCH → 304 / 2xx index, ≤1 MiB, schema 1, ≤256 entries)
+    Ad->>Ctl: plugins_install(source = registry:<id> | URL | file:/abs | alias, replace?)
+    Ctl->>Reg: index sync when stale (registry_sync_ms) — cached index fallback offline
+    Reg-->>Ctl: index entry (version, asset, sha256, size_bytes, contract, min_router_version, dependencies)
+    Ctl->>Ctl: contract gate (409 conflict contract_incompatible / router_version_too_old)
+    Ctl->>Ctl: fetch derived github:<registry repo>:<version>:<asset> · verify sha256/size (502 stage=verify)
+    Ctl->>S: install dependencies (expected sha map) · install plugin · registry_id · replace: move settings/prices//data
+    Ctl->>H: compile_async → cache → describe() → write descriptor_json/descriptor_hash (0010)
+
+    Note over Ctl: [update] plugin_check_interval_s (6 h, 0 manual, enabled=false disables): registry index is the version source (1 ETag GET), github: → /releases/latest cached in plugin_source_tags, local: never; offered when newer + exact contract + min_router_version <= current
+    Ad->>Ctl: admin_plugins_updates_check → rows in plugin_updates (compatible, incompatibility) · admin_plugins_update(id) / update_all (DTO order, rollback on failure; Plugin.update)
+    Ad->>Ctl: admin_plugin_oauth_start(id) — descriptor.oauth (oauth_configs, D280) → discovery (9728→8414) → DCR (7591) → PKCE S256 + state
+    Ctl->>O: start flow (oauth_flows) · browser open (unless ATOMIC_ROUTER_NO_BROWSER=1 / [oauth] open_browser=false)
+    O->>S: pending flow (state, code_verifier, expires_at)
+    Note over O: GET /oauth/callback on admin listener (no bearer): state + iss check → token exchange → oauth_grants (access/refresh/expires_at) → HTML only
+    O->>H: settings snapshot injects get_setting("oauth") = current access token; single-flight refresh before expiry (refresh_skew_s), rotation persisted; needs_reauth on invalid_grant
+    Ad->>Ctl: admin_plugin_oauth_status (lazy device poll) / complete {redirect_url} / disconnect (revoke + delete)
+
+    Note over H: lazy boot: snapshot_valid (descriptor hash, module sha256, contract) → restore catalog with no compile; stale/missing → descriptor sweep (descriptor_sweep_interval_s, catalog_sync_concurrency); due-time sync from plugins_due_sync; caches bounded LRU + precompiled cache under <managed_dir>/cache/wasmtime
+```
+
+- **Registry install**: source grammar and errors in `data-shapes.md` §6; index schema and
+  trust in `docs/registry.md`; `replace` migrates an installed plugin (settings values,
+  operator prices, `/data`). Dependency closure verifies `expected_sha256`.
+- **Plugin update**: `PluginUpdateOutcome` per plugin; update-all is dependency-first and
+  continues after a failure; settings/prices/`/data` survive; incompatible entries are
+  skipped; `enabled = false` → 409 `update_disabled`.
+- **Lazy boot / caches**: readiness compiles nothing (snapshot fast path); descriptor sweep
+  and due-time catalog sync run bounded; `[limits]` cache keys in `data-shapes.md` §2/§9.
+- **OAuth**: `crates/oauth` discovery/DCR/PKCE/state/`iss`/refresh/revocation; tokens only
+  in SQLite (0600); never returned by ops, settings (`kind: "oauth"` value `null`), records
+  or logs; `missing_setting` when no grant; `needs_reauth` on `invalid_grant`.

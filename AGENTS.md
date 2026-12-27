@@ -21,20 +21,21 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 
 | Path | What |
 | --- | --- |
-| `docs/usage.md` | User guide — connect, surfaces, MCP, media, admin, records/costs, streaming keepalive and timeouts (§13), updates (§14), usage analytics (§15), telemetry (§16), caveats. |
-| `docs/plugins.md` | Plugins — the eight shipped (aimlapi is the only default), catalogs/sync, dependencies, writing one. |
+| `docs/usage.md` | User guide — per-client connect (§2), surfaces, MCP, media, plugins/keys (§7), admin UI/API (§8, 39 ops), records/costs, timeouts/scale (§13), router updates (§14), plugin updates (§14 `#plugin-updates`), usage analytics (§15), telemetry (§16), OAuth connections (§17), caveats. |
+| `docs/plugins.md` | Plugins — the two worlds (aimlapi in this repo; 8 in the registry `aimlapi/atomic-router-plugins`), install/update/remove, registries, OAuth settings, catalogs/sync, dependencies, writing one. |
+| `docs/registry.md` | Plugin registries — `registry.json` schema 1, publishing a registry, install sources (`registry:<id>`), admin ops 30–35, caching/offline/trust. |
 | `docs/keys-needed.md` | API keys and signup links each plugin/workflow needs. |
 | `llms.txt` | LLM-facing index of docs, skills, spec and contracts. |
-| `skills/` | Bundled router skills (atomic-router, atomic-router-plugins, atomic-router-security, add-a-plugin) and plugin skills (atomic-mail, jobs). |
-| `docs/self-hosting.md` | Service mode, ports/fallback, connect, exposure, Docker, backups, logs, update signing, telemetry (planned), analytics retention. |
-| `docs/privacy.md` | Planned anonymous usage telemetry — v0.4.0 sends nothing; payload, what is never sent, opt-out, first-party collector, planned GitHub-native baseline, schema changelog. |
+| `skills/` | The four bundled router skills (atomic-router, atomic-router-plugins, atomic-router-security, add-a-plugin) — embedded in the binary, ≤ 64 KiB total; plugin skills (monid, hirebase, atomic-mail, atomic-mail-agentic, jobs) live with their provider crates in `aimlapi/atomic-router-plugins`. |
+| `docs/self-hosting.md` | Service mode, ports/fallback, connect, exposure, Docker, backups, logs, update signing, registries/updates/OAuth config, caches/lazy boot, release smoke test, telemetry (planned), analytics retention. |
+| `docs/privacy.md` | Planned anonymous usage telemetry — v0.5.0 sends nothing; payload, what is never sent, opt-out, first-party collector, planned GitHub-native baseline, schema changelog. |
 | `docs/vision.md` | Target picture — why this exists. |
 | `docs/architecture.md` | The architecture — the consolidated design. |
 | `docs/decisions.md` | Generated ADR index (`D1`, `D2`, …): pointers and status only; never hand-edit. |
-| `docs/decisions/` | ADR cluster files (`NN-<topic>.md`), append-only — the reasoning lives here. |
+| `docs/decisions/` | ADR cluster files (`NN-<topic>.md`), append-only — the reasoning lives here (D1–D281). |
 | `docs/research/` | Dated research notes; `README.md` is the index. |
 | `spec/` | Layered notes + Mermaid diagrams (L0–L4, flows) — best-effort, kept up to date (D51). Start at `spec/README.md`. |
-| `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>` (Q1–Q87 answered; new gaps get the next number). |
+| `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>` (Q1–Q87 answered; Q88–Q91 open v0.5 follow-ups; new gaps get the next number). |
 | `spec/provider-contract.md` | Provider-module contract: WIT world, descriptor, payloads, install hook. |
 | `spec/data-shapes.md` | SQLite DDL, boot config, admin ops, error envelopes, MCP specifics, pricing, defaults. |
 | `spec/security.md` | Threat model and security posture (D69). |
@@ -80,84 +81,58 @@ HOMEs, coverage output or background/test services left behind.
 
 ## Commands
 
-The eleven excluded crates (`atomic-router-provider-sdk` plus the ten wasm guest crates:
-`atomic-router-test-plugin`, `atomic-router-test-dep-plugin`,
-`atomic-router-provider-aimlapi`, `atomic-router-provider-openrouter`,
-`atomic-router-provider-fal`, `atomic-router-provider-monid`,
-`atomic-router-provider-hirebase`, `atomic-router-provider-atomic-mail`,
-`atomic-router-provider-jev`, `atomic-router-provider-jobs`) stay out of the host
-workspace commands; the ten guest crates ship wasm32-wasip2 components and
-`provider-sdk` is a thin wit-bindgen re-export with no wasm binary (they still compile and
-run unit tests on the host target; the OpenRouter, fal, Monid, Hirebase, Atomic Mail, Jev
-and Jobs crates' unit-test lines are in the sequence below).
+The **4 excluded crates** are `atomic-router-provider-sdk` plus the **3 wasm guest crates**
+(`atomic-router-test-plugin`, `atomic-router-test-dep-plugin`,
+`atomic-router-provider-aimlapi`); the 3 guests ship wasm32-wasip2 components and
+`provider-sdk` is a thin wit-bindgen re-export with no wasm binary. The other eight
+providers (`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`,
+`atomic-mail-agentic`, `jev`, `jobs`) and their SDK/WIT copy live in the plugins repo
+`aimlapi/atomic-router-plugins` (contract **0.4.0**; bump its `sdk/` + `wit/` +
+`[workspace.metadata.atomic-router].contract`/`min_router_version` in the same commit as a
+router contract bump — its CI diffs `wit/provider.wit` against the pinned router tag).
 Run in this order (`spec/implementation-plan.md` "Verification commands"):
 
 ```sh
 cargo fmt --check
-cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs --all-targets -- -D warnings
-cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi -p atomic-router-provider-openrouter -p atomic-router-provider-fal -p atomic-router-provider-monid -p atomic-router-provider-hirebase -p atomic-router-provider-atomic-mail -p atomic-router-provider-jev -p atomic-router-provider-jobs --all-targets -- -D warnings
-cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
+cargo clippy --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --all-targets -- -D warnings
+cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi --all-targets -- -D warnings
+cargo check --workspace --all-targets --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
 cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
-cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
+cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 cargo test -p atomic-router-provider-aimlapi --lib
-cargo test -p atomic-router-provider-openrouter --lib
-cargo test -p atomic-router-provider-fal --lib
-cargo test -p atomic-router-provider-monid --lib
-cargo test -p atomic-router-provider-hirebase --lib
-cargo test -p atomic-router-provider-atomic-mail --lib
-cargo test -p atomic-router-provider-jev --lib
-cargo test -p atomic-router-provider-jobs --lib
-cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi --exclude atomic-router-provider-openrouter --exclude atomic-router-provider-fal --exclude atomic-router-provider-monid --exclude atomic-router-provider-hirebase --exclude atomic-router-provider-atomic-mail --exclude atomic-router-provider-jev --exclude atomic-router-provider-jobs
+cargo test --workspace --exclude atomic-router-provider-sdk --exclude atomic-router-test-plugin --exclude atomic-router-test-dep-plugin --exclude atomic-router-provider-aimlapi
 cargo test -p atomic-router-conformance
 ```
 
-v0.4.0 anti-slop gates (D254; run alongside the sequence):
+Anti-slop gates, ADR checks and smoke (v0.4.0/v0.5.0):
 
 ```sh
 cargo machete --skip-target-dir              # unused workspace dependencies
 cargo deny check bans                        # advisories workflow; bans config deny.toml
+python3 scripts/gen-adr-index.py --check     # docs/decisions.md up to date
+python3 scripts/check-adr-refs.py --quiet    # every D<n> reference resolves
+shellcheck install.sh scripts/*.sh
+cargo build --release -p atomic-router       # required before the smoke script
+scripts/e2e-smoke.sh --binary target/release/atomic-router --plugin-wasm target/wasm32-wasip2/release/atomic_router_test_plugin.wasm --with-realtime
 ```
 
 `cargo machete` needs the `cargo-machete` binary and `cargo deny` the `cargo-deny`
 binary (CI installs both via `taiki-e/install-action`).
 
-`cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin` produces
-`target/wasm32-wasip2/release/atomic_router_test_plugin.wasm` via rustc's bundled
-`wasm-component-ld` and must run before the workspace tests (integration tests and the
-conformance kit read it). `cargo build --release --target wasm32-wasip2 -p
-atomic-router-provider-aimlapi` produces
-`target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm`;
-`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter` produces
-`target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm`;
-`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal` produces
-`target/wasm32-wasip2/release/atomic_router_provider_fal.wasm`;
-`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid` produces
-`target/wasm32-wasip2/release/atomic_router_provider_monid.wasm`;
-`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase` produces
-`target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm`;
-`cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail` produces
-`atomic_router_provider_atomic_mail.wasm`; `-p atomic-router-provider-jev` produces
-`atomic_router_provider_jev.wasm`; `-p atomic-router-provider-jobs` produces
-`atomic_router_provider_jobs.wasm`; `-p atomic-router-test-dep-plugin` produces
-`atomic_router_test_dep_plugin.wasm` (the conformance dependency fixture).
-`cargo test -p atomic-router-provider-aimlapi --lib` runs the AI/ML API provider's unit
-tests, `cargo test -p atomic-router-provider-openrouter --lib` the OpenRouter provider's unit
-tests, `cargo test -p atomic-router-provider-fal --lib` the fal provider's unit tests,
-`cargo test -p atomic-router-provider-monid --lib` the Monid provider's unit tests and
-`cargo test -p atomic-router-provider-hirebase --lib` the Hirebase provider's unit tests on the
-host target. Do not use `cargo component build`: `cargo-component` 0.21.1 cannot
-decode `wit-bindgen` 0.64.1's encoded world (D112). `cargo test -p atomic-router` runs the
-integration tests alone. The clippy lines cover all workspace targets plus the ten wasm
-guest crates on the host target (L2/M4: provider-sdk is a thin wit-bindgen re-export).
-Never invent a command that does not run.
+`cargo build --release --target wasm32-wasip2` produces
+`target/wasm32-wasip2/release/atomic_router_test_plugin.wasm` (required before the
+workspace tests — integration tests and the conformance kit read it),
+`atomic_router_test_dep_plugin.wasm` (the conformance dependency fixture) and
+`atomic_router_provider_aimlapi.wasm`; plain cargo uses rustc's bundled
+`wasm-component-ld` (do not use `cargo component build`: `cargo-component` 0.21.1 cannot
+decode `wit-bindgen` 0.64.1's encoded world, D112). `cargo test -p
+atomic-router-provider-aimlapi --lib` runs the one provider unit-test line on the host
+target. `scripts/e2e-smoke.sh` runs the built binary against the stdlib loopback stub
+(`scripts/e2e_smoke_stub.py`, zero provider traffic, 40 probes incl. realtime; `--profile
+boot` for the boot subset; CI `smoke` job and release tarball smoke, D274);
+`scripts/bench-plugins.sh 1000 100` runs the N=1000 scale benchmark. Never invent a
+command that does not run.
 
 ## Admin UI (`ui/`)
 
@@ -175,8 +150,9 @@ The second line is the v0.4.0 anti-slop gate (D254): dependency-cruiser architec
 knip dead code/dependencies and jscpd duplication.
 
 Host-workspace coverage (needs `cargo-llvm-cov`): `scripts/coverage.sh --summary-only`
-(same eleven excluded crates). CI also runs clippy `--all-targets` on the host
-workspace and the ten guest crates, the eight provider `--lib` suites and `npm run test`.
+(same 4 excluded crates). CI also runs clippy `--all-targets` on the host workspace and
+the 3 guest crates, the `provider-aimlapi --lib` line, `npm run test`, the `smoke` job
+and `cargo deny` (advisories workflow).
 
 ## Do not
 

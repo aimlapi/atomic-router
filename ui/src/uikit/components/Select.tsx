@@ -73,7 +73,7 @@ export function Select<T extends string>(props: SelectProps<T>) {
         </KSelect.Trigger>
         <KSelect.Portal>
           <KSelect.Content
-            class="kit-select-dropdown z-50 flex flex-col overflow-y-auto rounded-lg border border-border bg-popover py-1 text-popover-foreground shadow-lg outline-none"
+            class="kit-select-dropdown z-[10100] flex flex-col overflow-y-auto rounded-lg border border-border bg-popover py-1 text-popover-foreground shadow-lg outline-none"
             style={{
               width: 'var(--kb-popper-anchor-width)',
               'max-height': props.optionsMaxHeight ?? '12rem',

@@ -20,10 +20,6 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("store: {error}"))
 }
 
-fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
-    RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
-}
-
 fn record_json(row: &RequestRow, entry: Option<&str>) -> Value {
     json!({
         "id": row.id,
@@ -130,19 +126,22 @@ pub struct RecordIdArgs {
 
 fn parse_before(text: &str) -> Result<(i64, String), RouterError> {
     let (started, id) = text.split_once(':').ok_or_else(|| {
-        invalid_field(
+        RouterError::invalid_field(
             "before",
             format!("cursor must be <started_at>:<id>, got {text:?}"),
         )
     })?;
     let started_at = started.parse::<i64>().map_err(|_| {
-        invalid_field(
+        RouterError::invalid_field(
             "before",
             format!("cursor started_at must be an integer: {started:?}"),
         )
     })?;
     if id.is_empty() {
-        return Err(invalid_field("before", "cursor id must be non-empty"));
+        return Err(RouterError::invalid_field(
+            "before",
+            "cursor id must be non-empty",
+        ));
     }
     Ok((started_at, id.to_string()))
 }
@@ -156,7 +155,7 @@ fn filter_from_args(args: &RecordsListArgs) -> Result<RecordFilter, RouterError>
         Some(token) => Some(
             token
                 .parse::<RequestKind>()
-                .map_err(|error| invalid_field("kind", error))?,
+                .map_err(|error| RouterError::invalid_field("kind", error))?,
         ),
         None => None,
     };
@@ -164,7 +163,7 @@ fn filter_from_args(args: &RecordsListArgs) -> Result<RecordFilter, RouterError>
         Some(token) => Some(
             token
                 .parse::<RequestStatus>()
-                .map_err(|error| invalid_field("status", error))?,
+                .map_err(|error| RouterError::invalid_field("status", error))?,
         ),
         None => None,
     };
@@ -235,7 +234,7 @@ fn args_from_query(query: &str) -> Result<RecordsListArgs, RouterError> {
     let map = crate::router::parse_query(query);
     let limit = match map.get("limit") {
         Some(text) => Some(text.parse::<i64>().map_err(|_| {
-            invalid_field("limit", format!("`limit` must be an integer, got {text:?}"))
+            RouterError::invalid_field("limit", format!("`limit` must be an integer, got {text:?}"))
         })?),
         None => None,
     };
@@ -274,7 +273,7 @@ pub(crate) async fn csv_middleware(
     if let Some(format) = format
         && !matches!(format, "json" | "csv")
     {
-        let error = invalid_field(
+        let error = RouterError::invalid_field(
             "format",
             format!("`format` must be json or csv, got {format:?}"),
         );

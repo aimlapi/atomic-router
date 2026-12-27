@@ -1,0 +1,28 @@
+[package]
+name = "atomic-router-oauth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+atomic-router-config = { path = "../config" }
+atomic-router-provider-host = { path = "../provider-host" }
+atomic-router-shared = { path = "../shared" }
+atomic-router-store = { path = "../store" }
+base64 = { workspace = true }
+getrandom = { workspace = true }
+open = { workspace = true }
+reqwest = { workspace = true, features = ["rustls"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

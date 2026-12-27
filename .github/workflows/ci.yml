@@ -22,13 +22,6 @@ env:
     --exclude atomic-router-provider-sdk
     --exclude atomic-router-test-plugin
     --exclude atomic-router-provider-aimlapi
-    --exclude atomic-router-provider-openrouter
-    --exclude atomic-router-provider-fal
-    --exclude atomic-router-provider-monid
-    --exclude atomic-router-provider-hirebase
-    --exclude atomic-router-provider-atomic-mail
-    --exclude atomic-router-provider-jev
-    --exclude atomic-router-provider-jobs
     --exclude atomic-router-test-dep-plugin
 
 jobs:
@@ -68,7 +61,7 @@ jobs:
 
       - name: clippy guest crates (host target, all targets)
         run: |
-          cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi -p atomic-router-provider-openrouter -p atomic-router-provider-fal -p atomic-router-provider-monid -p atomic-router-provider-hirebase -p atomic-router-provider-atomic-mail -p atomic-router-provider-jev -p atomic-router-provider-jobs --all-targets -- -D warnings
+          cargo clippy -p atomic-router-test-plugin -p atomic-router-test-dep-plugin -p atomic-router-provider-aimlapi --all-targets -- -D warnings
 
       - name: cargo check
         run: cargo check --workspace --all-targets $EXCLUDES
@@ -76,34 +69,20 @@ jobs:
       - name: Build wasm plugins
         run: |
           cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
           cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 
       - name: Provider unit tests (host target)
         run: |
           cargo test -p atomic-router-provider-aimlapi --lib
-          cargo test -p atomic-router-provider-openrouter --lib
-          cargo test -p atomic-router-provider-fal --lib
-          cargo test -p atomic-router-provider-monid --lib
-          cargo test -p atomic-router-provider-hirebase --lib
-          cargo test -p atomic-router-provider-atomic-mail --lib
-          cargo test -p atomic-router-provider-jev --lib
-          cargo test -p atomic-router-provider-jobs --lib
 
-      - name: shellcheck install.sh
+      - name: shellcheck install.sh and scripts
         run: |
           if ! command -v shellcheck >/dev/null 2>&1; then
             sudo apt-get update
             sudo apt-get install -y shellcheck
           fi
-          shellcheck install.sh
+          shellcheck install.sh scripts/*.sh
 
       - uses: taiki-e/install-action@cargo-machete
 
@@ -184,15 +163,62 @@ jobs:
       - name: Build wasm plugins
         run: |
           cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
           cargo build --release --target wasm32-wasip2 -p atomic-router-test-dep-plugin
+          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
 
       - name: Coverage summary
         run: scripts/coverage.sh --summary-only
+
+  smoke:
+    name: e2e smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Free disk space
+        run: |
+          df -h /
+          sudo rm -rf /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/dotnet \
+            /usr/local/lib/android /usr/local/share/boost /usr/share/swift || true
+          df -h /
+
+      - name: Install Rust toolchain and wasm target
+        run: |
+          rustup show
+          rustup target add wasm32-wasip2
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: verify
+          cache-on-failure: true
+
+      - name: Build release binary and test-plugin wasm
+        run: |
+          cargo build --release -p atomic-router
+          cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+
+      - name: shellcheck scripts
+        run: shellcheck scripts/e2e-smoke.sh scripts/coverage.sh
+
+      - name: e2e smoke (empty network namespace)
+        run: |
+          sudo unshare -n bash -euo pipefail -c "
+            ip link set lo up
+            exec '$GITHUB_WORKSPACE/scripts/e2e-smoke.sh' \
+              --binary '$GITHUB_WORKSPACE/target/release/atomic-router' \
+              --plugin-wasm '$GITHUB_WORKSPACE/target/wasm32-wasip2/release/atomic_router_test_plugin.wasm' \
+              --with-realtime \
+              --ready-timeout 90 \
+              --require-loopback-only \
+              --out-dir '$GITHUB_WORKSPACE/smoke-out' \
+              --summary '$GITHUB_STEP_SUMMARY'"
+
+      - name: Upload smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-smoke-diagnostics
+          path: smoke-out/
+          if-no-files-found: ignore
+          retention-days: 7

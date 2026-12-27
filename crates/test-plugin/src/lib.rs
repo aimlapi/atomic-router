@@ -16,7 +16,7 @@ use atomic_router_provider_sdk::atomic_router::provider::types::*;
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.3.0";
+const CONTRACT: &str = "atomic-router:provider@0.4.0";
 const INCOMPATIBLE_CONTRACT: &str = "atomic-router:provider@0.1.0";
 const DYNAMIC_CATALOG_TTL_S: u32 = 3600;
 const DEFAULT_UPSTREAM: &str = "http://127.0.0.1:18080";
@@ -83,6 +83,23 @@ fn descriptor() -> Descriptor {
             },
         },
     ];
+    #[cfg(feature = "oauth")]
+    {
+        entries.push(Entry {
+            kind: EntryKind::Tool,
+            manifest: Manifest {
+                name: "oauth_probe".to_string(),
+                description:
+                    "Call {upstream}/mcp/probe with Authorization: Bearer <get_setting(oauth)>"
+                        .to_string(),
+                input_schema: r#"{"type":"object"}"#.to_string(),
+                output_schema: None,
+                tags: vec!["oauth".to_string(), "test".to_string()],
+                price: price(&[("calls", 0.0, 1.0)]),
+                timeout_ms: None,
+            },
+        });
+    }
     entries.extend(snapshot_entries());
     #[cfg(feature = "dep-caller")]
     {
@@ -165,6 +182,65 @@ fn descriptor() -> Descriptor {
             "sync behavior: ok | error | trap | timeout",
         ));
     }
+    #[cfg(feature = "oauth")]
+    {
+        settings.push(setting(
+            "oauth",
+            SettingKind::Oauth,
+            true,
+            None,
+            "OAuth access token (host-injected)",
+        ));
+        settings.push(setting(
+            "oauth_endpoints",
+            SettingKind::String,
+            false,
+            Some("discover"),
+            "discover | static",
+        ));
+        settings.push(setting(
+            "oauth_flow",
+            SettingKind::String,
+            false,
+            Some("authorization_code"),
+            "authorization_code | device_code | client_credentials",
+        ));
+        settings.push(setting(
+            "oauth_client_auth",
+            SettingKind::String,
+            false,
+            Some("none"),
+            "none | client_secret_post | client_secret_basic",
+        ));
+        settings.push(setting(
+            "oauth_client_id",
+            SettingKind::String,
+            false,
+            Some(""),
+            "Pre-registered client id (empty = DCR)",
+        ));
+        settings.push(setting(
+            "oauth_client_secret",
+            SettingKind::Secret,
+            false,
+            None,
+            "Client secret for confidential client auth",
+        ));
+        settings.push(setting(
+            "oauth_scopes",
+            SettingKind::String,
+            false,
+            Some("read write"),
+            "Space-joined OAuth scopes",
+        ));
+        settings.push(setting(
+            "oauth_extra_param",
+            SettingKind::String,
+            false,
+            Some(""),
+            "Extra authorize param key=value",
+        ));
+    }
     let catalog_ttl_s = if cfg!(feature = "dynamic") {
         DYNAMIC_CATALOG_TTL_S
     } else {
@@ -239,10 +315,74 @@ fn descriptor() -> Descriptor {
         ],
         #[cfg(all(feature = "dep-caller", not(feature = "dep-failure")))]
         dependencies: vec!["local:atomic_router_test_dep_plugin".to_string()],
-        #[cfg(not(any(feature = "dep-caller", feature = "dep-failure")))]
+        #[cfg(all(
+            feature = "registry-dep",
+            not(any(feature = "dep-caller", feature = "dep-failure"))
+        ))]
+        dependencies: vec!["github:o/r:atomic_router_provider_dep.wasm".to_string()],
+        #[cfg(not(any(
+            feature = "dep-caller",
+            feature = "dep-failure",
+            feature = "registry-dep"
+        )))]
         dependencies: vec![],
         catalog_ttl_s,
+        oauth: oauth_config(),
     }
+}
+
+#[cfg(feature = "oauth")]
+fn oauth_config() -> Option<OauthConfig> {
+    let upstream = upstream_url();
+    let endpoints =
+        host_api::get_setting("oauth_endpoints").unwrap_or_else(|| "discover".to_string());
+    let flow = match host_api::get_setting("oauth_flow").as_deref() {
+        Some("device_code") => OauthFlow::DeviceCode,
+        Some("client_credentials") => OauthFlow::ClientCredentials,
+        _ => OauthFlow::AuthorizationCode,
+    };
+    let client_auth = match host_api::get_setting("oauth_client_auth").as_deref() {
+        Some("client_secret_post") => OauthClientAuth::ClientSecretPost,
+        Some("client_secret_basic") => OauthClientAuth::ClientSecretBasic,
+        _ => OauthClientAuth::None,
+    };
+    let client_id = host_api::get_setting("oauth_client_id").filter(|value| !value.is_empty());
+    let scopes: Vec<String> = host_api::get_setting("oauth_scopes")
+        .unwrap_or_else(|| "read write".to_string())
+        .split_whitespace()
+        .map(str::to_string)
+        .collect();
+    let extra: Vec<(String, String)> = host_api::get_setting("oauth_extra_param")
+        .filter(|value| !value.is_empty())
+        .and_then(|value| {
+            let (key, value) = value.split_once('=')?;
+            Some(vec![(key.to_string(), value.to_string())])
+        })
+        .unwrap_or_default();
+    let static_endpoints = endpoints == "static";
+    Some(OauthConfig {
+        name: "oauth".to_string(),
+        flow,
+        scopes,
+        resource: Some(format!("{upstream}/mcp")),
+        issuer: static_endpoints.then(|| upstream.clone()),
+        authorization_endpoint: static_endpoints.then(|| format!("{upstream}/authorize")),
+        token_endpoint: static_endpoints.then(|| format!("{upstream}/token")),
+        device_authorization_endpoint: static_endpoints.then(|| format!("{upstream}/device")),
+        revocation_endpoint: static_endpoints.then(|| format!("{upstream}/revoke")),
+        registration_endpoint: static_endpoints.then(|| format!("{upstream}/register")),
+        client_id,
+        client_auth,
+        client_secret_setting: (client_auth != OauthClientAuth::None)
+            .then(|| "oauth_client_secret".to_string()),
+        redirect_uri: None,
+        extra_authorize_params: extra,
+    })
+}
+
+#[cfg(not(feature = "oauth"))]
+fn oauth_config() -> Option<OauthConfig> {
+    None
 }
 
 fn snapshot_entries() -> Vec<Entry> {
@@ -606,11 +746,42 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
     }
 
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
+        let base = upstream_url();
+        #[cfg(feature = "oauth")]
+        if call.surface == Surface::Tool && call.entry.as_deref() == Some("oauth_probe") {
+            let Some(token) =
+                host_api::get_setting("oauth").filter(|value| !value.trim().is_empty())
+            else {
+                return Err(provider_error(400, "missing_setting", "oauth"));
+            };
+            let request = host_api::HttpRequest {
+                method: "GET".to_string(),
+                url: format!("{base}/mcp/probe"),
+                headers: vec![("authorization".to_string(), format!("Bearer {token}"))],
+                body: None,
+            };
+            let response = host_api::http_fetch(&request)
+                .map_err(|error| provider_error(502, "upstream_error", error))?;
+            if !(200..300).contains(&response.status) {
+                return Err(provider_error(
+                    response.status,
+                    "upstream_error",
+                    format!("upstream returned {}", response.status),
+                ));
+            }
+            let text = String::from_utf8_lossy(&response.body).into_owned();
+            let body = serde_json::json!({
+                "schema": "atomic-router.opaque.response/v1",
+                "content": [{"type": "text", "text": text}],
+                "is_error": false,
+                "usage": {"measures": {"calls": 1}}
+            });
+            return Ok(CallResult::Complete(body.to_string().into_bytes()));
+        }
         // The required `api_key` is checked for every surface/behavior.
         if host_api::get_setting("api_key").is_none() {
             return Err(provider_error(400, "missing_setting", "api_key"));
         }
-        let base = upstream_url();
         #[cfg(feature = "dep-caller")]
         if call.surface == Surface::Tool {
             if matches!(call.entry.as_deref(), Some("call_dep") | Some("dep_echo")) {

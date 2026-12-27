@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 atomic-router-shared = { path = "../shared" }
+atomic-router-config = { path = "../config" }
 futures-util = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
 serde_json = { workspace = true }

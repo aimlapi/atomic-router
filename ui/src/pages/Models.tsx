@@ -1,8 +1,9 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
+import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { PriceEditorDialog } from '../components/PriceEditor';
 import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
-import { adminApi, errorMessage } from '../lib/api';
+import { adminApi, errorText } from '../lib/api';
 import { formatPrice, formatRelative, formatSortPrice, formatUsd } from '../lib/format';
 import { surfaceColor } from '../lib/status';
 import { toast } from '../lib/toast';
@@ -60,7 +61,7 @@ export function Models() {
       setPriceTarget(null);
       await refetch();
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       throw err;
     }
   };
@@ -72,7 +73,7 @@ export function Models() {
       toast.success(`Reset ${model.name} to the plugin price`);
       await refetch();
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
     } finally {
       setBusyKey(null);
     }
@@ -156,7 +157,8 @@ export function Models() {
           <>
             Catalog rows for standardized surfaces.{' '}
             <span class="font-medium text-foreground">{operatorCount()}</span> of {(models() ?? []).length} rows carry
-            an operator price override.
+            an operator price override. <DocsLink to="models">Models &amp; surfaces →</DocsLink>{' '}
+            <DocsLink to="records">Prices &amp; budgets →</DocsLink>
           </>
         }
         actions={

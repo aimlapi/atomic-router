@@ -23,7 +23,8 @@ export interface DialogShellProps {
   noTitle?: boolean;
 }
 
-/** Kit Dialog (z-[100000], bg-background) / Modal (z-9999, bg-card border shadow-lg) shell. */
+/** Kit Dialog (z-[10000], bg-background) / Modal (z-[10000], bg-card border shadow-lg) shell.
+ * Layer scale (D276): tooltip 9000 < dialog 10000 < popover/menu/select 10100 < toast 11000. */
 export function DialogShell(props: DialogShellProps) {
   const titleId = createUniqueId();
   const descId = createUniqueId();
@@ -83,7 +84,7 @@ export function DialogShell(props: DialogShellProps) {
         <div
           class={cn(
             'fixed inset-0 isolate flex w-screen items-center justify-center overflow-y-auto p-4',
-            modal() ? 'z-9999' : 'z-[100000]',
+            'z-[10000]',
           )}
           data-modal-root
         >

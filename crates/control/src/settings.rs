@@ -25,6 +25,7 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
 /// (data-shapes §6).
 fn setting_json(row: &SettingRow, reveal: bool) -> Value {
     let value = match (row.kind, reveal) {
+        (SettingKind::Oauth, _) => None,
         (SettingKind::Secret, false) => row.value.as_ref().map(|_| SECRET_MASK.to_string()),
         _ => row.value.clone(),
     };
@@ -86,29 +87,59 @@ impl Control {
     /// Sets the operator value of a declared setting; null clears it.
     async fn settings_set(&self, args: SettingSetArgs) -> Result<Value, RouterError> {
         let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
+        let missing_setting = || {
+            RouterError::new(
+                ErrorKind::NotFound,
+                format!("plugin {} has no setting named {:?}", plugin.id, args.name),
+            )
+            .with_details(json!({ "resource": "setting", "id": args.name, "plugin_id": plugin.id }))
+            .with_hint(format!(
+                "call admin_settings_list?plugin_id={} to list settings",
+                plugin.id
+            ))
+            .with_docs(RouterError::DOCS_USAGE)
+        };
         let existing = self
             .db
             .get_setting(&plugin.plugin_key, &args.name)
             .map_err(store_internal)?
-            .ok_or_else(|| RouterError::not_found("setting", &args.name))?;
+            .ok_or_else(missing_setting)?;
         let value: Option<String> = match &args.value {
             Value::Null => None,
             Value::String(text) => Some(text.clone()),
             _ => {
-                return Err(RouterError::new(
-                    ErrorKind::InvalidRequest,
-                    "value must be a string or null",
-                )
-                .with_field("value"));
+                return Err(
+                    RouterError::invalid_field("value", "value must be a string or null")
+                        .with_hint(
+                            "send {\"value\": \"<string>\"}, or {\"value\": null} to clear it",
+                        )
+                        .with_example("{\"value\": \"sk-…\"}")
+                        .with_docs(RouterError::DOCS_USAGE),
+                );
             }
         };
+        if existing.kind == SettingKind::Oauth && value.is_some() {
+            return Err(RouterError::new(
+                ErrorKind::InvalidRequest,
+                "oauth settings are set by connecting an account",
+            )
+            .with_field("value"));
+        }
         if let Some(text) = &value
-            && !validate_setting_value(existing.kind, text)
+            && let Err(expectation) = validate_setting_value(existing.kind, text)
         {
-            return Err(
-                RouterError::new(ErrorKind::InvalidRequest, "invalid setting value")
-                    .with_field("value"),
-            );
+            return Err(RouterError::invalid_field(
+                "value",
+                format!(
+                    "setting {:?} expects {expectation}, got {text:?}",
+                    args.name
+                ),
+            )
+            .with_hint(format!(
+                "fix the value; {{\"value\": null}} clears {:?}",
+                args.name
+            ))
+            .with_docs(RouterError::DOCS_USAGE));
         }
         let now = now_ms();
         let updated = self
@@ -116,7 +147,7 @@ impl Control {
             .set_setting_value(&plugin.plugin_key, &args.name, value.as_deref(), now)
             .map_err(store_internal)?;
         if !updated {
-            return Err(RouterError::not_found("setting", &args.name));
+            return Err(missing_setting());
         }
         // A setting change on a dynamic plugin marks its catalog TTL expired and wakes the
         // background sync loop so the new configuration is synced immediately instead of
@@ -132,7 +163,7 @@ impl Control {
             .db
             .get_setting(&plugin.plugin_key, &args.name)
             .map_err(store_internal)?
-            .ok_or_else(|| RouterError::not_found("setting", &args.name))?;
+            .ok_or_else(missing_setting)?;
         Ok(setting_json(&row, false))
     }
 }

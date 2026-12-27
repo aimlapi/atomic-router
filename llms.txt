@@ -9,22 +9,24 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 ## Skills (bundled with the router, served under `skill://router/`)
 
 - [atomic-router](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router/SKILL.md): using a running router — install, service, ports, connect, surfaces, MCP tools, admin, costs.
-- [atomic-router-plugins](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-plugins/SKILL.md): operator guide — plugins, dynamic catalogs and sync, dependencies, settings.
-- [atomic-router-security](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-security/SKILL.md): caveats and risks — client key rule and `[mcp] require_token`, 0700/0600 state, plugin sandbox, what leaves the machine.
-- [add-a-plugin](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): build and install a wasm provider plugin (contract 0.3.0, conformance kit; 0.2.0 wasms are incompatible).
+- [atomic-router-plugins](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-plugins/SKILL.md): operator guide — plugins and registries, source grammar, plugin updates, dynamic catalogs and sync, dependencies, settings, OAuth.
+- [atomic-router-security](https://github.com/aimlapi/atomic-router/blob/main/skills/atomic-router-security/SKILL.md): caveats and risks — client key rule and `[mcp] require_token`, 0700/0600 state, plugin sandbox and registry trust, OAuth token handling, what leaves the machine.
+- [add-a-plugin](https://github.com/aimlapi/atomic-router/blob/main/skills/add-a-plugin/SKILL.md): build and install a wasm provider plugin (contract 0.4.0, oauth-config, conformance kit, plugins repo; 0.3.0 wasms are incompatible).
 
 ## Docs
 
 - [README.md](https://github.com/aimlapi/atomic-router/blob/main/README.md): pitch, install, 60-second quickstart, plugins, skills, doc pointers.
-- [docs/usage.md](https://github.com/aimlapi/atomic-router/blob/main/docs/usage.md): user guide — connect/run.json, surfaces, aliases/fallback, MCP, media, admin, records/costs, streaming keepalive and timeouts, updates, usage analytics, telemetry (planned), caveats.
-- [docs/plugins.md](https://github.com/aimlapi/atomic-router/blob/main/docs/plugins.md): the eight shipped plugins (only aimlapi is a default plugin), catalogs, sync, dependencies, writing a plugin.
-- [docs/self-hosting.md](https://github.com/aimlapi/atomic-router/blob/main/docs/self-hosting.md): service mode, ports/fallback/readiness, run.json/connect, LAN sample (`require_token`), Docker, backup/restore, logs, update signing, telemetry (planned), analytics retention, uninstall.
-- [docs/privacy.md](https://github.com/aimlapi/atomic-router/blob/main/docs/privacy.md): the planned anonymous usage telemetry — v0.4.0 sends nothing; exact payload, what is never sent, opt-out, first-party collector, planned GitHub-native baseline.
+- [docs/usage.md](https://github.com/aimlapi/atomic-router/blob/main/docs/usage.md): user guide — per-client connect, surfaces, aliases/fallback, MCP, media, plugins/keys, admin UI/API (39 ops), records/costs, timeouts/scale, router updates, plugin updates, usage analytics, telemetry (planned), OAuth connections, caveats.
+- [docs/plugins.md](https://github.com/aimlapi/atomic-router/blob/main/docs/plugins.md): the plugins (aimlapi in this repo + 8 in the registry), install/update/remove, registries, OAuth settings, catalogs, sync, dependencies, writing a plugin.
+- [docs/registry.md](https://github.com/aimlapi/atomic-router/blob/main/docs/registry.md): plugin registries — index schema 1, publishing, install sources (`registry:<id>`), admin ops 30–35, caching/offline/trust.
+- [plugins repo](https://github.com/aimlapi/atomic-router-plugins): the default registry `aimlapi/atomic-router-plugins` v0.1.0 (8 providers, contract 0.4.0, vendored sdk/wit, registry-gen, registry.json).
+- [docs/self-hosting.md](https://github.com/aimlapi/atomic-router/blob/main/docs/self-hosting.md): service mode, ports/fallback/readiness, run.json/connect, LAN sample (`require_token`), Docker, backup/restore, logs, update signing, registries/updates/OAuth config, caches/lazy boot, release smoke test, telemetry (planned), analytics retention, uninstall.
+- [docs/privacy.md](https://github.com/aimlapi/atomic-router/blob/main/docs/privacy.md): the planned anonymous usage telemetry — v0.5.0 sends nothing; exact payload, what is never sent, opt-out, first-party collector, planned GitHub-native baseline.
 - [docs/keys-needed.md](https://github.com/aimlapi/atomic-router/blob/main/docs/keys-needed.md): user guide — API keys and signup links each plugin/workflow needs.
 - [docs/architecture.md](https://github.com/aimlapi/atomic-router/blob/main/docs/architecture.md): the consolidated architecture — components, invariants, surfaces, routing, administration.
 - [docs/vision.md](https://github.com/aimlapi/atomic-router/blob/main/docs/vision.md): why atomic-router exists, the problem, the target picture.
-- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): generated ADR index D1–D259 (pointers and status); entries live in `docs/decisions/`, append-only.
-- [docs/decisions/](https://github.com/aimlapi/atomic-router/tree/main/docs/decisions): ADR cluster files `NN-<topic>.md` — the decision reasoning, D1–D259.
+- [docs/decisions.md](https://github.com/aimlapi/atomic-router/blob/main/docs/decisions.md): generated ADR index D1–D281 (pointers and status); entries live in `docs/decisions/`, append-only.
+- [docs/decisions/](https://github.com/aimlapi/atomic-router/tree/main/docs/decisions): ADR cluster files `NN-<topic>.md` — the decision reasoning, D1–D281.
 - [docs/research/README.md](https://github.com/aimlapi/atomic-router/blob/main/docs/research/README.md): dated research notes behind the decisions.
 - [AGENTS.md](https://github.com/aimlapi/atomic-router/blob/main/AGENTS.md): always-on rules for coding agents — non-negotiables, doc map, verification sequence.
 - [CONTRIBUTING.md](https://github.com/aimlapi/atomic-router/blob/main/CONTRIBUTING.md): dev setup, change flow, adding a provider plugin, PRs.
@@ -42,12 +44,14 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 - [spec/security.md](https://github.com/aimlapi/atomic-router/blob/main/spec/security.md): threat model and security posture.
 - [spec/implementation-plan.md](https://github.com/aimlapi/atomic-router/blob/main/spec/implementation-plan.md): workspace layout, phases P0–P6, test plan, verification commands.
 - [spec/glossary.md](https://github.com/aimlapi/atomic-router/blob/main/spec/glossary.md): the code's names.
-- [spec/open-questions.md](https://github.com/aimlapi/atomic-router/blob/main/spec/open-questions.md): gap ledger (Q1–Q87 answered).
+- [spec/open-questions.md](https://github.com/aimlapi/atomic-router/blob/main/spec/open-questions.md): gap ledger (Q1–Q87 answered; Q88–Q91 open v0.5 follow-ups).
 
 ## Code and contracts
 
-- [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.3.0` every plugin implements.
-- Contract 0.3.0 (v0.4.0): plugins built for `0.2.0` are incompatible (`status = incompatible`); reinstall or refresh them from the v0.4.0 release assets.
+- [wit/provider.wit](https://github.com/aimlapi/atomic-router/blob/main/wit/provider.wit): the WIT world `atomic-router:provider@0.4.0` every plugin implements (setting-kind `oauth`, `oauth-config`, `descriptor.oauth`).
+- Contract 0.4.0 (v0.5.0): plugins built for `0.3.0` are incompatible (`status = incompatible`); reinstall or refresh them from the plugins repo (`aimlapi/atomic-router-plugins`) or the v0.5.0 release assets.
+- Admin ops: 39 (20 base + 4 router update + 1 analytics + 4 plugin updates + 6 registries + 4 OAuth).
+- Install sources: `https://github.com/<o>/<r>/releases/download/<tag>/<asset>`, `file:/abs/path.wasm`, aliases `github:<o>/<r>:<tag>:<asset>` and `/abs/path.wasm`, `registry:<id>` / `registry:<o>/<r>:<id>`, `…/releases/latest/download/<asset>` pinned at install.
 - [config/default.toml](https://github.com/aimlapi/atomic-router/blob/main/config/default.toml): default boot config (listeners, timeouts, limits, system prompt, MCP, auth, CORS, default plugins).
 - [ui/README.md](https://github.com/aimlapi/atomic-router/blob/main/ui/README.md): admin SPA source, pages, auth, build.
 - [crates/provider-sdk/src/lib.rs](https://github.com/aimlapi/atomic-router/blob/main/crates/provider-sdk/src/lib.rs): guest SDK for Rust plugins.
@@ -58,4 +62,5 @@ Runs on loopback with three listeners — data plane `http://127.0.0.1:8787`, MC
 - [SECURITY.md](https://github.com/aimlapi/atomic-router/blob/main/SECURITY.md): how to report a vulnerability and the posture in brief.
 - [CODE_OF_CONDUCT.md](https://github.com/aimlapi/atomic-router/blob/main/CODE_OF_CONDUCT.md): Contributor Covenant 2.1.
 - [SUPPORT.md](https://github.com/aimlapi/atomic-router/blob/main/SUPPORT.md): where to ask questions and report bugs.
-- [scripts/coverage.sh](https://github.com/aimlapi/atomic-router/blob/main/scripts/coverage.sh): host-workspace coverage via `cargo llvm-cov` (same eleven excluded crates — `atomic-router-provider-sdk` plus the ten wasm guest crates; needs `cargo-llvm-cov`).
+- [scripts/coverage.sh](https://github.com/aimlapi/atomic-router/blob/main/scripts/coverage.sh): host-workspace coverage via `cargo llvm-cov` (same 4 excluded crates — `atomic-router-provider-sdk` plus the 3 wasm guest crates; needs `cargo-llvm-cov`).
+- [scripts/e2e-smoke.sh](https://github.com/aimlapi/atomic-router/blob/main/scripts/e2e-smoke.sh): zero-provider-traffic e2e smoke of the built binary against a stdlib loopback stub (40 probes incl. realtime; CI `smoke` job and release tarball smoke).

@@ -44,6 +44,7 @@ function plugin(overrides: Partial<Plugin> = {}): Plugin {
     missing_settings: [],
     models_count: 0,
     entries_count: 0,
+    update: null,
     ...overrides,
   };
 }

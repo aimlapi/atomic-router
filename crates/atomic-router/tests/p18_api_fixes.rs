@@ -442,7 +442,7 @@ async fn p18_upstream_attribution_and_missing_setting_hint() {
         message.contains("missing required setting `api_key`"),
         "{body}"
     );
-    assert!(message.contains("admin_settings_set"), "{body}");
+    assert!(message.contains("PUT /api/v1/admin/settings/"), "{body}");
     assert!(message.contains("Plugins"), "{body}");
     let (_, response) = mcp_call(&h, "echo", json!({})).await;
     assert_eq!(response["result"]["isError"], json!(true), "{response}");
@@ -598,7 +598,12 @@ async fn p18_admin_plugin_short_refs_and_empty_body_content_type() {
     assert_eq!(status, 404, "{body}");
     assert_eq!(
         body["error"]["details"],
-        json!({"resource": "plugin", "id": "nope", "candidates": ["alpha"]}),
+        json!({
+            "resource": "plugin",
+            "id": "nope",
+            "candidates": ["alpha"],
+            "hint": "installed plugins: alpha",
+        }),
         "{body}"
     );
 
@@ -624,7 +629,12 @@ async fn p18_admin_plugin_short_refs_and_empty_body_content_type() {
     assert_eq!(status, 404, "{body}");
     assert_eq!(
         body["error"]["details"],
-        json!({"resource": "plugin", "id": "nope", "candidates": ["alpha"]}),
+        json!({
+            "resource": "plugin",
+            "id": "nope",
+            "candidates": ["alpha"],
+            "hint": "installed plugins: alpha",
+        }),
         "{body}"
     );
 
@@ -681,7 +691,12 @@ async fn p18_admin_plugin_short_refs_and_empty_body_content_type() {
     assert_eq!(status, 404, "{body}");
     assert_eq!(
         body["error"]["details"],
-        json!({"resource": "plugin", "id": "nope", "candidates": ["alpha"]}),
+        json!({
+            "resource": "plugin",
+            "id": "nope",
+            "candidates": ["alpha"],
+            "hint": "installed plugins: alpha",
+        }),
         "{body}"
     );
     let (status, body) = admin_request(&h, reqwest::Method::DELETE, "/plugins/alpha", None).await;
@@ -742,7 +757,7 @@ async fn p18_mcp_get_405_order_and_protocol_negotiation() {
     let body = parse_jsonrpc(&response.text().await.unwrap());
     assert!(body["result"]["tools"].is_array(), "{body}");
 
-    // tools/list order: search_tool first, 25 admin tools, then catalog entries.
+    // tools/list order: search_tool first, 39 admin tools (25 + 4 updates + 6 registries + 4 oauth), then catalog entries.
     let (status, list) = mcp_rpc(&h, "tools/list", json!({})).await;
     assert_eq!(status, 200, "{list}");
     let names: Vec<&str> = list["result"]["tools"]
@@ -751,15 +766,17 @@ async fn p18_mcp_get_405_order_and_protocol_negotiation() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names.len(), 28, "{names:?}");
+    assert_eq!(names.len(), 42, "{names:?}");
     assert_eq!(names[0], "search_tool");
     assert_eq!(names[1], "admin_aliases_list");
-    assert_eq!(names[20], "admin_tools_search");
-    assert_eq!(names[21], "admin_tools_set_price");
-    assert_eq!(names[22], "admin_update_apply");
-    assert_eq!(names[25], "admin_update_info");
-    assert_eq!(names[26], "local_alpha__echo");
-    assert_eq!(names[27], "local_alpha__image");
+    assert_eq!(names[20], "admin_plugins_updates");
+    assert_eq!(names[25], "admin_registries_get");
+    assert_eq!(names[28], "admin_registries_remove");
+    assert_eq!(names[35], "admin_tools_set_price");
+    assert_eq!(names[36], "admin_update_apply");
+    assert_eq!(names[39], "admin_update_info");
+    assert_eq!(names[40], "local_alpha__echo");
+    assert_eq!(names[41], "local_alpha__image");
 
     // initialize negotiation (rmcp 3.17, SEP-2567): 2025-11-25 is echoed; offering
     // 2026-07-28 (which has no initialize handshake) answers 2025-11-25.

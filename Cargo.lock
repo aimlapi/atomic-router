@@ -129,7 +129,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "atomic-router-admin-ui",
@@ -138,6 +138,7 @@ dependencies = [
  "atomic-router-control",
  "atomic-router-ingress",
  "atomic-router-mcp",
+ "atomic-router-oauth",
  "atomic-router-provider-host",
  "atomic-router-shared",
  "atomic-router-store",
@@ -151,6 +152,7 @@ dependencies = [
  "libc",
  "reqwest",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
@@ -159,12 +161,13 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
 ]
 
 [[package]]
 name = "atomic-router-admin-ui"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-control",
  "axum",
@@ -174,11 +177,12 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-catalog"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-provider-host",
  "atomic-router-shared",
  "atomic-router-store",
+ "futures-util",
  "serde_json",
  "tempfile",
  "tokio",
@@ -187,7 +191,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-config"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-shared",
  "serde",
@@ -197,7 +201,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-conformance"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-provider-host",
  "atomic-router-shared",
@@ -209,17 +213,20 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-control"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-control-macros",
+ "atomic-router-oauth",
  "atomic-router-provider-host",
  "atomic-router-shared",
  "atomic-router-store",
  "atomic-router-update",
  "axum",
+ "futures-util",
  "reqwest",
  "schemars",
+ "semver",
  "serde",
  "serde_json",
  "serde_path_to_error",
@@ -231,7 +238,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-control-macros"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "quote",
  "syn 3.0.10",
@@ -239,7 +246,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-ingress"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-provider-host",
@@ -256,7 +263,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-mcp"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-control",
@@ -275,34 +282,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "atomic-router-provider-aimlapi"
-version = "0.4.0"
+name = "atomic-router-oauth"
+version = "0.5.0"
 dependencies = [
- "atomic-router-provider-sdk",
+ "atomic-router-config",
+ "atomic-router-provider-host",
+ "atomic-router-shared",
+ "atomic-router-store",
+ "axum",
  "base64 0.23.1",
- "serde_json",
-]
-
-[[package]]
-name = "atomic-router-provider-atomic-mail"
-version = "0.4.0"
-dependencies = [
- "atomic-router-provider-sdk",
+ "getrandom 0.4.4",
+ "open",
+ "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "url",
 ]
 
 [[package]]
-name = "atomic-router-provider-fal"
-version = "0.4.0"
-dependencies = [
- "atomic-router-provider-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "atomic-router-provider-hirebase"
-version = "0.4.0"
+name = "atomic-router-provider-aimlapi"
+version = "0.5.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "base64 0.23.1",
@@ -311,8 +314,9 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-provider-host"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
+ "atomic-router-config",
  "atomic-router-shared",
  "futures-util",
  "reqwest",
@@ -325,50 +329,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "atomic-router-provider-jev"
-version = "0.4.0"
-dependencies = [
- "atomic-router-provider-sdk",
- "serde_json",
-]
-
-[[package]]
-name = "atomic-router-provider-jobs"
-version = "0.4.0"
-dependencies = [
- "atomic-router-provider-sdk",
- "base64 0.23.1",
- "serde_json",
- "sha2 0.11.3",
-]
-
-[[package]]
-name = "atomic-router-provider-monid"
-version = "0.4.0"
-dependencies = [
- "atomic-router-provider-sdk",
- "serde_json",
- "sha2 0.11.3",
-]
-
-[[package]]
-name = "atomic-router-provider-openrouter"
-version = "0.4.0"
-dependencies = [
- "atomic-router-provider-sdk",
- "serde_json",
-]
-
-[[package]]
 name = "atomic-router-provider-sdk"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "wit-bindgen 0.64.1",
 ]
 
 [[package]]
 name = "atomic-router-routing"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-catalog",
  "atomic-router-shared",
@@ -377,7 +346,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-shared"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -386,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-store"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-shared",
  "rusqlite",
@@ -399,7 +368,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-telemetry"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-provider-host",
  "atomic-router-shared",
@@ -413,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-test-dep-plugin"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -421,7 +390,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-test-plugin"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-provider-sdk",
  "serde_json",
@@ -429,7 +398,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-translation"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-shared",
  "base64 0.23.1",
@@ -439,7 +408,7 @@ dependencies = [
 
 [[package]]
 name = "atomic-router-update"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "atomic-router-config",
  "atomic-router-shared",
@@ -1715,6 +1684,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
 
 [[package]]
+name = "is-docker"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "928bae27f42bc99b60d9ac7334e3a21d10ad8f1835a4e12ec3ec0464765ed1b3"
+dependencies = [
+ "once_cell",
+]
+
+[[package]]
+name = "is-wsl"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "173609498df190136aa7dea1a91db051746d339e18476eed5ca40521f02d7aa5"
+dependencies = [
+ "is-docker",
+ "once_cell",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2075,6 +2063,16 @@ name = "once_cell_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
+
+[[package]]
+name = "open"
+version = "5.4.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8d8c8b8e725ad26404d6896eb2f064294a0a7b4f1d9120210d85544684c4ca95"
+dependencies = [
+ "is-wsl",
+ "libc",
+]
 
 [[package]]
 name = "openssl-probe"

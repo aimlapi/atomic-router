@@ -56,10 +56,15 @@ pub struct PluginRow {
     pub synced_at: i64,
     /// Last sync failure message; None when the last sync succeeded or never ran.
     pub sync_error: Option<String>,
+    /// sha256 of the canonical descriptor JSON persisted in `descriptor_json` (D268).
+    pub descriptor_hash: String,
+    /// Persisted descriptor JSON snapshot (trusted on boot when it matches the module sha,
+    /// contract and hash; D268).
+    pub descriptor_json: Option<String>,
 }
 
 impl PluginRow {
-    pub const COLUMNS: &'static str = "id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error";
+    pub const COLUMNS: &'static str = "id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at, dependencies, catalog_ttl_s, synced_at, sync_error, descriptor_hash, descriptor_json";
 
     pub fn from_row(row: &Row<'_>) -> rusqlite::Result<Self> {
         let source: String = row.get(3)?;
@@ -85,6 +90,8 @@ impl PluginRow {
             catalog_ttl_s: row.get(15)?,
             synced_at: row.get(16)?,
             sync_error: row.get(17)?,
+            descriptor_hash: row.get(18)?,
+            descriptor_json: row.get(19)?,
         })
     }
 }

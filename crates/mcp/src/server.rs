@@ -1,4 +1,4 @@
-//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 25
+//! `rmcp` `ServerHandler`: tools/list + tools/call (catalog entries, `search_tool`, the 29
 //! admin tools), skills/resources, instructions (data-shapes §6/§7, D41, D47, D63, D64,
 //! D66, D70, D90, D99, D104, D105, D247).
 
@@ -47,7 +47,9 @@ with `skills/get` and `resources/read` before using the router. Use `search_tool
 catalog tools and media entries, then `tools/call` with the registered name (or the \
 declared short name when it is unambiguous). Call `admin_update_info` to check for a newer \
 router release. If a tool result includes `update.available=true`, offer the user to apply \
-it from the Admin UI (or `admin_update_apply`).";
+it from the Admin UI (or `admin_update_apply`). Call `admin_plugins_updates` to list newer \
+contract-compatible plugin versions; `admin_plugins_update` / `admin_plugins_update_all` \
+installs them (Admin UI Plugins page has the buttons).";
 
 /// The MCP server handler: one cheap cloneable handle over the shared state.
 #[derive(Clone)]

@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-27 to D1–D259. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-27 to D1–D281. The record is
 this document, [`decisions.md`](./decisions.md) (a generated index of the cluster files in
 [`decisions/`](./decisions/)) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
@@ -52,9 +52,12 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   `<managed_dir>/updates/<version>/`, stages it, refreshes installed plugins from the old
   tag when `update_plugins`, and on `POST /update/apply` drains and restarts by exit 75
   under a service supervisor or `execv` in the foreground, D247, D257); the **catalog sync
-  loop** (`catalog_check_interval_s`, D147); the daily **raw retention prune** (D68); and
+  loop** (`catalog_check_interval_s`, D147; due-time, bounded by `catalog_sync_concurrency`,
+  D268); the **registry sync loop** (`[registries] sync_interval_s`, D261); the **plugin
+  update loop** (`[update] plugin_check_interval_s`, D265); the **descriptor sweep**
+  (`descriptor_sweep_interval_s`, D268); the daily **raw retention prune** (D68); and
   the **analytics rollup prune** (boot + daily, D251); none blocks boot. A usage-telemetry
-  task is planned, not in v0.4.0 (D255). A
+  task is planned, not in v0.5.0 (D255). A
   busy listener port
   falls back to an OS-assigned port on the same host and the readiness line on stderr
   prints the actual addresses (`listening data=<addr> mcp=<addr> admin=<addr>`);
@@ -67,7 +70,25 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   reads `run.json` and prints the client connection summary (D192, D196).
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
   whole connector and the catalog entry, and the **only** extension point (D23). Installed
-  from a GitHub release asset or a local `.wasm` file (D31, D40, D77).
+  from a GitHub release asset, a local `.wasm` file or a plugin registry (D31, D40, D77,
+  D261, D263). This repository ships the `aimlapi` plugin; the other eight providers and
+  `atomic-mail-agentic` live in the default registry repo `aimlapi/atomic-router-plugins`
+  (v0.1.0, contract 0.4.0, vendored SDK + WIT, D260–D262, D273).
+- **Plugin registries** — a registry is a GitHub repo with a `registry.json` index
+  (schema 1: per-entry `version`, `contract`, `min_router_version`, `asset`, `sha256`,
+  `size_bytes`, `dependencies`) and the release assets it describes (D261); the default
+  is `github:aimlapi/atomic-router-plugins`. Trust is the GitHub owner plus the index
+  `sha256` verified before install (no minisign on the index in v1, Q89). Cached with
+  `ETag`, synced on `[registries] sync_interval_s`; offline installs use the last good
+  index. Registry plugins update from the index; `github:` plugins fall back to
+  `/releases/latest` (D265, D266).
+- **OAuth manager** — `crates/oauth` / `atomic-router-oauth` (D271): host-owned OAuth 2.1
+  for plugins that declare a `kind: "oauth"` setting and a descriptor `oauth` block —
+  discovery (RFC 9728 → RFC 8414/OIDC), DCR (RFC 7591), PKCE S256, `state`/`iss`
+  validation, loopback callback `GET /oauth/callback` on the admin listener, device code,
+  client credentials, single-flight refresh with rotation, revocation. Grants in
+  `oauth_grants`; the access token is injected into the settings snapshot
+  (`get_setting("oauth")`).
 - **Clients** — coding agents, apps, MCP clients; all over the loopback by default, any
   key accepted (D15) unless opt-in `[auth] data_tokens` is set (D136); REST admin requests
   carry the bearer token (D69, D79; constant-time, rotatable live, D136).
@@ -84,10 +105,11 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 | `mcp` | the MCP plane (`rmcp`, Streamable HTTP, revision 2026-07-28): `tools/list`/`tools/call` for opaque entries, `search_tool` (D70), admin tools (D63), skills (D41), `instructions` (D47) | bytes, wire formats, translation |
 | `routing` | pure policy: `plan(surface, model_name)` applies aliases (D72, D91) and returns the ordered target chain by `sort_price` (D62) | bytes, wire formats, attempt outcomes, I/O |
 | `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes and matching rule, prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
-| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) | wire formats, routing policy |
+| `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) incl. the injected `oauth` access token (D270); bounded `WasmCache`/`ComponentCache` LRUs and single-flight off-thread `compile_async`, Wasmtime precompiled cache under `<managed_dir>/cache/wasmtime`, optional pooling allocator (`pool.rs`, D267, D269); `compile_async`/`cache_stats` | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
-| `control` | the 25 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141), update (4) and analytics (1) ops (D247, D251); telemetry ops are planned (D255) | the data path |
-| `update` | self-update: GitHub release check (stable web redirect / prerelease REST list with ETag), target-triple asset match, minisign Ed25519 verification of `SHA256SUMS`, staged download + `--version` check, apply/restart (exit 75 vs `execv`), crash-loop guard, post-update default-plugin refresh (D247) | the data path, routing policy |
+| `control` | the 39 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141), update (4), analytics (1) and plugin updates (4), registries (6), OAuth (4) ops (D247, D251, D261, D266, D272); telemetry ops are planned (D255) | the data path |
+| `oauth` | host-managed OAuth (`crates/oauth`, D271): discovery (RFC 9728/8414), DCR (7591), PKCE S256 + state + `iss`, token/device/client-credentials flows, single-flight refresh with rotation, revocation, browser opener (`open`, `ATOMIC_ROUTER_NO_BROWSER=1`); `oauth_grants`/`oauth_flows`/`oauth_configs` tables; callback route on the admin listener (ops 36–39 in `control`) | wire formats, routing |
+| `update` | self-update: GitHub release check (stable web redirect / prerelease REST list with ETag), target-triple asset match, minisign Ed25519 verification of `SHA256SUMS`, staged download + `--version` check, apply/restart (exit 75 vs `execv`), crash-loop guard, post-update default-plugin refresh (`[update] update_plugins`, aimlapi-only; `DEFAULT_PROVIDER_ASSETS`, D247, D260); the plugin-update loop lives in `control::plugin_updates` (D265, D266) | the data path, routing policy |
 | `admin_ui` | the embedded admin SPA (`ui/dist` built from `ui/` with SolidJS + Vite + TypeScript + Tailwind v4, committed and `include_dir!`-ed, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with its cache headers (D132) | API logic, data |
 | `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68), hourly analytics rollup upserts in the insert transaction (D251); asynchronous, never blocks a request | blocking a request |
 | `config` | the boot settings file, read once at start (D33, D45, D71) | owning runtime state |
@@ -128,7 +150,7 @@ Invariants — the boundaries that must not leak:
     only host capabilities are the WIT `host-api` imports and the WASI clocks/random and
     single filesystem preopen (D57, D85).
 11. **The admin listener is API-first**: `/api/v1/admin/*` goes to `control` unchanged
-    (bearer, 25 ops, JSON 404/405 envelopes); all other paths are served from the embedded
+    (bearer, 39 ops, JSON 404/405 envelopes); all other paths are served from the embedded
     `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Any committed `ui/dist` file
     (e.g. `/fonts/*`, the Inter OFL notice) is served by its relative path before the
     `index.html` fallback. Unknown `/api/...` paths stay JSON 404 and are never swallowed
@@ -143,7 +165,7 @@ Full contract: [`spec/provider-contract.md`](../spec/provider-contract.md) (D57,
 ### 5.1 The boundary
 
 A module is a WebAssembly component typed by the WIT world `provider-world` in package
-`atomic-router:provider@0.3.0` (`wit/provider.wit`, D111, D147, D148, D257). It exports
+`atomic-router:provider@0.4.0` (`wit/provider.wit`, D111, D147, D148, D257). It exports
 **`describe()`**, **`install()`**, **`sync()`** and **`invoke(call)`** (an `async func`) and
 imports `host-api` (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`,
 `now-ms`) plus WASI clocks, random and filesystem (D85). `invocation` is `{surface, model?, entry?, payload, inbound?}`: `payload`
@@ -156,8 +178,8 @@ is a UTF-8 JSON envelope and `inbound` is the optional host-created client→mod
 is none; for an opaque entry `surface = entry.kind` (`tool` | `media`), `entry =
 manifest.name` (plugin-local, never the `mcp_name`), `model` is none, and the payload is the
 full `atomic-router.opaque.request/v1` envelope including `schema`. The host accepts only
-components typed by `atomic-router:provider@0.3.0` exactly whose `describe().contract`
-equals `"atomic-router:provider@0.3.0"` (D84, D147, D257); another version is persisted as
+components typed by `atomic-router:provider@0.4.0` exactly whose `describe().contract`
+equals `"atomic-router:provider@0.4.0"` (D84, D147, D257); another version is persisted as
 a plugin record `status = 'incompatible'` with an actionable `status_error` and skipped
 (a 0.2.0 wasm cannot type-check the positional `timeout-ms` record change, D248, D257).
 
@@ -166,9 +188,11 @@ a plugin record `status = 'incompatible'` with an actionable `status_error` and 
 `describe()` returns the descriptor: **models** (declared name, surface, capabilities from
 the closed set `streaming|tools|vision|reasoning|audio_in|audio_out`, price), **entries**
 (kind `tool` | `media`; manifest `name`, `description`, `input_schema`, `output_schema?`,
-`tags`, `price`), **skills** (`name`, `description`, files), **settings** (`name`, `kind`,
+`tags`, `price`), **skills** (`name`, `description`, files), **settings** (`name`, `kind` ∈ `string|secret|bool|number|url|oauth`,
 `required`, `default?`, `description?`), **hosts** (outbound allowlist),
-**dependencies** (≤ 16 plugin ids, D148) and **catalog_ttl_s** (seconds; 0 = static, D147).
+**dependencies** (≤ 16 plugin ids, D148), **catalog_ttl_s** (seconds; 0 = static, D147)
+and an optional **`oauth`** block (`oauth-config`: flow, scopes, resource, endpoints,
+client auth, D270).
 `catalog` is built from these declarations. **Catalogs are dynamic by default** (D147,
 supersedes D119's static models): `describe()` returns the static descriptor plus the
 plugin's last persisted `/data` snapshot; `sync()` pulls the provider's live list and
@@ -183,10 +207,16 @@ names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`sha
 
 ### 5.3 Installing, updating, refreshing
 
-- **Ids.** `github:<org>/<repo>:<release-tag>:<release-asset-name>` — the router fetches that
-  release asset, a compiled `.wasm` component (D31); or a local `.wasm` file → `local:<stem>`
-  (D40, D77). Key `github:<org>/<repo>:<asset>` / `local:<stem>`; one installed version per
-  key (D39).
+- **Ids and install sources (D263).** Primary `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`
+  (the router fetches that release asset, a compiled `.wasm` component, D31) and
+  `file:/abs/path.wasm` (local → `local:<stem>`, D40, D77); aliases
+  `github:<org>/<repo>:<tag>:<asset>` and `/abs/path.wasm`; `releases/latest/download/<asset>`
+  resolves and pins the latest tag at install; `registry:<id>` / `registry:<o>/<r>:<id>`
+  resolves an index entry's `version`/`asset` to a derived `github:<registry repo>:<asset>`
+  and verifies its `sha256`/`size_bytes` (D261). Tags are exact. Every source error
+  carries `details.hint`/`example`/`docs` (D264). Key `github:<org>/<repo>:<asset>` /
+  `local:<stem>`; one installed version per key (D39). `replace` on install removes an
+  installed plugin and moves its settings, operator prices and `/data` to the new key.
 - **Install = fetch + validate + resolve dependencies + describe + copy + record + hook +
   sync.** Validate the component type, call `describe()`, validate the descriptor
   (`invalid_descriptor` / `invalid_skill` roll back; wrong contract persists
@@ -206,7 +236,13 @@ names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`sha
 - **Update** = reinstall under the same key with a new tag: replace record/module, keep the
   data directory, child rows, setting values and operator price edits (D80); rollback is
   reinstalling the old tag, and a failing `install()` hook on update restores the previous
-  record, module and catalog rows (D99).
+  record, module and catalog rows (D99). Plugin updates (D265, D266): the registry index
+  (one ETag conditional GET) or the GitHub `/releases/latest` fallback offers a newer
+  version when the contract matches exactly and `min_router_version <= current`; manual
+  apply only via ops 26–29 (`admin_plugins_updates`, `_updates_check`, `_update`,
+  `_update_all`, dependency-first, the last with pre-flight describe and rollback);
+  `Plugin.update` shows the cached candidate; `enabled = false` disables the loop and
+  check/apply.
 - **Tool names** (D64, D86): GitHub `<org>_<repo>__<asset>__<tool>`, local
   `local_<stem>__<tool>`; lowercase `[a-z0-9_-]`, over 64 chars → `raw[..55] + "_" +
   sha256_hex(raw)[..8]` where `raw` is the normalized name before truncation. Truncation may
@@ -308,9 +344,9 @@ and the removed D128 plugin).
   literal on a wildcard bind; logged at boot; others 403, D135). Streamable HTTP requests
   must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
   `Not Acceptable: Client must accept both application/json and text/event-stream`).
-- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 25 admin
+- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 39 admin
   tools (any-key unless `[mcp] require_token = true`, D79, D211). `tools/list` order is
-  `search_tool`, then the 25 admin tools sorted by name, then catalog entries by
+  `search_tool`, then the 39 admin tools sorted by name, then catalog entries by
   `mcp_name`, paginated 100 (cursor = last tool name; D204). `GET /mcp` is 405 `Allow:
   POST`; `initialize` negotiates `2025-11-25` (also when offered `2026-07-28`).
   Standardized models are not MCP tools in v1 (D74).
@@ -449,7 +485,10 @@ and the removed D128 plugin).
 > v0.4.0 adds no new flow files: the update flow (D247) and the analytics query (D251) are
 > covered by `provider-load.md` / `mcp-admin.md` / `admin-ui.md`, and streaming keepalive
 > with the wire/content commit points (D248) is folded into `llm-chat-request.md`
-> (best-effort, D51).
+> (best-effort, D51). v0.5.0 adds registry install/update (D261, D263, D265, D266), OAuth
+> (D270–D272) and lazy boot / caches (D267–D269): provider-load follows the source
+> grammar and registry resolution, `mcp-admin.md` covers ops 26–39, and the registry/OAuth
+> flows are folded into `provider-load.md` and `admin-ui.md` (best-effort, D51).
 
 ## 9. State and configuration
 
@@ -458,10 +497,15 @@ and the removed D128 plugin).
   models, entries, skills, aliases, requests, request_attempts, the FTS index, and the
   two hourly analytics rollups `analytics_requests_hourly` / `analytics_attempts_hourly`
   plus the raw covering indexes (migration 0005, D251), and the nullable `timeout_ms` column
-  on `models`/`entries` (migration 0006, D248; `user_version = 6`); analytics reads use a
-  dedicated read-only WAL connection. Plugin catalog snapshots live in `plugins/<slug>/data/` files,
-  not SQLite; the update state lives in `updates/state.json` (D247); the planned usage
-  telemetry state `telemetry.json` is not in v0.4.0 (D255). DDL:
+  on `models`/`entries` (migration 0006, D248), `registries` + `plugins.registry_id`
+  (0007, D261), `plugin_updates`/`plugin_update_meta`/`plugin_source_tags` (0008, D265),
+  `oauth_grants`/`oauth_flows`/`oauth_configs` (0009, D271) and `plugins.descriptor_hash`/
+  `descriptor_json` + `plugins_due_sync` (0010, D268; `user_version = 10`); analytics reads
+  use a dedicated read-only WAL connection. Plugin catalog snapshots live in
+  `plugins/<slug>/data/` files, not SQLite; the update state lives in
+  `updates/state.json` (D247); the Wasmtime precompiled cache lives under
+  `<managed_dir>/cache/wasmtime` (D267); the planned usage
+  telemetry state `telemetry.json` is not in v0.5.0 (D255). DDL:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §1. Only `store` touches it (D55).
 - **Settings are dynamic** (D24, D73): a module declares the values it needs; the operator
   sets them in the database (`admin_settings_set`); a change hot-swaps without a restart.
@@ -471,11 +515,16 @@ and the removed D128 plugin).
   file (D24, D71).
 - **Boot settings** (D33, D45, D71): TOML at `~/.atomic-router/config.toml`, `--config
   <path>` override, read once at start: listen addresses, database path, managed directory,
-  default plugins, timeouts (incl. `sync_ms`, D147), limits (incl. spend budget
-  `[limits] budget_usd`/`budget_period`, D141, and `catalog_check_interval_s`, D147),
+  default plugins, `[registries]` (`default`, `sync_interval_s`, D261), `[oauth]` (D271),
+  timeouts (incl. `sync_ms`, D147, and `registry_sync_ms`, D261), limits (incl. spend budget
+  `[limits] budget_usd`/`budget_period`, D141, `catalog_check_interval_s`, D147, and the
+  runtime-scale keys `wasm_bytes_cache_mib`, `component_cache_max`,
+  `component_cache_bytes_mib`, `precompiled_cache`, `precompiled_cache_mib`,
+  `descriptor_sweep_interval_s`, `catalog_sync_concurrency`, `wasm_pooling`, D267–D269),
   catalog tool merge (`[tools] merge` default `matching`, `merge_max`, D147), telemetry
   retention (`[telemetry] retention_days` / `analytics_retention_days`, D251; the usage
-  telemetry keys are planned, D255), self-update (`[update]`, D247), refresh interval,
+  telemetry keys are planned, D255), self-update (`[update]`, D247; incl.
+  `plugin_check_interval_s`, D265), refresh interval,
   system-prompt injection (`[system_prompt]`, D129),
   MCP Host allowlist and reveal gate (`[mcp]`, D135), opt-in data-plane tokens, rate
   limit and CORS (`[auth]`, `[limits] rate_limit_rpm`, `[cors]`, D136); default contents
@@ -505,14 +554,15 @@ and the removed D128 plugin).
   D211); `admin_connect_info` adds `mcp_requires_token` (D211). The admin listener also serves unauthenticated
   `GET /healthz`, `/readyz`, `/metrics` (Prometheus text, aggregate counters, D136), as
   does every listener for `/healthz`/`/readyz`. Every admin op logs one INFO `admin op`
-  line (REST and MCP, D136). The CLI is process management only — `rotate-admin-token`,
+  line (REST and MCP, D136). The CLI is process management plus `auth <plugin>` (`--flow`, `--no-browser`,
+  `--complete <url>`, `--status`, `--disconnect`, `--timeout`) — `rotate-admin-token`,
   `service install|uninstall|status|start|stop|restart`, `connect`, and the
   `--data-addr`/`--mcp-addr`/`--admin-addr` listener overrides (D19, D136, D180, D182,
   D192) — all admin operations stay on REST/MCP; the same listener serves the embedded
   admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
-- **Parity by construction** (D37, D63, D93): the 25 operations are annotated Rust
+- **Parity by construction** (D37, D63, D93): the 39 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
   `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`,
@@ -523,19 +573,32 @@ and the removed D128 plugin).
   counts and client snippets (never secret values). Ops 21–24 are the update surface
   (`admin_update_info|check|apply|ignore`, `GET /update`, `POST /update/check`,
   `POST /update/apply` → 202, `POST /update/ignore`; D247) and op 25 the analytics
-  query (`admin_analytics_query`, `GET /analytics`, `?format=csv`; D251). The three
-  telemetry ops are planned, not in v0.4.0 (D255). Shapes:
+  query (`admin_analytics_query`, `GET /analytics`, `?format=csv`; D251). Ops 26–29 are
+  plugin updates (`admin_plugins_updates`, `_updates_check`, `_update`, `_update_all`,
+  D266), 30–35 the registries (`admin_registries_list|get|add|remove|sync|plugins`, D261)
+  and 36–39 the OAuth surface (`admin_plugin_oauth_start|status|complete|disconnect`,
+  D272). The three telemetry ops are planned, not in v0.5.0 (D255). Shapes:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
   committed `ui/dist`) and packed into the binary with `include_dir!` by
-  `crates/admin-ui`, rebuilt on the aimlapi UI kit (`ui/src/uikit/`, D252). It covers all 25
-  operations plus the **Analytics** page and the update banner: login,
-  overview, connect (URLs, client key rule, client snippets, `admin_connect_info`), plugins
-  (+ detail/install/remove/refresh), settings, models (operator prices), tools & media
-  (FTS search with prices, prices), aliases, records (alias/plugin/model filters, counts,
-  budget, CSV export; detail shows attempts, media output previews/links and the estimated
-  prompt breakdown). `GET /` and client routes return `index.html` (`no-cache`),
+  `crates/admin-ui`, rebuilt on the aimlapi UI kit (`ui/src/uikit/`, D252; new IA and
+  root-portaled popovers D275–D277). Sidebar: Overview · SET UP (Connect, Plugins, Models,
+  Tools & media, Aliases) · OBSERVE (Records, Analytics) · ROUTER (Settings, Docs ↗).
+  Settings is instance-only (update card exposing the router update and the plugin-updates
+  line, read-only access & auth, docs links); plugin settings live on
+  `/plugins/:id?tab=settings` (incl. the OAuth connect/disconnect control). Connect has
+  one tab per client (`?client=` deep links: Claude Code, Codex, Cursor, OpenCode, Hermes,
+  Pi, Freehand, OpenAI SDK, MCP client). Plugins adds the Discover registry browser
+  (install / update / reinstall / replace, Add repository, Sync now), update badges,
+  Update all / Check for updates. It covers all 39 operations plus the **Analytics** page
+  and the update banner: login, overview, connect (URLs, client key rule, client
+  snippets, `admin_connect_info`), plugins, models (operator prices), tools & media (FTS
+  search with prices, prices), aliases, records (alias/plugin/model filters, counts,
+  budget, CSV export; detail shows attempts, media output previews/links and the
+  estimated prompt breakdown); every popover portals to `document.body` (layer scale
+  tooltip 9000 < dialog 10000 < popover/select 10100 < toast 11000); docs links come from
+  one `ui/src/lib/docs.ts` map guarded by `docs.test.ts` (D277). `GET /` and client routes return `index.html` (`no-cache`),
   `/assets/*` return hashed files (`immutable`), any other committed `ui/dist` file (e.g.
   `/fonts/*`, the Inter OFL notice) is served by its relative path before the `index.html`
   fallback, static files need no auth; the SPA calls the same REST API same-origin with
@@ -572,7 +635,7 @@ and the removed D128 plugin).
   plugins sandboxed (D31, D57); loopback by default (non-loopback binds log a WARN); data
   and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set
   (data plane) and/or `[mcp] require_token = true` (MCP plane, same tokens, D211); a LAN
-  MCP bind exposes all 25 admin tools without it; only REST admin requires the bearer
+  MCP bind exposes all 39 admin tools without it; only REST admin requires the bearer
   token; secret settings masked (`reveal` over MCP needs the admin bearer or `[mcp]
   reveal_secrets = true`); managed tree private (0700 dirs / 0600 files incl. logs and
   plugin `/data`, D199); backups are `router.sqlite3` (`.backup`), `admin.token`,
@@ -580,7 +643,7 @@ and the removed D128 plugin).
   source); plugins unsigned but sha256-recorded; the self-updater verifies a minisign
   Ed25519 signature over `SHA256SUMS` (trusted comment `atomic-router <tag>`) before
   replacing the binary and fails closed (D247); anonymous telemetry is design-only in
-  v0.4.0 (nothing is sent; D255) and its planned design is an allowlisted ≤ 2 KiB
+  v0.5.0 (nothing is sent; D255) and its planned design is an allowlisted ≤ 2 KiB
   snapshot, never prompts/keys/model names, opt-out (`DO_NOT_TRACK`, D250).
 
 ## 12. Risks and limits
@@ -588,10 +651,10 @@ and the removed D128 plugin).
 | Risk / limit | What it means | Mitigation or acceptance |
 | --- | --- | --- |
 | **Switchyard is 0.x** | Fast-moving API, low download count | Pin `=0.5.0`, import only in `translation`, normalized JSON owned by the router (D75) |
-| **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.3.0` (D57, D84, D147, D257) |
-| **Unsigned third-party plugins** | A plugin can be malicious; a combo can call its dependencies | Sandbox, allowlist, budgets, settings scoped to the plugin; `call-plugin` limited to declared dependencies, validated entries/models, depth 8; sha256 recorded, no signature — trust the pinned tag (D69, D148, spec/security.md) |
+| **Wasmtime / component-model churn** | 52.0.0 is current; WIT and WASI 0.3 async APIs can move | Pin exact; `provider-sdk` isolates guest authors; contract versioned exactly `0.4.0` (D57, D84, D147, D257, D270) |
+| **Unsigned third-party plugins** | A plugin can be malicious; a combo can call its dependencies | Sandbox, allowlist, budgets, settings scoped to the plugin; `call-plugin` limited to declared dependencies, validated entries/models, depth 8; sha256 recorded (direct GitHub installs) or verified against the registry index (`sha256`/`size_bytes`), no minisign on indexes in v1 — trust the GitHub tag/owner (D69, D148, D261, D263, spec/security.md) |
 | **Any-key loopback** | Any local process or web page can spend via data/MCP | Accepted (D15); the admin token gates the REST admin listener only, the MCP admin tools are any-key by default (D79); loopback bind by default, `Host` allowlist on MCP (D135), opt-in `[auth] data_tokens`, `[mcp] require_token` (D211), rate limit/CORS on data and MCP planes (D136, D226) |
-| **Local single-user scale** | One developer's machine: hundreds of plugins, up to 8192 entries per plugin (monid ~5,300), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first then name/tag-weighted bm25 (D70, D82, D100, D147, D204, D205, D242) |
+| **Local single-user scale** | One developer's machine: hundreds to thousands of plugins, up to 8192 entries per plugin (monid ~5,300), one SQLite file | FTS5 index in SQLite, instance pool 64 (16 GiB ceiling), `max_realtime_sessions` 16, global FIFO queue bounded by `total_ms` (realtime open: `first_event_ms`); dynamic catalogs are snapshotted in `/data` and synced on a TTL; bounded count+byte LRU caches for wasm bytes and compiled components (`Arc<Compiled>`, eviction-safe), single-flight off-thread `compile_async`, Wasmtime on-disk precompiled cache under `<managed_dir>/cache/wasmtime`, lazy boot from persisted descriptor snapshots (`descriptor_json`/`descriptor_hash`), due-time catalog sync (`plugins_due_sync` index + `catalog_sync_concurrency` semaphore, per-plugin locks), generation-keyed alias/chain/public-model caches, borrowed `EntryMeta` in chat tool merge, and per-plugin counts SQL (D267–D269); `[tools] merge` defaults to `matching` (stopword-filtered whole words) + `merge_max = 32` so large catalogs do not flood prompts; `tools/list` paginates at 100, `search_tool` ranks priced entries first then name/tag-weighted bm25 (D70, D82, D100, D147, D204, D205, D242) |
 | **Streaming commit points** | A failure after the content commit cannot fail over; headers sent make a pre-content failure an SSE error frame on HTTP 200 | Keepalives are not content (failover stays open); after the content commit streams receive an in-protocol error event (D56, D67, D248); accepted |
 | **Tool loop latency & cost** | Up to 5 model rounds + tool runs per request; catalog tools merge into every chat prompt (matching + 32 cap by default since D205; measured ~5,441 prompt tokens with 10 entries under D140's uncapped `all`) | `tool_rounds = 5`, `total_ms = 0` (unlimited since D248; `idle_ms` / `nonstream_ms` bound each attempt), every round recorded as an attempt (D59, D61, D68); `[tools] merge` (`matching` default, `merge_max`) bounds the merge and `X-Atomic-Router-Merged-Tools` reports the count (D140, D147, D205); record `prompt_breakdown` attributes it |
 | **Transparency limits** | Cross-format translation keeps only normalized fields; nested unknowns are dropped | Unknown top-level fields are preserved in `extensions` and re-emitted on the response to that request (D60, D88, D103); accepted |
@@ -639,7 +702,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 (no `-libsy`) | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 (admin token) | decided (D75, D106) |
-| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config`, listener overrides and `service`/`connect`/`rotate-admin-token` subcommands), `schemars` 1.2.3 | decided (D75, D106, D180, D182, D192) |
+| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config`, listener overrides and `service`/`connect`/`rotate-admin-token`/`auth` subcommands), `schemars` 1.2.3 | decided (D75, D106, D180, D182, D192) |
 | Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70, D104) |
 | Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
@@ -655,10 +718,10 @@ doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
 fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
-`AGENTS.md` carries the commands that run. Contract 0.2.0 (0.3.0 since D257) dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key-guidance/override/sample-model fixes, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB skills cap, docs truth pass, D231–D240; test-only seams + graceful teardown/coverage script, D241; v0.3.0 prep + acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245; v0.4.0 wave — auto-update, D247; streaming keepalive/timeouts + contract 0.3.0, D248, D257; aimlapi-only default plugins, D249; telemetry design, D250, D255; usage analytics rollups + query op, D251; admin UI on the aimlapi UI kit, D252; public presentation, D253; anti-slop gates, D254; v0.4.0 integration, D256; review-wave fixes + docs/coherence sweep, D257; v0.4.0 release and final coherence pass, D258.
+`AGENTS.md` carries the commands that run. Contract 0.2.0 (0.3.0 since D257, 0.4.0 since D270) dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key-guidance/override/sample-model fixes, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB skills cap, docs truth pass, D231–D240; test-only seams + graceful teardown/coverage script, D241; v0.3.0 prep + acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245; v0.4.0 wave — auto-update, D247; streaming keepalive/timeouts + contract 0.3.0, D248, D257; aimlapi-only default plugins, D249; telemetry design, D250, D255; usage analytics rollups + query op, D251; admin UI on the aimlapi UI kit, D252; public presentation, D253; anti-slop gates, D254; v0.4.0 integration, D256; review-wave fixes + docs/coherence sweep, D257; v0.4.0 release and final coherence pass, D258.
 
 ## 16. Open questions
 
-None: the ledger in [`spec/open-questions.md`](../spec/open-questions.md) closed on
-2026-12-23 — every row (Q1–Q87) is answered, each pointing at the ADR or spec section that
-carries the answer. New gaps are added there as new numbered rows.
+The ledger in [`spec/open-questions.md`](../spec/open-questions.md) closed on
+2026-12-23 for Q1–Q87; **Q88–Q91 are open v0.5 follow-ups** (3D route, minisign
+signing, OAuth step-up, default plugin set). New gaps are added there as new numbered rows. v0.5.0 — plugin registries and the plugins repo, source grammar, actionable errors, plugin updates, host-managed OAuth + contract 0.4.0, 3D `mesh_generate` media entry, runtime scale (LRU caches, precompiled cache, lazy boot, due-time sync), e2e smoke in CI, admin UI IA/Connect tabs/popovers/docs links, design assets, D260–D279, review notes D280 and integration D281.

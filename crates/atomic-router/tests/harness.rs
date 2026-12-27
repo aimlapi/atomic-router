@@ -333,6 +333,11 @@ impl Harness {
         }
     }
 
+    /// The spawned router process id (RSS measurement in the scale benchmark).
+    pub fn pid(&self) -> u32 {
+        self.child.id()
+    }
+
     pub fn data_url(&self, path: &str) -> String {
         format!("http://{}{}", self.data_addr, path)
     }

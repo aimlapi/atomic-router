@@ -44,6 +44,93 @@ pub fn local_stem(plugin_key: &str) -> Option<&str> {
         .filter(|stem| !stem.is_empty())
 }
 
+/// A valid registry owner: `[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})` (D261).
+pub fn valid_registry_owner(owner: &str) -> bool {
+    let mut chars = owner.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    owner.len() <= 39 && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// A valid registry repo name: `[A-Za-z0-9._-]{1,100}`, excluding `.` / `..` (D261).
+pub fn valid_registry_repo(repo: &str) -> bool {
+    repo != "."
+        && repo != ".."
+        && !repo.is_empty()
+        && repo.len() <= 100
+        && repo
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Parses a registry source (`owner/repo`, `github:owner/repo`,
+/// `https://github.com/owner/repo`) into `(owner, repo)` (D261). The host must be
+/// `github.com` (lowercased; trailing `/` and `.git` stripped); owner and repo must match
+/// the registry identity patterns.
+pub fn parse_registry_id(raw: &str) -> Option<(String, String)> {
+    let trimmed = raw.trim();
+    let rest = if let Some(rest) = trimmed.strip_prefix("github:") {
+        rest
+    } else if let Some(rest) = trimmed.strip_prefix("https://") {
+        let (host, path) = rest.split_once('/')?;
+        if !host.eq_ignore_ascii_case("github.com") {
+            return None;
+        }
+        path
+    } else if trimmed.contains("://") {
+        return None;
+    } else {
+        trimmed
+    };
+    let rest = rest.trim_end_matches('/');
+    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let (owner, repo) = rest.split_once('/')?;
+    if repo.contains('/') || !valid_registry_owner(owner) || !valid_registry_repo(repo) {
+        return None;
+    }
+    Some((owner.to_string(), repo.to_string()))
+}
+
+/// The canonical registry id `github:<owner>/<repo>` (D261).
+pub fn registry_id(owner: &str, repo: &str) -> String {
+    format!("github:{owner}/{repo}")
+}
+
+/// Parses a `registry:<plugin-id>` or `registry:<owner>/<repo>:<plugin-id>` source into
+/// `(Some((owner, repo)) | None, plugin-id)`; `None` when the syntax is invalid.
+pub fn parse_registry_source(raw: &str) -> Option<(Option<(String, String)>, String)> {
+    let rest = raw.strip_prefix("registry:")?;
+    if let Some((repo_part, plugin_id)) = rest.split_once(':') {
+        let (owner, repo) = repo_part.split_once('/')?;
+        if !valid_registry_owner(owner) || !valid_registry_repo(repo) {
+            return None;
+        }
+        if !valid_registry_plugin_id(plugin_id) {
+            return None;
+        }
+        return Some((
+            Some((owner.to_string(), repo.to_string())),
+            plugin_id.to_string(),
+        ));
+    }
+    if !valid_registry_plugin_id(rest) {
+        return None;
+    }
+    Some((None, rest.to_string()))
+}
+
+/// A registry plugin id: `^[a-z0-9][a-z0-9_]{0,31}$` (D261).
+pub fn valid_registry_plugin_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_lowercase() || first.is_ascii_digit() => {}
+        _ => return false,
+    }
+    id.len() <= 32 && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
 fn normalize_chars(raw: &str, allow_dot: bool) -> String {
     raw.chars()
         .map(|c| {
@@ -194,6 +281,60 @@ mod tests {
         assert_eq!(parse_github_key("local:demo"), None);
         assert_eq!(local_stem("local:demo"), Some("demo"));
         assert_eq!(local_stem("local:"), None);
+    }
+
+    #[test]
+    fn registry_ids_parse_and_canonicalize() {
+        for raw in [
+            "aimlapi/atomic-router-plugins",
+            "github:aimlapi/atomic-router-plugins",
+            "https://github.com/aimlapi/atomic-router-plugins",
+            "https://github.com/aimlapi/atomic-router-plugins/",
+            "https://github.com/aimlapi/atomic-router-plugins.git",
+            "https://GitHub.com/aimlapi/atomic-router-plugins",
+            "  github:aimlapi/atomic-router-plugins  ",
+        ] {
+            assert_eq!(
+                parse_registry_id(raw),
+                Some(("aimlapi".to_string(), "atomic-router-plugins".to_string())),
+                "{raw}"
+            );
+        }
+        assert_eq!(
+            registry_id("aimlapi", "atomic-router-plugins"),
+            "github:aimlapi/atomic-router-plugins"
+        );
+        for bad in [
+            "",
+            "aimlapi",
+            "https://gitlab.com/a/b",
+            "http://github.com/a/b",
+            "github:a/b/c",
+            "-bad/repo",
+            "owner/",
+        ] {
+            assert_eq!(parse_registry_id(bad), None, "{bad}");
+        }
+        let long_owner = "a".repeat(40);
+        assert_eq!(parse_registry_id(&format!("{long_owner}/repo")), None);
+        assert!(valid_registry_plugin_id("openrouter"));
+        assert!(valid_registry_plugin_id("atomic_mail"));
+        assert!(!valid_registry_plugin_id("OpenRouter"));
+        assert!(!valid_registry_plugin_id(""));
+        assert_eq!(
+            parse_registry_source("registry:openrouter"),
+            Some((None, "openrouter".to_string()))
+        );
+        assert_eq!(
+            parse_registry_source("registry:aimlapi/atomic-router-plugins:jobs"),
+            Some((
+                Some(("aimlapi".to_string(), "atomic-router-plugins".to_string())),
+                "jobs".to_string()
+            ))
+        );
+        assert_eq!(parse_registry_source("registry:"), None);
+        assert_eq!(parse_registry_source("registry:a/b:Bad"), None);
+        assert_eq!(parse_registry_source("registry:a/b"), None);
     }
 
     #[test]

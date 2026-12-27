@@ -83,15 +83,34 @@ fn request_words(request_text: &str) -> HashSet<String> {
 /// that word plus a simple plural `s`. Whole-word comparison only: substrings of other
 /// words never match.
 pub fn tool_matches_request(tool: &CatalogTool, request_text: &str) -> bool {
+    fields_match_request(&tool.local_name, &tool.tags, request_text)
+}
+
+/// Borrowed view of one catalog entry for tool-merge selection (D268): no `String`
+/// clones per request.
+#[derive(Debug, Clone, Copy)]
+pub struct CatalogToolRef<'a> {
+    pub mcp_name: &'a str,
+    pub local_name: &'a str,
+    pub description: &'a str,
+    pub tags: &'a [String],
+}
+
+impl<'a> CatalogToolRef<'a> {
+    pub fn matches(&self, request_text: &str) -> bool {
+        fields_match_request(self.local_name, self.tags, request_text)
+    }
+}
+
+fn fields_match_request(local_name: &str, tags: &[String], request_text: &str) -> bool {
     let request_words = request_words(request_text);
     if request_words.is_empty() {
         return false;
     }
-    let keywords = tool
-        .tags
+    let keywords = tags
         .iter()
         .flat_map(|tag| words(tag).into_iter().collect::<Vec<_>>())
-        .chain(words(&tool.local_name))
+        .chain(words(local_name))
         .filter(|keyword| keyword.len() >= 2 && !atomic_router_shared::text::is_stopword(keyword));
     keywords.into_iter().any(|keyword| {
         if request_words.contains(&keyword) {
@@ -138,6 +157,45 @@ pub fn select_catalog_tools_for_merge(
             continue;
         }
         selected.push(entry.clone());
+    }
+    selected
+}
+
+/// Borrowing variant of [`select_catalog_tools_for_merge`] (D268): returns the indices of
+/// the selected entries in `mcp_name` ascending order without cloning every entry.
+pub fn select_catalog_tool_indices(
+    request: &Value,
+    catalog: &[CatalogToolRef<'_>],
+    mode: CatalogToolMode,
+    request_text: &str,
+    merge_max: usize,
+) -> Vec<usize> {
+    if mode == CatalogToolMode::Off {
+        return Vec::new();
+    }
+    let mut sorted: Vec<usize> = catalog
+        .iter()
+        .enumerate()
+        .filter(|(_, tool)| mode == CatalogToolMode::All || tool.matches(request_text))
+        .map(|(index, _)| index)
+        .collect();
+    sorted.sort_by(|left, right| catalog[*left].mcp_name.cmp(catalog[*right].mcp_name));
+    let existing: HashSet<&str> = request
+        .get("tools")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| tool.get("name").and_then(Value::as_str))
+        .collect();
+    let mut selected = Vec::new();
+    for index in sorted {
+        if merge_max > 0 && selected.len() >= merge_max {
+            break;
+        }
+        if existing.contains(catalog[index].mcp_name) {
+            continue;
+        }
+        selected.push(index);
     }
     selected
 }

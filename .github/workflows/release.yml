@@ -61,13 +61,6 @@ jobs:
       - name: Build provider components
         run: |
           cargo build --release --target wasm32-wasip2 -p atomic-router-provider-aimlapi
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-openrouter
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-fal
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-monid
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-hirebase
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-atomic-mail
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jev
-          cargo build --release --target wasm32-wasip2 -p atomic-router-provider-jobs
 
       - uses: actions/upload-artifact@v7
         with:
@@ -75,13 +68,6 @@ jobs:
           if-no-files-found: error
           path: |
             target/wasm32-wasip2/release/atomic_router_provider_aimlapi.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_openrouter.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_fal.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_monid.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_hirebase.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_atomic_mail.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_jev.wasm
-            target/wasm32-wasip2/release/atomic_router_provider_jobs.wasm
 
   binary:
     name: binary (${{ matrix.asset }})
@@ -127,9 +113,89 @@ jobs:
           path: ${{ matrix.asset }}
           if-no-files-found: error
 
+  smoke:
+    name: smoke (${{ matrix.asset }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    needs: [binary]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            asset: atomic-router-x86_64-unknown-linux-gnu.tar.gz
+            profile: full
+          - os: macos-latest
+            asset: atomic-router-aarch64-apple-darwin.tar.gz
+            profile: boot
+          - os: macos-latest
+            asset: atomic-router-x86_64-apple-darwin.tar.gz
+            profile: boot
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ matrix.asset }}
+          path: dist
+
+      - name: Extract the shipped tarball
+        run: |
+          mkdir -p extracted
+          tar -xzf "dist/${{ matrix.asset }}" -C extracted
+          test -x extracted/atomic-router
+          ./extracted/atomic-router --version
+
+      - name: Install Rust toolchain and wasm target
+        if: matrix.profile == 'full'
+        run: |
+          rustup show
+          rustup target add wasm32-wasip2
+
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.profile == 'full'
+        with:
+          cache-on-failure: true
+
+      - name: Build the test-plugin wasm
+        if: matrix.profile == 'full'
+        run: cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+
+      - name: Smoke the shipped binary
+        env:
+          EXPECT_VERSION: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+        run: |
+          if [ "${{ matrix.profile }}" = "full" ]; then
+            sudo unshare -n bash -euo pipefail -c "
+              ip link set lo up
+              exec '$GITHUB_WORKSPACE/scripts/e2e-smoke.sh' \
+                --binary '$GITHUB_WORKSPACE/extracted/atomic-router' \
+                --plugin-wasm '$GITHUB_WORKSPACE/target/wasm32-wasip2/release/atomic_router_test_plugin.wasm' \
+                --with-realtime \
+                --require-loopback-only \
+                --out-dir '$GITHUB_WORKSPACE/smoke-out' \
+                --summary '$GITHUB_STEP_SUMMARY' \
+                --expect-version '$EXPECT_VERSION'"
+          else
+            scripts/e2e-smoke.sh --profile boot \
+              --binary "$PWD/extracted/atomic-router" \
+              --out-dir "$PWD/smoke-out" \
+              --summary "$GITHUB_STEP_SUMMARY" \
+              --expect-version "$EXPECT_VERSION"
+          fi
+
+      - name: Upload smoke diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: smoke-diagnostics-${{ matrix.asset }}
+          path: smoke-out/
+          if-no-files-found: ignore
+          retention-days: 7
+
   release:
     name: GitHub release
-    needs: [version, wasm, binary]
+    needs: [version, wasm, binary, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

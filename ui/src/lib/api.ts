@@ -14,11 +14,18 @@ import type {
   ErrorBody,
   Items,
   Model,
+  OauthStartRequest,
+  OauthStartResult,
+  OauthStatus,
   Plugin,
   PluginDetail,
+  PluginUpdateAllResult,
+  PluginsUpdates,
   Price,
   RecordDetail,
   RecordListResponse,
+  Registry,
+  RegistryPluginsResponse,
   SearchItem,
   Setting,
   ToolEntry,
@@ -52,6 +59,33 @@ export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message || error.code;
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+function errorDetail(error: unknown, key: 'hint' | 'example' | 'docs'): string | null {
+  if (!(error instanceof ApiError)) return null;
+  if (!error.details || typeof error.details !== 'object') return null;
+  const value = (error.details as Record<string, unknown>)[key];
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+/** Actionable admin/MCP error envelope readers (D264): `details.hint` / `example` / `docs`. */
+export function errorHint(error: unknown): string | null {
+  return errorDetail(error, 'hint');
+}
+
+export function errorExample(error: unknown): string | null {
+  return errorDetail(error, 'example');
+}
+
+export function errorDocs(error: unknown): string | null {
+  return errorDetail(error, 'docs');
+}
+
+/** Message for toasts: the error message plus its hint when the envelope carries one. */
+export function errorText(error: unknown): string {
+  const hint = errorHint(error);
+  const message = errorMessage(error);
+  return hint ? `${message} — ${hint}` : message;
 }
 
 type UnauthorizedListener = () => void;
@@ -202,17 +236,42 @@ export const adminApi = {
   plugins: {
     list: () => request<Items<Plugin>>('/plugins'),
     get: (id: string) => request<PluginDetail>(`/plugins/${enc(id)}`),
-    install: (source: string, settings?: Record<string, string>) =>
-      request<Plugin>('/plugins', {
-        method: 'POST',
-        body: settings && Object.keys(settings).length > 0 ? { source, settings } : { source },
-      }),
+    install: (source: string, settings?: Record<string, string>, replace?: string) => {
+      const body: { source: string; settings?: Record<string, string>; replace?: string } = { source };
+      if (settings && Object.keys(settings).length > 0) body.settings = settings;
+      if (replace) body.replace = replace;
+      return request<Plugin>('/plugins', { method: 'POST', body });
+    },
     remove: (id: string, force?: boolean) =>
       request<{ removed: boolean }>(`/plugins/${enc(id)}`, {
         method: 'DELETE',
         query: { force: force ? true : undefined },
       }),
     refresh: (id: string) => request<Plugin>(`/plugins/${enc(id)}/refresh`, { method: 'POST' }),
+    updates: () => request<PluginsUpdates>('/plugins/updates'),
+    updatesCheck: () => request<PluginsUpdates>('/plugins/updates/check', { method: 'POST', body: {} }),
+    update: (id: string) => request<Plugin>(`/plugins/${enc(id)}/update`, { method: 'POST', body: {} }),
+    updateAll: () => request<PluginUpdateAllResult>('/plugins/update-all', { method: 'POST', body: {} }),
+  },
+  registries: {
+    list: () => request<Items<Registry>>('/registries'),
+    get: (id: string) => request<Registry>(`/registries/${enc(id)}`),
+    add: (source: string) => request<Registry>('/registries', { method: 'POST', body: { source } }),
+    remove: (id: string) => request<{ id: string; state: string }>(`/registries/${enc(id)}`, { method: 'DELETE' }),
+    sync: (id: string) => request<Registry>(`/registries/${enc(id)}/sync`, { method: 'POST', body: {} }),
+    plugins: (id: string) => request<RegistryPluginsResponse>(`/registries/${enc(id)}/plugins`),
+  },
+  oauth: {
+    status: (id: string) => request<OauthStatus>(`/plugins/${enc(id)}/oauth`),
+    start: (id: string, body: OauthStartRequest) =>
+      request<OauthStartResult>(`/plugins/${enc(id)}/oauth/start`, { method: 'POST', body }),
+    complete: (id: string, redirectUrl: string) =>
+      request<OauthStatus>(`/plugins/${enc(id)}/oauth/complete`, {
+        method: 'POST',
+        body: { redirect_url: redirectUrl },
+      }),
+    disconnect: (id: string) =>
+      request<{ removed: boolean }>(`/plugins/${enc(id)}/oauth`, { method: 'DELETE' }),
   },
   settings: {
     list: (pluginId?: string, reveal?: boolean) =>

@@ -7,13 +7,16 @@ license.workspace = true
 [dependencies]
 atomic-router-catalog = { path = "../catalog" }
 atomic-router-control-macros = { path = "../control-macros" }
+atomic-router-oauth = { path = "../oauth" }
 atomic-router-provider-host = { path = "../provider-host" }
 atomic-router-shared = { path = "../shared" }
 atomic-router-store = { path = "../store" }
 atomic-router-update = { path = "../update" }
 axum = { workspace = true }
+futures-util = { workspace = true }
 reqwest = { workspace = true, features = ["rustls"] }
 schemars = { workspace = true }
+semver = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_path_to_error = { workspace = true }

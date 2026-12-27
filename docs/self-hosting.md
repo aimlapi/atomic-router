@@ -124,8 +124,9 @@ readiness line and the Connect page).
 
 - Admin UI → **Connect** (`/connect`), `atomic-router connect` in a terminal, or
   `GET /api/v1/admin/connect` (MCP `admin_connect_info`) all return the bound URLs, the
-  client API key rule and copy-paste snippets for Freehand, Claude Code, Cursor, the
-  OpenAI SDK and generic MCP (D190–D192, D209). The CLI reads the live addresses from
+  client API key rule and one tab per client (Claude Code, Codex, Cursor, OpenCode,
+  Hermes, Pi, Freehand, OpenAI SDK, MCP client; `?client=<slug>` deep links; D190–D192,
+  D209, D275). The CLI reads the live addresses from
   `run.json`, probes `--admin-addr` first when it is absent/stale (D232), and falls back
   to the configured ones with a note when no router answers.
 - Client key rule: the data and MCP planes accept **any key or none** (D15) unless
@@ -148,11 +149,11 @@ readiness line and the Connect page).
 - Three loopback listeners: data plane `127.0.0.1:8787`, MCP `127.0.0.1:8788/mcp`, admin
   `127.0.0.1:8789` (REST `/api/v1/admin/*`, admin UI, `/healthz`, `/readyz`, `/metrics`).
 - The data plane and MCP plane accept any key or none (D15); **anything that can reach
-  `/mcp` can call all 25 `admin_*` tools**, including `admin_settings_list` with
+  `/mcp` can call all 39 `admin_*` tools**, including `admin_settings_list` with
   `reveal=true` when the request carries the admin bearer token or `[mcp]
   reveal_secrets = true`. `[mcp] require_token = true` (with a non-empty
   `[auth] data_tokens`) puts the data tokens in front of every `/mcp` request (401
-  otherwise; `initialize` included), while one of those tokens still grants all 25 admin
+  otherwise; `initialize` included), while one of those tokens still grants all 39 admin
   tools. Admin REST requires `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (mode 0600).
 - File permissions (D199): the process runs with `umask(0o077)`; `managed_dir`,
@@ -269,7 +270,7 @@ headers work out of the box; add hostnames to `[mcp] allowed_hosts`.
 ```toml
 [listen]
 data  = "0.0.0.0:8787"
-mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 25 admin_* tools with any key
+mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 39 admin_* tools with any key
 admin = "127.0.0.1:8789"    # keep admin on loopback or behind the proxy
 
 [mcp]
@@ -297,7 +298,7 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
 ```
 
 - **MCP on the LAN is admin access.** By default `/mcp` accepts any key and exposes all
-  25 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
+  39 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
   updates, analytics).
   The sample above binds MCP on `0.0.0.0` and sets `[mcp] require_token = true` with a
   configured `[auth] data_tokens`: replace `<long-random-token>` with a long random value
@@ -441,13 +442,13 @@ and `previous/atomic-router-<old>`. To re-run a check by hand:
 http://127.0.0.1:8789/api/v1/admin/update/check`. To hold updates:
 `[update] enabled = false` disables background checks, downloads and manual apply, and
 `check_interval_s = 0` keeps manual checks only. Skip one exact version from the banner or
-`POST /update/ignore {"version":"0.4.0"}` — it sets `ignored_version` and clears that
+`POST /update/ignore {"version":"0.5.0"}` — it sets `ignored_version` and clears that
 version's stage; `POST /update/ignore {"version": null}` clears `ignored_version` again
 (`ignored_version` is `null` until a version is skipped; a newer version is offered again).
 
 ## Usage telemetry (planned, D255)
 
-**v0.4.0 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
+**v0.5.0 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
 no endpoint, no token, no `[telemetry]` usage keys, no admin ops and no `telemetry` CLI
 subcommand. When it ships it will be opt-out, one snapshot per install per 24 h, to a
 first-party collector
@@ -460,7 +461,7 @@ first-party collector
 `ATOMIC_ROUTER_TELEMETRY_ENDPOINT|KEY|FORMAT`; kill switches `DO_NOT_TRACK=1` and
 `ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600); planned CLI
 `atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset` (no
-`telemetry` subcommand exists in v0.4.0; the CLI has only `rotate-admin-token`, `connect`
+`telemetry` subcommand exists in v0.5.0; the CLI has only `rotate-admin-token`, `connect`, `auth`
 and `service`). The planned GitHub-native baseline — release asset download counts and a
 periodic snapshot of the GitHub 14-day traffic API — is also not yet shipped (no client
 code, no personal data).
@@ -480,13 +481,102 @@ Raw prunes never touch the rollups, so a year of spend history survives the 30-d
 window. The rollup prune runs daily and at boot; `percentiles` are limited to the raw
 window. Back up `router.sqlite3` as usual — rollups live in the same database.
 
+## Caches, lazy boot and descriptor sync (D267–D269)
+
+Wasmtime's on-disk precompiled cache lives in `<managed_dir>/cache/wasmtime` (inside the
+0700 managed tree; backups may omit it — it rebuilds automatically). `[limits]
+precompiled_cache = true` enables it with soft limit `precompiled_cache_mib = 512` MiB
+(`0` disables); `wasm_bytes_cache_mib`, `component_cache_max` and
+`component_cache_bytes_mib` bound the in-memory module/component caches (`0` = unlimited).
+Boot trusts each active plugin's persisted descriptor snapshot (`descriptor_json` /
+`descriptor_hash`) when the module sha256 and contract match, so readiness compiles no
+wasm; missing/stale snapshots and dynamic-catalog syncs run in the background bounded by
+`catalog_sync_concurrency` (1..=64, default 4), with the descriptor sweep on
+`descriptor_sweep_interval_s` (default 300, `0` = off) and the catalog sync loop on
+`catalog_check_interval_s` (default 60, `0` = off). `GET /metrics` reports the cache,
+compile, precompiled-hit/miss and pooled-instance gauges. `wasm_pooling` stays `false` by
+default (the N=1000 benchmark decides; see `scripts/bench-plugins.sh`).
+
 ## Default plugins
 
 First boot installs only the aimlapi provider
-(`github:aimlapi/atomic-router:<tag>:atomic_router_provider_aimlapi.wasm`, D249). The
-other seven shipped providers (openrouter, fal, monid, hirebase, atomic-mail, jev, jobs)
-are still release assets; add them to `[plugins] default` in `config.toml` (or install
-them through the admin UI / `admin_plugins_install`). A `config.toml` written by an older
-version keeps its own list; the updater only rewrites `[plugins] default` for fresh
-installs and reinstalls default plugins from the new tag when they are pinned to the old
-one (`[update] update_plugins = true`).
+(`github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm`, D249) and
+boot-seeds the default plugin registry `github:aimlapi/atomic-router-plugins` (D261). The
+other eight providers (openrouter, fal, monid, hirebase, atomic-mail, atomic-mail-agentic,
+jev, jobs) live in that registry (contract 0.4.0, plugins-repo v0.1.0) and are installed
+from it (`registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins] default`).
+A `config.toml` written by an older version keeps its own list; the updater only rewrites
+`[plugins] default` for fresh installs and reinstalls default plugins from the new tag
+when they are pinned to the old one (`[update] update_plugins = true`).
+
+## Plugin registries, updates and OAuth
+
+```toml
+[registries]                               # D261
+default = ["github:aimlapi/atomic-router-plugins"]  # boot-seeded; [0] is the default for registry:<id>
+sync_interval_s = 21600                    # index re-check period; 0 = manual only; 3600..=604800
+
+[timeouts]
+registry_sync_ms = 15000                   # one registry index fetch; 1000..=120000
+
+[update]
+plugin_check_interval_s = 21600            # plugin update checks; 0 = manual only; 3600..=604800 (D265)
+
+[oauth]                                    # host-managed OAuth for plugins (D271)
+open_browser  = true                       # false or ATOMIC_ROUTER_NO_BROWSER=1: never launch a browser
+flow_timeout_s = 600                       # pending authorization-code flow lifetime, 60..=3600
+refresh_skew_s = 60                        # refresh when expires_at - now <= skew, 0..=600
+redirect_uri  = ""                         # "" = http://127.0.0.1:<bound admin port>/oauth/callback
+```
+
+- **Registries.** The default registry is trusted by its GitHub owner; every entry pins
+  the asset's `sha256` (and optional `size_bytes`), verified before install (the index is
+  not minisign-signed in v1, Q89). Private registries read `ATOMIC_ROUTER_GITHUB_TOKEN`
+  (sent to the `github.com` and `raw.githubusercontent.com` origins only). The last good
+  index is cached (`ETag`/304); offline browsing and installs work from the cache until a
+  first sync. Browsing, adding and syncing: `admin_registries_*` ops 30–35 and the Admin
+  UI Discover tab — see [`registry.md`](./registry.md).
+- **Plugin updates.** Registry-installed plugins offer newer versions from the index (one
+  conditional GET per registry), `github:` plugins from the repository's
+  `/releases/latest` fallback; `local:` never. `plugin_check_interval_s = 0` = manual
+  only; `[update] enabled = false` disables checks and applies (`update_disabled`).
+  Compatible = newer + exact contract `0.4.0` + `min_router_version <= current`; manual
+  apply only (ops 26–29, Admin UI Update / Update all). Settings, operator prices and
+  `/data` are preserved. Details: [`usage.md#plugin-updates`](./usage.md#plugin-updates).
+- **OAuth.** Tokens live in `router.sqlite3` (0600, dir 0700) in `oauth_grants` /
+  `oauth_flows`/`oauth_configs`; the loopback callback `GET /oauth/callback` is served on
+  the admin listener (no bearer, state-bound) and the default redirect URI is
+  `http://127.0.0.1:<bound admin port>/oauth/callback`. `redirect_uri` overrides it (must
+  be `https://` or loopback `http://`); a changed redirect port re-registers via DCR on
+  the next connect. `open_browser = false` or `ATOMIC_ROUTER_NO_BROWSER=1` never launches
+  a browser (paste the redirect URL into the UI or `admin_plugin_oauth_complete`); the CLI
+  is `atomic-router auth <plugin> [--flow …] [--no-browser] [--complete <url>] [--status]
+  [--disconnect] [--timeout <s>]`. Tokens are never returned by any op, logged or shown
+  in settings (`kind: "oauth"` value is `null`). Details:
+  [`usage.md#17-oauth-connections`](./usage.md#17-oauth-connections).
+- **Upgrading from a 0.3.0-contract plugin (v0.4.0 → v0.5.0).** Provider contract
+  0.4.0 is a breaking bump: a plugin built for 0.3.0 records `status = incompatible` with
+  the `expected atomic-router:provider@0.4.0` message. `[update] update_plugins = true`
+  refreshes the default aimlapi plugin from the new tag automatically; the other eight
+  are reinstalled from the plugins repo (`registry:<id>`, or `replace` to migrate an old
+  per-provider install keeping settings and prices), or refreshed via
+  `admin_plugins_refresh`. Rebuild third-party plugins against the 0.4.0 `wit/provider.wit`.
+
+## Release smoke test
+
+Every release ships a smoke-tested artifact (D274): the release workflow extracts each
+published tarball, runs `--version`, and runs `scripts/e2e-smoke.sh` — the full 40-probe
+data/MCP/admin matrix plus realtime against the Linux tarball (under `unshare -n` with a
+loopback stub, zero provider traffic), and a boot profile against both macOS tarballs.
+Run the same check locally from the repository root:
+
+```sh
+cargo build --release -p atomic-router
+cargo build --release --target wasm32-wasip2 -p atomic-router-test-plugin
+scripts/e2e-smoke.sh --binary target/release/atomic-router \
+  --plugin-wasm target/wasm32-wasip2/release/atomic_router_test_plugin.wasm --with-realtime
+```
+
+`--profile boot` runs the boot-only subset; `--expect-version 0.5.0` asserts the binary
+version; `--summary FILE` appends a Markdown table; `--out-dir DIR` keeps router logs and
+the stub hit map for diagnostics. CI runs the same script in the `smoke` job.

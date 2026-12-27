@@ -53,7 +53,7 @@ pub fn search_tool_definition() -> Tool {
     tool
 }
 
-/// The 25 `admin_*` tools generated from the annotated admin functions (D63, D93, D190, D247, D251).
+/// The 39 `admin_*` tools generated from the annotated admin functions (D63, D93, D190, D247, D251).
 pub fn admin_tool_definitions() -> Vec<Tool> {
     Control::admin_ops()
         .into_iter()
@@ -79,7 +79,7 @@ pub fn catalog_tool_definition(mcp_name: &str, description: &str, input_schema: 
 }
 
 /// Every MCP tool in `tools/list` order (data-shapes §7, D204): `search_tool` first, then
-/// the 25 admin tools sorted by name, then the catalog entries sorted by `mcp_name`.
+/// the 39 admin tools sorted by name, then the catalog entries sorted by `mcp_name`.
 pub fn all_tools(catalog: &Catalog) -> Result<Vec<Tool>, RouterError> {
     let mut tools: Vec<Tool> = vec![search_tool_definition()];
     let mut admin = admin_tool_definitions();
@@ -307,10 +307,18 @@ pub fn host_error(
                     RouterError::new(
                         ErrorKind::ConfigurationError,
                         format!(
-                            "missing required setting `{message}` for plugin {plugin_id}; set it in the admin UI (Plugins) or call admin_settings_set (REST: PUT /api/v1/admin/settings/<plugin_id>/<name>)"
+                            "missing required setting `{message}` for plugin {plugin_id}; set it in the admin UI (Plugins) or PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
+                            percent_encode(plugin_id),
+                            percent_encode(&message),
                         ),
                     )
-                    .with_details(json!({ "plugin_id": plugin_id, "setting": message })),
+                    .with_details(json!({ "plugin_id": plugin_id, "setting": message }))
+                    .with_hint("set the key on Plugins → the plugin → Settings, or call admin_settings_set")
+                    .with_example(format!(
+                        "PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
+                        percent_encode(plugin_id),
+                        percent_encode(&message),
+                    )),
                     AttemptStatus::Error,
                     Some(400),
                 )
@@ -356,14 +364,31 @@ pub fn search_tool_args(args: &Value) -> Result<(String, i64), String> {
     let query = args
         .get("query")
         .and_then(Value::as_str)
-        .ok_or_else(|| "search_tool requires a string `query`".to_string())?;
+        .ok_or_else(|| {
+            "search_tool requires a string `query` — call search_tool with {\"query\": \"image\", \"limit\": 10}"
+                .to_string()
+        })?;
     let limit = match args.get("limit") {
         None | Some(Value::Null) => 10,
-        Some(value) => value
-            .as_i64()
-            .ok_or_else(|| "search_tool `limit` must be an integer".to_string())?,
+        Some(value) => value.as_i64().ok_or_else(|| {
+            "search_tool `limit` must be an integer — call search_tool with {\"query\": \"image\", \"limit\": 10}"
+                .to_string()
+        })?,
     };
     Ok((query.to_string(), limit.clamp(1, 50)))
+}
+
+/// Percent-encodes one path segment for admin URLs (`[A-Za-z0-9._~-]` unreserved).
+fn percent_encode(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 /// The `search_tool` text result:
@@ -503,7 +528,12 @@ mod tests {
         assert_eq!(error.code, "configuration_error");
         assert_eq!(
             error.details,
-            Some(json!({"plugin_id": "local:x", "setting": "api_key"}))
+            Some(json!({
+                "plugin_id": "local:x",
+                "setting": "api_key",
+                "hint": "set the key on Plugins → the plugin → Settings, or call admin_settings_set",
+                "example": "PUT /api/v1/admin/settings/local%3Ax/api_key with {\"value\":\"<your key>\"}",
+            }))
         );
         assert_eq!(http, Some(400));
         let (error, status2, http2) = host_error("local:x", HostError::Timeout, "media_ms");
@@ -534,7 +564,7 @@ mod large_catalog_tests {
             sha256: "00".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.3.0".to_string(),
+            contract: "atomic-router:provider@0.4.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -543,6 +573,8 @@ mod large_catalog_tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         }
     }
 
@@ -613,7 +645,7 @@ mod large_catalog_tests {
                 None => break,
             }
         }
-        assert_eq!(seen.len(), 26 + 5000);
+        assert_eq!(seen.len(), 1 + Control::admin_ops().len() + 5000);
         assert!(seen.contains(&entries[0].mcp_name));
         assert!(seen.contains(&entries[4999].mcp_name));
 

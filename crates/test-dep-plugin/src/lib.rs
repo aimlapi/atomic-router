@@ -4,7 +4,7 @@ use atomic_router_provider_sdk::atomic_router::provider::types::*;
 
 struct Component;
 
-const CONTRACT: &str = "atomic-router:provider@0.3.0";
+const CONTRACT: &str = "atomic-router:provider@0.4.0";
 
 fn descriptor() -> Descriptor {
     Descriptor {
@@ -55,6 +55,7 @@ fn descriptor() -> Descriptor {
         hosts: vec![],
         dependencies: vec![],
         catalog_ttl_s: 0,
+        oauth: None,
     }
 }
 

@@ -652,3 +652,51 @@ smoke failure); `unshare` depends on runner privileges (falls back to structural
 
 **Tests.** smoke self-check (bad wasm fails at install; `--ready-timeout 0` fails fast);
 CI `smoke` job; `--profile boot` on macOS.
+
+---
+
+### D281. v0.5.0 integration: seven-stream union merge, real registry index seam, 39 ops, release version 0.5.0 / contract 0.4.0
+
+*2026-12-27*
+
+**Decision.** Merge the v0.5.0 streams (S1 plugins-core, S3 OAuth/contract 0.4.0/aimlapi 3D,
+S2 plugin updates, S4 runtime scale, S7 UI, S5 e2e smoke, S8 design assets) onto
+`stream/integration` as a union: workspace `Cargo.toml` members/deps and `Cargo.lock`
+regenerated (not hand-merged), config blocks `[registries]`/`[oauth]`/`[limits]`/`[update]`/
+`[timeouts] registry_sync_ms` unioned with `config/default.toml == Config::default()`,
+migrations `0007_registries` → `0008_plugin_updates` → `0009_oauth` → `0010_descriptor_snapshot`
+dispatched in numeric order (fresh `user_version` 10), `provider-host` OAuth hook and cache
+fields side by side, registry routes/ops before OAuth routes/ops and the op table contiguous
+1–39 (`admin_ops().len() == 39`: 25 base + 26–29 updates + 30–35 registries + 36–39 OAuth),
+docs/spec conflicts resolved as union, and `.github/workflows/{ci,release}.yml` keeping the
+trimmed 4-exclude / 3-guest lists plus the `smoke` job (`release.needs` includes `smoke`).
+The plugin update service's placeholder `EmptyRegistryIndex` is replaced with a real
+`StoreRegistryIndex` over the `registries` rows (one ETag conditional GET per stale
+registry, 304 reuses the cached index, per-registry `RegistryError`s). The seven moved
+provider crates and their moved `skills/atomic-mail`/`skills/jobs` copies are deleted from
+the router tree (the plugins repo owns them); the router embeds only the four bundled
+skills. Release identity bumps to router v0.5.0 across `Cargo.toml`, `Cargo.lock`,
+`ui/package.json`/`package-lock.json`, `config/default.toml`,
+`PluginsConfig::default`, `spec/data-shapes.md`, the update tests and the p23 fixture
+expectations; the SIGINT/SIGTERM handlers are registered eagerly before the readiness line
+(`tokio::signal::unix::signal` at boot, not on first poll of the spawned task) to close the
+p23 SIGTERM race.
+
+**Why.** The streams were developed against disjoint write sets and a shared plan; a union
+merge preserves every stream's contract while integration owns the seams (registry index,
+op order, migration dispatch, config, version, `ui/dist`, ADR index) and the single
+coherent v0.5.0 tree.
+
+**Cost.** One integration commit over the seven stream commits; the old
+`github:aimlapi/atomic-router:v0.4.0:*` ids stay installable but the default plugin tag is
+now v0.5.0; `EmptyRegistryIndex` remains only as a test seam.
+
+**Refs.** `crates/control/src/registries.rs` (`StoreRegistryIndex`),
+`crates/control/src/plugin_updates.rs`, `crates/control/src/lib.rs`,
+`crates/atomic-router/src/lib.rs`, `crates/store/src/db.rs`, `crates/provider-host/src/lib.rs`,
+`config/default.toml`, `Cargo.toml`, `docs/decisions/18-release-distribution-updates.md`,
+D260–D279, D280.
+
+**Tests.** `p13_release_version_consistency`, `p25_defaults_and_ops`, `p4_mcp_admin`,
+`p27_registries`, `p28_plugin_updates`, `p29_oauth`, `p30_plugin_scale`, `p23_update`,
+`workspace_deps`, full v0.5.0 verification gate (39 ops, `user_version` 10).

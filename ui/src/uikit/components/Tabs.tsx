@@ -12,6 +12,14 @@ export interface TabsProps {
   value: string;
   onChange: (value: string) => void;
   class?: string;
+  /** Prefix for the tab/tabpanel DOM ids (default `tabs`); panels use `tabDomId`. */
+  idPrefix?: string;
+  ariaLabel?: string;
+}
+
+/** DOM id shared by a tab button and its panel (`<prefix>-tab-<value>` / `-panel-<value>`). */
+export function tabDomId(prefix: string, value: string, part: 'tab' | 'panel' = 'tab'): string {
+  return `${prefix}-${part}-${value}`;
 }
 
 /** Port of aimlapi-front kit/tabs/Tabs.vue: underline tabs with sliding indicator + edge fades. */
@@ -110,6 +118,7 @@ export function Tabs(props: TabsProps) {
       <div
         ref={container}
         role="tablist"
+        aria-label={props.ariaLabel}
         class="no-scrollbar relative -mx-4 flex gap-8 overflow-x-auto px-4"
         onScroll={() => updateFades()}
       >
@@ -120,6 +129,8 @@ export function Tabs(props: TabsProps) {
               <button
                 type="button"
                 role="tab"
+                id={tabDomId(props.idPrefix ?? 'tabs', tab.value, 'tab')}
+                aria-controls={tabDomId(props.idPrefix ?? 'tabs', tab.value, 'panel')}
                 aria-selected={active()}
                 tabIndex={active() ? 0 : -1}
                 data-value={tab.value}

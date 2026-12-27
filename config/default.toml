@@ -11,8 +11,12 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub ids
-  "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
+  "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
+
+[registries]               # plugin registries (D261)
+default = ["github:aimlapi/atomic-router-plugins"]  # boot-seeded registries; [0] is the default for registry:<id>
+sync_interval_s = 21600    # background re-check period, 0 = manual only; 3600..=604800
 
 [timeouts]                 # ms unless suffixed _s; 0 = disabled; max 30 days (D59, D82, D248)
 # --- streaming keepalive (D248) ---
@@ -36,6 +40,7 @@ realtime_max_s  = 3600
 describe_ms     = 5000
 install_ms      = 30000
 sync_ms         = 180000   # one sync() call of a dynamic catalog (D147)
+registry_sync_ms = 15000   # plugin registry index fetch, 1000..=120000 (D261)
 # --- upstream connect ---
 connect_ms      = 10000    # host http-fetch connect timeout, 0 = off
 # --- per-request overrides ---
@@ -55,6 +60,15 @@ catalog_check_interval_s = 60   # background sync loop period (D147); 0 = loop d
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
 budget_usd              = 0.0 # 0 = unlimited; spend cap in USD per budget_period (D141)
 budget_period           = "month" # "day" | "month" (UTC calendar) | "total" (all retained records) (D141)
+# --- runtime scale: bounded plugin caches, precompiled cache, lazy boot (D267, D268, D269) ---
+wasm_bytes_cache_mib     = 128   # LRU byte cap on cached module.wasm bytes; 0 = unlimited
+component_cache_max      = 128   # LRU count cap on compiled components; 0 = unlimited
+component_cache_bytes_mib = 256  # LRU byte cap on compiled component size_bytes; 0 = unlimited
+precompiled_cache        = true  # Wasmtime on-disk precompiled cache under <managed_dir>/cache/wasmtime
+precompiled_cache_mib    = 512   # on-disk cache soft limit in MiB; 0 = disabled
+descriptor_sweep_interval_s = 300 # background descriptor sweep period; 0 = off; otherwise 30..=86400
+catalog_sync_concurrency = 4     # max concurrent background sync()/descriptor-sweep tasks; 1..=64
+wasm_pooling             = false # Wasmtime pooling allocator; off until the N=1000 benchmark wins
 
 [tools]                    # catalog entry merge into chat `tools` (D88, D140, D147)
 merge = "matching"         # "matching" (default) | "all" | "off"; entries whose name/tags match request words
@@ -67,6 +81,7 @@ analytics_retention_days = 400    # hourly usage rollups for the Analytics page;
 [update]                   # self-update from GitHub releases (D247)
 enabled          = true               # false = no background checks, no manual check, no downloads
 check_interval_s = 86400              # background check period, 0 = manual only; 3600..=604800
+plugin_check_interval_s = 21600       # plugin update check period, 0 = manual only; 3600..=604800 (D265)
 channel          = "stable"           # "stable" | "prerelease"
 repo             = "aimlapi/atomic-router"  # owner/name; private forks use this + ATOMIC_ROUTER_GITHUB_TOKEN
 update_plugins   = true               # reinstall untouched default plugin wasms from the new tag after a binary update
@@ -88,3 +103,9 @@ data_tokens = []           # [] = any key or none (D15); non-empty = Authorizati
 
 [cors]                     # opt-in data-plane CORS (D136)
 allowed_origins = []       # [] = no CORS headers (OPTIONS stays 405); entries: "*" or scheme://host[:port]
+
+[oauth]                    # host-managed OAuth for plugins (D271)
+open_browser  = true       # false or env ATOMIC_ROUTER_NO_BROWSER=1: never launch a browser
+flow_timeout_s = 600       # pending authorization-code flow lifetime, 60..=3600
+refresh_skew_s = 60        # refresh when expires_at - now <= skew, 0..=600
+redirect_uri  = ""         # "" = http://127.0.0.1:<bound admin port>/oauth/callback

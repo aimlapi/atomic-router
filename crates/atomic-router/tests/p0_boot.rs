@@ -63,14 +63,15 @@ async fn p0_boot_first_run() {
     );
     assert_eq!(resolved.config_path, absent);
 
-    // The database exists at the configured path with user_version 6 (0005 analytics,
-    // 0006 timeout_ms; D147/D148/D248/D251).
+    // The database exists at the configured path with user_version 10 (0005 analytics,
+    // 0006 timeout_ms, 0007 registries, 0008 plugin_updates, 0009 oauth,
+    // 0010 descriptor_snapshot; D147/D148/D248/D251/D261/D265/D271/D268).
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 6);
+    assert_eq!(version, 10);
     drop(conn);
 
     // admin.token: 64 hex chars, mode 0600, matches what the harness read.
@@ -284,7 +285,7 @@ fn p0_config_paths_bootstrap() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 6);
+    assert_eq!(version, 10);
     // The existing --config file is not overwritten with the default.
     assert!(
         std::fs::read_to_string(&h.config_path)
@@ -314,10 +315,76 @@ fn p0_store_migration_0003_adds_media_output_preserving_rows() {
         .unwrap();
     }
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 6);
+    assert_eq!(db.user_version().unwrap(), 10);
     let old = db.get_record("old").unwrap().expect("pre-0003 row kept");
     assert_eq!(old.media_output, None);
     assert_eq!(old.prompt_tokens_router, None);
+}
+
+#[test]
+fn p0_store_migration_from_0006_preserves_rows_and_accepts_newer_version() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("router.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for sql in [
+            include_str!("../../store/migrations/0001_init.sql"),
+            include_str!("../../store/migrations/0002_prompt_breakdown.sql"),
+            include_str!("../../store/migrations/0003_media_output.sql"),
+            include_str!("../../store/migrations/0004_dynamic_catalogs_dependencies.sql"),
+            include_str!("../../store/migrations/0005_analytics.sql"),
+            include_str!("../../store/migrations/0006_timeout_ms.sql"),
+        ] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        conn.execute(
+            "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at)
+             VALUES ('local:old', 'local:old', 'local_old', 'local', '/tmp/old.wasm', NULL, 'ab', 'active', NULL, 'atomic-router:provider@0.4.0', '[]', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO settings (plugin_key, name, kind, required, default_value, description, value, updated_at)
+             VALUES ('local:old', 'api_key', 'secret', 1, NULL, NULL, 'kept', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, status, latency_ms)
+             VALUES ('old6', 1, 2, 'chat', 'openai_chat', 'ok', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let db = Db::open(&path).expect("open");
+    assert_eq!(db.user_version().unwrap(), 10);
+    assert_eq!(
+        db.get_plugin("local:old")
+            .unwrap()
+            .expect("plugin kept")
+            .sha256,
+        "ab"
+    );
+    assert_eq!(
+        db.get_setting("local:old", "api_key")
+            .unwrap()
+            .expect("setting kept")
+            .value
+            .as_deref(),
+        Some("kept")
+    );
+    assert!(db.get_record("old6").unwrap().is_some());
+    drop(db);
+
+    // A database from a newer router (user_version > 10) opens + migrates untouched.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", 11).unwrap();
+    drop(conn);
+    let db = Db::open(&path).expect("reopen newer");
+    assert_eq!(db.user_version().unwrap(), 11);
+    assert_eq!(db.migrate().unwrap(), 11);
+    assert!(db.get_plugin("local:old").unwrap().is_some());
 }
 
 #[test]
@@ -326,13 +393,13 @@ fn p0_store_migrations_cascade() {
     let path = dir.path().join("router.sqlite3");
 
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 6);
+    assert_eq!(db.user_version().unwrap(), 10);
     drop(db);
     // Migrations are idempotent.
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.user_version().unwrap(), 6);
-    assert_eq!(db.migrate().unwrap(), 6);
-    assert_eq!(db.user_version().unwrap(), 6);
+    assert_eq!(db.user_version().unwrap(), 10);
+    assert_eq!(db.migrate().unwrap(), 10);
+    assert_eq!(db.user_version().unwrap(), 10);
 
     let demo = PluginRow {
         id: "local:demo".to_string(),
@@ -344,7 +411,7 @@ fn p0_store_migrations_cascade() {
         sha256: "ab".to_string(),
         status: PluginStatus::Active,
         status_error: None,
-        contract: "atomic-router:provider@0.3.0".to_string(),
+        contract: "atomic-router:provider@0.4.0".to_string(),
         hosts: vec!["127.0.0.1".to_string()],
         installed_at: 1,
         updated_at: 1,
@@ -353,6 +420,8 @@ fn p0_store_migrations_cascade() {
         catalog_ttl_s: 0,
         synced_at: 0,
         sync_error: None,
+        descriptor_hash: String::new(),
+        descriptor_json: None,
     };
     let other = PluginRow {
         id: "local:other".to_string(),

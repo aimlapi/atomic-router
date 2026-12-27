@@ -24,3 +24,4 @@ entries in [`../decisions/`](../decisions/).
 | 2026-12-23 | [spec-closeout-references.md](./2026-12-23-spec-closeout-references.md) | Which crate versions, MCP revision and decision shape does the closed spec cite? |
 | 2026-12-23 | [spec-closeout-additions.md](./2026-12-23-spec-closeout-additions.md) | Which crates, features and toolchain version close the round-2 stack gaps? |
 | 2026-12-23 | [guest-toolchain.md](./2026-12-23-guest-toolchain.md) | How do provider modules build with the pinned `cargo-component` / `wit-bindgen` stack? |
+| 2026-12-27 | [3d-generation-api.md](./2026-12-27-3d-generation-api.md) | Is there a 3D generation standard, and what should atomic-router ship for 3D? |

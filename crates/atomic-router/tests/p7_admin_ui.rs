@@ -389,7 +389,7 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "Open settings",
         "Sync now",
         "Syncing catalog",
-        "Sync started for",
+        "catalog sync started",
         // D209: Connect Freehand commands, MCP = admin warning and required-mode placeholder.
         "freehand mcp add atomic-router",
         "--provider openai-chat",
@@ -419,7 +419,7 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "Price / free limits",
         "What leaves the machine",
         "Where to get the key",
-        "How to set a key",
+        "How to set the key",
         "Get the key:",
         "what it costs, where the key comes from",
         "Model / entry",
@@ -427,8 +427,8 @@ fn p7_admin_ui_bundle_covers_dependency_and_sync_views() {
         "Set a provider key",
         "Try a tool or model",
         "Read the admin token on this machine",
-        "No plugins installed yet",
-        "No settings yet",
+        "No plugins installed",
+        "No settings declared",
         // D231/D233: separate plane key badges and the configured-plugin chat model sample.
         "Data plane:",
         "MCP:",

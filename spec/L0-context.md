@@ -53,10 +53,10 @@ flowchart LR
   single response out. The provider module encapsulates any multi-step conversation (upload,
   ids, polls) (D26, D66).
 - **Scale without a fixed endpoint list (D27, D28, D29).** Provider modules are wasm plugins
-  installable from GitHub releases or a local file; anyone can publish one and every plugin
+  installable from GitHub releases, plugin registries (`registry:<id>`, D261–D263) or a local file; anyone can publish one and every plugin
   multiplies what an agent can do. The MCP `search_tool` (SQLite FTS5 full-text in v1, D70)
   makes them findable.
-- **The router edits itself over MCP (D27, D37, D63).** 25 MCP admin tools (`admin_*`) control
+- **The router edits itself over MCP (D27, D37, D63).** 39 MCP admin tools (`admin_*`) control
   configuration, models, prices, aliases and everything else, with feature parity with the
   admin HTTP API (fallback chains are derived from same-name model rows and `sort_price`,
   not a separate admin resource).

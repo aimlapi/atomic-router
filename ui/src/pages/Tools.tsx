@@ -1,8 +1,9 @@
 import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
+import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { PriceEditorDialog } from '../components/PriceEditor';
 import { Badge, Button, DataTable, Dialog, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
-import { adminApi, errorMessage } from '../lib/api';
+import { adminApi, errorText } from '../lib/api';
 import { formatPrice, formatRelative, formatSortPrice, prettyJson } from '../lib/format';
 import { toast } from '../lib/toast';
 import type { Price, SearchItem, ToolEntry } from '../lib/types';
@@ -74,7 +75,7 @@ export function Tools() {
       setPriceTarget(null);
       await refetch();
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       throw err;
     }
   };
@@ -86,7 +87,7 @@ export function Tools() {
       toast.success(`Reset ${tool.mcp_name} to the plugin price`);
       await refetch();
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
     } finally {
       setBusyKey(null);
     }
@@ -170,7 +171,9 @@ export function Tools() {
           <>
             Opaque tool and media entries registered by plugins (MCP tools).{' '}
             <span class="font-medium text-foreground">{operatorCount()}</span> of {(tools() ?? []).length} entries
-            carry an operator price override.
+            carry an operator price override. <DocsLink to="tools">Tools &amp; media →</DocsLink>{' '}
+            <DocsLink to="media">fal media →</DocsLink>{' '}
+            <DocsLink to="records">Prices &amp; budgets →</DocsLink>
           </>
         }
         actions={
@@ -193,7 +196,7 @@ export function Tools() {
             <Icon name="ph:magnifying-glass" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
               class="pl-9"
-              placeholder="Search the catalog with FTS5 (GET /tools/search?q=…)"
+              placeholder="Search tools and media by name or description…"
               value={searchInput()}
               onInput={(event) => setSearchInput(event.currentTarget.value)}
             />

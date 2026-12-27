@@ -35,7 +35,7 @@ pub use boot_guard::{
     BootGuardOutcome, boot_guard, boot_guard_at, boot_guard_pre_restart, mark_ready,
 };
 pub use github::{Downloaded, GithubError, Release, ReleaseAsset, ReleasesOutcome};
-pub use r#loop::{next_wait, spawn_loop};
+pub use r#loop::{next_wait, next_wait_at, spawn_loop};
 pub use plugins::{
     PluginRefreshError, PluginRefresher, RefreshCandidate, default_provider_assets,
     github_source_ref, refresh_candidates,
@@ -101,7 +101,7 @@ pub(crate) fn resolve_exe() -> PathBuf {
 }
 
 /// Pseudo-random number in `[0, 1)` derived from time, pid and a process counter.
-pub(crate) fn random_unit() -> f64 {
+pub fn random_unit() -> f64 {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.subsec_nanos() as u64)

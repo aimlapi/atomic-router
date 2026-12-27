@@ -1,6 +1,6 @@
 import { Show, createEffect, createSignal } from 'solid-js';
 import { Badge, Button, Dialog, Icon, KitInput, Label, Toggle } from '../uikit';
-import { ApiError, errorMessage } from '../lib/api';
+import { errorText } from '../lib/api';
 import type { Setting } from '../lib/types';
 
 const SECRET_MASK = '••••';
@@ -46,8 +46,7 @@ export function SettingEditorDialog(props: {
       props.onSaved(updated);
       props.onClose();
     } catch (err) {
-      const details = err instanceof ApiError && err.details ? ` (${JSON.stringify(err.details)})` : '';
-      setError(`${errorMessage(err)}${details}`);
+      setError(errorText(err));
     } finally {
       setSaving(false);
     }
@@ -183,6 +182,7 @@ export function SettingEditorDialog(props: {
                   secret: 'Stored as-is; masked in the list unless “Reveal secrets” is on.',
                   number: 'A finite number, e.g. 30 or 0.5.',
                   url: 'An absolute URL with a scheme, e.g. https://api.example.com.',
+                  oauth: 'An OAuth connection — connect an account with the OAuth control in the Settings tab.',
                   bool: '',
                 }[setting()?.kind ?? 'string']}
               </p>

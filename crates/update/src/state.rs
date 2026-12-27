@@ -68,6 +68,10 @@ pub enum UpdateErrorKind {
     DiskFull,
     Permission,
     ManagedExternally,
+    /// Plugin update: a registry index failed validation.
+    InvalidIndex,
+    /// Plugin update: a registry or release was not found.
+    NotFound,
     Other,
 }
 
@@ -84,6 +88,8 @@ impl UpdateErrorKind {
             Self::DiskFull => "disk_full",
             Self::Permission => "permission",
             Self::ManagedExternally => "managed_externally",
+            Self::InvalidIndex => "invalid_index",
+            Self::NotFound => "not_found",
             Self::Other => "other",
         }
     }

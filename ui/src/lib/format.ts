@@ -146,3 +146,9 @@ export function formatCount(count: number, singular: string, plural?: string): s
   const value = Number.isFinite(count) ? count : 0;
   return `${value} ${value === 1 ? singular : (plural ?? `${singular}s`)}`;
 }
+
+/** Normalises a timestamp that may be unix seconds or milliseconds to ms (null for 0/invalid). */
+export function unixMs(value: number | null | undefined): number | null {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) return null;
+  return value < 1e12 ? value * 1000 : value;
+}

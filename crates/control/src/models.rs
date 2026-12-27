@@ -17,10 +17,6 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("store: {error}"))
 }
 
-fn invalid_field(field: &str, message: impl Into<String>) -> RouterError {
-    RouterError::new(ErrorKind::InvalidRequest, message).with_field(field)
-}
-
 /// The `price` body of the price operations (a JSON-schema-able mirror of
 /// [`atomic_router_shared::price::Price`]).
 #[derive(Debug, Clone, Deserialize, schemars::JsonSchema)]
@@ -39,7 +35,7 @@ pub struct PriceRuleInput {
 /// Validates a `Price` (USD only, `per > 0`, `rate >= 0` finite, ≤ 64 rules, non-empty
 /// measure) → `invalid_request` with `details.field = "price"` on failure.
 pub(crate) fn validate_price(input: PriceInput) -> Result<Price, RouterError> {
-    let invalid = |message: String| invalid_field("price", message);
+    let invalid = |message: String| RouterError::invalid_field("price", message);
     if input.currency != "USD" {
         return Err(invalid(format!(
             "price.currency must be \"USD\", got {:?}",
@@ -109,7 +105,7 @@ pub(crate) fn resolve_plugin(control: &Control, id_or_key: &str) -> Result<Plugi
 pub(crate) fn parse_surface(token: &str) -> Result<Surface, RouterError> {
     token
         .parse::<Surface>()
-        .map_err(|_| invalid_field("surface", format!("unknown surface {token:?}")))
+        .map_err(|_| RouterError::invalid_field("surface", format!("unknown surface {token:?}")))
 }
 
 #[admin_args]

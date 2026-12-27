@@ -5,10 +5,10 @@ description: Build a wasm provider module for atomic-router and install it with 
 
 # Add a plugin to atomic-router
 
-A plugin is a wasm component typed by the WIT package `atomic-router:provider@0.3.0` (plugins
-built for the old `0.2.0` contract are incompatible with v0.4.0: `status = incompatible`;
-reinstall or refresh them from the v0.4.0 release assets)
-(`wit/provider.wit` in the atomic-router repository). It exports `describe`, `install`,
+A plugin is a wasm component typed by the WIT package `atomic-router:provider@0.4.0`
+(plugins built for the old `0.3.0` contract are incompatible with v0.5.0: `status =
+incompatible`; reinstall or refresh them from the plugins repo or the v0.5.0 release
+assets) (`wit/provider.wit` in the atomic-router repository). It exports `describe`, `install`,
 `sync` and one generic `invoke` (covering every surface); `/data` files must be written
 0600 in 0700 dirs (the host runs with `umask 0o077`, D199). It may call the `host-api` imports
 (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`, `now-ms`) plus WASI 0.3
@@ -32,8 +32,12 @@ the previous snapshot and never fails `describe()`.
 
 ## Build
 
-In Rust, depend on `atomic-router-provider-sdk` (re-exports the `wit-bindgen` bindings),
-implement the guest trait and export with `atomic_router_provider_sdk::export!(Component);`.
+In Rust, depend on `atomic-router-provider-sdk` (re-exports the `wit-bindgen` bindings;
+the SDK + `wit/` are **vendored** in the plugins repo `aimlapi/atomic-router-plugins` as
+`sdk/` + `wit/` — use `path = "../../sdk"`, and the sdk's `wit_bindgen::generate!` path is
+`../wit`; kept in sync with the router by a CI drift diff against the pinned tag — or
+`crates/provider-sdk` in this repo for the in-repo `provider-aimlapi`), implement the
+guest trait and export with `atomic_router_provider_sdk::export!(Component);`.
 Build for `wasm32-wasip2`:
 `cargo build --release --target wasm32-wasip2 -p <crate>`.
 (`cargo component build` does not decode wit-bindgen 0.64 output; plain cargo uses rustc's
@@ -42,7 +46,7 @@ bundled wasm-component-ld and produces the same component.)
 ## Describe
 
 `describe()` returns a descriptor and must work with no settings set and no network:
-- `contract = "atomic-router:provider@0.3.0"` exactly (the component-type check is
+- `contract = "atomic-router:provider@0.4.0"` exactly (the component-type check is
   authoritative too; a mismatch installs as `incompatible`)
 - `catalog_ttl_s`: seconds (0 = static; e.g. 86400 for a daily-synced provider) and
   `dependencies`: plugin ids (≤ 16; pinned `github:org/repo:tag:asset`, key
@@ -54,8 +58,20 @@ bundled wasm-component-ld and produces the same component.)
   object, optional `output_schema`, `tags`, `price`, optional `timeout_ms`)
 - `skills`: Agent Skills (`name`, `description`, `files` including `SKILL.md` with `name`
   and `description` frontmatter)
-- `settings`: `name`, `kind` (`string|secret|bool|number|url`), `required`, `default`,
-  `description`
+- `settings`: `name`, `kind` (`string|secret|bool|number|url|oauth`), `required`,
+  `default`, `description`; an `oauth` setting is `required: true`, `default: null`, and
+  pairs with an `oauth` block — `oauth-config` in WIT 0.4.0: `{name, flow:
+  authorization-code|device-code|client-credentials, scopes, resource?, issuer?,
+  authorization-endpoint?, token-endpoint?, device-authorization-endpoint?,
+  revocation-endpoint?, registration-endpoint?, client-id?, client-auth: none|
+  client-secret-post|client-secret-basic, client-secret-setting?, redirect-uri?,
+  extra-authorize-params[]}`. The host runs discovery (RFC 9728 → 8414/OIDC), DCR,
+  PKCE S256, the loopback callback and refresh; the guest calls
+  `get_setting("<oauth name>")` for the token, else `provider_error(400,
+  "missing_setting", "<name>")`. Example (`atomic-mail-agentic`): `oauth: {name:
+  "oauth", flow: "authorization-code", scopes: ["mail.read", "mail.send"], resource:
+  "https://mcp.atomicmail.ai/mcp", issuer: "https://auth.atomicmail.ai", client-auth:
+  "none"}` + setting `oauth`.
 - `hosts`: `host[:port]` entries for `http-fetch` / `ws-connect` (both checked; no port
   = any port, bare host = any scheme) or scheme-qualified `http://`/`https://`/`ws://`/
   `wss://host[:port]` entries that require that scheme (D225)
@@ -171,17 +187,19 @@ catalog; it runs the nested invoke in the dependency's own sandbox (its settings
 Dependencies keep their own settings — a combo declares none of their keys. Installing
 resolves missing dependencies recursively (same repo → your tag, else latest release; a
 missing `local:<stem>` fails); removing a plugin with dependents is 409 `conflict` unless
-`force=true`. See `crates/provider-jobs` for a combo plugin.
+`force=true`. See `crates/provider-jobs` in `aimlapi/atomic-router-plugins` for a combo plugin.
 
 ## Install and configure
 
 Install the module with the admin API (bearer token) or the MCP `admin_plugins_install`
 tool:
-- `POST /api/v1/admin/plugins` with `{"source": "github:<org>/<repo>:<tag>:<asset>"}`
-  (GitHub release asset at
-  `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>`; private forks set
-  `ATOMIC_ROUTER_GITHUB_TOKEN`) or `{"source": "/absolute/path/module.wasm"}` for your own
-  plugin during development, optionally with `"settings": {<name>: <string>}`.
+- `POST /api/v1/admin/plugins` with `{"source": "file:/absolute/path/module.wasm"}` for
+  your own plugin during development (`/absolute/path.wasm` is the alias), or
+  `https://github.com/<org>/<repo>/releases/download/<tag>/<asset>` (alias
+  `github:<org>/<repo>:<tag>:<asset>`; private forks set `ATOMIC_ROUTER_GITHUB_TOKEN`),
+  or `registry:<id>` when it is published in a registry; optional
+  `"settings": {<name>: <string>}`. Every source error carries `details.hint`,
+  `details.example` and `details.docs`.
 - Set secrets and other values with `admin_settings_set` (REST
   `PUT /api/v1/admin/settings/{plugin_id}/{name}`, MCP tool, or `"settings"` at install);
   a change hot-swaps for the next invocation.
@@ -221,24 +239,28 @@ opaque_tool_call` means the valid call failed, returned `is_error: true`, or rej
 empty arguments with a non-4xx error; an ambiguous "accepted empty arguments despite
 required fields" note means the plugin does not validate its input.
 
-## Ship it in this repository
+## Ship it
 
-Before opening a PR, wire the new guest crate into every duplicated repository list:
+**The plugins repo (default).** The eight non-aimlapi providers live in
+`aimlapi/atomic-router-plugins` (v0.1.0, contract 0.4.0: vendored `sdk/` + `wit/`,
+per-crate `[package.metadata.atomic-router]`, `registry-gen`, `registry.json`,
+`registry.schema.json`, CI `verify`/`drift`/`conformance`, release workflow; follow its
+`AGENTS.md`). To add a provider there:
 
-- Add it to `[workspace] members` in the root `Cargo.toml`, add its row to `ALLOWED` in
-  `crates/atomic-router/tests/workspace_deps.rs`, and update that file's member-count
-  assertion.
-- Add its package to every host-command `--exclude` list and to `EXCLUDES` in
-  `.github/workflows/ci.yml`. Add the wasm build (and any host unit-test command) to the
-  verification sequences in `CONTRIBUTING.md`, `AGENTS.md`, `spec/implementation-plan.md`
-  and CI.
-- Add the wasm build and upload path to `.github/workflows/release.yml` (the release
-  includes the 8 shipped wasms, binaries, `install.sh` and `SHA256SUMS`); otherwise CI can
-  pass while tagged releases omit the plugin. Shipped plugins are installed by GitHub id
-  through `[plugins] default` in `config/default.toml`.
-- Update the plugin table in `README.md`, the workspace layout and dependency tables in
-  `spec/implementation-plan.md`, the relevant workspace counts, and
-  `docs/keys-needed.md`; append an ADR to the owning cluster file under `docs/decisions/`
-  (next free `D<n>`) and regenerate `docs/decisions.md` with `scripts/gen-adr-index.py`.
-- Build and run the conformance kit, then install and exercise the module live through the
-  admin API or MCP.
+- Add `crates/provider-<name>` (package `atomic-router-provider-<name>`, wasm
+  `atomic_router_provider_<name>.wasm`, id `<name>`) to `[workspace] members`, with
+  `[package.metadata.atomic-router]` (`display_name`, `description`, `category`, `tags`,
+  `dependencies`) and `atomic-router-provider-sdk = { path = "../../sdk" }`.
+- Run the repo's fmt/clippy/test/wasm/conformance checks; the release workflow uploads
+  the wasms, regenerates `registry.json` from the uploaded assets and commits it to
+  `main`; `registry-gen --check --tag vX.Y.Z` guards the index.
+- A router contract bump updates the vendored `sdk/` + `wit/`,
+  `[workspace.metadata.atomic-router].contract`/`min_router_version`, and passes the
+  `drift` job against the pinned tag.
+
+**This repository (core provider, e.g. `aimlapi`).** Wire the crate into `[workspace]
+members`, `workspace_deps.rs` (`ALLOWED` + count), the 4 `--exclude` / 3 guest clippy /
+3 wasm / 1 `--lib` lines in `AGENTS.md`, `CONTRIBUTING.md`, `spec/implementation-plan.md`
+and CI, and `release.yml` (wasm + `SHA256SUMS`). Update `README.md`, `docs/plugins.md`,
+`docs/keys-needed.md`; append an ADR under `docs/decisions/` and regenerate
+`docs/decisions.md`. Build, run the conformance kit, install and exercise it live.

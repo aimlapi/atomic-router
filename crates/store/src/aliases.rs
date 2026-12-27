@@ -37,6 +37,7 @@ impl Db {
         )?;
         recompute_model_names_conn(&tx)?;
         tx.commit()?;
+        self.bump_catalog_generation();
         Ok(())
     }
 
@@ -49,6 +50,9 @@ impl Db {
             recompute_model_names_conn(&tx)?;
         }
         tx.commit()?;
+        if removed {
+            self.bump_catalog_generation();
+        }
         Ok(removed)
     }
 

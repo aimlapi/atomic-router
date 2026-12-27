@@ -1,6 +1,6 @@
 import { Show, createEffect, createSignal, onCleanup, onMount } from 'solid-js';
 import { Button, Icon, Modal, Spinner, cn } from '../uikit';
-import { adminApi, checkHealth, errorMessage } from '../lib/api';
+import { adminApi, checkHealth, errorText } from '../lib/api';
 import { formatBytes, formatRelative } from '../lib/format';
 import { toast } from '../lib/toast';
 import { isUpdateVisible, safeReleaseUrl } from '../lib/update';
@@ -95,7 +95,7 @@ export function UpdateBanner() {
       else if (next.status === 'error' && next.last_error) toast.error(next.last_error.message);
       else toast.success('You are on the latest version');
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       await refresh();
     } finally {
       setBusy(false);
@@ -110,7 +110,7 @@ export function UpdateBanner() {
       await refresh();
       beginRestartWatch(response.from_version, response.to_version, response.restart_in_ms);
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       await refresh();
     } finally {
       setBusy(false);
@@ -124,7 +124,7 @@ export function UpdateBanner() {
       setInfo(next);
       toast.success(`Skipped version ${version}`);
     } catch (err) {
-      toast.error(errorMessage(err));
+      toast.error(errorText(err));
       await refresh();
     } finally {
       setBusy(false);
