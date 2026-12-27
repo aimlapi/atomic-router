@@ -113,6 +113,9 @@ Rules:
 - [D158](decisions/04-provider-aimlapi.md#d158-provider-aimlapi-dynamic-catalog-modelstools-mapping-pricing-derivation-and-snapshot-stream-2b-of-d147) — `provider-aimlapi` dynamic catalog: models/tools mapping, pricing derivation and snapshot (Stream 2b of D147)
 - [D278](decisions/04-provider-aimlapi.md#d278-3d-generation-no-formal-standard--provider-aimlapi-mesh_generate-media-entry-only) — 3D generation: no formal standard — `provider-aimlapi` `mesh_generate` media entry only
 - [D303](decisions/04-provider-aimlapi.md#d303-provider-aimlapi-full-catalog-448-models-371-per-model-media-entries-968-per-tool-entries-corrected-pricing-and-flows) — `provider-aimlapi` full catalog: 448 models, 371 per-model media entries, 968 per-tool entries, corrected pricing and flows
+- [D310](decisions/04-provider-aimlapi.md#d310-provider-aimlapi-snapshot-v2-per-item-schema-cache-fingerprint-reuse--bounded-refresh) — `provider-aimlapi` snapshot v2 per-item schema cache: fingerprint reuse + bounded refresh
+- [D311](decisions/04-provider-aimlapi.md#d311-provider-aimlapi-hosts-add-filesaimlapicom-for-the-v1tts-audio-url) — `provider-aimlapi` hosts add `files.aimlapi.com` for the `/v1/tts` audio URL
+- [D312](decisions/04-provider-aimlapi.md#d312-provider-aimlapi-keyless-sync-bounds-the-public-docsjson-phase-90-s) — `provider-aimlapi` keyless sync bounds the public docsJson phase (90 s)
 
 ## Providers: OpenRouter, fal, Monid
 

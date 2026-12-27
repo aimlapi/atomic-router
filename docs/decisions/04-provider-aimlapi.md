@@ -436,3 +436,84 @@ bytes/describe time/sync time; spot-check schemas; free `akta/v1-filters-list` r
 paid probes ≤ $0.05: `accuweather/list-cities` (per_call), one media probe via sandbox
 (image edit + video submit/poll or sandbox header), one OCR/TTS; per-entry analytics rows;
 timeout path carries job id and `video_get` resumes. Budget ≤ $0.05.
+
+---
+
+### D310. `provider-aimlapi` snapshot v2 per-item schema cache: fingerprint reuse + bounded refresh
+
+*2026-12-27*
+
+**Decision.** The aimlapi v2 snapshot stores per-entry schema-cache metadata next to each
+entry (`cache_key`, `fingerprint`, `refreshed_ms`, `schema_unavailable`) and reuses the
+cached `input_schema`/`output_schema` on a later sync when the entry's upstream list
+fingerprint (sha256 of the models row for media; sha256 of the tools list item for tools)
+is unchanged. Cached unchanged entries refresh only in a bounded round-robin window — 24
+media docsJson and 32 tool inspects per sync, oldest `refreshed_ms` first — and the window
+is skipped when the whole unchanged set fits inside it. Entries whose schema fetch failed
+(`schema_unavailable`) are not cached and are refetched next sync. With a missing key,
+unchanged cached tool schemas are reused and missing ones get the generic schema; without
+a key no inspect is issued. Invocation metadata (`flow`, pinned `model_id`/`tool_id`,
+`nested`, `requires_max_cost`, `timeout_ms`) lives in the same snapshot entries.
+
+**Why.** D292 keeps the full sequential cold sync (~8–12 min within the 45-min budget) but
+repeat daily syncs would pay the same 371 docsJson + 968 inspect requests; the cache keeps
+steady-state syncs to the two list fetches plus at most 56 schema requests, while the
+bounded refresh still picks up upstream schema drift without a hard ETag/304 dependency
+(D292).
+
+**Refs.** D290–D293, D292, D303; `crates/provider-aimlapi/src/catalog.rs`.
+
+**Tests.** Offline mock transport: repeat sync reuses cached schemas with fingerprints
+unchanged; refresh selection picks oldest unchanged entries; `schema_unavailable` entries
+are refetched; a v1 snapshot refetches everything and writes v2; keyless sync reuses the
+cache and skips inspect.
+
+---
+
+### D311. `provider-aimlapi` hosts add `files.aimlapi.com` for the `/v1/tts` audio URL
+
+*2026-12-27*
+
+**Decision.** The descriptor hosts list is `api.aimlapi.com`, `tools.aimlapi.com` and
+`files.aimlapi.com`. `audio_tts` posts the JSON `/v1/tts` endpoint (D294) whose response
+returns the generated audio as a `files.aimlapi.com` URL (`audio.url`) plus
+`meta.usage.usd_spent`; the plugin fetches that URL (no authorization needed) to return
+`audio_base64`, `seconds` and `measures.usd`. Without the host entry the host allowlist
+rejects the fetch and TTS fails with `host "files.aimlapi.com" is not in the plugin's
+allowlist` (observed live 2026-12-27).
+
+**Why.** D294 requires reporting `usd` from JSON `/v1/tts`; the audio bytes are still
+required by `audio_tts.response/v1` (`audio_base64`), and the real endpoint serves them
+from `files.aimlapi.com` (sandbox serves `api.aimlapi.com/sandbox-assets/...`).
+
+**Refs.** D121, D294, D303; `crates/provider-aimlapi/src/{lib,audio}.rs`.
+
+**Tests.** Descriptor hosts test includes `files.aimlapi.com`; live TTS probe through
+`/v1/audio/speech` returns audio with `measures.usd` and no allowlist error.
+
+---
+
+### D312. `provider-aimlapi` keyless sync bounds the public docsJson phase (90 s)
+
+*2026-12-27*
+
+**Decision.** When `api_key` is missing/blank, `sync()` still fetches the public
+`/v1/models` and `/v1/tools` lists and public docsJson schemas, skips the Bearer
+`/v1/tools/inspect` calls (generic tool schema + `schema_unavailable`), and stops fetching
+docsJson once 90 s of wall time have elapsed — remaining media entries get the generic
+schema + `schema_unavailable` and the next sync retries them (failed/unavailable schemas
+are never cached). A keyed sync keeps the full 45-minute `sync_ms` budget without a schema
+time cap.
+
+**Why.** D303 requires keyless sync to fetch public lists/docs; the conformance kit calls
+`sync()` directly with an empty settings snapshot and a 180 s sync budget (`matrix.rs`
+`SYNC_MS`), and 371 cold docsJson requests can take ~304 s, so the keyed run budget alone
+would make the conformance check time out. The 90 s cap keeps keyless sync inside that
+budget while still populating whatever schemas the network returned in time; in production
+the host skips keyless dynamic sync anyway (D184), so the keyed path is the live one.
+
+**Refs.** D147, D184, D292, D303; `crates/provider-aimlapi/src/catalog.rs`.
+
+**Tests.** Offline mock transport: keyless sync skips docs after the 90 s clock budget and
+marks every entry `schema_unavailable`; a keyed sync with the same clock still fetches
+docs + inspects.

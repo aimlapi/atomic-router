@@ -16,6 +16,31 @@ mod catalog;
 mod decision;
 mod opaque;
 mod realtime;
+mod schema;
+
+// The workspace dependency allowlist test pins this crate's internal dependencies to
+// `atomic-router-provider-sdk` only, so the descriptor validation test includes the
+// shared `validate` modules directly (D310 note).
+#[cfg(test)]
+#[path = "../../shared/src/error.rs"]
+#[allow(dead_code, unused_imports)]
+mod error;
+#[cfg(test)]
+#[path = "../../shared/src/naming.rs"]
+#[allow(dead_code, unused_imports)]
+mod naming;
+#[cfg(test)]
+#[path = "../../shared/src/surface.rs"]
+#[allow(dead_code, unused_imports)]
+mod surface;
+#[cfg(test)]
+#[path = "../../shared/src/text.rs"]
+#[allow(dead_code, unused_imports)]
+mod text;
+#[cfg(test)]
+#[path = "../../shared/src/validate.rs"]
+#[allow(dead_code, unused_imports)]
+mod validate;
 
 use std::collections::BTreeMap;
 
@@ -315,32 +340,39 @@ fn entries() -> Vec<Entry> {
     ]
 }
 
-fn merged_models() -> Vec<Model> {
-    let mut models = baseline_models();
-    let mut seen: std::collections::BTreeSet<(String, String)> = models
+/// Merges snapshot rows over the static baseline (D291): an existing v2 snapshot wins the
+/// `(surface, declared_name)` and `(kind, local_name)` dedupe; the 12 static models and
+/// 9 generic entries fill absent keys (and are the whole descriptor without a snapshot).
+fn merge_catalog(
+    snapshot_models: Vec<Model>,
+    snapshot_entries: Vec<Entry>,
+) -> (Vec<Model>, Vec<Entry>) {
+    let mut models = snapshot_models;
+    let mut seen_models: std::collections::BTreeSet<(String, String)> = models
         .iter()
         .map(|model| (format!("{:?}", model.surface), model.declared_name.clone()))
         .collect();
-    for model in catalog::snapshot_models() {
-        if seen.insert((format!("{:?}", model.surface), model.declared_name.clone())) {
+    for model in baseline_models() {
+        if seen_models.insert((format!("{:?}", model.surface), model.declared_name.clone())) {
             models.push(model);
         }
     }
-    models
-}
-
-fn merged_entries() -> Vec<Entry> {
-    let mut entries = entries();
-    let mut seen: std::collections::BTreeSet<String> = entries
+    let mut entries_out = snapshot_entries;
+    let mut seen_entries: std::collections::BTreeSet<String> = entries_out
         .iter()
         .map(|entry| entry.manifest.name.clone())
         .collect();
-    for entry in catalog::snapshot_entries() {
-        if seen.insert(entry.manifest.name.clone()) {
-            entries.push(entry);
+    for entry in entries() {
+        if seen_entries.insert(entry.manifest.name.clone()) {
+            entries_out.push(entry);
         }
     }
-    entries
+    (models, entries_out)
+}
+
+fn merged_catalog() -> (Vec<Model>, Vec<Entry>) {
+    let (snapshot_models, snapshot_entries) = catalog::snapshot_data();
+    merge_catalog(snapshot_models, snapshot_entries)
 }
 
 fn setting(
@@ -442,10 +474,11 @@ fn baseline_models() -> Vec<Model> {
 }
 
 fn descriptor() -> Descriptor {
+    let (models, entries) = merged_catalog();
     Descriptor {
         contract: CONTRACT.to_string(),
-        models: merged_models(),
-        entries: merged_entries(),
+        models,
+        entries,
         skills: vec![],
         settings: vec![
             setting(
@@ -473,6 +506,8 @@ fn descriptor() -> Descriptor {
         hosts: vec![
             "api.aimlapi.com".to_string(),
             "tools.aimlapi.com".to_string(),
+            // `/v1/tts` returns the audio as a `files.aimlapi.com` URL (D311).
+            "files.aimlapi.com".to_string(),
         ],
         dependencies: vec![],
         catalog_ttl_s: catalog::CATALOG_TTL_S,
@@ -547,10 +582,11 @@ fn http_request(
     content_type: Option<&str>,
     body: Option<&[u8]>,
 ) -> Result<host_api::HttpResponse, ProviderError> {
-    let mut headers = vec![
-        ("authorization".to_string(), format!("Bearer {api_key}")),
-        ("accept".to_string(), accept.to_string()),
-    ];
+    let mut headers = Vec::new();
+    if !api_key.is_empty() {
+        headers.push(("authorization".to_string(), format!("Bearer {api_key}")));
+    }
+    headers.push(("accept".to_string(), accept.to_string()));
     if let Some(content_type) = content_type {
         headers.push(("content-type".to_string(), content_type.to_string()));
     }
@@ -1108,6 +1144,12 @@ fn upstream_http_error(status: u16, body: &[u8]) -> ProviderError {
     }
 }
 
+/// Normalizes an upstream `usage` block to the router's usage shape (D105, D294):
+/// uncached `input_tokens`, `output_tokens`, `cached_input_tokens` and the additional
+/// `measures` counters — `cache_write_tokens` / `cache_write_1h_tokens` (cache creation),
+/// `reasoning_tokens` (completion/output token details), `audio_input_tokens` /
+/// `audio_output_tokens` (prompt/completion token details audio), `image_tokens` and
+/// server-tool `call_<slug>` counts. Absent upstream counters stay 0.
 fn normalize_usage(usage: &Value) -> Value {
     let object = usage.as_object();
     let get_u64 = |key: &str| {
@@ -1115,23 +1157,36 @@ fn normalize_usage(usage: &Value) -> Value {
             .and_then(|object| object.get(key))
             .and_then(Value::as_u64)
     };
-    let mut prompt = get_u64("prompt_tokens").or_else(|| get_u64("input_tokens"));
+    let detail = |parent: &str, key: &str| {
+        object
+            .and_then(|object| object.get(parent))
+            .and_then(|details| details.get(key))
+            .and_then(Value::as_u64)
+    };
+    let anthropic_style = get_u64("cache_read_input_tokens").is_some();
+    let prompt_tokens = get_u64("prompt_tokens");
+    let mut prompt = prompt_tokens.or_else(|| get_u64("input_tokens"));
     let completion = get_u64("completion_tokens")
         .or_else(|| get_u64("output_tokens"))
         .unwrap_or(0);
-    let mut cached = object
-        .and_then(|object| object.get("prompt_tokens_details"))
-        .and_then(|details| details.get("cached_tokens"))
-        .and_then(Value::as_u64)
-        .or_else(|| {
-            object
-                .and_then(|object| object.get("input_tokens_details"))
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(Value::as_u64)
-        })
+    let mut cached = detail("prompt_tokens_details", "cached_tokens")
+        .or_else(|| detail("input_tokens_details", "cached_tokens"))
         .or_else(|| get_u64("cached_tokens"))
         .or_else(|| get_u64("prompt_cache_hit_tokens"))
+        .or_else(|| get_u64("cache_read_input_tokens"))
         .unwrap_or(0);
+    let cache_write = detail("prompt_tokens_details", "cache_write_tokens")
+        .or_else(|| detail("input_tokens_details", "cache_write_tokens"))
+        .or_else(|| get_u64("cache_creation_input_tokens"))
+        .unwrap_or(0);
+    let cache_write_1h = object
+        .and_then(|object| object.get("cache_creation"))
+        .and_then(|creation| creation.get("ephemeral_1h_input_tokens"))
+        .and_then(Value::as_u64)
+        .or_else(|| get_u64("claude_cache_creation_1_h_tokens"))
+        .unwrap_or(0)
+        .min(cache_write);
+    let cache_write_5m = cache_write.saturating_sub(cache_write_1h);
     if prompt.is_none() {
         let hit = get_u64("prompt_cache_hit_tokens");
         let miss = get_u64("prompt_cache_miss_tokens");
@@ -1144,11 +1199,72 @@ fn normalize_usage(usage: &Value) -> Value {
     }
     let prompt = prompt.unwrap_or(0);
     let cached = cached.min(prompt);
+    // OpenAI-style prompt/input token counts include cached and cache-write subsets;
+    // Anthropic-style input_tokens already excludes cache read/creation.
+    let uncached = if anthropic_style {
+        prompt
+    } else {
+        prompt
+            .saturating_sub(cached)
+            .saturating_sub(cache_write_5m + cache_write_1h)
+    };
+    let reasoning = detail("completion_tokens_details", "reasoning_tokens")
+        .or_else(|| detail("output_tokens_details", "reasoning_tokens"))
+        .unwrap_or(0);
+    let audio_input = detail("prompt_tokens_details", "audio_tokens")
+        .or_else(|| detail("input_tokens_details", "audio_tokens"))
+        .unwrap_or(0);
+    let audio_output = detail("completion_tokens_details", "audio_tokens")
+        .or_else(|| detail("output_tokens_details", "audio_tokens"))
+        .unwrap_or(0);
+    let image_tokens = detail("prompt_tokens_details", "image_tokens")
+        .or_else(|| detail("input_tokens_details", "image_tokens"))
+        .unwrap_or(0);
+    let mut measures = Map::new();
+    measures.insert("cache_write_tokens".to_string(), json!(cache_write_5m));
+    measures.insert("cache_write_1h_tokens".to_string(), json!(cache_write_1h));
+    measures.insert("reasoning_tokens".to_string(), json!(reasoning));
+    measures.insert("audio_input_tokens".to_string(), json!(audio_input));
+    measures.insert("audio_output_tokens".to_string(), json!(audio_output));
+    measures.insert("image_tokens".to_string(), json!(image_tokens));
+    // Server-tool call counts from known upstream maps (`server_tool_use` Anthropic,
+    // `server_tool_calls`/`server_tools` normalized variants); each numeric entry becomes
+    // `call_<slug(name)>` with known upstream aliases mapped to catalog tag names.
+    for map_key in ["server_tool_use", "server_tool_calls", "server_tools"] {
+        if let Some(calls) = object
+            .and_then(|object| object.get(map_key))
+            .and_then(Value::as_object)
+        {
+            for (name, count) in calls {
+                let Some(count) = count.as_u64() else {
+                    continue;
+                };
+                if count == 0 {
+                    continue;
+                }
+                let alias = name
+                    .strip_suffix("_requests")
+                    .or_else(|| name.strip_suffix("_calls"))
+                    .unwrap_or(name);
+                let canonical = match alias {
+                    "web_search" => "websearch_tool",
+                    "web_search_preview" => "websearch_tool",
+                    "code_interpreter" => "code_interpreter",
+                    other => other,
+                };
+                let slug = crate::schema::slug_tool(canonical);
+                if slug.is_empty() {
+                    continue;
+                }
+                measures.insert(format!("call_{slug}"), json!(count));
+            }
+        }
+    }
     json!({
-        "input_tokens": prompt - cached,
+        "input_tokens": uncached,
         "output_tokens": completion,
         "cached_input_tokens": cached,
-        "measures": {},
+        "measures": Value::Object(measures),
     })
 }
 
@@ -1809,7 +1925,8 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
     }
 
     fn sync() -> Result<SyncReport, ProviderError> {
-        catalog::sync_with_key(setting_nonempty("api_key").as_deref(), catalog::sync)
+        catalog::sync(setting_nonempty("api_key").as_deref())?;
+        Ok(SyncReport { message: None })
     }
 
     async fn invoke(call: Invocation) -> Result<CallResult, ProviderError> {
@@ -1823,7 +1940,7 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             Surface::Chat => chat(&call, &api_key, &base_url),
             Surface::Embedding => embedding(&call, &api_key, &base_url),
             Surface::Decision => decision::decision(&call, &api_key, &base_url),
-            Surface::AudioTts => audio::audio_tts(&call, &api_key, &base_url),
+            Surface::AudioTts => audio::audio_tts(&call, &api_key, &base_url).await,
             Surface::AudioStt => audio::audio_stt(&call, &api_key, &base_url).await,
             Surface::Realtime => realtime::realtime(call, &api_key, &base_url),
             Surface::Tool | Surface::Media => {
@@ -1886,7 +2003,8 @@ mod tests {
             descriptor.hosts,
             vec![
                 "api.aimlapi.com".to_string(),
-                "tools.aimlapi.com".to_string()
+                "tools.aimlapi.com".to_string(),
+                "files.aimlapi.com".to_string()
             ]
         );
         assert_eq!(descriptor.settings.len(), 3);
@@ -2455,5 +2573,186 @@ data: [DONE]
         assert_eq!(usage["input_tokens"], 6);
         assert_eq!(usage["cached_input_tokens"], 4);
         assert_eq!(usage["output_tokens"], 5);
+    }
+
+    #[test]
+    fn normalize_usage_extracts_new_measures_from_upstream_details() {
+        let usage = normalize_usage(&json!({
+            "input_tokens": 100,
+            "output_tokens": 40,
+            "cache_read_input_tokens": 30,
+            "cache_creation_input_tokens": 20,
+            "cache_creation": {"ephemeral_1h_input_tokens": 5},
+            "input_tokens_details": {"audio_tokens": 12, "image_tokens": 3},
+            "output_tokens_details": {"reasoning_tokens": 7, "audio_tokens": 4},
+            "server_tool_use": {"web_search_requests": 2, "code_execution_requests": 1}
+        }));
+        assert_eq!(usage["input_tokens"], 100);
+        assert_eq!(usage["cached_input_tokens"], 30);
+        assert_eq!(usage["output_tokens"], 40);
+        let measures = &usage["measures"];
+        assert_eq!(measures["cache_write_tokens"], 15);
+        assert_eq!(measures["cache_write_1h_tokens"], 5);
+        assert_eq!(measures["reasoning_tokens"], 7);
+        assert_eq!(measures["audio_input_tokens"], 12);
+        assert_eq!(measures["audio_output_tokens"], 4);
+        assert_eq!(measures["image_tokens"], 3);
+        assert_eq!(measures["call_websearch_tool"], 2);
+        assert_eq!(measures["call_code_execution"], 1);
+
+        // OpenAI chat style: prompt_tokens includes cached + cache-write subsets.
+        let openai = normalize_usage(&json!({
+            "prompt_tokens": 100,
+            "completion_tokens": 10,
+            "prompt_tokens_details": {
+                "cached_tokens": 40,
+                "cache_write_tokens": 10,
+                "audio_tokens": 5
+            },
+            "completion_tokens_details": {"reasoning_tokens": 3}
+        }));
+        assert_eq!(openai["input_tokens"], 50);
+        assert_eq!(openai["cached_input_tokens"], 40);
+        assert_eq!(openai["measures"]["cache_write_tokens"], 10);
+        assert_eq!(openai["measures"]["audio_input_tokens"], 5);
+        assert_eq!(openai["measures"]["reasoning_tokens"], 3);
+
+        // Absent counters stay 0.
+        let bare = normalize_usage(&json!({"prompt_tokens": 4, "completion_tokens": 2}));
+        assert_eq!(bare["measures"]["cache_write_tokens"], 0);
+        assert_eq!(bare["measures"]["reasoning_tokens"], 0);
+        assert_eq!(bare["measures"]["audio_input_tokens"], 0);
+    }
+
+    fn descriptor_json_value(descriptor: &Descriptor) -> Value {
+        let price_json = |price: &Price| {
+            json!({
+                "currency": price.currency,
+                "rules": price.rules.iter().map(|rule| json!({
+                    "measure": rule.measure,
+                    "rate": rule.rate,
+                    "per": rule.per,
+                })).collect::<Vec<_>>(),
+            })
+        };
+        json!({
+            "contract": descriptor.contract,
+            "models": descriptor.models.iter().map(|model| json!({
+                "declared_name": model.declared_name,
+                "surface": surface_token(model.surface),
+                "capabilities": model.capabilities,
+                "price": price_json(&model.price),
+                "timeout_ms": model.timeout_ms,
+            })).collect::<Vec<_>>(),
+            "entries": descriptor.entries.iter().map(|entry| json!({
+                "kind": match entry.kind { EntryKind::Tool => "tool", EntryKind::Media => "media" },
+                "manifest": {
+                    "name": entry.manifest.name,
+                    "description": entry.manifest.description,
+                    "input_schema": serde_json::from_str::<Value>(&entry.manifest.input_schema).unwrap_or(Value::Null),
+                    "output_schema": entry.manifest.output_schema.as_deref().and_then(|text| serde_json::from_str::<Value>(text).ok()),
+                    "tags": entry.manifest.tags,
+                    "price": price_json(&entry.manifest.price),
+                    "timeout_ms": entry.manifest.timeout_ms,
+                },
+            })).collect::<Vec<_>>(),
+            "skills": [],
+            "settings": descriptor.settings.iter().map(|setting| json!({
+                "name": setting.name,
+                "kind": match setting.kind {
+                    SettingKind::String => "string",
+                    SettingKind::Secret => "secret",
+                    SettingKind::Bool => "bool",
+                    SettingKind::Number => "number",
+                    SettingKind::Url => "url",
+                    SettingKind::Oauth => "oauth",
+                },
+                "required": setting.required,
+                "default": setting.default,
+                "description": setting.description,
+            })).collect::<Vec<_>>(),
+            "hosts": descriptor.hosts,
+            "dependencies": descriptor.dependencies,
+            "catalog_ttl_s": descriptor.catalog_ttl_s,
+        })
+    }
+
+    #[test]
+    fn descriptor_validates_with_shared_validate() {
+        let descriptor = descriptor();
+        let value = descriptor_json_value(&descriptor);
+        crate::validate::validate("local:aimlapi", &value).expect("shared validate");
+    }
+
+    #[test]
+    fn merge_catalog_prefers_snapshot_rows_and_keeps_generics() {
+        let snapshot_models = vec![Model {
+            declared_name: "openai/gpt-4o-mini".to_string(),
+            surface: Surface::Chat,
+            capabilities: vec!["streaming".to_string()],
+            price: price_rules(&[("input_tokens", 9.0, 1_000_000.0)]),
+            timeout_ms: None,
+        }];
+        let snapshot_entries = vec![Entry {
+            kind: EntryKind::Media,
+            manifest: Manifest {
+                name: "aimlapi_image_generate_flux_schnell".to_string(),
+                description: "image".to_string(),
+                input_schema: "{\"type\":\"object\"}".to_string(),
+                output_schema: None,
+                tags: vec!["aimlapi".to_string(), "media".to_string()],
+                price: price_rules(&[("calls", 0.003, 1.0), ("usd", 1.0, 1.0)]),
+                timeout_ms: Some(300_000),
+            },
+        }];
+        let (models, entries) = merge_catalog(snapshot_models, snapshot_entries);
+        assert_eq!(models.len(), 12);
+        let mini = models
+            .iter()
+            .find(|model| model.declared_name == "openai/gpt-4o-mini")
+            .expect("model");
+        assert_eq!(
+            mini.price
+                .rules
+                .iter()
+                .find(|rule| rule.measure == "input_tokens")
+                .map(|rule| rule.rate),
+            Some(9.0)
+        );
+        assert_eq!(entries.len(), 10);
+        assert_eq!(
+            entries[0].manifest.name,
+            "aimlapi_image_generate_flux_schnell"
+        );
+        for generic in [
+            "image_generate",
+            "image_edit",
+            "video_generate",
+            "video_get",
+            "audio_generate",
+            "ocr",
+            "mesh_generate",
+            "tools_search",
+            "tools_run",
+        ] {
+            assert!(entries.iter().any(|entry| entry.manifest.name == generic));
+        }
+        // The merged descriptor (snapshot rows + baseline) still validates.
+        let descriptor = Descriptor {
+            contract: CONTRACT.to_string(),
+            models,
+            entries,
+            skills: vec![],
+            settings: descriptor().settings,
+            hosts: vec![
+                "api.aimlapi.com".to_string(),
+                "tools.aimlapi.com".to_string(),
+            ],
+            dependencies: vec![],
+            catalog_ttl_s: 86_400,
+            oauth: None,
+        };
+        crate::validate::validate("local:aimlapi", &descriptor_json_value(&descriptor))
+            .expect("merged shared validate");
     }
 }
