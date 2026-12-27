@@ -71,8 +71,9 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 - **Provider modules (plugins)** — `*.wasm` components, one per provider. A plugin is the
   whole connector and the catalog entry, and the **only** extension point (D23). Installed
   from a GitHub release asset, a local `.wasm` file or a plugin registry (D31, D40, D77,
-  D261, D263). This repository ships the `aimlapi` plugin; the other eight providers and
-  `atomic-mail-agentic` live in the default registry repo `aimlapi/atomic-router-plugins`
+  D261, D263). This repository ships the `aimlapi` plugin; the other seven plugins
+  (openrouter, fal, monid, hirebase, atomic-mail-agentic, jev, jobs) live in the default
+  registry repo `aimlapi/atomic-router-plugins`
   (v0.1.0, contract 0.4.0, vendored SDK + WIT, D260–D262, D273).
 - **Plugin registries** — a registry is a GitHub repo with a `registry.json` index
   (schema 1: per-entry `version`, `contract`, `min_router_version`, `asset`, `sha256`,
@@ -133,6 +134,10 @@ Invariants — the boundaries that must not leak:
 6. **`store` is the only module that touches SQLite** (D55). Writes go through it from
    `control` (operator configuration), `telemetry` (append-only records, async) and
    `catalog` (derived rows and the FTS index); boot provisioning calls `control`.
+  Catalog snapshots are `schema_version: 2` (D292); OAuth connect wakes the catalog sync
+  (D300); admin tools/plugin responses are paged/summarised (D299); ingest writes timeout
+  columns in one transaction, snapshot validity is hash-only, boot FTS rebuild is
+  conditional and the WAL is bounded (D298).
 7. **The router is transparent** (D16, D60, D88, D103, D129): no policy validation, no rewriting;
    it parses only what routing and translation need (`model`, the surface's fields, tool
    calls when resolving), preserves unknown **top-level** client fields in `extensions`
@@ -203,7 +208,11 @@ setting is unset the host skips `sync()` and the plugin stays due with `missing_
 listing it (D184). An
 account allowlist is still not consulted at ingestion — a declared model the key cannot
 use surfaces as the upstream error on the request and its record; operator aliases rename
-names. Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 MiB descriptor JSON (`shared::validate`).
+names. Full catalogs (D290–D293): every upstream model is a `Model` row on its surface and
+  every media model/tool is its own `Entry` with its own compacted `input_schema` (≤ 16 KiB)
+  and listed price plus authoritative `usd`; the snapshot is `schema_version: 2`. Caps: ≤
+  8192 models, ≤ 8192 entries, ≤ 16 KiB entry schema, ≤ 16 tags (≤ 64 chars), ≤ 64 MiB
+  descriptor JSON (`shared::validate`, D297).
 
 ### 5.3 Installing, updating, refreshing
 
@@ -325,11 +334,12 @@ each is an opaque entry routed **synchronously, single request in → single res
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
 (D30, D64). Catalogs are dynamic by default (D147): a plugin's `sync()` pulls the
-provider's live list (fal ~1,500 endpoints, aimlapi ~450 models + ~980 entries, openrouter
-~530 chat + ~40 embedding models, monid ~5,300 endpoints, Atomic Mail's 14 MCP tools, Jev's models) into a `/data`
+provider's live list (fal ~1,497 per-model entries, aimlapi ~448 models + ~1,340 entries,
+openrouter 625 models + 133 entries, monid ~5,300 entries + 9 embedding models, Atomic
+Mail's 14 MCP tools, Jev's models) into a `/data`
 snapshot that `describe()` returns. Plugins compose: `provider-hirebase` (D130, D172) bundles
-sixteen `hirebase_*` tools over Hirebase's live job index; `provider-atomic-mail` (D149)
-wraps the hosted Atomic Mail MCP; `provider-jev` (D150) serves TypeSafe System One on the
+sixteen `hirebase_*` tools over Hirebase's live job index; `provider-atomic-mail-agentic`
+(D273, D301) wraps the hosted Atomic Mail MCP over OAuth; `provider-jev` (D150) serves TypeSafe System One on the
 decision surface; the `provider-jobs` combo (D151) depends on those three and exposes the
 `jobs_*` workflow tools plus the `jobs` skill (interview → profile → resume → estimate →
 search → match → contacts → send) — the Jobs API workflow (D151, superseding D130's skill
@@ -372,7 +382,7 @@ and the removed D128 plugin).
   shape with file resources at `skill://<owner>/<skill>/<path>` (D113). The router bundles
   four skills ≤ 64 KiB (D212, D238) (`atomic-router`, `atomic-router-plugins`, `atomic-router-security`,
   `add-a-plugin`, D153); plugins bundle theirs in the descriptor (`jobs` on the jobs combo,
-  `hirebase`, `monid`, `atomic-mail`, D65, D151). The
+  `hirebase`, `monid`, `atomic-mail-agentic`, D65, D151, D301). The
   `instructions` field points agents at the router's skills (D47) and carries one static
   sentence naming `admin_update_info` (D247). An available or staged update is surfaced
   in three places only while it exists: `_meta["io.atomic-router/update"]` on successful
@@ -412,6 +422,11 @@ and the removed D128 plugin).
 
 ## 7. Routing, models, tools
 
+- **Full catalogs** (D290–D294): aggregators expose the provider's complete catalog — one
+  `Model` row per upstream model per standardized surface and one `Entry` per media model or
+  tool, each with its own `input_schema` and price. `compute_cost` treats a `usd` rule plus a
+  `usd` measure as authoritative (skips other rules, no `calls`+`usd` double count);
+  `sort_price` for Tool/Media falls back to a `usd` rule when no `calls` rule exists.
 - **Bare model names** (D14): `catalog` maps a canonical name to every plugin that serves
   it. **Aliases** (D18, D72, D187) are a single-step rename applied before the lookup; an
   alias may shadow a model name — the shadowed model's rows are renamed to the target in
@@ -520,7 +535,9 @@ and the removed D128 plugin).
   `[limits] budget_usd`/`budget_period`, D141, `catalog_check_interval_s`, D147, and the
   runtime-scale keys `wasm_bytes_cache_mib`, `component_cache_max`,
   `component_cache_bytes_mib`, `precompiled_cache`, `precompiled_cache_mib`,
-  `descriptor_sweep_interval_s`, `catalog_sync_concurrency`, `wasm_pooling`, D267–D269),
+  `descriptor_sweep_interval_s`, `catalog_sync_concurrency`, `wasm_pooling`, D267–D269; new
+  budgets for full catalogs: `describe_ms` 30 s, `sync_ms` 45 min, `cpu_budget_ms` 120 s,
+  `memory_mib` 512, descriptor cap 64 MiB, D297),
   catalog tool merge (`[tools] merge` default `matching`, `merge_max`, D147), telemetry
   retention (`[telemetry] retention_days` / `analytics_retention_days`, D251; the usage
   telemetry keys are planned, D255), self-update (`[update]`, D247; incl.
@@ -718,7 +735,7 @@ doubles, named test cases, fixture format and verification order:
 [`spec/implementation-plan.md`](../spec/implementation-plan.md) (D78, D94, D97, D98, D107, D109). P0–P6 are
 implemented (plus the drift-1 fix, D111–D116; Phase C1 aimlapi module, D117; Phase C3
 fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, D122–D123; Phase D7 realtime relay fix, D124; OpenRouter provider module, D125; fal.ai provider module, D126; Monid tool provider module, D127; Jobs API plugin, D128; system-prompt injection, D129; Hirebase plugin + `jobs` skill, D130; embedded SolidJS admin UI, D131–D132); tool merge modes + prompt breakdown, D140; budget, `/v1/models` pricing/aliases, record counts/CSV, D141–D142; wire validation, media prices/search, `/v1/images/generations`, media output, D143; Dependabot policy, D144);
-`AGENTS.md` carries the commands that run. Contract 0.2.0 (0.3.0 since D257, 0.4.0 since D270) dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key-guidance/override/sample-model fixes, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB skills cap, docs truth pass, D231–D240; test-only seams + graceful teardown/coverage script, D241; v0.3.0 prep + acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245; v0.4.0 wave — auto-update, D247; streaming keepalive/timeouts + contract 0.3.0, D248, D257; aimlapi-only default plugins, D249; telemetry design, D250, D255; usage analytics rollups + query op, D251; admin UI on the aimlapi UI kit, D252; public presentation, D253; anti-slop gates, D254; v0.4.0 integration, D256; review-wave fixes + docs/coherence sweep, D257; v0.4.0 release and final coherence pass, D258.
+`AGENTS.md` carries the commands that run. Contract 0.2.0 (0.3.0 since D257, 0.4.0 since D270) dynamic catalogs, dependencies, atomic-mail/jev/jobs and distribution, D147–D178; release matrix, D179; installer progress, busy-port fallback, listener overrides, `--help` and service mode, D180–D183; sync after a key is set and admin UI sync states, D184–D186; alias chain merge, pre-commit stream-error failover and the Aliases page help, D187–D189; connect info, Connect page and `atomic-router connect`, D190–D192; README slimming, user-docs consolidation and the bundled-skills budget, D193; v0.2.0 release prep, D194; docs/spec truth alignment for D180–D192, D195; bound-port discovery, service robustness, backup self-heal and file permissions, D196–D199; v0.2.0 tryout API/alias/error/merge/search fixes, D200–D205; jobs/atomic-mail/records fixes, D206–D208; admin UI Connect/clarity, D209–D210; `[mcp] require_token` + `mcp_requires_token`, docs/spec/skills truth pass (48 KiB skills cap) and v0.2.1 prep, D211–D213; housekeeping skill, D214; EGM review 6 cleanup — connect key-guidance/override/sample-model fixes, per-config systemd unit, CI/release hardening, UI a11y and helper tests, 64 KiB skills cap, docs truth pass, D231–D240; test-only seams + graceful teardown/coverage script, D241; v0.3.0 prep + acceptance lows (`service status`/`install` invalid-config best-effort, `plugins_refresh` short refs, `search_tool` relevance), D242; verification-gate drift repair, CI coverage job and D215–D241 docs truth pass, D243; v0.3.0 verification gate, D244; v0.3.1 release fixes (zero-price MCP tools bypass the spend budget, plugin remove short refs, version/default ids), D245; v0.4.0 wave — auto-update, D247; streaming keepalive/timeouts + contract 0.3.0, D248, D257; aimlapi-only default plugins, D249; telemetry design, D250, D255; usage analytics rollups + query op, D251; admin UI on the aimlapi UI kit, D252; public presentation, D253; anti-slop gates, D254; v0.4.0 integration, D256; review-wave fixes + docs/coherence sweep, D257; v0.4.0 release and final coherence pass, D258; v0.5.0 wave, D260–D281; v0.6.0 design — full provider catalogs (models, per-model media/tool entries, snapshot v2, schema compaction, pricing/`usd` semantics, invocation flows), host limits/paging/storage fixes, OAuth correctness + UI flicker fix, `atomic-mail` removal, versions v0.6.0 / v0.2.0, D290–D309.
 
 ## 16. Open questions
 

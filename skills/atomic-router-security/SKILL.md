@@ -75,7 +75,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
     `consent_upload: true`) to `api.hirebase.org`. On a Free plan (0 resume embeds) a text
     resume parses locally (`parsed_locally: true`), a file returns `embed_failed` with the
     top-up portal.
-  - `atomic-mail` / `atomic-mail-agentic`: email content and attachments (≤ 1 MB, ≤ 50
+  - `atomic-mail-agentic` (the only Atomic Mail plugin): email content and attachments (≤ 1 MB, ≤ 50
     recipients) to `mcp.atomicmail.ai` (agentic uses OAuth: the host injects the access
     token as `get_setting("oauth")`, sends it as `Authorization: Bearer` to that host
     only; tokens live in `router.sqlite3` 0600, never in settings/responses/records/logs;

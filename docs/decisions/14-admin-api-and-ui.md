@@ -739,3 +739,103 @@ map that must be updated when sections move.
 `docs/usage.md`, `docs/plugins.md`, `docs/registry.md`, `docs/self-hosting.md`, D275.
 
 **Tests.** `docs.test.ts` vs `docs/*.md`; `npm run test`.
+
+---
+
+### D299. Admin exposure and UI at 5,000 entries: paged/summary `admin_tools_list`, `descriptor` mode on `admin_plugins_get`, paged UI tables, lazy full descriptor
+
+*2026-12-27*
+
+**Decision.** No new admin operation; extend the existing ops backward-compatibly and make
+the admin UI use the paged paths:
+
+- **`admin_tools_list`** (`GET /api/v1/admin/tools`, MCP `admin_tools_list`) gains query
+  args: `limit` (1..=500, default 100), `cursor` (opaque keyset: last `mcp_name` of the
+  previous page, reusing `list_entries_page_after`), `fields` (`summary` default | `full`),
+  and `q` (optional, delegates to the same FTS search as `admin_tools_search`, limit clamp
+  1..=50). Response `{"items":[ToolEntry], "next_cursor": string|null, "total": number}`;
+  `summary` omits `input_schema` and `output_schema` (keeps `plugin_id`, `plugin_key`,
+  `kind`, `local_name`, `mcp_name`, `description`, `tags`, `plugin_price`, `price`,
+  `price_source`, `sort_price`, `refreshed_at`). `admin_tools_search` unchanged.
+- **`admin_plugins_get`** (`GET /api/v1/admin/plugins/{plugin_id}`) gains query arg
+  `descriptor` = `full` (default, unchanged) | `summary` | `none`; `summary` omits entries'
+  `input_schema`/`output_schema` and skills' file content (keeps models, entries without
+  schemas, skills metadata); `none` returns `descriptor: null`. Plugin detail UI fetches
+  `summary` and requests `full` lazily when the Descriptor tab opens.
+- **UI** (`ui/src/pages/Tools.tsx`, `ui/src/pages/Models.tsx`, `ui/src/pages/PluginDetail.tsx`):
+  Tools fetches `limit=100` pages with next/prev (cursor stack), server search via
+  `adminApi.tools.search` (limit 10/50) and the existing `q` search box; the client never
+  loads 5k schemas at once. Models (≤ ~1.5k rows) keeps one list call with a 100-row page
+  slice in the table state; PluginDetail's entries table slices 100 rows per page from the
+  summary descriptor; the Descriptor tab fetches `descriptor=full` on first open and caches
+  it. `adminApi` in `ui/src/lib/api.ts` gains the query params; UI types unchanged for
+  `ToolEntry` except optional schemas.
+- **`admin_models_list`** unchanged (small: 625–1,490 rows, ~1–2 MB).
+- **MCP**: `tools/list` pagination (100/page, D218) and `search_tool` already bound payloads;
+  chat tools merge loads schemas only for ≤ `merge_max` selected entries (D205); see D308.
+
+**Why.** Measured: `admin_tools_list` returns one 20–40 MB JSON (all 5k × 4 KB schemas,
+`list_entries` parses every schema), the UI renders all rows in one table (50k DOM nodes,
+freeze), `admin_plugins_get` rebuilds the same 20–40 MB descriptor on every page load.
+
+**Cost.** `admin_tools_list` callers that depended on the full unpaged response now get 100
+summary rows by default (documented in `docs/usage.md` §8, `spec/data-shapes.md` §6); pass
+`limit=500&fields=full&cursor=…` to page everything.
+
+**Refs.** D63, D93, D105, D131, D218, D252, D275; `crates/control/src/{tools,plugins,models}.rs`,
+`crates/store/src/catalog.rs`, `ui/src/pages/{Tools,Models,PluginDetail}.tsx`,
+`ui/src/lib/api.ts`; `spec/data-shapes.md` §6; `docs/usage.md` §8.
+
+**Tests.** Control tests: default page 100 summary + `next_cursor`/`total`, `fields=full`
+returns schemas, keyset paging covers all entries without duplicates, `q` delegates to
+search, `limit` clamped 1..=500; `admin_plugins_get` `descriptor=summary|none|full`.
+UI: `npm run test` (Tools paging/search, Models slice, PluginDetail summary + lazy full
+descriptor), `npm run build`, `npm run check:arch`.
+
+---
+
+### D307. OAuth Settings flicker fix: name-keyed cards, edge-triggered `onChanged`, loading badge, in-flight status dedupe
+
+*2026-12-27*
+
+**Decision.** The Settings OAuth card loop (106k `admin_plugin_oauth_status` log lines;
+`disconnected`↔`connected` flashing at HTTP speed) is fixed in the UI only; API shapes
+unchanged:
+
+1. `ui/src/pages/PluginDetail.tsx`: key the OAuth cards on the setting **name** (primitive),
+   not the setting object: `const oauthSettingNames = createMemo(() => settingRows()
+   .filter(s => s.kind === 'oauth').map(s => s.name))`; `<For each={oauthSettingNames()}>
+   {(name) => { const setting = () => settingRows().find(s => s.name === name)!; … }}</For>`.
+   A refetch that returns fresh setting objects no longer disposes/recreates
+   `<OauthSettingControl>` (which restarted its `createResource` and badge).
+2. `ui/src/components/OauthSettingControl.tsx`: replace `connectedNotified` with a
+   previous-state edge detector: ignore the initial load; call `props.onChanged()` only on a
+   real transition `previous !== undefined && previous !== 'connected' && next ===
+   'connected'`; track `previous = next`. Remove the extra `props.onChanged?.()` calls in
+   `start()`/`complete()` that would double-fire; keep the call in `disconnect()`.
+3. Loading badge: while `status.loading && !current()` render `<Badge color="gray">
+   checking…</Badge>` instead of `oauthStateLabel(undefined)` = `disconnected`; do not
+   change `oauthStateLabel(undefined) === 'disconnected'` (tested in
+   `ui/src/lib/oauth.test.ts`).
+4. `ui/src/lib/api.ts` `oauth.status(id)`: coalesce concurrent in-flight requests per plugin
+   id (promise map) as a guard against poll bursts (no behavior change).
+5. Tests: `OauthSettingControl.test.tsx` — initial `connected` on mount does **not** call
+   `onChanged`; `pending` → `connected` calls it exactly once and a re-render with
+   `connected` does not; unresolved status shows `checking…` not `disconnected`. New
+   `ui/src/pages/PluginDetail.test.tsx` — mocks returning new setting objects each call:
+   after load `oauth.status` and `settings.list` are called once (no refetch cycle), card
+   persists across a parent refresh; Refresh still refetches once.
+
+**Why.** `createResource` returns a fresh `{settingRows}` array on every `refetch()`;
+`<For each={oauthSettings()}>` keys by object identity → recreated child → new status fetch
+→ `connected` → `onChanged()` → `refetch()` → loop.
+
+**Cost.** None in API; UI tests grow by the two files above; `ui/dist` rebuild (D131).
+
+**Refs.** D131, D272, D275; `ui/src/pages/PluginDetail.tsx`,
+`ui/src/components/OauthSettingControl.tsx`, `ui/src/lib/{api,oauth}.ts`;
+`ui/src/lib/oauth.test.ts`.
+
+**Tests.** `cd ui && npm run test && npm run build && npm run typecheck && npm run
+arch && npm run knip && npm run dup`; live: the D300 B4 step 5 log-count check (status log
+lines flat while the page is open, single `pending`→`connected` transition).

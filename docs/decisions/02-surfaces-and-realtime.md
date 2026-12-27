@@ -725,3 +725,149 @@ value is ignored.
 **Refs.** D141, D142; `crates/ingress/src/models.rs`.
 
 **Tests.** `p18_models_surface_filter`, unit `models::tests::surface_filter_parsing`.
+
+---
+
+### D295. Per-model media entry invocation: pinned target, sync vs submit+poll, poll budget from `timeout_ms`
+
+*2026-12-27*
+
+**Decision.** A per-model media entry is an ordinary `Entry` (`kind: media`,
+`manifest.input_schema` = the model's compacted request schema, D293) invoked through the
+existing opaque `atomic-router.opaque.request/v1` envelope / MCP `tools/call` / media route.
+The pinned target is never an argument: the plugin adds `model`/`endpoint_id`/`provider` +
+`endpoint` from its snapshot. Per provider:
+
+- **aimlapi media** (all bodies `application/json` except image-editing):
+  - `image_generate`: sync `POST /v1/images/generations` (model + args); response
+    `data[].url|b64_json` and `meta.usage.usd_spent`; the 3 3D ids use the existing
+    `mesh_outcome` GLB extraction (`timeout_ms` 600,000; tag `3d`).
+  - `image_edit`: sync `POST /v1/images/edits`; the entry schema accepts a URL or data-URI
+    `string` (or array) for `image`/`mask`/`markup`; the plugin decodes data URIs to
+    multipart file parts, and sends http(s) URLs as JSON fields (gateway passthrough). A
+    live sandbox probe confirms one editing model end to end before release; if the JSON URL
+    path fails for a model, the plugin returns `invalid_request` pointing at generic
+    `image_edit`.
+  - `video_generate`: async submit `POST /v2/video/generations` → poll
+    `GET /v2/video/generations?id=<id>` until `completed`/`error`; return `video.url` and the
+    final `meta.usage.usd_spent`; `timeout_ms` 1,800,000.
+  - `audio_generate`: async submit `POST /v2/generate/audio` → poll
+    `GET /v2/generate/audio?id=<id>` (`audio_file.url`, final `meta.usage.usd_spent`);
+    `timeout_ms` 900,000.
+  - `audio_preprocess`: sync `POST /v2/generate/audio/preprocess`
+    (`cover_feature_id`/`upload_id`; no `meta.usage`); `timeout_ms` 300,000.
+  - `ocr`: sync `POST /v1/ocr` (`pages[]`, `meta.usage.usd_spent`); `timeout_ms` 300,000.
+  - `video_mask`: sync `POST /v2/video/masks`; no `meta.usage`; `timeout_ms` 300,000.
+- **fal**: all entries use the existing queue flow `POST https://queue.fal.run/{endpoint_id}`
+  → poll `status_url` → `GET response_url`; no submit-only mode. `timeout_ms` by kind: tool
+  60,000 (default), image/edit/audio/TTS/STT 120,000–180,000 (image/edit 180,000, TTS/STT
+  120,000, audio gen 180,000), 3D/audio-video/lip-sync 300,000, video 900,000, training
+  900,000, no-POST realtime 120,000. On timeout, the 504 message names `request_id`,
+  `status_url`, `response_url`; `fal_request_get` resumes. `fal` per-model `measures` =
+  `calls: 1` + unit measures when known (`images`, `megapixels`, `seconds`, `characters`,
+  `tokens`, `compute_seconds`) + `usd` (`output.usage.cost` or listed estimate).
+- **openrouter**: image `POST /api/v1/images` (`images` from output count, `usd =
+  usage.cost`), `timeout_ms` 300,000 (600,000 when the model has a 4k variant);
+  video `POST /videos` → poll `GET /videos/{id}` → `GET /videos/{id}/content`, `timeout_ms`
+  1,800,000; 3D `POST /api/alpha/3d` → poll → GLB URL, `timeout_ms` 1,800,000. On timeout the
+  504 names the job id; `or_video_get` reads status/content.
+- **monid**: pinned `provider`/`endpoint` entries run the existing `POST /v1/run` flow; a
+  pending 202 is polled up to `wait_ms` (default 290,000 for media entries, 55,000 for tool
+  entries, max 290,000); media `timeout_ms` 300,000, tools default (60,000). Media responses
+  normalise Monid `download_link` artifacts to `{url, content_type}` so host
+  `media_output` extraction works; the full run JSON stays in text content. Terminal
+  `measures.usd` comes from `run.cost`/`billing.reportedCost` on whichever call first sees
+  it (D306).
+
+**Common rules.** Poll backoff 2 s → 10 s (×1.5, capped 10 s). Poll budget is derived from
+the entry's effective deadline (`timeout_ms`, or the surface default when absent) minus a
+15 s (aimlapi) / 30 s (fal) safety margin, never the fixed 240 s constant; a timeout returns
+`upstream_timeout` (504) carrying the job/request id and the generic resume path. `calls: 1`
+is always reported; `usd` only when upstream reports it (D294). Generic entries stay the
+ad-hoc / no-snapshot fallback and the resume path (`video_get`, `fal_request_get`,
+`or_video_get`, `monid_run_get`). Entry `timeout_ms` overrides the surface deadline through
+the existing D248 host path (`ingress/src/surfaces.rs`, `tool_loop.rs`,
+`provider-host/src/lib.rs`), no WIT change.
+
+**Why.** Media generation is one tool call per artifact (submit + poll inside `invoke`);
+video jobs can outlive the 300 s media default so per-entry `timeout_ms` and a resume helper
+are required; the poll budget must follow the entry deadline or long entries still time out
+at 240 s.
+
+**Cost.** Long video entries can hold an invocation for 15–30 min; failed/timeout calls
+return a resumable id.
+
+**Refs.** D66, D121, D122, D143, D248, D278; `spec/data-shapes.md` §2, §6;
+`crates/provider-{aimlapi,fal,openrouter,monid}/src/*`; `crates/shared/src/media.rs`.
+
+**Tests.** Per provider offline tests: pinned target injected and `model`/`endpoint` absent
+from schema; submit+poll sequence from a mock transport; poll budget derives from entry
+`timeout_ms`; timeout error carries the id/URLs; measures (`calls`, `usd`, unit measures);
+media output extraction for aimlapi URLs, fal `response_url` output, openrouter image URL,
+monid normalized `url`. Live: one cheap probe per modality (D303–D306 verification plans),
+total per stream ≤ the D309 budget.
+
+---
+
+### D296. Per-tool entry invocation: flattened tool schema + runtime controls, collisions, actual `usd`
+
+*2026-12-27*
+
+**Decision.** A per-tool entry exposes the tool's own `input_schema` properties directly
+(D293) plus fixed runtime controls; the plugin splits them before calling upstream:
+
+- **aimlapi Agent Tools** (`aimlapi_tools_*`, kind `tool`): arguments are the tool's own
+  properties at the top level + `max_cost_usd` (199 tools require it; schema description
+  adds a default `0.25`), `idempotency_key`, `wait_ms`, `store_output`, `prefer` (if the
+  tool declares it). The plugin sends `POST https://tools.aimlapi.com/v1/tools/run`
+  `{tool: <id>, input: <own fields>, max_cost_usd?…}` and polls `GET /v1/tools/runs/{id}` on
+  202 within the tool deadline (`tools_run` behaviour, 55 s poll window; slow tools return
+  the run id in the timeout error and resume via `tools_run`). `max_cost_usd` is omitted for
+  tools that do not require it unless supplied. The 5 tools whose own property collides with
+  a runtime name (`input` ×4: `apify/axesso-data-amazon-reviews-scraper`,
+  `apify/axesso-data-amazon-search-scraper`, `context-dev/web-naics`, `context-dev/web-sic`;
+  `prefer` ×1: `serpapi/google-maps-directions`) keep the nested envelope schema
+  `{input: {<tool schema>}, max_cost_usd?, idempotency_key?, wait_ms?, store_output?,
+  prefer?}`. Measures: `calls: 1`, `usd = cost.actual_usd` (0 on failed runs); price
+  `[calls listed, usd 1/1]` (D294). `tools_search` (discovery, summaries only) and
+  `tools_run` (generic fallback) stay.
+- **monid pinned endpoints** (`monid_<provider>_<slug>`): arguments = flattened inspect
+  schema (or composite `{body, queryParams, pathParams}` when >1 location) + optional
+  `max_cost_usd`, `tag`, `wait_ms`; plugin builds `{provider, endpoint, input, maxCost,
+  tag}` for `POST /v1/run`; `maxCost` defaults to the plugin setting `max_cost_usd` 0.5.
+  Measures `calls: 1` + `usd` from `run.cost`/`billing.reportedCost` (0 for free); pending
+  returns `{runId,status}` and `monid_run_get` reports the terminal `usd` exactly once
+  (D306). Non-2xx provider HTTP / `FAILED`/`TIMED_OUT`/`STOPPED` is an error result;
+  `BLOCKED` → 402 `blocked`.
+- **openrouter**: rerank entries `{query, documents[], top_n?, return_documents?}` → `POST
+  /api/v1/rerank`, text JSON result, measures `calls: 1` + `usd = usage.cost`; server tool
+  entries (`or_tool_<name>`) arguments = the tool's `input_schema` + optional `model`
+  (default cheapest tool-capable model, e.g. `meta-llama/llama-3.1-8b-instruct`) →
+  `POST /api/v1/responses` with `tools: [{type: "openrouter:<name>", parameters: args}]`,
+  text answer, measures `calls: 1`, `web_search` count when applicable, `usd = usage.cost`
+  (the tool's engine pricing is listed in `price` for sorting).
+- **fal text models** (the 62 `tool` entries): model input schema, queue POST + poll as in
+  D295, measures `calls: 1` + `tokens`/`usd` when present, timeout 60,000.
+
+**Common.** Per-tool entry name is unique (`aimlapi_tools_accuweather_list_cities`,
+`monid_…`, `or_tool_web_search`), so records/analytics aggregate per tool; no entry carries
+an `endpoint`/`provider`/`tool` id argument. Aimlapi/OpenRouter/monid tool entries keep
+`calls` + `usd` price rules and bill actual USD.
+
+**Why.** Agents and chat tool-merge must see the tool's real parameters (the "flow") instead
+of one composite `{input:{body,queryParams,pathParams}}`; runtime controls must not collide
+with tool fields; actual USD is the only honest cost for per-result/unit/matrix/passthrough
+tools.
+
+**Cost.** Five aimlapi tools use the nested envelope; `max_cost_usd` default 0.25 is an
+explicit opt-out cost cap (a 400 MAX_COST_EXCEEDED is free).
+
+**Refs.** D30, D66, D90, D121, D122, D148, D159; `crates/provider-aimlapi/src/{catalog,opaque}.rs`,
+`crates/provider-monid/src/{catalog,opaque}.rs`, `crates/provider-openrouter/src/lib.rs`,
+`crates/provider-fal/src/lib.rs`; `crates/ingress/src/tool_loop.rs`.
+
+**Tests.** Offline: flattened schema + controls, runtime-name collision tools use nested
+schema, `max_cost_usd` omitted when not required, plugin request body split, measures
+`calls=1` + `usd` actual (0 on failure), pending -> `run_get` usd exactly once; openrouter
+rerank/server tool request shapes; fal tool timeout 60 s. Live: one free/near-free tool call
+per provider (D303–D306) asserting distinct per-entry analytics row and `cost == usd`.

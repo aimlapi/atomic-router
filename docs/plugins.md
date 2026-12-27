@@ -21,25 +21,27 @@ Two places hold plugins (D260–D262, D273):
   `[plugins] default` and installed at first boot (D249). It ships as a release asset of
   `aimlapi/atomic-router` (`atomic_router_provider_aimlapi.wasm`).
 - **The default plugin registry** `github:aimlapi/atomic-router-plugins` (separate public
-  repo, v0.1.0, contract 0.4.0, `min_router_version 0.5.0`) holds the other eight:
-  `openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`, `jev`, `jobs`,
-  `atomic-mail-agentic`. Install any of them with `registry:<id>`, the Admin UI Plugins →
-  Discover tab, or `[plugins] default`.
+  repo, v0.2.0, contract 0.4.0, `min_router_version 0.6.0`) holds the other seven:
+  `openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail-agentic`, `jev`, `jobs`. Install
+  any of them with `registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins]
+  default`.
 
 | Plugin | Where | Surfaces / catalog | Credentials |
 | --- | --- | --- | --- |
-| aimlapi (`atomic_router_provider_aimlapi.wasm`) | this repo | chat, embedding, decision, audio, realtime, tools/media (incl. `mesh_generate` 3D media entry); dynamic catalog (~450 models + ~980 Agent Tools) | `api_key` |
-| openrouter | registry | chat, embedding; dynamic models with pricing (~530 chat + ~40 embedding) | `api_key` |
-| fal | registry | media; the dynamic endpoint catalog (~1,500 entries) + 8 curated entries + `fal_schema` | `api_key` |
-| monid | registry | tools; 8 static + dynamic endpoint catalog (~5,300 entries) + `monid` skill | `api_key` |
+| aimlapi (`atomic_router_provider_aimlapi.wasm`) | this repo | chat, embedding, decision, audio, realtime; full dynamic catalog: ~448 models across all six surfaces, 371 per-model media entries (image/video/audio/OCR/masks/3D), 968 per-tool entries, 9 generic entries; snapshot v2 | `api_key` |
+| openrouter | registry | chat, embedding, decision, audio_tts, audio_stt, realtime + 133 entries (70 image, 37 video, 1 3D, 13 rerank, 11 server tools, `or_video_get`); 625 models; snapshot v2 | `api_key` |
+| fal | registry | 1,497 per-model entries (62 tool + 1,435 media, own schema + unit price) + `fal_schema` + `fal_request_get`; snapshot v2 | `api_key` |
+| monid | registry | 5,292 pinned entries (own inspect schema + listed price + actual `usd`; generators are `media`) + 8 static entries + 9 `embedding` models + `monid` skill; snapshot v2 | `api_key` |
 | hirebase | registry | 16 static job-market tools + `hirebase` skill | `api_key` |
-| atomic-mail | registry | the hosted Atomic Mail MCP's 14 `mail_*` tools (dynamic) + `atomic-mail` skill | `api_key` |
-| atomic-mail-agentic | registry | the same 14 `mail_*` tools over the hosted MCP with **OAuth sign-in** + `atomic-mail-agentic` skill | `oauth` setting (no key; §OAuth settings) |
+| atomic-mail-agentic | registry | the hosted Atomic Mail MCP's 14 `mail_*` tools with **OAuth sign-in** + `atomic-mail-agentic` skill; the only Atomic Mail plugin (API-key `atomic-mail` removed in v0.6, D301) | `oauth` setting (no key; §OAuth settings) |
 | jev | registry | decision (TypeSafe System One: `noul`/`choice`/`score`/`box`), dynamic models | `api_key` |
-| jobs | registry | six `jobs_*` workflow tools + `jobs` skill; depends on `hirebase`, `atomic-mail`, `jev` | none (dependencies) |
+| jobs | registry | six `jobs_*` workflow tools + `jobs` skill; depends on `hirebase`, `atomic-mail-agentic`, `jev` | none (dependencies) |
 
-Catalog sizes drift with the upstream; the admin UI shows live counts. Keys and
-credentials each workflow needs are tracked in [`keys-needed.md`](./keys-needed.md).
+Catalog sizes drift with the upstream; the admin UI shows live counts. Full catalogs mean
+first syncs are longer (aimlapi ~8–12 min, fal ~6 min, monid up to ~30 min sequential via
+its 200/min inspect limit; `sync_ms` 45 min, D297) and entries load in paged/summary
+responses (D299). Keys and credentials each workflow needs are tracked in
+[`keys-needed.md`](./keys-needed.md).
 The `jobs` combo chains Hirebase job data, Atomic Mail and Jev: interview → profile →
 anti-slop resume → estimate → search → match → contacts → confirmed send. Its tools
 were hardened in D206–D208: `jobs_find_companies` accepts `estimate: true` with
@@ -187,7 +189,8 @@ DCR), `client_auth` (`none` | `client_secret_post` | `client_secret_basic`),
 `get_setting("oauth")` and returns `provider_error(400, "missing_setting", "oauth")` when
 it is absent. `admin_settings_set` with a non-null value on an `oauth` setting is 400
 `invalid_request`. The host fills the token before every `describe`/`install`/`sync`/`invoke`
-and refreshes single-flight when due (D270–D272). Connect/Disconnect it from the admin UI
+and refreshes single-flight when due (D270–D272); a successful connect wakes the catalog
+sync and a required `oauth` setting never blocks `sync()` (D300). Connect/Disconnect it from the admin UI
 (**Plugins → <plugin> → Settings** → OAuth control) or ops 36–39; full flow, browser
 handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.md`
 "OAuth settings", `spec/security.md` "OAuth".

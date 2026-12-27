@@ -458,9 +458,9 @@ from rules unless the plugin reports `measures.usd`; `sort_price` sentinel 1e30.
 Every provider is served by one sandboxed WebAssembly plugin (provider module)
 (`atomic-router:provider@0.4.0`) carrying its connector, models, tools, media, skills,
 prices, settings, dependencies and host allowlist. One plugin (`aimlapi`) lives in this
-repository and installs from the GitHub id in `[plugins] default`; the other eight
-(`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`, `jev`, `jobs`,
-`atomic-mail-agentic`) live in the default plugin registry `github:aimlapi/atomic-router-plugins`
+repository and installs from the GitHub id in `[plugins] default`; the other seven
+(`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail-agentic`, `jev`, `jobs`) live in
+the default plugin registry `github:aimlapi/atomic-router-plugins`
 and are installed on demand through `registry:<id>` or the Admin UI Discover tab —
 see [`plugins.md`](./plugins.md) and [`registry.md`](./registry.md).
 
@@ -519,7 +519,9 @@ true`, then a configured data token) with the same JSON bodies and responses:
 `admin_settings_set`; `admin_aliases_list`, `admin_aliases_set`, `admin_aliases_remove`;
 `admin_models_list`, `admin_models_set_price`, `admin_models_reset_price`;
 `admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`,
-`admin_tools_reset_price`; `admin_records_list`, `admin_records_get`;
+`admin_tools_reset_price` (`admin_tools_list` is paged/summarised: `limit`, `cursor`,
+`fields=summary|full`, `q`; `admin_plugins_get` takes `descriptor=full|summary|none`; D299);
+`admin_records_list`, `admin_records_get`;
 `admin_connect_info` (`GET /api/v1/admin/connect`); `admin_update_info`,
 `admin_update_check`, `admin_update_apply`, `admin_update_ignore` (§14);
 `admin_analytics_query` (`GET /api/v1/admin/analytics`, §15);
@@ -651,13 +653,14 @@ resume, and [`spec/security.md`](../spec/security.md) for the threat model. In b
   port unless one is given, and `https://`/`http://`/`ws://`/`wss://` entries require that
   scheme, D225; response bodies capped at 64 MiB while streaming, stream channels hold 64
   chunks, nested streams cap at 64 MiB, guest logs 8 KiB, `cpu_budget_ms` cumulative per
-  invocation, 256 MiB linear memory with table/instance limits, deadlines, D223/D224); a
+  invocation (120 s; D297), 512 MiB linear memory with table/instance limits, deadlines,
+  D223/D224, D297); a
   combo plugin inherits its dependencies' trust (D148) and key-form cross-repo
   dependencies resolve via `/releases/latest`. GitHub asset fetches are size-capped while
   streaming (D228).
 - **What leaves the machine.** Prompts, inputs and images go to the provider whose plugin
-  serves the request (aimlapi, openrouter, fal, monid, hirebase, atomic-mail,
-  atomic-mail-agentic, jev).
+  serves the request (aimlapi, openrouter, fal, monid, hirebase, atomic-mail-agentic,
+  jev).
   Dynamic catalogs fetch model/tool lists from the provider (fal and openrouter listing
   endpoints are unauthenticated). Sending mail is an external side effect — confirm
   recipient, subject, body and attachment first (`jobs` requires `confirm: true` with
@@ -714,7 +717,7 @@ proxies forward the bytes.
 | `connect_ms` | 10000 | upstream `http-fetch` connect timeout |
 | `decision_ms` / `embedding_ms` / `audio_ms` | 30000 / 30000 / 300000 | complete-only surfaces |
 | `realtime_idle_s` / `realtime_max_s` | 300 / 3600 | realtime session |
-| `describe_ms` / `install_ms` / `sync_ms` | 5000 / 30000 / 180000 | plugin lifecycle |
+| `describe_ms` / `install_ms` / `sync_ms` | 30000 / 30000 / 2700000 (45 min) | plugin lifecycle; the CPU tick budget for describe/sync is `max(cpu_budget_ms, deadline)` (D297) |
 | `registry_sync_ms` | 15000 | one plugin registry index fetch (`1000..=120000`; §14 Plugin updates) |
 | `allow_request_override` | false | opt-in per-request timeout headers |
 
@@ -963,7 +966,8 @@ settings snapshot); with no grant or after `needs_reauth` the setting is absent 
 guest returns `missing_setting` `oauth`.
 
 - **Connect**: admin UI (plugin → Settings → OAuth control → Connect) or
-  `admin_plugin_oauth_start` (`POST /api/v1/admin/plugins/{id}/oauth/start`, MCP
+  `admin_plugin_oauth_start` (a successful connect wakes the catalog sync so OAuth plugins
+  populate their entries; D300) (`POST /api/v1/admin/plugins/{id}/oauth/start`, MCP
   `admin_plugin_oauth_start`) with `{"flow": "authorization_code"|"device_code"|"client_credentials",
   "open_browser": true, "scopes": [...]}`. The authorization URL is always returned;
   `browser_opened` says whether the router launched the default browser.

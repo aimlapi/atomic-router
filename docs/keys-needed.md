@@ -12,11 +12,10 @@ sync at any time.
 | Key (plugin setting `api_key`) | Plugin | What it enables | Where to get it |
 | --- | --- | --- | --- |
 | `AIMLAPI_INFERENCE_API_KEY` | `aimlapi` (`crates/provider-aimlapi`, D121, D158) | Chat, embedding, decision, audio, realtime, tool/media entries; dynamic catalog (~450 models + ~980 Agent Tools; counts drift with upstream) | AI/ML API console <https://aimlapi.com/app/keys> |
-| `OPENROUTER_API_KEY` | `openrouter` (`aimlapi/atomic-router-plugins` `crates/provider-openrouter`, D125, D156) | Chat (streaming, tools, extensions, usage/cost) and embedding; dynamic ~530 chat + ~40 embedding models with pricing | OpenRouter dashboard <https://openrouter.ai/keys> |
-| `FAL_KEY` / `FALAI_API_KEY` | `fal` (`aimlapi/atomic-router-plugins` `crates/provider-fal`, D126, D147) | The full ~1,500-endpoint dynamic catalog + 8 curated media entries: `image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free, `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575, `background_remove` $0.000575 per call (static estimates; dynamic entries have unknown price). The plugin sends `Authorization: Key <api_key>` to `queue.fal.run`; listing `api.fal.ai/v1/models` works unauthenticated | fal dashboard <https://fal.ai/dashboard/keys> |
-| `MONID_API_KEY` | `monid` (`aimlapi/atomic-router-plugins` `crates/provider-monid`, D127, D159) | 8 static `monid_*` tools + the ~5,300-endpoint dynamic catalog; run cost as `measures.usd`, wallet spend capped by `max_cost_usd` | Monid console <https://monid.ai> |
+| `OPENROUTER_API_KEY` | `openrouter` (`aimlapi/atomic-router-plugins` `crates/provider-openrouter`, D125, D156, D305) | Chat, embedding, decision, TTS, STT and realtime (625 models) + 133 image/video/3D/rerank/server-tool entries; per-model pricing + actual `usd` | OpenRouter dashboard <https://openrouter.ai/keys> |
+| `FAL_KEY` / `FALAI_API_KEY` | `fal` (`aimlapi/atomic-router-plugins` `crates/provider-fal`, D126, D147, D304) | 1,497 per-model entries (media + text tools) with each model's own Queue OpenAPI input schema and unit price (`/v1/models/pricing`), plus `fal_schema` and `fal_request_get`; the old 8 curated entries are retired. The plugin sends `Authorization: Key <api_key>` to `queue.fal.run` and `api.fal.ai`; listing `api.fal.ai/v1/models` works unauthenticated | fal dashboard <https://fal.ai/dashboard/keys> |
+| `MONID_API_KEY` | `monid` (`aimlapi/atomic-router-plugins` `crates/provider-monid`, D127, D159, D306) | 8 static `monid_*` control tools + 5,292 pinned entries with per-endpoint inspect schemas and listed prices, 9 `embedding` models, `monid` skill; run cost as `measures.usd`, wallet spend capped by `max_cost_usd` | Monid console <https://monid.ai> |
 | `HIREBASE_API_KEY` | `hirebase` (`aimlapi/atomic-router-plugins` `crates/provider-hirebase`, D130) | Job search, neural search, salary benchmark, insights, companies, resume embed, hiring contacts (`hirebase_contacts`) and usage summary | Hirebase account <https://app.hirebase.org/user/settings?section=api> |
-| `ATOMIC_MAIL_API_KEY` | `atomic-mail` (`aimlapi/atomic-router-plugins` `crates/provider-atomic-mail`, D149) | The hosted Atomic Mail MCP's 14 `mail_*` tools (`read_inbox`, `send_email`, …) at `https://mcp.atomicmail.ai/mcp`, `Authorization: Bearer <inbox-api-key>`; free inbox 100 msgs/day, 50 recipients/message, 1 MB attachment, 100 MB storage; the mailbox may be a custom-domain key. The send channel for `jobs_send_resume` | Atomic Mail dashboard → agents (inbox API key) |
 | `JEV_API_KEY` | `jev` (`aimlapi/atomic-router-plugins` `crates/provider-jev`, D150) | Decision calls (`noul`/`choice`/`score`/`box`) on `https://api.typesafe.ai`; input $0.042/Mtok list ($0.021 intro through 2026-12-31), output free; 64k context/request. `GET /v1/models` returns `jev-latest`, `jev-preview`; versioned ids `jev-1.16.0`, `jev-1.14.0`, `jev-1.13.0` | TypeSafe console |
 
 ### Hirebase Free plan (single source of truth)
@@ -64,7 +63,7 @@ account.
 ## Application submission
 
 The `jobs` combo plugin sends a resume with `jobs_send_resume` through the Atomic Mail
-dependency (setting `api_key` on the `atomic-mail` plugin). Recipients (`to` and
+dependency (`atomic-mail-agentic`, connected with OAuth — no API key; D301). Recipients (`to` and
 `reply_to`) must be `local@domain.tld`; the dry-run preview is a normal (non-error) result
 `{sent:false, needs_confirmation:true, preview_hash, preview, warnings, message}`, warns
 `no attachment` when `preview.attachment` is null, and `confirm: true` with the returned

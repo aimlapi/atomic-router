@@ -118,7 +118,7 @@ the flow:
 - **hirebase**: job search filters/query, resume text or file (`hirebase_embed_resume`,
   only with the user's consent in the `jobs` workflow), contacts tasks — to
   `api.hirebase.org`.
-- **atomic-mail**: email content and attachments (≤ 1 MB) to `mcp.atomicmail.ai`;
+- **atomic-mail-agentic** (the only Atomic Mail plugin since D301): email content and attachments (≤ 1 MB) to `mcp.atomicmail.ai`;
   `send_email`/`reply_to_message`/`send_invite` are external side effects — the
   confirmation-before-send rule lives in the `atomic-mail` and `jobs` skills; the `jobs`
   combo enforces `confirm: true` bound to a `preview_hash` over the previewed

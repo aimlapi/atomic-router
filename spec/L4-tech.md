@@ -58,13 +58,13 @@ hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 —
 static `tool` entries plus the ~5,300-endpoint dynamic catalog and a bundled `monid` skill
 on `https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
 sixteen static `tool` entries (`hirebase_contacts`, D172) and the bundled `hirebase` skill
-on `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail` (D149 —
-the hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
-`https://mcp.atomicmail.ai/mcp`), `provider-atomic-mail-agentic` (D273 — the same hosted
-MCP with host-managed OAuth, `descriptor.oauth`, setting kind `oauth`; no API key),
+on `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail-agentic` (D273,
+D301 — the hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
+`https://mcp.atomicmail.ai/mcp` with host-managed OAuth, `descriptor.oauth`, setting kind
+`oauth`; no API key; the API-key `provider-atomic-mail` was removed in v0.6),
 `provider-jev` (D150 — TypeSafe System One decision models on `https://api.typesafe.ai`)
 and the `provider-jobs` combo (D151 — six `jobs_*` tools and the `jobs` skill over the
-`hirebase`, `atomic-mail` and `jev` dependencies, now the plugins-repo ids;
+`hirebase`, `atomic_mail_agentic` and `jev` dependencies, now the plugins-repo ids (D301);
 supersedes the removed D128 plugin and D130's `jobs` skill).
 
 ## Shapes (index)

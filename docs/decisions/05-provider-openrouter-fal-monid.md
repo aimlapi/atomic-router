@@ -535,3 +535,205 @@ parity, cursor page parsing, snapshot round-trip + atomic writer + malformed fal
 keyless no-op sync; `crates/provider-hirebase/src/lib.rs`: static 15-tool descriptor,
 TTL 0 and no-op `sync()`; conformance kit on both wasms (generous budgets); live smoke
 counts 5,210 monid entries and 15 hirebase entries.
+
+---
+
+### D304. `provider-fal` full catalog: 1,499 per-model entries with own schema/pricing, curated entries retired
+
+*2026-12-27*
+
+**Decision.** Implements D290–D296 for `crates/provider-fal` (supersedes D157's 1,490
+generic-schema zero-price entries + 8 curated entries):
+
+- **Sync**: `GET {api_base}/v1/models?limit=100` (15 pages, 1,497 models, 9.6 s) → paged
+  `expand=openapi-3.0&limit=10` crawl (150 pages, 14.5 MB, 185 s sequential; cursor is a
+  base64 page position — keep sort/filter/limit fixed) → per-model `input_schema` extraction
+  (D293; `$ref` inlined from `components.schemas`; 1,472 with POST schema; 18 `openapi.error`
+  + 7 no-POST get the generic object schema + tag `schema_unavailable`/`realtime`) → pricing
+  `GET {api_base}/v1/models/pricing?endpoint_id=…` batches of ≤50 (harsh rate limit: ~5
+  burst then ~1/5.5 s; 429 honors `retry-after`; unknown id fails the whole batch with 404 →
+  bisect/split to isolate; best-effort: failures keep the previous snapshot's price for that
+  id, else `rules: []`; sync never fails on pricing). Total ≤ ~345 s < `sync_ms` 45 min.
+  Snapshot `schema_version: 2` (stores `endpoint_id` per entry).
+- **Entries**: 1,497 per-model entries (62 `tool` + 1,435 `media`, D291) named
+  `fal_<slug(endpoint_id)>` (frozen slug, 0 collisions, ≤66 chars); the 7 curated
+  generative entries are retired (their endpoint ids become ordinary entries); keep
+  `fal_schema` (tool, raw Queue OpenAPI, calls 0) and `fal_request_get` (tool, free read,
+  supersedes `video_get`) → 1,499 entries. `kind` per D291; `timeout_ms` per D295 (tool
+  60,000 default; image/edit 180,000; TTS/STT 120,000; audio gen 180,000; 3D/audio-video/
+  lip-sync 300,000; video & training 900,000; no-POST realtime 120,000).
+- **Invocation**: existing queue flow (submit, poll with 2→10 s backoff up to entry
+  timeout − 30 s, get response JSON); timeout 504 carries `request_id`/`status_url`/
+  `response_url`; `fal_request_get` resumes. Measures `calls: 1` + unit measures where
+  known (`images`, `megapixels`, `seconds`, `characters`, `tokens`, `compute_seconds`) +
+  `usd` (`output.usage.cost` when the model returns it, else listed estimate).
+- **Pricing** per D294 fal row: unit→measure mapping (`seconds`, `images`, `megapixels`,
+  `compute_seconds`, `characters`, `tokens`, `calls` for bundles/opaque units `units`,
+  `credits`, `""`, null → `rules: []`), `usd:1/1` on priced entries; tiered prose prices
+  documented as approximations. 1,447/1,497 priced; 50 unpriced stay `rules: []`.
+  `retires_at`/`replacement` tag `retiring` and name the replacement in the description.
+- **Descriptor**: ~4.65 MiB (≤ 64 MiB), 1,499 entries ≤ 8,192.
+
+**Why.** The fal catalog is machine-readable: each model's own Queue OpenAPI gives its
+schema and `/v1/models/pricing` gives its unit price; the old generic schema + prose price
+forced a `fal_schema` detour and cost 0 for 1,490 entries.
+
+**Cost.** Sync jumps from ~38 s to ~6 min sequential (fits 45 min); descriptor grows from
+~8.8 MB of generic entries to ~4.65 MiB with real schemas; 7 curated names disappear
+(replaced by `fal_<endpoint>` entries; `video_get` → `fal_request_get`).
+
+**Refs.** D126, D147, D157, D248; research `v06/research/fal.md`;
+`crates/provider-fal/src/{lib,opaque,schemas}.rs`; `spec/data-shapes.md`, `docs/plugins.md`,
+`docs/usage.md`, `docs/keys-needed.md`.
+
+**Tests + verification.** Offline: counts 1,497/62 tool/1,435 media/1,499 total + 2
+helpers, slug collision test over a generated id set, schema extraction fixture (`$ref`
+inline, breadcrumb removed, ≤16 KiB fallback), pricing unit mapping table + 404 split + 429
+retry + best-effort retention, snapshot v2 round-trip/v1 fallback, queue timeout carries
+URLs, `fal_request_get`; live: assert pages/models/schemas/pricing counts and sync time
+under `sync_ms`, descriptor bytes, describe time; paid probes ≤ $0.02 (`fal-ai/flux/schnell`
+image $0.003; `fal-ai/imageutils/rembg`/`esrgan` ~$0.0006; STT `cohere-transcribe` ≤
+$0.0004; TTS `index-tts-2` or heygen ~$0.002; audio gen `ace-step` ~$0.001; skip training
+and 3D) asserting measures/`usd`/per-entry analytics; `fal_schema` free; total ≤ $0.02.
+
+---
+
+### D305. `provider-openrouter` full catalog: 625 models across six surfaces + 133 entries
+
+*2026-12-27*
+
+**Decision.** Implements D290–D296 for `crates/provider-openrouter` (supersedes D156's
+chat+embedding-only mapper):
+
+- **Sync** (sequential ~17 s): `/models` (496, public; unauth 496 vs key 464), `/embeddings/models`
+  (42), `/models?output_modalities=transcription` (45), `/audio/speech/models` (56),
+  `/models?output_modalities=decisions` (56), `/api/alpha/realtime/models` (28, Bearer),
+  `/api/alpha/3d/models` (1, Bearer), `/v1/tools` (11, Bearer), `/images/models` (70),
+  `/videos/models` (37), `/rerank/models` (13), plus per-model
+  `/models/{author}/{slug}/endpoints` only for the 70 image models (cheapest/default
+  endpoint line; 70 × ~0.15 s) and 28 realtime `/model/{author}/{slug}` price fetches.
+  Alpha/auth-gated list failures omit that set for the sync (D292). Snapshot `schema_version: 2`
+  persists all six model surfaces, `timeout_ms` and entries with metadata.
+- **Models (625)**: `chat` 402 (`:batch` 94 skipped, Q93; `:tee`/`:free`/`~` kept),
+  `embedding` 42, `audio_tts` 56, `audio_stt` 41, `decision` 56, `realtime` 28. Capabilities
+  as today (`supported_parameters`/`modalities`, closed set). Pricing per D294 openrouter row
+  (13 components added: cache write/1h, internal reasoning, web_search, request, image,
+  image_token, image_output, audio, audio_output, input_audio_cache; STT/TTS/realtime unit
+  classification; `-1` → empty rules; top-provider price documented, overrides/86 and batch
+  documented approximations; `measures.usd = usage.cost` on every surface, no `usd` rule on
+  model rows). Decision canonical usage per D294.
+- **Invocation**: `invoke` dispatches all six surfaces + tool + media. Chat/embedding as
+  today; decision `POST /api/v1/decisions` (normalized decision envelope → OpenRouter
+  `state`/`questions`); TTS `POST /audio/speech` (binary; `seconds` from response
+  duration/length; optional JSON/SSE mode for `usage.cost` when requested); STT
+  `POST /audio/transcriptions` (multipart/JSON input audio; `seconds` + tokens + `usd`);
+  realtime `wss://openrouter.ai/api/alpha/realtime?model=<id>` via host `ws_connect`
+  (`CallResult::Session`), relaying OpenAI Realtime events verbatim and translating the
+  native-protocol endpoints' minimal audio/transcript events (`openai_realtime` endpoints
+  first-class; unsupported protocol returns a clear provider error). `measures.usd` from
+  `usage.cost` where the response has usage.
+- **Entries (133)**: D291 naming (`or_image_*` 70, `or_video_*` 37, `or_3d_*` 1,
+  `or_rerank_*` 13, `or_tool_*` 11, `or_video_get` 1); schemas built from declared
+  parameters / fixed shapes / `/api/v1/tools` `input_schema` (D293); flows + timeouts per
+  D295; pricing per D294 (image `/endpoints` cheapest line → `images`/`megapixels`/
+  `image_output_tokens` or `[calls 0, usd 1/1]`; video `pricing_skus` default seconds rule
+  else `[calls 0, usd 1/1]`; 3D calls 1.4/1.3 + `usd`; rerank request→`calls` or prompt→
+  `input_tokens`; server tools engine rate + `usd 1/1`). `timeout_ms`: image 300,000
+  (600,000 when a 4k variant exists), video/3D 1,800,000, tools 60,000.
+- **Descriptor**: ~0.35 MiB, 625 models, 133 entries.
+
+**Why.** OpenRouter carries TTS/STT/decision/realtime models, image/video/3D media, rerank
+and server tools beyond chat/embedding; the old plugin exposed 538 models, no entries and
+dropped 13 price components.
+
+**Cost.** Realtime alpha protocol translation is best-effort for native protocols
+(document the supported list); `:batch` rows need the batch flow later (Q93); top-provider
+price can overstate the cheapest endpoint (up to 88×, documented; actual `usd` recorded).
+
+**Refs.** D125, D147, D156; research `v06/research/openrouter.md`;
+`crates/provider-openrouter/src/lib.rs`; `spec/data-shapes.md`, `docs/plugins.md`,
+`docs/usage.md`, `docs/keys-needed.md`, `spec/open-questions.md` Q93.
+
+**Tests + verification.** Offline: counts 625/133 per surface/kind, `:batch` skipped,
+naming/collision tests, price mapping fixtures per component (13) + STT/TTS/realtime unit
+classification + `-1` empty, schema builders for image/video/rerank/tools, realtime event
+relay unit, decision/TTS/STT invoke payloads, snapshot v2 round-trip/v1 fallback. Live:
+assert list counts/times and sync < `sync_ms`, descriptor bytes, describe time; free probes
+(decision `langchain/raven-1:free`, STT `fish-audio/transcribe-2-pro:free`, TTS
+`heygen/heygen-voice-1-turbo:free`); paid ≤ $0.025: image `recraft/recraft-v4.1-flash`
+$0.007, tool `or_tool_web_search` via `/responses` $0.0071, rerank `amazon/rerank-v1`
+$0.001, embeddings ~$0, chat tiny ~$0.000002 (video/3D deferred or one `tbc/mischief-1`
+frame-image probe $0.015 if budget allows; state per-entry analytics + no double count).
+
+---
+
+### D306. `provider-monid` full catalog: 5,300 entries with per-endpoint schemas/prices, 9 embedding models, incremental schema cache
+
+*2026-12-27*
+
+**Decision.** Implements D290–D296 for `crates/provider-monid` (supersedes D159's
+generic-schema `$0` entries; keeps its naming and 8 static control entries):
+
+- **Sync**: `GET {base_url}/public/v1/endpoints?limit=50` cursor sweep (106 pages, 4.76 MB,
+  160 s sequential) → per-endpoint `POST {base_url}/v1/inspect {provider, endpoint}`
+  (free, 200/min, ~0.8–1.5 s; 5,292 ≈ 26.5 min; sequential total ≈ 29.2 min < `sync_ms`
+  45 min, 1.54× margin). Snapshot `schema_version: 2` stores entries (name, provider,
+  endpoint, kind, description, tags, compacted `input` schema (D293: flattened single-location
+  schema + controls `max_cost_usd`, `tag`, `wait_ms`; composite `{body?, queryParams?,
+  pathParams?}` when >1 location), raw price object, timeout_ms) and `schema_cache` keyed
+  `provider + endpoint` with a list-item fingerprint. A sync re-inspects only missing or
+  changed endpoints plus ≤200 cached refreshes (incremental steady state: list + a few dozen
+  inspects). List failure keeps the previous snapshot; an inspect failure keeps the cached
+  schema or generic composite + `schema_unavailable` (D292). `bodyType` is always `json`.
+- **Entries (5,300)**: 5,292 pinned `monid_<provider>_<endpoint-slug>` (frozen, 0
+  collisions, ≤128 via hash suffix) + 8 static control entries; generators/TTS/STT
+  `kind: media` with `timeout_ms` 300,000, rest `kind: tool` (D291). Invocation per D295/
+  D296: `POST /v1/run` with pinned provider/endpoint, `maxCost` from arg or setting
+  `max_cost_usd` 0.5; terminal 200 returns run JSON with artifact `download_link`
+  normalized to `{url, content_type}` for host `media_output`; pending 202 polled up to
+  `wait_ms` (default 290,000 media / 55,000 tool, max 290,000), else returns `{runId,
+  status}`; `monid_run_get` reports the terminal `usd` exactly once (fix `read_outcome`
+  losing it).
+- **Pricing** per D294 monid row: listed `calls` headline for every priced entry
+  (PER_CALL amount; PER_RESULT amount+flatFee; PER_UNIT amount/per; MATRIX default/min
+  variant; TIERED min/default; free `calls 0` only) + per-unit measure rule where the unit
+  maps + `usd:1/1` actual (`run.cost` or `billing.reportedCost` USD/MICRO_DOLLAR/1e6; 0
+  for free). `sort_price` now reflects the headline price (was `$0` for all 5,292).
+- **Embedding models (9)**: from the 3 embedding endpoints' `model` selector variants
+  (`pplx-embed-*` ×6, `octen` ×3) as `Model` rows on `surface: embedding`, `declared_name`
+  = the variant model id, price `input_tokens` = amount×1000/per (per-1000-token list
+  price), `capabilities: []`, `timeout_ms` NULL. `invoke(Surface::Embedding)` runs `POST
+  /v1/run` with body `{input, model}` and normalizes the output to the embedding envelope;
+  S4 probes one cheap live run to record the output shape; if the shape cannot satisfy the
+  contract the 9 rows fall back to tool entries (decided in the stream, recorded in its
+  ADR/report). Decision/TTS/STT endpoints stay entries (Q94).
+- **Descriptor**: ~13.4 MiB mean / ~15.6 MiB 95% upper (< 64 MiB), 5,300 entries + 9 models
+  (≤ 8,192 each); monid growth monitored (Q92).
+- **SKILL.md** updated: pinned entries preferred (own schema + price), `monid_run` generic
+  fallback, `usd` reported on terminal polls too, media artifact expiry/refresh, free
+  endpoints.
+
+**Why.** Monid is one key/wallet over 5,292 HTTP endpoints; one generic composite schema
+and `$0` price made per-entry flow/price/sort meaningless and dropped artifact media
+output. The 45-min sync budget (D297) fits the 200/min inspect rate sequentially; the
+incremental cache keeps daily syncs short.
+
+**Cost.** First monid sync ~29 min; descriptor ~13–16 MiB (largest of all plugins);
+5,300 entries in the admin UI need D299 paging; 9 embedding rows add a surface translator.
+
+**Refs.** D127, D130, D147, D159; research `v06/research/monid.md`;
+`crates/provider-monid/src/{lib,catalog,opaque}.rs`, `crates/provider-monid/SKILL.md`;
+`spec/data-shapes.md`, `docs/plugins.md`, `docs/usage.md`, `docs/keys-needed.md`,
+`spec/open-questions.md` Q92, Q94.
+
+**Tests + verification.** Offline: counts 5,300 entries/9 models, naming/collision,
+schema flattening (single vs multi-location) + controls, price mapping per type
+(PER_CALL/PER_RESULT/PER_UNIT/MATRIX/TIERED/free) + `[calls, usd]` + `sort_price`,
+incremental cache (reuse/re-inspect/fingerprint), pending→`run_get` usd once, artifact
+`download_link`→`url`, embedding translator fixture, snapshot v2 round-trip/v1 fallback,
+sync timing budget shape. Live: assert 5,292 endpoints, 0 duplicate names, every schema
+≤16 KiB and ≠ generic, descriptor bytes, describe time (< 30 s) and sync time (< 45 min);
+free run `sft /free/youtube/search`; cheap paid pinned invoke `monid_litescrape_greenhouse_jobs`
+or `monid_crawl4ai_indeed_jobs` ≤ $0.0002; optional heygen TTS media probe ~$0.004 and
+embedding probe ≤ $0.01; assert per-entry analytics and no `calls`+`usd` double count.
+Budget ≤ $0.02.

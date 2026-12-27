@@ -736,3 +736,62 @@ the design stream while the rest stays integration-owned.
 
 **Tests.** `node scripts/render-banner.mjs --check`; PNG dimensions/size inspection; favicon
 render at 16/32 px.
+
+---
+
+### D309. v0.6 design truth pass: docs/spec/skills updated in the design commit, open questions Q92–Q95
+
+*2026-12-27*
+
+**Decision.** The v0.6 design commit (D290–D309) updates the docs and spec that would
+otherwise lie about the full-catalog, OAuth and `atomic_mail` state in the same change:
+`docs/architecture.md` (catalog model, caps/budgets, OAuth sync wake, `usd` cost,
+paging), `docs/vision.md` (providers, full catalogs), `docs/plugins.md` (per-provider
+catalog rows and counts, `atomic-mail` removed, snapshot v2/sync duration, OAuth wake),
+`docs/usage.md` (provider lists, admin paging, long-sync note, OAuth), `docs/keys-needed.md`
+(no `ATOMIC_MAIL_API_KEY`; `jobs` uses OAuth), `docs/self-hosting.md` (provider list,
+timeouts defaults), `README.md` (provider table), `spec/data-shapes.md` (§1/§2/§3/§6/§9:
+caps, budgets, `usd`-authoritative cost, `sort_price`, decision canonical usage, admin
+paging, defaults), `spec/provider-contract.md` (16 KiB entry schema cap + tags caps, 64 MiB
+descriptor cap, registry deps `atomic_mail_agentic`, contract stays 0.4.0),
+`spec/glossary.md`, `spec/L2-components.md`, `spec/L4-tech.md`,
+`spec/implementation-plan.md`, `spec/security.md`, `skills/atomic-router-plugins/SKILL.md`
+and `skills/atomic-router-security/SKILL.md` (atomic-mail removal, jobs deps; bundled skills
+stay ≤ 64 KiB), and `ui/src/lib/pluginHelp.ts` (in the UI stream).
+
+`spec/open-questions.md` gets the new open rows and closes Q91:
+
+- **Q92** — monid catalog growth (5,292 + ~82/3 days) vs `MAX_ENTRIES` 8,192 and the
+  descriptor budget: keep all rows, prune `alternatives`/`offer` or raise the cap when the
+  count passes ~7,000 (assumed default: keep all in v0.6, monitor).
+- **Q93** — OpenRouter `:batch` rows (94 chat + 5 embedding + 4 STT-only, 108 batch rows
+  total): v0.6 skips them from Model rows because `:batch` ids 404 on `/chat/completions`
+  and the batch submit/poll flow is not in scope (assumed default: expose when the batch
+  adapter exists).
+- **Q94** — monid decision/TTS/STT as standardized `Model` rows: v0.6 keeps them as
+  tool/media entries (vendor payloads; embeddings become 9 Model rows) — assumed default.
+- **Q95** — fal text/LLM models as chat/decision `Model` rows: v0.6 exposes all 1,497 fal
+  models as entries (no standardized wire; the OpenRouter passthrough is a non-streaming
+  queue endpoint) — assumed default; revisit if a chat adapter is added.
+- **Q91** answered: API-key `atomic-mail` removed in v0.6, only `atomic-mail-agentic`
+  remains (D301); `[plugins] default` stays aimlapi only.
+
+The design commit does not implement code; the implementation plan
+(`v06/plans/plan.md`) assigns every stream, file ownership, the implementation ADR ranges (IDs 310–359;
+reserved in the plan, not yet written), verification commands, live budget (≤ $0.25
+total) and the acceptance checklist.
+
+**Why.** D3/D51: docs and spec must be true in the same change; the design commit is where
+the new names (full-catalog mapping, snapshot v2, 16 KiB schema cap, 45-min sync, OAuth
+wake, `atomic_mail` removal, versions) first appear.
+
+**Cost.** Several doc/spec rows rewritten; skills kept under the 64 KiB cap; Q92–Q95 open
+for the next interview.
+
+**Refs.** `docs/architecture.md`, `docs/vision.md`, `docs/plugins.md`, `docs/usage.md`,
+`docs/keys-needed.md`, `docs/self-hosting.md`, `README.md`, `spec/*.md`, `skills/**`,
+`spec/open-questions.md`.
+
+**Tests.** `python3 scripts/gen-adr-index.py --check`, `python3 scripts/check-adr-refs.py
+--quiet`; skills size check (`scripts/skills-budget` test / CI); docs-link anchor guard
+(`ui` `docs.test.ts` when anchors move), `grep` checks for removed `atomic-mail`.

@@ -18,7 +18,7 @@ protocol shape needs one.
 ## Install, update, remove
 
 - **Two worlds (D260–D273).** This repo ships `aimlapi` only (the sole `[plugins]
-  default`, D249). The other eight — openrouter, fal, monid, hirebase, atomic-mail,
+  default`, D249). The other seven — openrouter, fal, monid, hirebase,
   atomic-mail-agentic, jev, jobs — live in the default registry
   `github:aimlapi/atomic-router-plugins` v0.1.0 (contract 0.4.0, `min_router_version
   0.5.0`), boot-seeded from `[registries] default`. Install with `registry:<id>` or
@@ -142,7 +142,7 @@ protocol shape needs one.
   the declaration and the dependency's catalog entry/model. Dependencies keep their own
   settings (a combo declares none of their keys). Every nested call is recorded as an
   attempt row on the same request, cost attributed to the dependency (budget included).
-- Example: the `jobs` combo depends on `hirebase`, `atomic-mail` and `jev` — install
+- Example: the `jobs` combo depends on `hirebase`, `atomic-mail-agentic` and `jev` — install
   `jobs` and the three come with it. Jobs tools validate the profile (`links` optional,
   14 required fields), parse a text resume locally on a Free plan, refetch text-less
   `jobs_match` objects with `hirebase_get_job` ($0.005), return estimate `limit: 0`

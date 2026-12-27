@@ -375,3 +375,64 @@ entry only in record detail).
 **Tests.** `cargo test -p atomic-router-provider-atomic-mail --lib` (skill mentions
 verbatim outputs and `methodResponses`); `cargo test -p atomic-router --test p4_mcp_admin`
 (records list/get expose `entry` for `mcp_tool` rows and `null` for chat/embedding rows).
+
+---
+
+### D301. Remove API-key `atomic-mail`; `atomic-mail-agentic` is the only Atomic Mail plugin; `jobs` depends on it
+
+*2026-12-27*
+
+**Decision.** The API-key `atomic-mail` plugin is removed; the OAuth `atomic-mail-agentic`
+plugin (D273) is the only Atomic Mail plugin. Changes in the plugins repo
+(`aimlapi/atomic-router-plugins`):
+
+- Delete `crates/provider-atomic-mail/**`; remove `"crates/provider-atomic-mail"` from
+  `[workspace].members` in `Cargo.toml` (keep `provider-atomic-mail-agentic`).
+- `crates/provider-jobs/Cargo.toml` `[package.metadata.atomic-router].dependencies`:
+  `["hirebase", "atomic_mail", "jev"]` → `["hirebase", "atomic_mail_agentic", "jev"]`;
+  `crates/provider-jobs/src/lib.rs` dependency asset id
+  `atomic_router_provider_atomic_mail.wasm` → `atomic_router_provider_atomic_mail_agentic.wasm`;
+  the `atomic-mail` skill name/tag stays (only the dependency asset changes).
+- `registry.json`: remove the `atomic_mail` entry, change `jobs.dependencies` to
+  `atomic_mail_agentic`; regenerate with `crates/registry-gen` (update its sample/test
+  references at `main.rs` :9, :715, :718, :839-861; keep the `atomic-mail-agentic` suffix
+  test). `atomic_mail_agentic` stays.
+- `README.md` (drop the `atomic_mail` row/API-key paragraph; `jobs` deps), `AGENTS.md`
+  build loop (8 → 7 wasms: drop `atomic-mail`); `provider-atomic-mail-agentic` wording only.
+- Plugin versions: plugins repo bumps to **v0.2.0** (D302).
+
+Router repo (docs/spec/UI in the same release):
+
+- `docs/plugins.md`, `docs/usage.md`, `docs/keys-needed.md` (remove the
+  `ATOMIC_MAIL_API_KEY` row; `jobs_send_resume` uses the OAuth connection), `docs/self-hosting.md`,
+  `docs/architecture.md`, `docs/vision.md`, `README.md`: drop `atomic-mail` from provider
+  lists; `jobs` deps → `atomic-mail-agentic`; registry plugins count 8 → 7.
+- `spec/provider-contract.md` (registry deps example `atomic_mail_agentic`),
+  `spec/glossary.md` (Atomic Mail plugin = agentic; Jobs deps), `spec/data-shapes.md`,
+  `spec/L2-components.md`, `spec/L4-tech.md`, `spec/implementation-plan.md`,
+  `spec/security.md`, `spec/open-questions.md` (Q91 answered).
+- `skills/atomic-router-plugins/SKILL.md` (provider list, jobs deps),
+  `skills/atomic-router-security/SKILL.md` (atomic-mail-agentic only), `ui/src/lib/pluginHelp.ts`
+  (`atomic_mail` help → `atomic_mail_agentic`; jobs keyHelp points at OAuth).
+- Existing installs of `atomic_mail` are not auto-migrated: users remove `atomic_mail` and
+  install/connect `atomic-mail-agentic` (documented in `docs/plugins.md`); `[plugins] default`
+  stays aimlapi only.
+
+**Why.** The person requirement: only the OAuth version of the Atomic Mail plugin; the
+API-key duplicate had the same 14 `mail_*` tools over the same hosted MCP.
+
+**Cost.** `atomic_mail` users reconfigure OAuth (one connect); one fewer wasm in release
+assets; `atomic_mail` registry id disappears (registry `jobs.dependencies` updated in the
+same release).
+
+**Refs.** D149, D151, D165, D166, D260, D273; plugins repo
+`crates/provider-{atomic-mail,jobs,registry-gen}/**`, `Cargo.toml`, `registry.json`,
+`README.md`, `AGENTS.md`; router `docs/*`, `spec/*`, `skills/*`,
+`ui/src/lib/pluginHelp.ts`, `spec/open-questions.md` Q91.
+
+**Tests.** Plugins repo full verification (AGENTS.md) with 7 wasm builds, registry-gen
+`--check-metadata`/`--validate`, `scripts/validate_registry.py --require-jsonschema`;
+`jobs` unit tests assert the `atomic_mail_agentic` dependency asset/id and dependency
+resolution; `cargo test -p atomic-router --test workspace_deps`; `ui` tests for
+`pluginHelp`; docs claim checks (`grep -rn atomic-mail docs spec skills README.md` shows
+only agentic/legacy-migration mentions).

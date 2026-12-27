@@ -114,7 +114,7 @@ flowchart LR
 
 Shipped provider modules: `crates/provider-aimlapi` is the only provider crate in this
 repository (guest `crates/provider-sdk` + `test-plugin`/`test-dep-plugin` fixtures stay);
-the other eight (`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`,
+the other seven (`openrouter`, `fal`, `monid`, `hirebase`,
 `atomic-mail-agentic`, `jev`, `jobs`) live in the default registry repo
 `aimlapi/atomic-router-plugins` (D260–D262, D273), whose `crates/registry-gen` generates
 `registry.json` and `registry.schema.json`. All are wasm components outside the binary;

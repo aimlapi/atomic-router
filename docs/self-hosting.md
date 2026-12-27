@@ -500,10 +500,10 @@ default (the N=1000 benchmark decides; see `scripts/bench-plugins.sh`).
 ## Default plugins
 
 First boot installs only the aimlapi provider
-(`github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm`, D249) and
+(`github:aimlapi/atomic-router:v0.6.0:atomic_router_provider_aimlapi.wasm`, D249) and
 boot-seeds the default plugin registry `github:aimlapi/atomic-router-plugins` (D261). The
-other eight providers (openrouter, fal, monid, hirebase, atomic-mail, atomic-mail-agentic,
-jev, jobs) live in that registry (contract 0.4.0, plugins-repo v0.1.0) and are installed
+other seven plugins (openrouter, fal, monid, hirebase, atomic-mail-agentic, jev, jobs)
+live in that registry (contract 0.4.0, plugins-repo v0.2.0, `min_router_version 0.6.0`) and are installed
 from it (`registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins] default`).
 A `config.toml` written by an older version keeps its own list; the updater only rewrites
 `[plugins] default` for fresh installs and reinstalls default plugins from the new tag
@@ -557,7 +557,7 @@ redirect_uri  = ""                         # "" = http://127.0.0.1:<bound admin 
 - **Upgrading from a 0.3.0-contract plugin (v0.4.0 → v0.5.0).** Provider contract
   0.4.0 is a breaking bump: a plugin built for 0.3.0 records `status = incompatible` with
   the `expected atomic-router:provider@0.4.0` message. `[update] update_plugins = true`
-  refreshes the default aimlapi plugin from the new tag automatically; the other eight
+  refreshes the default aimlapi plugin from the new tag automatically; the other seven
   are reinstalled from the plugins repo (`registry:<id>`, or `replace` to migrate an old
   per-provider install keeping settings and prices), or refreshed via
   `admin_plugins_refresh`. Rebuild third-party plugins against the 0.4.0 `wit/provider.wit`.

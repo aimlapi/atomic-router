@@ -749,3 +749,118 @@ integration may drop `oauth_configs` when 0010's descriptor snapshot is merged.
 `crates/store/migrations/0009_oauth.sql`, `wit/provider.wit`.
 
 **Tests.** `crates/oauth/tests/flows.rs`, `crates/atomic-router/tests/p29_oauth.rs`.
+
+---
+
+### D297. Host limits and budgets for 5,000-entry catalogs (64 MiB descriptor, 16 KiB schema cap, 30 s describe, 45 min sync, 120 s CPU, 512 MiB)
+
+*2026-12-27*
+
+**Decision.** The descriptor/validation caps and the global budgets change so the full
+adapters fit with margin; **no WIT or contract change** — contract stays `0.4.0` (request/
+descriptor shapes are unchanged; only numeric caps and host defaults change):
+
+| knob | before | after | why (measured) |
+| --- | --- | --- | --- |
+| `MAX_DESCRIPTOR_BYTES` (`shared/src/validate.rs`) | 16 MiB | **64 MiB** (67,108,864) | monid projected 13.4 MiB mean / ~15.6 MiB 95% upper; fal ~4.65 MiB; aimlapi ~2.3–2.7 MiB; 64 MiB gives ≥4× headroom |
+| `MAX_ENTRY_INPUT_SCHEMA_BYTES` (new) | — | **16,384 bytes** (16 KiB) of compact `input_schema` JSON | bounds one schema; enforced in `validate_entries` with an error naming the entry (`entries[i] (name): manifest.input_schema: at most 16384 bytes, got N`); providers compact to the same cap (D293) |
+| `MAX_TAGS` / `MAX_TAG_CHARS` (new) | unbounded | **16 tags per entry, 64 chars per tag** | monid/fal already cap; error names the entry |
+| `MAX_MODELS` / `MAX_ENTRIES` | 8,192 / 8,192 | unchanged | largest 5,300 (monid), 1,499 (fal), 1,348 (aimlapi), 625 models (openrouter); monid headroom 2,892 (~3–4 months; Q92) |
+| `MAX_NAME_CHARS` / `MAX_PRICE_RULES` | 128 / 64 | unchanged | longest entry name ≤100 (D291), models ≤56; chat rows ≤ ~12 rules |
+| `describe_ms` (boot config `[timeouts]`) | 5,000 | **30,000** | 5 MiB fal / 15 MiB monid snapshot parse + descriptor build in wasm must fit with margin |
+| `sync_ms` (`[timeouts]`) | 180,000 | **2,700,000** (45 min) | aimlapi 500–730 s, fal ≤ ~345 s, openrouter ~17 s, monid first sync ~29.2 min (1.54× margin); steady-state monid incremental (D292) |
+| `cpu_budget_ms` (`[limits]`) | 5,000 | **120,000** | every host call consumes an epoch tick (10 ms): aimlapi full sync ≈ 1,339 host calls, monid ≈ 5.3k |
+| CPU tick arming (`provider-host/src/invoke.rs`) | `cpu_budget_ms` for every op | `max(cpu_budget_ms, op deadline)` for `describe` and `sync` (`describe_ms`/`sync_ms`), `cpu_budget_ms` for `install`/`invoke` | a 45-min guest sync or 30-s describe must not trap on the 120-s CPU tick budget; wall deadlines still bound |
+| `memory_mib` (`[limits]`) | 256 | **512** | a 15–64 MiB descriptor + serde tree + WIT copy in wasm; guest `StoreLimits` stays `trap_on_grow_failure(true)` |
+
+Defaults live in `config/default.toml` and `Config::default()` in `crates/config/src/schema.rs`
+(kept equal; tests updated), documented in `spec/data-shapes.md` §2/§9 and
+`docs/self-hosting.md`. `install_ms` stays 30,000; `catalog_sync_concurrency` stays 4;
+`max_instances` stays 64 (a long sync holds one pooled instance up to 45 min — documented).
+
+**Why.** Research measured every sequential sync against the old 180 s budget (aimlapi
+490–720 s, fal 345 s, monid 26.5 min inspects) and describe/CPU 5 s against multi-MB
+snapshots; host `make_store` armed the same 5 s CPU tick budget for describe/sync/invoke
+alike, so raising `describe_ms` alone would still trap at 5 s. Sequential guest fetch is kept
+(no WIT `http-fetch-many`), so the budget is the fix.
+
+**Cost.** Up to 45-min first monid sync and 4 concurrent long syncs holding 4 of 64
+instance permits; `cpu_budget_ms` 120 s loosens the per-invoke CPU bound (wall deadlines
+unchanged).
+
+**Refs.** D59, D82, D147, D223, D224, D248, D267, D269, D270; `crates/shared/src/validate.rs`,
+`crates/config/src/schema.rs`, `config/default.toml`,
+`crates/provider-host/src/invoke.rs`, `crates/provider-host/src/engine.rs`;
+`spec/data-shapes.md` §2, §3, §9; `docs/self-hosting.md`.
+
+**Tests.** `config::schema::tests` defaults (`describe_ms 30000`, `sync_ms 2700000`,
+`cpu_budget_ms 120000`, `memory_mib 512`); `shared::validate` tests (64 MiB accepted,
+entry `input_schema` 16,385 bytes rejected with the entry name, tags >16 or >64 chars
+rejected with the entry name); `provider-host` test that describe/sync arm the op-deadline
+CPU budget; `p13_release_version_consistency`/`p25_defaults_and_ops` fixtures updated;
+`p30_plugin_scale` still passes with the new memory limit; live sync under budget per
+provider (D303–D306).
+
+---
+
+### D300. OAuth correctness: oauth-kind settings do not block sync, connect wakes sync, non-blocking status with expiry, locked disconnect/start
+
+*2026-12-27*
+
+**Decision.** Fix every Blocker/High/Medium finding in the v06 host/OAuth research
+(blocker + medium findings measured live; `atomic_mail_agentic` had `synced_at: 0`,
+`entries: 0`, `missing_settings: ["oauth"]`; a grant expired 2026-12-27 09:27:47Z still
+reported `connected`):
+
+| Sev | File | Fix |
+| --- | --- | --- |
+| Blocker | `crates/catalog/src/refresh.rs` (`missing_required_settings` :64-75) | A required `kind: oauth` setting is **not** a missing setting for sync: oauth values are always `NULL` by design (token injected per call; a guest `sync()` with no token is a no-op ok). Keep oauth in the UI `missing_settings` list for onboarding (separate `oauth_required`/UI hint or unchanged list semantics — the sync gate skips oauth rows only). |
+| Blocker | `crates/control/src/oauth.rs` | After OAuth `complete` (connected) and a connected `start`, call `wake_catalog_sync()` and mark the plugin due (`synced_at = 0` / `reset_plugin_synced`) so the guest `sync()` runs with the injected token; `admin_plugins_refresh` works regardless. |
+| High | `ui` flicker | D307 (UI fix) + tests. |
+| Med | `crates/oauth/src/manager.rs` `status()` :322-330 | Do not take the exclusive per-`(plugin_key,name)` lock unconditionally: read flow/grant unlocked first (single SQLite reads are atomic); take the lock only for a device-code poll due at `next_poll_at` (or a refresh attempt) and keep it short. Status polls must not queue behind a 15 s token exchange. |
+| Med | `manager.rs` `status()` :360-378 | An expired access token must not read `connected`: when connected and `expires_at - now <= refresh_skew_ms`, either single-flight `refresh_grant` (bounded, when a refresh token/secret exists) and return the refreshed status, or return `expired` / `needs_reauth` with `last_error`; the UI shows a non-green badge. |
+| Med | `manager.rs` :1435-1443, 1495-1504 + `provider-host/src/lib.rs` :258-267 | Transient refresh failure (network/5xx) persists a sanitized `last_error`; if the token is expired and no usable token exists, `status()` returns `needs_reauth`/`error` (not `connected`), grant kept only when a refresh path remains. |
+| Med | `manager.rs` `disconnect()` :1343-1407 | Acquire the per-`(plugin_key,name)` lock around read/revoke/delete; re-read the grant under the lock so an in-flight `refresh_grant`/`finish_flow` cannot re-upsert after disconnect. |
+| Med | `manager.rs` `status()` :337-357 | An expired pending flow must not hide a still-connected grant: fall through to the grant branch (report flow expiry separately) or clear/supersede the pending flow when a connected grant exists. |
+| Low | `manager.rs` `start()` :483-704 | Take the per-`(plugin_key,name)` lock across delete-pending + DCR/insert so double-click/two tabs cannot double-create. |
+| Low | `control/src/oauth.rs` `remember_plugin_oauth` :63-105 | Use the remembered `oauth_configs` block first (`load_block`/`oauth_config`), describe only when absent (now with `describe_ms` 30 s, D297); a failing describe of a 5k plugin must not fail `oauth/start`. |
+| Low | `oauth/src/flow.rs` :258-262, `manager.rs` :1425-1430 | Missing `expires_in` on a refreshable grant defaults to a 1-hour expiry (so it refreshes); a token endpoint 401/`invalid_token` marks `needs_reauth`. |
+| Low | `oauth/src/register.rs` :14-24 | Pass `client_auth` into `register_client` and register the matching `token_endpoint_auth_method` (or reject DCR with non-`none` client_auth when `client_id` is null). |
+| Info | `parse_callback` duplicate keys | Reject duplicate `code`/`state` query keys (`invalid_request`); `+`-as-space stays. |
+
+Already verified OK and kept: PKCE S256, state entropy/single-use/expiry/replay, RFC 9207
+`iss`, callback Host allowlist, token non-leakage in JSON/logs, refresh single-flight with
+rotation and 60 s skew, grant persistence (SQLite, file 0600, plaintext documented in
+`spec/security.md`).
+
+**Live verification plan (temp instance only, never the live DB — research B4):**
+copy config with `[paths] managed_dir = "/tmp/ar-oauth-test"`, listener ports `0`, copy
+`admin.token`/`plugins/`, SQLite backup via read-only `sqlite3 .backup`; then (1) baseline
+reproduces `entries:0`/`missing_settings:["oauth"]`; (2) after fixes + wake: `synced_at>0`,
+14 `mail_*` entries, `admin_plugin_oauth_status` log lines flat while the page is open;
+(3) MCP `tools/call` `mail_list_agents` succeeds with injected token; (4) set
+`expires_at=1000` in the copy DB → status reflects refresh/expiry, refresh rotates
+`expires_at`, invoke succeeds; (5) authorization-code flow on the temp port: `pending` →
+`connected` single transition, ≤ ~7 status log lines over 10 s, catalog repopulates;
+(6) `DELETE /oauth` → `removed:true`, second `false`, `disconnected`, invoke → missing
+oauth 400; reconnect works; (7) `mail_read_inbox` after connect records
+`request_attempts.entry='mail_read_inbox'`, `kind='tool'` and analytics rollup; (8)
+automated: `cargo test -p atomic-router-oauth`, `-p atomic-router-control`,
+`missing_required_settings` oauth test, expired-grant status test, plus D307 UI tests.
+
+**Why.** The host-owned OAuth path must work end to end: with the oauth gate the agentic
+plugin never synced; the status/expiry/lock/disconnect bugs make Connect look connected when
+it cannot invoke and can resurrect a disconnected grant.
+
+**Cost.** OAuth `status()` may trigger a bounded refresh; connect does one extra catalog
+sync.
+
+**Refs.** D270, D271, D272, D280; `crates/oauth/src/{manager,flow,register}.rs`,
+`crates/control/src/oauth.rs`, `crates/catalog/src/refresh.rs`,
+`crates/provider-host/src/lib.rs`, `spec/security.md`, `spec/data-shapes.md` §2.
+
+**Tests.** Above list; `crates/oauth/tests/flows.rs` extended (unlocked status during
+refresh, expired grant, transient error `last_error`/`needs_reauth`, disconnect vs refresh
+race, start lock, `expires_in` default, DCR `client_auth`); `p29_oauth` extended (connect
+wakes sync, wake after complete); `missing_required_settings` unit test with an oauth
+setting.

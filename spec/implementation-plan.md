@@ -26,8 +26,8 @@ Workspace members: the **21 crates** below — 11 host crates (`atomic-router`, 
 `mcp`, `control`), `control-macros`, `update` (D247), `shared`, `oauth` (D271),
 `provider-sdk`, `conformance`, `test-plugin`, `provider-aimlapi` (Phase C1),
 `test-dep-plugin`, `admin-ui`. The seven moved providers (`provider-openrouter`,
-`provider-fal`, `provider-monid`, `provider-hirebase`, `provider-atomic-mail`,
-`provider-jev`, `provider-jobs`) and `provider-atomic-mail-agentic` live in the plugins
+`provider-fal`, `provider-monid`, `provider-hirebase`, `provider-jev`, `provider-jobs`)
+and `provider-atomic-mail-agentic` live in the plugins
 repo `aimlapi/atomic-router-plugins` v0.1.0 (D260–D262, D273). The `telemetry-report`
 crate is deferred with the rest of anonymous usage telemetry (design-only in v0.5.0,
 D255); resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock`

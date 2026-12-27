@@ -287,8 +287,8 @@ world provider-world {
   `local:<stem>` (must already be installed). The moved providers declare their
   dependencies on the plugins repo, e.g. `jobs` →
   `github:aimlapi/atomic-router-plugins:atomic_router_provider_hirebase.wasm`,
-  `…atomic_mail.wasm`, `…jev.wasm` (D260, D273). A registry entry's `dependencies` list
-  uses registry plugin ids (`hirebase`, `atomic_mail`, `jev`, D261); registry installs
+  `…atomic_mail_agentic.wasm`, `…jev.wasm` (D260, D273, D301). A registry entry's `dependencies` list
+  uses registry plugin ids (`hirebase`, `atomic_mail_agentic`, `jev`, D261, D301); registry installs
   apply the same grammar and verification (`registry:<id>` /
   `registry:<owner>/<repo>:<id>` resolve to a derived `github:<registry repo>:<asset>`
   key with the index's `sha256`/`size_bytes` expected map, D263; the full source grammar
@@ -686,7 +686,7 @@ describe trap/timeout → `install_failed` (stage `describe`) for a GitHub sourc
 
 | item | rule |
 | --- | --- |
-| counts | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts; serialized descriptor JSON ≤ 16 MiB (`MAX_DESCRIPTOR_BYTES`); ≤ 16 dependencies (D147, D148) |
+| counts | ≤ 8192 models, ≤ 8192 entries, ≤ 16 KiB compact `input_schema` JSON per entry (`MAX_ENTRY_INPUT_SCHEMA_BYTES`, error names the entry), ≤ 16 tags per entry (≤ 64 chars each), ≤ 64 settings, ≤ 64 hosts; serialized descriptor JSON ≤ 64 MiB (`MAX_DESCRIPTOR_BYTES`; 16 MiB before D297); ≤ 16 dependencies (D147, D148, D293, D297) |
 | dependencies | each string is `github:<org>/<repo>:<tag>:<asset>`, `github:<org>/<repo>:<asset>` or `local:<stem>`; unique; not the plugin's own key; no cycle across the installed graph (`invalid_descriptor`); a missing `local:<stem>` at install is `invalid_request` |
 | catalog_ttl_s | `0..=2_592_000` seconds (0 = static) |
 | model | `declared_name` non-empty ≤ 128 chars; surface in `chat\|realtime\|decision\|audio_tts\|audio_stt\|embedding` (`tool`/`media` invalid here — use `entries`); unique `(surface, declared_name)`; capabilities from the closed set; optional `timeout_ms` any `u64`, clamped to `2_592_000_000` (D248) |
