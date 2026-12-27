@@ -679,8 +679,8 @@ check_status P15 "mcp tools/list" 200
 mcp_parse
 check_jq P15 "mcp tools/list" '.result.tools | length == 41 and .[0].name == "search_tool"' "$WORK/mcp.json"
 # shellcheck disable=SC2016
-check_jq P15 "mcp tools 39 admin_*" '
-  ([.result.tools[].name | select(startswith("admin_"))] | length) == 39 and
+check_jq P15 "mcp tools 40 admin_*" '
+  ([.result.tools[].name | select(startswith("admin_"))] | length) == 40 and
   (([.result.tools[].name]) as $names |
     ["admin_plugins_list","admin_plugins_get","admin_plugins_install","admin_plugins_remove",
      "admin_plugins_refresh","admin_settings_list","admin_settings_set","admin_aliases_list",
@@ -693,7 +693,7 @@ check_jq P15 "mcp tools 39 admin_*" '
      "admin_registries_get","admin_registries_add","admin_registries_remove",
      "admin_registries_sync","admin_registries_plugins","admin_plugin_oauth_start",
      "admin_plugin_oauth_status","admin_plugin_oauth_complete",
-     "admin_plugin_oauth_disconnect"] | all(. as $want | $names | index($want) != null))' "$WORK/mcp.json"
+     "admin_plugin_oauth_disconnect","admin_plugin_oauth_cancel"] | all(. as $want | $names | index($want) != null))' "$WORK/mcp.json"
 record_pass P15 "MCP envelope (tools/list 41 tools, search_tool first, 40 admin_*)"
 
 # --- P16: MCP skills -------------------------------------------------------------
