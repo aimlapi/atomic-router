@@ -37,15 +37,18 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
   const [completing, setCompleting] = createSignal(false);
   const [disconnecting, setDisconnecting] = createSignal(false);
 
-  let connectedNotified = false;
+  // D307: edge-triggered `onChanged` — ignore the initial load and fire only on a real
+  // transition into `connected` (a remount with an already-connected status must not
+  // refetch the parent, which would dispose/recreate this card).
+  let previous: string | undefined;
   createEffect(() => {
     const current = status();
-    if (!current) return;
-    if (current.status === 'connected' && !connectedNotified) {
-      connectedNotified = true;
+    if (!current) return; // loading: not disconnected
+    const next = current.status;
+    if (previous !== undefined && previous !== 'connected' && next === 'connected') {
       props.onChanged?.();
     }
-    if (current.status !== 'connected') connectedNotified = false;
+    previous = next;
   });
 
   // Poll while pending; stop on connected/failed/expired, on expires_at, and on unmount.
@@ -86,7 +89,6 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
       if (next.status === 'connected') {
         toast.success('Connected');
         await refetch();
-        props.onChanged?.();
       } else {
         void refetch();
       }
@@ -113,7 +115,6 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
       if (next.status === 'connected') {
         setFlow(null);
         toast.success('Connected');
-        props.onChanged?.();
       } else if (next.last_error) {
         toast.error(next.last_error);
       }
@@ -178,7 +179,14 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
   return (
     <div class="flex flex-col gap-3">
       <div class="flex flex-wrap items-center gap-2">
-        <Badge color={oauthStatusColor(current()?.status)}>{oauthStateLabel(current()?.status)}</Badge>
+        <Show
+          when={current()}
+          fallback={
+            <Badge color="gray">checking…</Badge>
+          }
+        >
+          <Badge color={oauthStatusColor(current()?.status)}>{oauthStateLabel(current()?.status)}</Badge>
+        </Show>
         <Show when={current()?.connected}>
           <span class="text-xs text-muted-foreground">Tokens are stored by the router and never shown here.</span>
         </Show>
@@ -307,12 +315,6 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
         <ErrorState error={error()} />
       </Show>
 
-      <Show when={status.loading && !current()}>
-        <span class="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-          <Spinner class="size-3.5" />
-          Loading OAuth status…
-        </span>
-      </Show>
     </div>
   );
 }

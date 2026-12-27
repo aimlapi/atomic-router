@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use atomic_router_provider_host::{DescribeResult, HostError, ProviderHost, WasmModule};
 use atomic_router_shared::error::RouterError;
-use atomic_router_shared::surface::PluginStatus;
+use atomic_router_shared::surface::{PluginStatus, SettingKind};
 use atomic_router_store::Db;
 use atomic_router_store::rows::PluginRow;
 use futures_util::StreamExt;
@@ -61,13 +61,20 @@ async fn read_wasm(
 /// Required settings of a plugin that have neither an operator value nor a default, ordered
 /// by name (D184). A dynamic plugin with a missing required setting cannot sync: `sync()` is
 /// a no-op, so the host leaves `synced_at` untouched (still due) and clears `sync_error`.
+/// A `kind: oauth` setting never blocks sync (D300): its value is always `NULL` by design
+/// (the access token is injected per call); a guest `sync()` without a token is a no-op ok.
 pub fn missing_required_settings(db: &Db, plugin_key: &str) -> Result<Vec<String>, RouterError> {
     let rows = db
         .list_settings(Some(plugin_key))
         .map_err(catalog_internal)?;
     Ok(rows
         .into_iter()
-        .filter(|row| row.required && row.value.is_none() && row.default.is_none())
+        .filter(|row| {
+            row.required
+                && row.kind != SettingKind::Oauth
+                && row.value.is_none()
+                && row.default.is_none()
+        })
         .map(|row| row.name)
         .collect())
 }
@@ -397,4 +404,99 @@ fn mark_error(db: &Db, plugin: &PluginRow, message: &str, now_ms: i64) -> Result
     updated.updated_at = now_ms;
     db.upsert_plugin(&updated).map_err(catalog_internal)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_required_settings;
+    use atomic_router_shared::surface::{PluginSource, PluginStatus, SettingKind};
+    use atomic_router_store::Db;
+    use atomic_router_store::rows::{PluginRow, SettingDesc};
+
+    fn seeded_db(name: &str) -> (std::path::PathBuf, Db) {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-refresh-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        db.insert_plugin(&PluginRow {
+            id: "local:oauth".to_string(),
+            plugin_key: "local:oauth".to_string(),
+            slug: "local_oauth".to_string(),
+            source: PluginSource::Local,
+            source_ref: "/tmp/oauth.wasm".to_string(),
+            version: None,
+            sha256: "00".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 3600,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        })
+        .unwrap();
+        db.replace_setting_descriptors(
+            "local:oauth",
+            &[
+                SettingDesc {
+                    name: "oauth".to_string(),
+                    kind: SettingKind::Oauth,
+                    required: true,
+                    default: None,
+                    description: None,
+                },
+                SettingDesc {
+                    name: "api_key".to_string(),
+                    kind: SettingKind::Secret,
+                    required: true,
+                    default: None,
+                    description: None,
+                },
+                SettingDesc {
+                    name: "upstream_url".to_string(),
+                    kind: SettingKind::Url,
+                    required: true,
+                    default: Some("https://example.test".to_string()),
+                    description: None,
+                },
+            ],
+        )
+        .unwrap();
+        (dir, db)
+    }
+
+    #[test]
+    fn oauth_setting_does_not_block_sync_but_missing_secret_does() {
+        let (dir, db) = seeded_db("oauth-gate");
+        // D300: required kind-`oauth` (always NULL) is not a missing setting.
+        assert_eq!(
+            missing_required_settings(&db, "local:oauth").unwrap(),
+            vec!["api_key".to_string()]
+        );
+        // The UI `missing_settings` list still reports oauth for onboarding.
+        assert_eq!(
+            db.missing_required_settings("local:oauth").unwrap(),
+            vec!["api_key".to_string(), "oauth".to_string()]
+        );
+        db.set_setting_value("local:oauth", "api_key", Some("k"), 2)
+            .unwrap();
+        assert!(
+            missing_required_settings(&db, "local:oauth")
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

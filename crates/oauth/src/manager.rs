@@ -20,7 +20,7 @@ use crate::config::{
 use crate::discovery::{self, Resolved};
 use crate::flow::{
     CallbackParams, DeviceAuthorization, FLOW_PRUNE_MS, TokenResponse, apply_client_auth,
-    authorization_url, expires_at_from, parse_callback, sanitize_error,
+    authorization_url, expires_at_from, grant_expires_at, parse_callback, sanitize_error,
 };
 use crate::opener::{BrowserOpener, disabled_by_env};
 use crate::pkce::{challenge_s256, flow_id, generate_state, generate_verifier};
@@ -111,6 +111,8 @@ pub struct OauthStartResult {
 pub struct CallbackOutcome {
     pub status: u16,
     pub html: String,
+    /// Plugin whose flow completed (D300: the caller wakes the catalog sync on success).
+    pub plugin_key: Option<String>,
 }
 
 #[derive(Debug)]
@@ -225,6 +227,12 @@ impl OauthManager {
             .clone()
     }
 
+    /// The remembered descriptor `oauth` block, if any (D300: `remember_plugin_oauth`
+    /// prefers it over re-describing the wasm).
+    pub fn remembered_config(&self, plugin_key: &str) -> Result<Option<OauthBlock>, RouterError> {
+        self.load_block(plugin_key)
+    }
+
     /// Remembers the plugin's descriptor `oauth` block (from `describe()`).
     pub fn remember_config(&self, plugin_key: &str, oauth_json: &str) -> Result<(), RouterError> {
         self.db
@@ -308,7 +316,10 @@ impl OauthManager {
         Ok(self.setting_names(plugin_key)?.into_iter().next())
     }
 
-    /// `admin_plugin_oauth_status` (op 37): never any token; lazy device poll.
+    /// `admin_plugin_oauth_status` (op 37): never any token; lazy device poll. Reads are
+    /// lock-free; the per-`(plugin, name)` lock is taken only for a due device-code poll
+    /// or a single-flight refresh attempt, and a refresh never queues a poll behind the
+    /// 15 s token exchange (D300).
     pub async fn status(&self, plugin_key: &str) -> Result<OauthStatus, RouterError> {
         let block = self.load_block(plugin_key)?;
         let name = self.primary_name(plugin_key, block.as_ref())?;
@@ -321,6 +332,14 @@ impl OauthManager {
             });
         };
         // Lazy device-code poll when due, single-flighted per (plugin, name) (S7).
+        let latest = self
+            .db
+            .latest_oauth_flow(plugin_key, &name)
+            .map_err(internal)?;
+        if let Some(flow) = latest.as_ref()
+            && flow.status == "pending"
+            && flow.flow == FLOW_DEVICE_CODE
+            && flow.next_poll_at.is_some_and(|next| next <= now_ms())
         {
             let lock = self.lock_for(plugin_key, &name);
             let _guard = lock.lock().await;
@@ -335,6 +354,7 @@ impl OauthManager {
                 self.poll_device(&mut flow, block.as_ref()).await;
             }
         }
+        let now = now_ms();
         let grant = self
             .db
             .get_oauth_grant(plugin_key, &name)
@@ -343,69 +363,97 @@ impl OauthManager {
             .db
             .latest_oauth_flow(plugin_key, &name)
             .map_err(internal)?;
-        let now = now_ms();
-        let pending = latest.as_ref().filter(|flow| flow.status == "pending");
-        if let Some(flow) = pending {
+        let mut expired_flow: Option<OauthFlowRow> = None;
+        if let Some(flow) = latest.as_ref().filter(|flow| flow.status == "pending") {
             if now > flow.expires_at {
                 let mut expired = flow.clone();
                 expired.status = "expired".to_string();
                 expired.error = Some("expired".to_string());
                 let _ = self.db.update_oauth_flow(&expired);
+                // D300: an expired pending flow must not hide a still-connected grant —
+                // fall through to the grant branch.
+                expired_flow = Some(expired);
+            } else {
                 return Ok(OauthStatus {
                     configured: true,
                     connected: false,
-                    status: "expired".to_string(),
-                    issuer: expired.issuer.clone(),
-                    client_id: Some(expired.client_id.clone()),
-                    redirect_uri: expired.redirect_uri.clone(),
-                    flow: Some(flow_info(&expired)),
+                    status: "pending".to_string(),
+                    issuer: flow.issuer.clone(),
+                    client_id: Some(flow.client_id.clone()),
+                    redirect_uri: flow.redirect_uri.clone(),
+                    flow: Some(flow_info(flow)),
                     ..OauthStatus::default()
                 });
             }
-            return Ok(OauthStatus {
-                configured: true,
-                connected: false,
-                status: "pending".to_string(),
-                issuer: flow.issuer.clone(),
-                client_id: Some(flow.client_id.clone()),
-                redirect_uri: flow.redirect_uri.clone(),
-                flow: Some(flow_info(flow)),
-                ..OauthStatus::default()
-            });
         }
         if let Some(grant) = grant {
             if grant.status == "connected" {
-                return Ok(OauthStatus {
-                    configured: true,
-                    connected: true,
-                    status: "connected".to_string(),
-                    scope: grant.scope,
-                    token_type: Some(grant.token_type),
-                    expires_at: grant.expires_at,
-                    connected_at: Some(grant.connected_at),
-                    issuer: grant.issuer,
-                    client_id: Some(grant.client_id),
-                    redirect_uri: Some(grant.redirect_uri),
-                    last_error: grant.last_error,
-                    flow: None,
+                let usable = grant.expires_at.is_none_or(|expires_at| {
+                    expires_at.saturating_sub(now) > self.refresh_skew_ms()
                 });
+                if usable {
+                    return Ok(connected_status(&grant));
+                }
+                // Expired (or inside the refresh skew): never report it as connected.
+                if grant.refresh_token.is_none() && grant.client_secret.is_none() {
+                    let _ = self.mark_needs_reauth(
+                        &grant,
+                        "access token expired and no refresh token is available",
+                    );
+                    let updated = self
+                        .db
+                        .get_oauth_grant(plugin_key, &name)
+                        .map_err(internal)?
+                        .unwrap_or(grant);
+                    return Ok(needs_reauth_status(&updated));
+                }
+                // Single-flight refresh, bounded by the 15 s HTTP timeout; try_lock so a
+                // concurrent poll never queues behind a token exchange (D300).
+                let lock = self.lock_for(plugin_key, &name);
+                if let Ok(_guard) = lock.try_lock()
+                    && let Some(current) = self
+                        .db
+                        .get_oauth_grant(plugin_key, &name)
+                        .map_err(internal)?
+                    && current.status == "connected"
+                    && current.expires_at.is_some_and(|expires_at| {
+                        expires_at.saturating_sub(now) <= self.refresh_skew_ms()
+                    })
+                {
+                    let _ = self.refresh_grant_locked(&current, block.as_ref()).await;
+                }
+                let refreshed = self
+                    .db
+                    .get_oauth_grant(plugin_key, &name)
+                    .map_err(internal)?
+                    .unwrap_or(grant);
+                if refreshed.status == "needs_reauth" {
+                    return Ok(needs_reauth_status(&refreshed));
+                }
+                let usable_now = refreshed.expires_at.is_none_or(|expires_at| {
+                    expires_at.saturating_sub(now_ms()) > self.refresh_skew_ms()
+                });
+                if refreshed.status == "connected" && usable_now {
+                    return Ok(connected_status(&refreshed));
+                }
+                return Ok(expired_grant_status(&refreshed));
             }
             if grant.status == "needs_reauth" {
-                return Ok(OauthStatus {
-                    configured: true,
-                    connected: false,
-                    status: "needs_reauth".to_string(),
-                    scope: grant.scope,
-                    token_type: None,
-                    expires_at: grant.expires_at,
-                    connected_at: Some(grant.connected_at),
-                    issuer: grant.issuer,
-                    client_id: Some(grant.client_id),
-                    redirect_uri: Some(grant.redirect_uri),
-                    last_error: grant.last_error,
-                    flow: None,
-                });
+                return Ok(needs_reauth_status(&grant));
             }
+        }
+        if let Some(flow) = expired_flow {
+            return Ok(OauthStatus {
+                configured: true,
+                connected: false,
+                status: "expired".to_string(),
+                issuer: flow.issuer.clone(),
+                client_id: Some(flow.client_id.clone()),
+                redirect_uri: flow.redirect_uri.clone(),
+                last_error: flow.error.clone(),
+                flow: Some(flow_info(&flow)),
+                ..OauthStatus::default()
+            });
         }
         if let Some(flow) = latest
             && matches!(flow.status.as_str(), "failed" | "expired")
@@ -544,6 +592,10 @@ impl OauthManager {
             ));
         }
         let redirect_uri = self.redirect_uri(&block)?;
+        // D300: serialize concurrent starts (double click / two tabs) on the
+        // per-(plugin, name) lock across delete-pending + DCR + insert.
+        let start_lock = self.lock_for(plugin_key, &block.name);
+        let _start_guard = start_lock.lock().await;
         let resolved = discovery::resolve(&self.http, &block)
             .await
             .map_err(|error| upstream("discovery", error))?;
@@ -602,15 +654,33 @@ impl OauthManager {
                     "client_credentials flow requires client_id",
                 ));
             }
+            // D300: DCR registers a public client; a non-`none` client_auth needs a
+            // pre-registered client_id + client_secret_setting.
+            if block.client_auth != "none" {
+                return Err(RouterError::new(
+                    ErrorKind::InvalidRequest,
+                    format!(
+                        "client_auth {:?} requires a declared client_id (dynamic client registration registers a public client)",
+                        block.client_auth
+                    ),
+                )
+                .with_field("client_id"));
+            }
             let Some(endpoint) = resolved.registration_endpoint.as_deref() else {
                 return Err(upstream(
                     "discovery",
                     "authorization server has no registration_endpoint and the plugin declares no client_id",
                 ));
             };
-            register_client(&self.http, endpoint, &redirect_uri, &scope)
-                .await
-                .map_err(|error| upstream("registration", error))?
+            register_client(
+                &self.http,
+                endpoint,
+                &redirect_uri,
+                &scope,
+                &block.client_auth,
+            )
+            .await
+            .map_err(|error| upstream("registration", error))?
         };
         if flow == FLOW_CLIENT_CREDENTIALS {
             return self
@@ -755,7 +825,7 @@ impl OauthManager {
         if !(200..300).contains(&status) || response.access_token.is_none() {
             return Err(upstream("token", token_error_message(status, &response)));
         }
-        let expires_at = expires_at_from(now, response.expires_in);
+        let expires_at = grant_expires_at(now, response.expires_in, true);
         let grant = OauthGrantRow {
             plugin_key: plugin_key.to_string(),
             name: block.name.clone(),
@@ -1007,7 +1077,11 @@ impl OauthManager {
             let _ = self.db.update_oauth_flow(flow);
             return;
         }
-        let expires_at = expires_at_from(now, response.expires_in);
+        let expires_at = grant_expires_at(
+            now,
+            response.expires_in,
+            response.refresh_token.is_some() || flow.client_secret.is_some(),
+        );
         let grant = OauthGrantRow {
             plugin_key: flow.plugin_key.clone(),
             name: flow.name.clone(),
@@ -1172,7 +1246,11 @@ impl OauthManager {
             let _ = self.db.update_oauth_flow(flow);
             return Err(FlowFailure::provider(message));
         }
-        let expires_at = expires_at_from(now, response.expires_in);
+        let expires_at = grant_expires_at(
+            now,
+            response.expires_in,
+            response.refresh_token.is_some() || flow.client_secret.is_some(),
+        );
         let grant = OauthGrantRow {
             plugin_key: flow.plugin_key.clone(),
             name: flow.name.clone(),
@@ -1212,6 +1290,16 @@ impl OauthManager {
     /// unknown state). Never token material.
     pub async fn complete_callback(&self, query: &str) -> CallbackOutcome {
         let params = parse_callback(query);
+        if let Some(key) = params.invalid_request.clone() {
+            return CallbackOutcome {
+                status: 400,
+                html: html_page(
+                    "Sign-in failed",
+                    &format!("Duplicate `{key}` parameter in the authorization response."),
+                ),
+                plugin_key: None,
+            };
+        }
         let Some(state) = params.state.clone() else {
             return CallbackOutcome {
                 status: 404,
@@ -1219,6 +1307,7 @@ impl OauthManager {
                     "Sign-in not in progress",
                     "No authorization state was supplied.",
                 ),
+                plugin_key: None,
             };
         };
         let flow = match self.db.get_oauth_flow_by_state(&state) {
@@ -1230,6 +1319,7 @@ impl OauthManager {
                         "Sign-in not in progress",
                         "This authorization state is unknown or was already used.",
                     ),
+                    plugin_key: None,
                 };
             }
         };
@@ -1244,6 +1334,7 @@ impl OauthManager {
                         "Sign-in not in progress",
                         "This authorization state is unknown or was already used.",
                     ),
+                    plugin_key: None,
                 };
             }
         };
@@ -1256,6 +1347,7 @@ impl OauthManager {
             return CallbackOutcome {
                 status: 400,
                 html: html_page("Sign-in failed", message),
+                plugin_key: None,
             };
         }
         if now_ms() > flow.expires_at {
@@ -1265,6 +1357,7 @@ impl OauthManager {
             return CallbackOutcome {
                 status: 400,
                 html: html_page("Sign-in failed", "This authorization request expired."),
+                plugin_key: None,
             };
         }
         match self.finish_flow(&mut flow, &params).await {
@@ -1274,10 +1367,12 @@ impl OauthManager {
                     "Connected",
                     "Your account is connected — you can close this tab.",
                 ),
+                plugin_key: Some(flow.plugin_key.clone()),
             },
             Err(failure) => CallbackOutcome {
                 status: 400,
                 html: html_page("Sign-in failed", &failure.message),
+                plugin_key: None,
             },
         }
     }
@@ -1289,6 +1384,12 @@ impl OauthManager {
         redirect_url: &str,
     ) -> Result<OauthStatus, RouterError> {
         let params = parse_callback(redirect_url);
+        if let Some(key) = params.invalid_request.clone() {
+            return Err(invalid(
+                "invalid_request",
+                format!("duplicate `{key}` parameter in the redirect URL"),
+            ));
+        }
         let Some(state) = params.state.clone() else {
             return Err(invalid("state", "redirect URL has no state parameter"));
         };
@@ -1350,6 +1451,11 @@ impl OauthManager {
         }
         let mut removed = false;
         for name in names {
+            // D300: hold the per-(plugin, name) lock across read/revoke/delete and
+            // re-read the grant under it so an in-flight refresh/finish_flow cannot
+            // re-upsert a grant after disconnect.
+            let lock = self.lock_for(plugin_key, &name);
+            let _guard = lock.lock().await;
             let Some(grant) = self
                 .db
                 .get_oauth_grant(plugin_key, &name)
@@ -1414,6 +1520,18 @@ impl OauthManager {
         let lock = self.lock_for(plugin_key, name);
         let _guard = lock.lock().await;
         let grant = self.db.get_oauth_grant(plugin_key, name).ok().flatten()?;
+        let block = self.load_block(plugin_key).ok().flatten();
+        self.refresh_grant_locked(&grant, block.as_ref()).await
+    }
+
+    /// Refreshes `grant` while the caller holds the per-`(plugin, name)` lock: rotates
+    /// tokens on success, marks `needs_reauth` on invalid_grant/invalid_client/401, and
+    /// persists a sanitized `last_error` on a transient failure (D300).
+    async fn refresh_grant_locked(
+        &self,
+        grant: &OauthGrantRow,
+        block: Option<&OauthBlock>,
+    ) -> Option<String> {
         if grant.status != "connected" {
             return None;
         }
@@ -1425,9 +1543,7 @@ impl OauthManager {
         {
             return Some(token.to_string());
         }
-        let block = self.load_block(plugin_key).ok().flatten();
         let client_auth = block
-            .as_ref()
             .map(|block| block.client_auth.as_str())
             .unwrap_or("none");
         let outcome = if let Some(refresh_token) = grant.refresh_token.clone() {
@@ -1465,13 +1581,16 @@ impl OauthManager {
             )
             .await
         } else {
-            self.mark_needs_reauth(&grant, "no refresh token available")
+            self.mark_needs_reauth(grant, "no refresh token available")
                 .ok()?;
             return None;
         };
         let (status, response) = match outcome {
             Ok(pair) => pair,
-            Err(_) => {
+            Err(error) => {
+                // D300: transient (network) failure persists a sanitized last_error and
+                // keeps the grant for the next refresh attempt.
+                self.record_refresh_error(grant, &format!("token refresh failed: {error}"));
                 return grant
                     .access_token
                     .clone()
@@ -1488,7 +1607,7 @@ impl OauthManager {
             if let Some(refresh_token) = response.refresh_token.clone() {
                 updated.refresh_token = Some(refresh_token);
             }
-            updated.expires_at = expires_at_from(now, response.expires_in);
+            updated.expires_at = grant_expires_at(now, response.expires_in, true);
             if let Some(scope) = response.scope.clone() {
                 updated.scope = Some(scope);
             }
@@ -1502,21 +1621,33 @@ impl OauthManager {
             }
             return updated.access_token;
         }
-        if matches!(
-            response.error.as_deref(),
-            Some("invalid_grant" | "invalid_client")
-        ) || status == 400 && response.error.is_none()
+        if status == 401
+            || matches!(
+                response.error.as_deref(),
+                Some("invalid_grant" | "invalid_client" | "invalid_token")
+            )
+            || status == 400 && response.error.is_none()
         {
             let message = token_error_message(status, &response);
-            let _ = self.mark_needs_reauth(&grant, &message);
+            let _ = self.mark_needs_reauth(grant, &message);
             return None;
         }
-        // Network/upstream hiccup: keep the grant; return the existing token when it is
-        // still unexpired, else nothing.
+        // Transient (5xx / invalid_response): persist the error, keep the grant; return
+        // the existing token only when it is still unexpired.
+        let message = token_error_message(status, &response);
+        self.record_refresh_error(grant, &message);
         grant
             .access_token
             .clone()
             .filter(|_| grant.expires_at.is_none_or(|expires_at| expires_at > now))
+    }
+
+    /// Persists a sanitized `last_error` on the grant without changing its status (D300).
+    fn record_refresh_error(&self, grant: &OauthGrantRow, message: &str) {
+        let mut updated = grant.clone();
+        updated.last_error = Some(sanitize_error(message));
+        updated.updated_at = now_ms();
+        let _ = self.db.upsert_oauth_grant(&updated);
     }
 
     fn mark_needs_reauth(
@@ -1529,6 +1660,59 @@ impl OauthManager {
         updated.last_error = Some(sanitize_error(message));
         updated.updated_at = now_ms();
         self.db.upsert_oauth_grant(&updated)
+    }
+}
+
+fn connected_status(grant: &OauthGrantRow) -> OauthStatus {
+    OauthStatus {
+        configured: true,
+        connected: true,
+        status: "connected".to_string(),
+        scope: grant.scope.clone(),
+        token_type: Some(grant.token_type.clone()),
+        expires_at: grant.expires_at,
+        connected_at: Some(grant.connected_at),
+        issuer: grant.issuer.clone(),
+        client_id: Some(grant.client_id.clone()),
+        redirect_uri: Some(grant.redirect_uri.clone()),
+        last_error: grant.last_error.clone(),
+        flow: None,
+    }
+}
+
+fn needs_reauth_status(grant: &OauthGrantRow) -> OauthStatus {
+    OauthStatus {
+        configured: true,
+        connected: false,
+        status: "needs_reauth".to_string(),
+        scope: grant.scope.clone(),
+        token_type: None,
+        expires_at: grant.expires_at,
+        connected_at: Some(grant.connected_at),
+        issuer: grant.issuer.clone(),
+        client_id: Some(grant.client_id.clone()),
+        redirect_uri: Some(grant.redirect_uri.clone()),
+        last_error: grant.last_error.clone(),
+        flow: None,
+    }
+}
+
+/// A connected grant whose access token is expired and could not be refreshed: not
+/// `connected`, surfaced with `expired` and `last_error` (D300).
+fn expired_grant_status(grant: &OauthGrantRow) -> OauthStatus {
+    OauthStatus {
+        configured: true,
+        connected: false,
+        status: "expired".to_string(),
+        scope: grant.scope.clone(),
+        token_type: Some(grant.token_type.clone()),
+        expires_at: grant.expires_at,
+        connected_at: Some(grant.connected_at),
+        issuer: grant.issuer.clone(),
+        client_id: Some(grant.client_id.clone()),
+        redirect_uri: Some(grant.redirect_uri.clone()),
+        last_error: grant.last_error.clone(),
+        flow: None,
     }
 }
 

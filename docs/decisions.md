@@ -249,6 +249,7 @@ Rules:
 - [D280](decisions/12-security-and-limits.md#d280-oauth-implementation-notes-remembered-oauth_configs-block-resource-wit-escape-client-auth-from-the-remembered-block) — OAuth implementation notes: remembered `oauth_configs` block, `%resource` WIT escape, client-auth from the remembered block
 - [D297](decisions/12-security-and-limits.md#d297-host-limits-and-budgets-for-5000-entry-catalogs-64-mib-descriptor-16-kib-schema-cap-30-s-describe-45-min-sync-120-s-cpu-512-mib) — Host limits and budgets for 5,000-entry catalogs (64 MiB descriptor, 16 KiB schema cap, 30 s describe, 45 min sync, 120 s CPU, 512 MiB)
 - [D300](decisions/12-security-and-limits.md#d300-oauth-correctness-oauth-kind-settings-do-not-block-sync-connect-wakes-sync-non-blocking-status-with-expiry-locked-disconnectstart) — OAuth correctness: oauth-kind settings do not block sync, connect wakes sync, non-blocking status with expiry, locked disconnect/start
+- [D335](decisions/12-security-and-limits.md#d335-remembered-oauth-config-oauth_configs-stays-fresh-from-the-persisted-descriptor-snapshot) — Remembered OAuth config (`oauth_configs`) stays fresh from the persisted descriptor snapshot
 
 ## Storage, request records, usage analytics, and telemetry
 

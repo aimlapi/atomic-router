@@ -864,3 +864,30 @@ refresh, expired grant, transient error `last_error`/`needs_reauth`, disconnect 
 race, start lock, `expires_in` default, DCR `client_auth`); `p29_oauth` extended (connect
 wakes sync, wake after complete); `missing_required_settings` unit test with an oauth
 setting.
+
+### D335. Remembered OAuth config (`oauth_configs`) stays fresh from the persisted descriptor snapshot
+
+*2026-12-27*
+
+**Decision.** `remember_plugin_oauth` (`crates/control/src/oauth.rs`) prefers the remembered
+`oauth_configs` block and never re-describes the wasm when the stored descriptor snapshot
+is available: it parses `plugins.descriptor_json`, re-remembers `descriptor.oauth` when it
+differs from the remembered block, and clears it when the snapshot declares no `oauth`
+block. `describe()` is the fallback only when the snapshot is absent and no remembered
+block exists. `oauth/src/manager.rs` exposes `remembered_config()` for that read.
+
+**Why.** D300 requires `oauth/start` to use the remembered block instead of re-describing
+(describe budget, 5k plugins), but `admin_plugins_refresh` / catalog sync update
+`descriptor_json` without touching `oauth_configs`; before this, a plugin whose endpoints
+changed (even the p29 harness's `upstream_url` re-point) started flows against the stale
+remembered endpoints. The snapshot is written by every install/refresh/sync, so deriving
+`oauth_configs` from it keeps the cache truthful with no extra wasm execution.
+
+**Cost.** One JSON parse of the plugin's descriptor snapshot per `oauth/start`; no
+describe.
+
+**Refs.** D270, D271, D300; `crates/control/src/oauth.rs`, `crates/oauth/src/manager.rs`,
+`crates/catalog/src/ingest.rs` (`apply_descriptor` writes `descriptor_json`).
+
+**Tests.** `p29_oauth` (install + `upstream_url` re-point + refresh then start reaches the
+mock AS), `crates/oauth/tests/flows.rs`.

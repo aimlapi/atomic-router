@@ -53,11 +53,59 @@ pub struct OauthCompleteArgs {
 }
 
 impl Control {
-    /// Describes the plugin module and remembers its descriptor `oauth` block (if any).
+    /// Remembers the plugin's descriptor `oauth` block (if any): the remembered block is
+    /// used first (no wasm `describe`), kept fresh from the persisted descriptor snapshot
+    /// (updated by install/refresh/sync), and the module is described only when neither
+    /// exists — so a large plugin whose describe is tight against the budget cannot fail
+    /// `oauth/start` (D300).
     async fn remember_plugin_oauth(
         &self,
         plugin: &atomic_router_store::rows::PluginRow,
     ) -> Result<bool, RouterError> {
+        let remembered = match &self.oauth {
+            Some(manager) => manager
+                .remembered_config(&plugin.plugin_key)
+                .map_err(store_internal)?,
+            None => None,
+        };
+        let snapshot = plugin
+            .descriptor_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Value>(json).ok());
+        if let Some(snapshot) = snapshot {
+            let oauth = snapshot.get("oauth").filter(|value| !value.is_null());
+            match (&self.oauth, oauth) {
+                (Some(manager), Some(oauth)) => {
+                    let text = oauth.to_string();
+                    let parsed =
+                        atomic_router_oauth::OauthBlock::parse(&text).map_err(|error| {
+                            RouterError::new(
+                                ErrorKind::InvalidRequest,
+                                format!("invalid oauth block: {error}"),
+                            )
+                        })?;
+                    if remembered.as_ref() != Some(&parsed) {
+                        manager
+                            .remember_config(&plugin.plugin_key, &text)
+                            .map_err(store_internal)?;
+                    }
+                    return Ok(true);
+                }
+                (Some(manager), None) => {
+                    if remembered.is_some() {
+                        manager
+                            .clear_config(&plugin.plugin_key)
+                            .map_err(store_internal)?;
+                    }
+                    return Ok(false);
+                }
+                (None, Some(_)) => return Ok(true),
+                (None, None) => return Ok(false),
+            }
+        }
+        if remembered.is_some() {
+            return Ok(true);
+        }
         let module_path = self
             .managed_dir
             .join("plugins")
@@ -90,6 +138,17 @@ impl Control {
                 .map_err(store_internal)?;
         }
         Ok(true)
+    }
+
+    /// After an OAuth connect (D300): mark the plugin due and wake the background catalog
+    /// sync loop so the guest `sync()` runs with the injected token.
+    pub(crate) fn wake_oauth_sync(&self, plugin_key: &str) {
+        if let Ok(Some(plugin)) = self.db.get_plugin(plugin_key)
+            && plugin.catalog_ttl_s > 0
+        {
+            let _ = self.db.reset_plugin_synced(plugin_key);
+        }
+        self.wake_catalog_sync();
     }
 
     /// Remembers (or clears) a freshly installed/updated plugin's descriptor `oauth`
@@ -138,6 +197,9 @@ impl Control {
                 },
             )
             .await?;
+        if started.status == "connected" {
+            self.wake_oauth_sync(&plugin.plugin_key);
+        }
         serde_json::to_value(started)
             .map_err(|error| RouterError::new(ErrorKind::Internal, error.to_string()))
     }
@@ -168,6 +230,9 @@ impl Control {
         let status = manager
             .complete_redirect_url(&plugin.plugin_key, &args.redirect_url)
             .await?;
+        if status.connected {
+            self.wake_oauth_sync(&plugin.plugin_key);
+        }
         serde_json::to_value(status)
             .map_err(|error| RouterError::new(ErrorKind::Internal, error.to_string()))
     }
@@ -189,10 +254,19 @@ impl Control {
     /// the pending authorization-code flow bound to `state`. Never token material.
     pub async fn oauth_callback(&self, query: &str) -> CallbackOutcome {
         match &self.oauth {
-            Some(manager) => manager.complete_callback(query).await,
+            Some(manager) => {
+                let outcome = manager.complete_callback(query).await;
+                if outcome.status == 200
+                    && let Some(plugin_key) = outcome.plugin_key.as_deref()
+                {
+                    self.wake_oauth_sync(plugin_key);
+                }
+                outcome
+            }
             None => CallbackOutcome {
                 status: 404,
                 html: "<!doctype html><html><body><h1>Sign-in not in progress</h1><p>OAuth is not configured.</p></body></html>".to_string(),
+                plugin_key: None,
             },
         }
     }

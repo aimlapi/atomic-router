@@ -403,8 +403,9 @@ authorization (`authorization_code` | `device_code` | `client_credentials`) with
 `state` (unique partial index `oauth_flows_state`), PKCE `code_verifier`, endpoints,
 `authorization_url` (device flows store `verification_uri_complete` there), device code
 fields and expiry; status `pending|connected|failed|expired`. `oauth_configs` remembers
-the plugin's descriptor `oauth` JSON from `describe()` so the manager can start flows
-without re-describing the wasm (D280). Grants and flows cascade on plugin removal; flows
+the plugin's descriptor `oauth` JSON so the manager can start flows without re-describing
+the wasm (D280); `oauth/start` keeps it fresh from the persisted descriptor snapshot
+(`plugins.descriptor_json`, D300, D335). Grants and flows cascade on plugin removal; flows
 older than 1 h are pruned at boot and on start; a new start deletes prior pending flows
 for `(plugin_key, name)`.
 
@@ -1590,7 +1591,7 @@ the previous page), exclusive under that order (D105).
 | 34 | `admin_registries_sync` | POST `/registries/{registry_id}/sync` | body `{}` → `Registry` (an immediate conditional GET; failure keeps the last cached index and reports `sync_error`; 404 gives the push `registry.json` hint) |
 | 35 | `admin_registries_plugins` | GET `/registries/{registry_id}/plugins` | — → `{"registry": Registry, "items": [RegistryPlugin]}` (`items` from the cached index; `[]` before a first sync) |
 | 36 | `admin_plugin_oauth_start` | POST `/plugins/{plugin_id}/oauth/start` | `OauthStartRequest` → `OauthStartResult`; 400 `invalid_request` (no `oauth` block, unsupported flow/client-auth/scopes), 502 `provider_error` (discovery/DCR/token) |
-| 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lazy device poll when pending) |
+| 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lock-free read; lazy device poll when pending; an expired grant is refreshed single-flight or reported `expired`/`needs_reauth` with `last_error`, D300) |
 | 38 | `admin_plugin_oauth_complete` | POST `/plugins/{plugin_id}/oauth/complete` | `{redirect_url: string}` → `OauthStatus`; 400 `invalid_request` `details.reason ∈ state\|iss\|expired\|denied\|exchange_failed`, 502 `provider_error` |
 | 39 | `admin_plugin_oauth_disconnect` | DELETE `/plugins/{plugin_id}/oauth` | — → `{removed: bool}` idempotent |
 
@@ -1773,7 +1774,7 @@ still requires an existing canonical target (D105).
 ```
 OauthStatus {
   configured: bool, connected: bool,
-  status: "disconnected" | "pending" | "connected" | "needs_reauth" | "failed" | "expired",
+  status: "disconnected" | "pending" | "connected" | "needs_reauth" | "failed" | "expired", // D300: connected only while the access token is usable; expired grant → expired/needs_reauth + last_error
   scope?: string, token_type?: "Bearer", expires_at?: int, connected_at?: int,
   issuer?: string, client_id?: string, redirect_uri?: string, last_error?: string,
   flow?: { flow_id, flow, authorization_url?, user_code?, verification_uri?,
@@ -1790,7 +1791,8 @@ A `Setting` of kind `oauth` always shows `"value": null`; `admin_settings_set` w
 non-null value returns 400 `invalid_request` `details.field = "value"`, message
 `oauth settings are set by connecting an account`. The host settings snapshot returns the
 plugin's current access token under the `oauth` setting name (refresh single-flight when
-`expires_at - now <= refresh_skew_s`); no grant/`needs_reauth`/failed refresh → absent.
+`expires_at - now <= refresh_skew_s`); no grant/`needs_reauth`/failed transient refresh →
+absent (`last_error` persisted on the grant, D300).
 
 **`#[admin_op]` macro contract** (D37, D63, D93; `crates/control-macros`):
 `#[admin_op(mcp = "admin_plugins_get", method = "GET", path = "/plugins/{plugin_id}")]`

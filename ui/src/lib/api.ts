@@ -33,6 +33,10 @@ import type {
 
 const BASE = '/api/v1/admin';
 
+/** In-flight `oauth.status(id)` requests keyed by plugin id (D307): concurrent polls
+ * coalesce onto one request; the entry is dropped when it settles. */
+const oauthStatusInFlight = new Map<string, Promise<OauthStatus>>();
+
 export class ApiError extends Error {
   status: number;
   code: string;
@@ -235,7 +239,10 @@ export const adminApi = {
   },
   plugins: {
     list: () => request<Items<Plugin>>('/plugins'),
-    get: (id: string) => request<PluginDetail>(`/plugins/${enc(id)}`),
+    // D299/D307: `descriptor` picks `full` (default server-side) | `summary` | `none`;
+    // PluginDetail fetches `summary` and loads `full` lazily on the Descriptor tab.
+    get: (id: string, descriptor?: 'full' | 'summary' | 'none') =>
+      request<PluginDetail>(`/plugins/${enc(id)}`, { query: { descriptor } }),
     install: (source: string, settings?: Record<string, string>, replace?: string) => {
       const body: { source: string; settings?: Record<string, string>; replace?: string } = { source };
       if (settings && Object.keys(settings).length > 0) body.settings = settings;
@@ -262,7 +269,15 @@ export const adminApi = {
     plugins: (id: string) => request<RegistryPluginsResponse>(`/registries/${enc(id)}/plugins`),
   },
   oauth: {
-    status: (id: string) => request<OauthStatus>(`/plugins/${enc(id)}/oauth`),
+    status: (id: string) => {
+      const existing = oauthStatusInFlight.get(id);
+      if (existing) return existing;
+      const promise = request<OauthStatus>(`/plugins/${enc(id)}/oauth`).finally(() => {
+        if (oauthStatusInFlight.get(id) === promise) oauthStatusInFlight.delete(id);
+      });
+      oauthStatusInFlight.set(id, promise);
+      return promise;
+    },
     start: (id: string, body: OauthStartRequest) =>
       request<OauthStartResult>(`/plugins/${enc(id)}/oauth/start`, { method: 'POST', body }),
     complete: (id: string, redirectUrl: string) =>

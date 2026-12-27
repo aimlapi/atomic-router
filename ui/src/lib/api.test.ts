@@ -56,6 +56,41 @@ describe('admin API v0.5 ops (plan §2.10)', () => {
     expect(lastCall(fetchMock).url).toBe('/api/v1/admin/plugins/update-all');
   });
 
+  it('plugins.get passes the optional descriptor mode (D299)', async () => {
+    const fetchMock = mockFetch();
+    await adminApi.plugins.get('local:p');
+    expect(lastCall(fetchMock).url).toBe('/api/v1/admin/plugins/local%3Ap');
+    await adminApi.plugins.get('local:p', 'summary');
+    expect(lastCall(fetchMock).url).toBe('/api/v1/admin/plugins/local%3Ap?descriptor=summary');
+    await adminApi.plugins.get('local:p', 'full');
+    expect(lastCall(fetchMock).url).toBe('/api/v1/admin/plugins/local%3Ap?descriptor=full');
+  });
+
+  it('oauth.status deduplicates concurrent in-flight requests per plugin id (D307)', async () => {
+    let resolveFirst!: (value: Response) => void;
+    const fetchMock = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementation(async () => new Response(JSON.stringify({ configured: true, connected: false, status: 'disconnected' }), { status: 200 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const first = adminApi.oauth.status('local:p');
+    const second = adminApi.oauth.status('local:p');
+    expect(second).toBe(first);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    resolveFirst(new Response(JSON.stringify({ configured: true, connected: true, status: 'connected' }), { status: 200 }));
+    const [a, b] = await Promise.all([first, second]);
+    expect(a).toBe(b);
+    expect(a.status).toBe('connected');
+    // Once settled, the next call issues a fresh request.
+    await adminApi.oauth.status('local:p');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('oauth: status/start/complete/disconnect', async () => {
     const fetchMock = mockFetch();
     await adminApi.oauth.status('local:p');

@@ -176,6 +176,30 @@ describe('pluginHelp', () => {
     );
     expect(pluginHelp(plugin({ id: 'local:x', plugin_key: 'local:x', slug: 'x' }))).toBeNull();
   });
+
+  it('maps atomic_mail_agentic (OAuth) and no longer the removed atomic-mail plugin (D301)', () => {
+    const agentic = plugin({
+      id: 'github:aimlapi/atomic-router-plugins:atomic_router_provider_atomic_mail_agentic.wasm',
+      plugin_key: 'github:aimlapi/atomic-router-plugins:atomic_router_provider_atomic_mail_agentic.wasm',
+      slug: 'github_aimlapi_atomic-router-plugins_atomic_router_provider_atomic_mail_agentic',
+    });
+    const help = pluginHelp(agentic);
+    expect(help?.name).toBe('Atomic Mail');
+    expect(help?.token).toBe('atomic_mail_agentic');
+    expect(help?.keyHelp).toContain('OAuth');
+    const removed = plugin({
+      id: 'github:aimlapi/atomic-router-plugins:atomic_router_provider_atomic_mail.wasm',
+      plugin_key: 'github:aimlapi/atomic-router-plugins:atomic_router_provider_atomic_mail.wasm',
+      slug: 'github_aimlapi_atomic-router-plugins_atomic_router_provider_atomic_mail',
+    });
+    expect(pluginHelp(removed)).toBeNull();
+    const jobs = plugin({
+      id: 'github:aimlapi/atomic-router-plugins:atomic_router_provider_jobs.wasm',
+      plugin_key: 'github:aimlapi/atomic-router-plugins:atomic_router_provider_jobs.wasm',
+      slug: 'github_aimlapi_atomic-router-plugins_atomic_router_provider_jobs',
+    });
+    expect(pluginHelp(jobs)?.keyHelp).toContain('OAuth');
+  });
 });
 
 describe('status helpers', () => {
