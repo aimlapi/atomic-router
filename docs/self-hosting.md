@@ -149,11 +149,11 @@ readiness line and the Connect page).
 - Three loopback listeners: data plane `127.0.0.1:8787`, MCP `127.0.0.1:8788/mcp`, admin
   `127.0.0.1:8789` (REST `/api/v1/admin/*`, admin UI, `/healthz`, `/readyz`, `/metrics`).
 - The data plane and MCP plane accept any key or none (D15); **anything that can reach
-  `/mcp` can call all 39 `admin_*` tools**, including `admin_settings_list` with
+  `/mcp` can call all 40 `admin_*` tools**, including `admin_settings_list` with
   `reveal=true` when the request carries the admin bearer token or `[mcp]
   reveal_secrets = true`. `[mcp] require_token = true` (with a non-empty
   `[auth] data_tokens`) puts the data tokens in front of every `/mcp` request (401
-  otherwise; `initialize` included), while one of those tokens still grants all 39 admin
+  otherwise; `initialize` included), while one of those tokens still grants all 40 admin
   tools. Admin REST requires `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (mode 0600).
 - File permissions (D199): the process runs with `umask(0o077)`; `managed_dir`,
@@ -270,7 +270,7 @@ headers work out of the box; add hostnames to `[mcp] allowed_hosts`.
 ```toml
 [listen]
 data  = "0.0.0.0:8787"
-mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 39 admin_* tools with any key
+mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 40 admin_* tools with any key
 admin = "127.0.0.1:8789"    # keep admin on loopback or behind the proxy
 
 [mcp]
@@ -298,7 +298,7 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
 ```
 
 - **MCP on the LAN is admin access.** By default `/mcp` accepts any key and exposes all
-  39 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
+  40 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
   updates, analytics).
   The sample above binds MCP on `0.0.0.0` and sets `[mcp] require_token = true` with a
   configured `[auth] data_tokens`: replace `<long-random-token>` with a long random value

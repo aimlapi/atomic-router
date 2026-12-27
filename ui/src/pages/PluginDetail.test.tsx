@@ -21,6 +21,7 @@ const api = vi.hoisted(() => ({
     start: vi.fn(),
     complete: vi.fn(),
     disconnect: vi.fn(),
+    cancel: vi.fn(),
   },
 }));
 
@@ -206,6 +207,10 @@ describe('PluginDetail (D299/D307)', () => {
     expect(api.oauth.status).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain('connected');
     expect(host.textContent).toContain('oauth');
+    // D336: a connected OAuth plugin is not shown as missing a required setting.
+    expect(host.textContent).not.toContain('Required settings unset');
+    expect(host.textContent).not.toContain('static baseline');
+    expect(host.textContent).not.toContain('Needs oauth');
 
     // No polling/refetch loop: extra time and ticks keep the call counts flat.
     await new Promise((resolve) => setTimeout(resolve, 60));
@@ -264,5 +269,55 @@ describe('PluginDetail (D299/D307)', () => {
     await flush();
     expect(fullCalls()).toHaveLength(1);
     expect(host.textContent).toContain('marker_full_only');
+  });
+
+  it('uses OAuth connection wording (no static baseline) when the account is not connected', async () => {
+    dispose();
+    api.oauth.status.mockResolvedValue({ configured: true, connected: false, status: 'disconnected' });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    dispose = render(
+      () => (
+        <Router>
+          <Route path="/plugins/:id" component={PluginDetail} />
+        </Router>
+      ),
+      host,
+    );
+    await flush();
+    await flush();
+    expect(host.textContent).toContain('OAuth account not connected');
+    expect(host.textContent).not.toContain('Needs oauth');
+    expect(host.textContent).not.toContain('Only the static baseline');
+    expect(host.textContent).toContain('Connect account');
+  });
+
+  it('shows OAuth pending wording when a new flow has no valid grant', async () => {
+    dispose();
+    api.oauth.status.mockResolvedValue({
+      configured: true,
+      connected: false,
+      status: 'pending',
+      flow: {
+        flow_id: 'f1',
+        flow: 'authorization_code',
+        authorization_url: 'https://auth.example.com/authorize?state=s1',
+        expires_at: Math.floor(Date.now() / 1000) + 600,
+      },
+    });
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    dispose = render(
+      () => (
+        <Router>
+          <Route path="/plugins/:id" component={PluginDetail} />
+        </Router>
+      ),
+      host,
+    );
+    await flush();
+    await flush();
+    expect(host.textContent).toContain('OAuth authorization pending');
+    expect(host.textContent).not.toContain('Needs oauth');
   });
 });

@@ -13,7 +13,7 @@ import {
   shouldPollOauth,
 } from '../lib/oauth';
 import { toast } from '../lib/toast';
-import type { OauthStartResult } from '../lib/types';
+import type { OauthStartResult, OauthStatus } from '../lib/types';
 
 function safeHttpsUrl(value: string | null | undefined): string | null {
   if (!value) return null;
@@ -28,7 +28,11 @@ function safeHttpsUrl(value: string | null | undefined): string | null {
 /** OAuth connection control for a plugin `kind: "oauth"` setting (ops 36–39, D270–D272):
  * status badge, Connect (authorization URL / device code), paste-redirect completion,
  * Disconnect, and a 1.5 s status poll while a flow is pending. Tokens are never shown. */
-export function OauthSettingControl(props: { pluginId: string; onChanged?: () => void }) {
+export function OauthSettingControl(props: {
+  pluginId: string;
+  onChanged?: () => void;
+  onStatus?: (status: OauthStatus) => void;
+}) {
   const [status, { mutate, refetch }] = createResource(() => props.pluginId, (id) => adminApi.oauth.status(id));
   const [flow, setFlow] = createSignal<OauthStartResult | null>(null);
   const [error, setError] = createSignal<unknown>(null);
@@ -36,6 +40,14 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
   const [starting, setStarting] = createSignal(false);
   const [completing, setCompleting] = createSignal(false);
   const [disconnecting, setDisconnecting] = createSignal(false);
+  const [cancelling, setCancelling] = createSignal(false);
+
+  // Report every loaded/updated status to the parent (PluginDetail derives the catalog
+  // OAuth connection state from it without a second status fetch, D336).
+  createEffect(() => {
+    const current = status();
+    if (current) props.onStatus?.(current);
+  });
 
   // D307: edge-triggered `onChanged` — ignore the initial load and fire only on a real
   // transition into `connected` (a remount with an already-connected status must not
@@ -146,6 +158,23 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
     }
   };
 
+  const cancel = async () => {
+    setCancelling(true);
+    setError(null);
+    try {
+      await adminApi.oauth.cancel(props.pluginId);
+      setFlow(null);
+      setPaste('');
+      await refetch();
+      toast.info('Authorization cancelled');
+    } catch (err) {
+      setError(err);
+      toast.error(errorText(err));
+    } finally {
+      setCancelling(false);
+    }
+  };
+
   const current = () => status();
   const statusExpired = () =>
     current()?.status === 'pending' &&
@@ -190,6 +219,9 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
         <Show when={current()?.connected}>
           <span class="text-xs text-muted-foreground">Tokens are stored by the router and never shown here.</span>
         </Show>
+        <Show when={current()?.connected && current()?.status === 'pending'}>
+          <span class="text-xs text-muted-foreground">The existing connection stays active while reconnecting.</span>
+        </Show>
         <Show when={current()?.issuer}>
           <span class="text-xs text-muted-foreground">issuer {current()!.issuer}</span>
         </Show>
@@ -231,13 +263,17 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
           <Icon name="ph:plug" />
           {current()?.connected ? 'Reconnect' : pendingExpired() ? 'Start over' : 'Connect'}
         </Button>
-        <Show when={current()?.connected && current()?.status !== 'disconnected'}>
+        <Show when={current()?.connected}>
           <Button variant="outline" size="sm" loading={disconnecting()} onClick={() => void disconnect()}>
             <Icon name="ph:sign-out" />
             Disconnect
           </Button>
         </Show>
         <Show when={pending()}>
+          <Button variant="outline" size="sm" loading={cancelling()} onClick={() => void cancel()}>
+            <Icon name="ph:x" />
+            Cancel
+          </Button>
           <span class="inline-flex items-center gap-1.5 text-xs text-brand">
             <Spinner class="size-3.5" />
             Waiting for authorization…

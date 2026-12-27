@@ -891,3 +891,31 @@ describe.
 
 **Tests.** `p29_oauth` (install + `upstream_url` re-point + refresh then start reaches the
 mock AS), `crates/oauth/tests/flows.rs`.
+
+### D340. OAuth pending reconnect keeps the grant; `admin_plugin_oauth_cancel` is op 40
+
+*2026-12-27*
+
+**Decision.** `OauthManager::status()` reports an existing valid grant while a pending
+flow is unexpired: `connected: true`, `status: "pending"`, grant fields and `flow` (an
+expired-but-refreshable grant is refreshed single-flight first). `OauthManager::cancel()`
+marks pending flows `cancelled` without touching the grant; it is exposed as
+`admin_plugin_oauth_cancel` (`POST /plugins/{plugin_id}/oauth/cancel`, body `{}` →
+`{cancelled: bool}`, idempotent) — admin ops 36–40, 40 total. The admin UI keeps Disconnect
+available whenever `connected` and shows a Cancel button while a flow is pending, so a
+misclicked Reconnect does not lock the control for `flow_timeout_s`.
+
+**Why.** D300's pending branch returned before the grant branch, so a live grant turned
+`connected: false` and hid Disconnect; there was no way to cancel a pending flow (rev-user
+must-fix 4).
+
+**Refs.** D271, D272, D300, D307; `crates/oauth/src/manager.rs`,
+`crates/control/src/oauth.rs`, `crates/control/src/{lib,router}.rs`,
+`ui/src/components/OauthSettingControl.tsx`; `spec/data-shapes.md` §6 ops 36–40,
+`docs/usage.md` §17.
+
+**Tests.** `p29_oauth::p29_oauth_pending_reconnect_keeps_the_grant_and_cancel_clears_the_flow`
+(pending over grant reports connected; cancel restores connected; idempotent; cancel
+without grant → disconnected); `OauthSettingControl.test.tsx` (pending-over-grant shows
+Disconnect + Cancel, Cancel refetches); op-count/order updates in `p4_mcp_admin`,
+`p18_api_fixes`, `p25_defaults_and_ops`.

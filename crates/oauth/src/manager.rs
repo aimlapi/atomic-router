@@ -374,6 +374,42 @@ impl OauthManager {
                 // fall through to the grant branch.
                 expired_flow = Some(expired);
             } else {
+                // D336: a pending flow never hides an existing valid grant — report
+                // `connected: true` with `status: "pending"` while the new flow runs.
+                if let Some(existing) = grant.as_ref()
+                    && existing.status == "connected"
+                {
+                    let usable = existing.expires_at.is_none_or(|expires_at| {
+                        expires_at.saturating_sub(now) > self.refresh_skew_ms()
+                    });
+                    if usable {
+                        let mut status = connected_status(existing);
+                        status.status = "pending".to_string();
+                        status.flow = Some(flow_info(flow));
+                        return Ok(status);
+                    }
+                    if existing.refresh_token.is_some() || existing.client_secret.is_some() {
+                        let lock = self.lock_for(plugin_key, &name);
+                        if let Ok(_guard) = lock.try_lock() {
+                            let _ = self.refresh_grant_locked(existing, block.as_ref()).await;
+                        }
+                        let refreshed = self
+                            .db
+                            .get_oauth_grant(plugin_key, &name)
+                            .map_err(internal)?
+                            .unwrap_or_else(|| existing.clone());
+                        let usable_now = refreshed.status == "connected"
+                            && refreshed.expires_at.is_none_or(|expires_at| {
+                                expires_at.saturating_sub(now_ms()) > self.refresh_skew_ms()
+                            });
+                        if usable_now {
+                            let mut status = connected_status(&refreshed);
+                            status.status = "pending".to_string();
+                            status.flow = Some(flow_info(flow));
+                            return Ok(status);
+                        }
+                    }
+                }
                 return Ok(OauthStatus {
                     configured: true,
                     connected: false,
@@ -1509,6 +1545,35 @@ impl OauthManager {
             let _ = self.db.delete_oauth_flows_except_latest(plugin_key, &name);
         }
         Ok(removed)
+    }
+
+    /// `admin_plugin_oauth_cancel` (op 40, D336): cancels every pending flow for the
+    /// plugin without touching an existing grant; idempotent `false` when none is pending.
+    pub async fn cancel(&self, plugin_key: &str) -> Result<bool, RouterError> {
+        let block = self.load_block(plugin_key).ok().flatten();
+        let mut names = self.setting_names(plugin_key)?;
+        if let Some(block) = &block
+            && !names.contains(&block.name)
+        {
+            names.push(block.name.clone());
+        }
+        let mut cancelled = false;
+        for name in names {
+            let lock = self.lock_for(plugin_key, &name);
+            let _guard = lock.lock().await;
+            let pending = self
+                .db
+                .latest_oauth_flow(plugin_key, &name)
+                .map_err(internal)?
+                .filter(|flow| flow.status == "pending");
+            if let Some(mut flow) = pending {
+                flow.status = "cancelled".to_string();
+                flow.error = None;
+                self.db.update_oauth_flow(&flow).map_err(internal)?;
+                cancelled = true;
+            }
+        }
+        Ok(cancelled)
     }
 
     /// Prunes flow rows older than 1 h (boot and every start).

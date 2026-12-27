@@ -13,7 +13,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `[mcp] require_token = true` (it requires non-empty `[auth] data_tokens`, else boot
   config error `mcp.require_token`) also requires one of those tokens on **every** `/mcp`
   request, `initialize` included (401 `unauthorized` otherwise); a matching token still
-  grants all 39 `admin_*` tools and the same token list is the data-plane scope. Only the
+  grants all 40 `admin_*` tools and the same token list is the data-plane scope. Only the
   admin REST plane (`:8789/api/v1/admin`) requires the bearer token from
   `<managed_dir>/admin.token` (0600, rotate live with `atomic-router rotate-admin-token`;
   re-read per request, missing/unreadable/malformed fails closed with 401 + WARN, D222).
@@ -23,7 +23,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `required_keys_count`, `mcp_requires_token` and the token path — never the admin token
   or `data_tokens` values. Data-plane and MCP key states are reported separately: if
   `require_token` is off, `/mcp` is any-key even when `data_tokens` is set (D231).
-- **Anything reaching `/mcp` is admin.** All 39 `admin_*` tools (including
+- **Anything reaching `/mcp` is admin.** All 40 `admin_*` tools (including
   `admin_connect_info`) are callable over MCP; a local process or web page that can POST
   to `/mcp` can read settings (secrets masked; plaintext `reveal=true` only with the admin
   bearer on the request or `[mcp] reveal_secrets = true`) and change configuration
@@ -32,7 +32,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   allowed_hosts` and `[system_prompt] mcp_url` (the URL agents use on a wildcard bind; the
   derived URL maps `0.0.0.0`/`::` to loopback). `[limits] rate_limit_rpm` and `[cors]
   allowed_origins` apply to both the data plane and `/mcp` (D226). **A LAN MCP bind (`0.0.0.0:8788`)
-  without `require_token` exposes all 39 admin tools to the network.** `connect` and the Connect
+  without `require_token` exposes all 40 admin tools to the network.** `connect` and the Connect
   page fall back to configured URLs when the router is down; that is display only.
 - **Private state and backups.** Secrets live in `~/.atomic-router/router.sqlite3` (+
   `-wal`/`-shm`) — no encryption at rest. The router sets `umask(0o077)`; dirs

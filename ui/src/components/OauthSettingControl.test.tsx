@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   start: vi.fn(),
   complete: vi.fn(),
   disconnect: vi.fn(),
+  cancel: vi.fn(),
 }));
 
 vi.mock('../lib/api', () => ({
@@ -56,6 +57,7 @@ describe('OauthSettingControl (D272)', () => {
     api.start.mockReset();
     api.complete.mockReset();
     api.disconnect.mockReset();
+    api.cancel.mockReset();
     api.status.mockResolvedValue(disconnected);
   });
   afterEach(() => {
@@ -231,6 +233,34 @@ describe('OauthSettingControl (D272)', () => {
     await flush();
     expect(host.textContent).toContain('ABCD-1234');
     expect(host.querySelector('a[href="https://auth.example.com/device"]')).toBeTruthy();
+    dispose();
+  });
+
+  it('keeps a valid grant visible during a pending reconnect and cancels the flow (D336)', async () => {
+    const pendingOverGrant: OauthStatus = {
+      ...connected,
+      status: 'pending',
+      flow: pending.flow,
+    };
+    api.status.mockResolvedValue(pendingOverGrant);
+    api.cancel.mockResolvedValue({ cancelled: true });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => <OauthSettingControl pluginId="local:p" />, host);
+    await flush();
+    expect(host.textContent).toContain('pending');
+    expect(host.textContent).toContain('The existing connection stays active');
+    // Disconnect stays available while a grant exists; Cancel unlocks the UI.
+    const buttons = Array.from(host.querySelectorAll('button'));
+    expect(buttons.some((b) => b.textContent?.includes('Disconnect'))).toBe(true);
+    const cancel = buttons.find((b) => b.textContent?.includes('Cancel'))!;
+    expect(cancel).toBeTruthy();
+    api.status.mockResolvedValue(connected);
+    cancel.click();
+    await flush();
+    expect(api.cancel).toHaveBeenCalledWith('local:p');
+    expect(host.textContent).toContain('connected');
+    expect(host.textContent).not.toContain('Waiting for authorization');
     dispose();
   });
 });

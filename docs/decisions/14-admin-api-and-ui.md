@@ -839,3 +839,64 @@ unchanged:
 **Tests.** `cd ui && npm run test && npm run build && npm run typecheck && npm run
 arch && npm run knip && npm run dup`; live: the D300 B4 step 5 log-count check (status log
 lines flat while the page is open, single `pending`→`connected` transition).
+
+### D339. `admin_tools_list` server-side filters, exact-name lookup and paged FTS with a real total
+
+*2026-12-27*
+
+**Decision.** `admin_tools_list` (op 14) gains query args `kind` (`tool|media`), `plugin`
+(plugin id/key/slug/short ref), `price_source` (`plugin|operator`), `name` (exact
+`mcp_name` lookup) and makes `q` a fully paged FTS search: `total` is always the real
+filtered match count; without `q` paging stays keyset on `(sort_price, mcp_name)`; with
+`q` results are ranked like `search_tool` and paged by a numeric offset `cursor`
+(`next_cursor` is the next offset), with `limit` clamped 1..=500. The store adds
+`EntryFilter`, `count_entries_filtered`,
+`list_entries_page_filtered_after_price`, `count_entries_fts_filtered` and
+`search_entries_fts_filtered_page`. The UI Tools page sends kind/plugin/search to the
+server, has one debounced search box, pages with the real total and loads a detail row by
+exact `name` (not FTS `q`); its operator-price count is a server-side
+`price_source=operator&limit=1` query. Overview's Tools & media KPI reads `total` and the
+operator count from the same server-side filter.
+
+**Why.** At monid/fal scale (5.3k/1.5k entries) the old page-local kind filter filtered
+one 100-row page, `q` capped at 50 with `total = items.len()` and no paging, the Overview
+KPI showed `items.length` (100), and the detail dialog's FTS lookup could miss the row when
+many entries shared name tokens (m1/m3, rev-user 2–3).
+
+**Refs.** D105, D299; `crates/control/src/tools.rs`, `crates/store/src/catalog.rs`,
+`ui/src/pages/{Tools,Overview}.tsx`, `ui/src/lib/api.ts`; `spec/data-shapes.md` §6 op 14,
+`docs/usage.md` §6.
+
+**Tests.** `control::tools::tests` (q real total + offset cursor walk + no 50 cap + bad
+cursor; kind/plugin/price_source filters; exact name; filtered q); `ui/src/pages/Tools.test.tsx`
+(server filters, paged search total, exact-name full fetch); UI status/overview tests.
+
+### D341. Admin UI treats OAuth settings as connection state; plugin help and sync text match v0.6
+
+*2026-12-27*
+
+**Decision.** `ui/src/lib/status.ts` adds `CatalogOauth`, `oauthSettingNames`,
+`oauthCatalog`, `splitMissingSettings`; `catalogState(plugin, oauth)` and
+`needsSettingsMessage(plugin, oauth)` classify missing OAuth settings as connection state
+(connected, or a pending reconnect over a valid grant → counts show; disconnected/pending
+→ "OAuth account not connected"/"OAuth authorization pending", never "Needs oauth — set
+oauth"). `Plugins.tsx` loads settings kinds + `oauth.status` per OAuth plugin and shows
+counts for connected OAuth; `PluginDetail.tsx` takes the live status via
+`OauthSettingControl.onStatus` and shows OAuth-specific required-setting wording (no
+"static baseline"); `Overview.tsx` counts only non-oauth required unset keys plus
+unconnected OAuth settings, and uses connection wording in the onboarding step. Plugin
+help (`pluginHelp.ts`) and the sync-timing note match v0.6 catalog sizes and timings
+(openrouter 625 models/6 surfaces + 133 entries; fal 1,499 entries with schema/price
+exceptions; monid 5,300 entries + 9 embeddings; aimlapi ~10 min, fal ~17 min cold, monid
+~43 min budget-sliced).
+
+**Why.** `Plugin.missing_settings` keeps `oauth` for onboarding (D300), which made a
+connected OAuth plugin look permanently unconfigured (rev-user must-fix 1, 5, 6).
+
+**Refs.** D300, D186; `ui/src/lib/{status,pluginHelp}.ts`,
+`ui/src/pages/{Plugins,PluginDetail,Overview}.tsx`,
+`ui/src/components/OauthSettingControl.tsx`.
+
+**Tests.** New `ui/src/lib/status.test.ts` (catalogState/needsSettingsMessage OAuth cases,
+splitMissingSettings, oauthCatalog); `PluginDetail.test.tsx` (connected hides the warning;
+disconnected/pending use OAuth wording); `OauthSettingControl.test.tsx`.

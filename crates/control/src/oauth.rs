@@ -1,6 +1,7 @@
-//! OAuth admin operations (D271, D272): ops 36–39 (`admin_plugin_oauth_start`,
+//! OAuth admin operations (D271, D272): ops 36–40 (`admin_plugin_oauth_start`,
 //! `admin_plugin_oauth_status`, `admin_plugin_oauth_complete`,
-//! `admin_plugin_oauth_disconnect`) and the unauthenticated admin-listener callback
+//! `admin_plugin_oauth_disconnect`, `admin_plugin_oauth_cancel`) and the unauthenticated
+//! admin-listener callback
 //! entry point. Tokens are never returned or logged.
 
 use atomic_router_control_macros::{admin_args, admin_op};
@@ -248,6 +249,19 @@ impl Control {
         let manager = oauth_manager(self)?;
         let removed = manager.disconnect(&plugin.plugin_key).await?;
         Ok(serde_json::json!({"removed": removed}))
+    }
+
+    #[admin_op(
+        mcp = "admin_plugin_oauth_cancel",
+        method = "POST",
+        path = "/plugins/{plugin_id}/oauth/cancel"
+    )]
+    /// Cancels a pending OAuth flow for a plugin without touching an existing grant (idempotent `{cancelled: bool}`).
+    async fn plugin_oauth_cancel(&self, args: OauthPluginArgs) -> Result<Value, RouterError> {
+        let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
+        let manager = oauth_manager(self)?;
+        let cancelled = manager.cancel(&plugin.plugin_key).await?;
+        Ok(serde_json::json!({"cancelled": cancelled}))
     }
 
     /// `GET /oauth/callback` on the admin listener (no bearer): renders the HTML outcome for

@@ -45,13 +45,13 @@ v1 posture, with what is accepted explicitly.
   `[cors] allowed_origins` enables CORS headers and a 204 `OPTIONS` preflight (also on
   `/mcp`). Defaults: any key, unlimited, no cap, no CORS headers, `OPTIONS` 405
   (D136, D141).
-- **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 39 admin
+- **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 40 admin
   tools — the admin token protects the REST admin listener only, not the MCP admin tools
   (D79); a local process that can reach the MCP plane can already run tools and spend.
   Unless `[mcp] require_token = true` (D211): then every `/mcp` request (`initialize`
   included, POST and GET) must carry `Authorization: Bearer <token>` or `x-api-key:
   <token>` matching one of `[auth] data_tokens` (constant-time), else 401 `unauthorized`
-  in the OpenAI envelope; a matching token still grants all 39 admin tools and the data
+  in the OpenAI envelope; a matching token still grants all 40 admin tools and the data
   plane's token scope is the same list. `[limits] rate_limit_rpm` applies to `/mcp` too (keyed by the presented token or
   `anonymous`; 429 JSON-RPC envelope + `Retry-After`), and `[cors] allowed_origins` adds
   CORS headers and answers `OPTIONS` preflight before auth (D226). `[limits] budget_usd`
@@ -100,7 +100,7 @@ v1 posture, with what is accepted explicitly.
   (same-origin XSS, a malicious browser extension) — accepted for a loopback
   single-developer tool whose only origin scripts are the embedded bundle. No cookie is
   used, so there is no CSRF surface; no CSP in v1.
-- The admin UI adds no API surface: it calls the 39 admin ops only (the Connect page shows only URLs, a non-secret sample key, counts and the admin token path; `admin_connect_info` returns no token values).
+- The admin UI adds no API surface: it calls the 40 admin ops only (the Connect page shows only URLs, a non-secret sample key, counts and the admin token path; `admin_connect_info` returns no token values).
 
 ## Audit log (D136)
 
@@ -262,7 +262,7 @@ client, no endpoint, no state file, no admin ops. The planned design:
   only, the MCP admin tools are any-key by default (D79). Setting `[auth] data_tokens`
   closes the data plane; `[mcp] require_token = true` (with the same `data_tokens`) closes
   the MCP plane too (D211) — by default the MCP plane stays any-key (it is the agent-facing
-  admin plane). A LAN MCP bind therefore exposes all 39 admin tools unless `require_token`
+  admin plane). A LAN MCP bind therefore exposes all 40 admin tools unless `require_token`
   is set.
 - On a wildcard MCP bind any IP-literal `Host` passes the allowlist (hostnames still need
   `[mcp] allowed_hosts`); the data plane has no Host check (D136).

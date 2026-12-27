@@ -517,3 +517,25 @@ the host skips keyless dynamic sync anyway (D184), so the keyed path is the live
 **Tests.** Offline mock transport: keyless sync skips docs after the 90 s clock budget and
 marks every entry `schema_unavailable`; a keyed sync with the same clock still fetches
 docs + inspects.
+
+### D337. aimlapi per-tool `usd` is forced to 0 only on failed runs; `schema_unavailable` reserves a tag slot
+
+*2026-12-27*
+
+**Decision.** `finish_tool_outcome` sets `measures.usd = 0.0` for a per-tool entry
+(`force_usd`) only when `outcome.is_error` (failed/timed_out/stopped); a successful run
+without an upstream `cost.actual_usd` / `meta.usage.usd_spent` leaves `usd` absent so the
+entry's listed `calls` rule applies. `push_unavailable_tag` reserves a slot before pushing
+`schema_unavailable` (truncating to `MAX_TAGS - 1` first when the candidate already has 16
+tags) so the marker is never the truncated tag.
+
+**Why.** Forcing `usd = 0.0` on every cost-less response made successful per-tool calls
+free despite the listed `calls` floor, contradicting D294/D296 (report `usd` when upstream
+reports it, 0 on failed runs). The tag push-then-truncate dropped `schema_unavailable`
+whenever a candidate already carried 16 tags, so a generic schema was listed as real.
+
+**Refs.** D294, D296, D303; `crates/provider-aimlapi/src/{opaque,catalog}.rs`.
+
+**Tests.** `opaque::tests::tools_run_body_and_outcome` (no-cost success leaves `usd: None`,
+failed run forces `0.0`, reported cost kept, non-forced untouched);
+`catalog::tests::unavailable_tag_keeps_its_slot_when_the_candidate_already_has_max_tags`.

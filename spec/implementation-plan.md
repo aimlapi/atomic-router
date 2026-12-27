@@ -46,7 +46,7 @@ builds 3 wasm guests and runs 1 provider `--lib` test (`provider-aimlapi`).
 | `crates/provider-host` | `atomic-router-provider-host` | Wasmtime engine, WIT bindings (`wit/provider.wit`, contract 0.4.0), instance pool, bounded wasm/component LRU caches + precompiled cache + optional pooling (`pool.rs`, D267–D269), `describe`/`install`/`sync`/`invoke`, streams, realtime sessions, host imports (settings snapshot incl. injected OAuth token, `http-fetch` allowlist, WS, log, clock), budgets, deadlines, cancellation | `provider_host` |
 | `crates/ingress` | `atomic-router-ingress` | data-plane axum router (route table D76), wire-format detection, the system-prompt injection (D129) and catalog tool merge into chat `tools` (D88), attempt loop + wire/content commit points (D56, D248), tool-resolution loop (D61/D88/D90), SSE/WS encoding, request id, error encoding, realtime WebSocket | `ingress` |
 | `crates/mcp` | `atomic-router-mcp` | `rmcp` 3.x Streamable HTTP server at `/mcp`: tools/list, tools/call, `search_tool`, admin tools (from `control`), skills, `instructions` | `mcp` |
-| `crates/control` | `atomic-router-control` | the **39** admin operations as annotated functions (20 + update 4 + analytics 1 + plugin updates 4 + registries 6 + OAuth 4, D247, D251, D261, D266, D272; telemetry ops planned, D255), modules `plugins.rs` (source grammar, actionable errors), `registries.rs`, `plugin_updates.rs`, `oauth.rs`, axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
+| `crates/control` | `atomic-router-control` | the **40** admin operations as annotated functions (20 + update 4 + analytics 1 + plugin updates 4 + registries 6 + OAuth 5, D247, D251, D261, D266, D272; telemetry ops planned, D255), modules `plugins.rs` (source grammar, actionable errors), `registries.rs`, `plugin_updates.rs`, `oauth.rs`, axum admin router, REST bearer token check, `admin_connect_info` connection info (D190) | `control` |
 | `crates/control-macros` | `atomic-router-control-macros` | `#[admin_op]` proc-macro: REST route + MCP tool schema from one function | `control` |
 | `crates/update` | `atomic-router-update` | self-update: GitHub release check, minisign verification of `SHA256SUMS`, staged download, apply/restart, crash-loop guard, post-update plugin refresh (D247) | `update` |
 | `crates/shared` | `atomic-router-shared` | `RouterError` + envelopes, surface/wire-format/kind enums, ids (UUIDv7), `price`/`sort_price`, naming/slug normalization, `validate` (D84 descriptor rules, D97), `settings::SettingsSource` (D102) | cross-cutting |
@@ -444,7 +444,7 @@ opaque envelope; tool-call events suppressed; `tool_rounds = 1`); `p3_tool_loop_
 fed back); `p3_media_entry_uses_media_ms` (attempt `kind = media`, `surface = media`).
 
 **P4** `p4_admin_rest_auth` (no/wrong token 401, token ok); `p4_admin_all_ops_parity` (all
-39 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
+40 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
 (unit with synthetic entries: sorted by name, page 100, cursor stable); `p4_price_edit`
 (set operator price → survives refresh → reset restores plugin price; `sort_price`
 recomputed); `p4_search_tool_fts` (mapping, phrase quoting, empty query, limit clamp,

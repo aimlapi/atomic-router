@@ -871,3 +871,26 @@ schema, `max_cost_usd` omitted when not required, plugin request body split, mea
 `calls=1` + `usd` actual (0 on failure), pending -> `run_get` usd exactly once; openrouter
 rerank/server tool request shapes; fal tool timeout 60 s. Live: one free/near-free tool call
 per provider (D303–D306) asserting distinct per-entry analytics row and `cost == usd`.
+
+### D338. Timeout error code is `upstream_timeout`; the host also classifies legacy `timeout`
+
+*2026-12-27*
+
+**Decision.** D295's canonical timeout code `upstream_timeout` (504) is emitted by
+`provider-aimlapi` for job polls, tool runs and audio timeouts (was `timeout`).
+`provider_error_status` in `provider-host` accepts both `upstream_timeout` and the legacy
+`timeout` on a 504 as `AttemptStatus::Timeout` (no `http_status`), so existing
+plugins-repo builds keep classifying correctly until they emit the canonical code.
+Fal/openrouter/monid follow-up lives in the plugins repo (fal still sends `timeout`;
+openrouter/monid already send `upstream_timeout`).
+
+**Why.** The adversarial review found the host only treated `504 + "timeout"` as a timeout
+while D295 and half the plugins used `upstream_timeout`; a timed-out openrouter/monid
+dependency call was recorded as `AttemptStatus::Error` (`http_status 504`) instead of
+`Timeout`.
+
+**Refs.** D295; `crates/provider-host/src/invoke.rs`,
+`crates/provider-aimlapi/src/{opaque,audio}.rs`; `spec/data-shapes.md`.
+
+**Tests.** `provider-host::invoke::tests::timeout_errors_are_classified_for_both_canonical_and_legacy_codes`;
+`provider-aimlapi` `poll_budget_derives_from_entry_timeout_and_timeout_error_carries_the_job_id`.

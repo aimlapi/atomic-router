@@ -1303,7 +1303,7 @@ Realtime server `error` event + close 1011; the commit point is the first server
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79) — compared in constant time against the file re-read on each request, so
-`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 39
+`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 40
 `admin_*` MCP tools ride the MCP plane (D79): anything reaching `/mcp` can call all of
 them — any-key by default, or gated by `[mcp] require_token = true` + a configured
 `[auth] data_tokens` token (D211). Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
@@ -1469,7 +1469,7 @@ answers the resulting `UpdateInfo` (`status: "idle"`); `{"version": null}` clear
 400 `invalid_request` (`details.field = "version"`). Update
 responses never contain a token or secret.
 
-**Planned telemetry ops (not implemented in v0.5.0, D255; not among the 39 ops).**
+**Planned telemetry ops (not implemented in v0.5.0, D255; not among the 40 ops).**
 `admin_telemetry_info` (`GET /telemetry` → `TelemetryInfo`), `admin_telemetry_send`
 (`POST /telemetry/send`, body `{dry_run?: bool}` → `TelemetrySendResult`) and
 `admin_telemetry_rotate_id` (`POST /telemetry/rotate_id` → `TelemetryInfo`); shapes
@@ -1587,7 +1587,7 @@ the previous page), exclusive under that order (D105).
 | 11 | `admin_models_list` | GET `/models` | — → `{"items":[Model]}` (includes `capabilities`, D86) |
 | 12 | `admin_models_set_price` | PUT `/models/{plugin_id}/{surface}/{declared_name}/price` | body `{"price":Price}` → `Model` |
 | 13 | `admin_models_reset_price` | DELETE `/models/{plugin_id}/{surface}/{declared_name}/price` | — → `Model` |
-| 14 | `admin_tools_list` | GET `/tools` | query `limit?` (1..500, default 100), `cursor?` (last `mcp_name` of the previous page), `fields?` (`summary` default omits `input_schema`/`output_schema` \| `full`), `q?` (FTS search, limit clamp 1..50) (D299) → `{"items":[ToolEntry],"next_cursor":string\|null,"total":number}` ordered by `sort_price` ascending, ties `mcp_name` ascending (D105) |
+| 14 | `admin_tools_list` | GET `/tools` | query `limit?` (1..500, default 100), `cursor?` (last `mcp_name` of the previous page; numeric offset when `q` is set), `fields?` (`summary` default omits `input_schema`/`output_schema` \| `full`), `q?` (FTS search, paged, real match count), `kind?` (`tool`\|`media`), `plugin?` (plugin id/key/slug/short ref), `name?` (exact `mcp_name` lookup), `price_source?` (`plugin`\|`operator`) (D299, D336) → `{"items":[ToolEntry],"next_cursor":string\|null,"total":number}` ordered by `sort_price` ascending, ties `mcp_name` ascending (D105), or by `search_tool` rank when `q` is set; `total` is the filtered match count in every mode |
 | 15 | `admin_tools_search` | GET `/tools/search` | query `q`, `limit?` (1..50, default 10) → `{"items":[SearchItem]}` ranked as `search_tool` |
 | 16 | `admin_tools_set_price` | PUT `/tools/{plugin_id}/{kind}/{local_name}/price` | body `{"price":Price}` → `ToolEntry` |
 | 17 | `admin_tools_reset_price` | DELETE `/tools/{plugin_id}/{kind}/{local_name}/price` | — → `ToolEntry` |
@@ -1610,9 +1610,10 @@ the previous page), exclusive under that order (D105).
 | 34 | `admin_registries_sync` | POST `/registries/{registry_id}/sync` | body `{}` → `Registry` (an immediate conditional GET; failure keeps the last cached index and reports `sync_error`; 404 gives the push `registry.json` hint) |
 | 35 | `admin_registries_plugins` | GET `/registries/{registry_id}/plugins` | — → `{"registry": Registry, "items": [RegistryPlugin]}` (`items` from the cached index; `[]` before a first sync) |
 | 36 | `admin_plugin_oauth_start` | POST `/plugins/{plugin_id}/oauth/start` | `OauthStartRequest` → `OauthStartResult`; 400 `invalid_request` (no `oauth` block, unsupported flow/client-auth/scopes), 502 `provider_error` (discovery/DCR/token) |
-| 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lock-free read; lazy device poll when pending; an expired grant is refreshed single-flight or reported `expired`/`needs_reauth` with `last_error`, D300) |
+| 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lock-free read; lazy device poll when pending; a pending reconnect flow over a valid grant reports `connected: true`, `status: "pending"`, D336; an expired grant is refreshed single-flight or reported `expired`/`needs_reauth` with `last_error`, D300) |
 | 38 | `admin_plugin_oauth_complete` | POST `/plugins/{plugin_id}/oauth/complete` | `{redirect_url: string}` → `OauthStatus`; 400 `invalid_request` `details.reason ∈ state\|iss\|expired\|denied\|exchange_failed`, 502 `provider_error` |
 | 39 | `admin_plugin_oauth_disconnect` | DELETE `/plugins/{plugin_id}/oauth` | — → `{removed: bool}` idempotent |
+| 40 | `admin_plugin_oauth_cancel` | POST `/plugins/{plugin_id}/oauth/cancel` | body `{}` → `{cancelled: bool}` — cancels pending flows without touching an existing grant, idempotent (D336) |
 
 **Install source grammar (D263).** In the `source` field of op 3 and in `[plugins] default`
 (which accepts `github:`, `registry:` and local paths):
@@ -1793,7 +1794,7 @@ still requires an existing canonical target (D105).
 ```
 OauthStatus {
   configured: bool, connected: bool,
-  status: "disconnected" | "pending" | "connected" | "needs_reauth" | "failed" | "expired", // D300: connected only while the access token is usable; expired grant → expired/needs_reauth + last_error
+  status: "disconnected" | "pending" | "connected" | "needs_reauth" | "failed" | "expired", // D300: connected only while the access token is usable; expired grant → expired/needs_reauth + last_error; D336: a pending reconnect flow over a still-usable grant reports connected: true with status: "pending" and flow
   scope?: string, token_type?: "Bearer", expires_at?: int, connected_at?: int,
   issuer?: string, client_id?: string, redirect_uri?: string, last_error?: string,
   flow?: { flow_id, flow, authorization_url?, user_code?, verification_uri?,
@@ -1914,7 +1915,7 @@ name when no other installed entry has it (D137, D201).
   control holds a plugin-updates service only when wired (tests may omit it: the op then
   answers with `enabled: false` and `items: []`).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is the last tool name of the
-  page; order is preserved across pages, D204) and lists `search_tool` first, then the 39
+  page; order is preserved across pages, D204) and lists `search_tool` first, then the 40
   `admin_*` tools sorted by name (the op count is dynamic: `1 + admin_ops().len()` plus
   catalog entries), then every catalog entry sorted by `mcp_name` with its
   manifest's `description` and `inputSchema` (object, parsed from the stored JSON text).
@@ -2025,7 +2026,7 @@ start; D55, D89, D109).
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 64 KiB total | D65, D153, D212, D238 |
-| admin ops | 39 (20 + 4 update + 1 analytics + 4 oauth + 4 plugin updates + 6 registries); telemetry ops are planned (D255) | D63, D190, D247, D251, D255, D261, D266, D272 |
+| admin ops | 40 (20 + 4 update + 1 analytics + 5 oauth + 4 plugin updates + 6 registries); telemetry ops are planned (D255) | D63, D190, D247, D251, D255, D261, D266, D272 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | MCP spend budget | `[limits] budget_usd`/`budget_period` applies to priced catalog `tools/call` entries too; zero-price entries bypass the cap | D215, D245 |

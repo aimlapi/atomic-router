@@ -51,6 +51,15 @@ impl Usage {
     }
 }
 
+/// Detail token measures that are subsets of the uncached `input_tokens` counter.
+const INPUT_SUBSETS: [&str; 2] = ["audio_input_tokens", "image_tokens"];
+/// Detail token measures that are subsets of the `output_tokens` counter.
+const OUTPUT_SUBSETS: [&str; 3] = [
+    "reasoning_tokens",
+    "audio_output_tokens",
+    "image_output_tokens",
+];
+
 /// Cost of one attempt: Σ over the usage measures of `quantity × rate / per` for the
 /// effective price rules; a measure with no rule costs 0 (D62).
 ///
@@ -68,9 +77,30 @@ pub fn compute_cost(price: &Price, usage: &Usage) -> f64 {
             .map(|rule| usd * rule.rate / rule.per)
             .sum();
     }
+    // Token-detail measures are subsets of the base counters (`reasoning_tokens`,
+    // `audio_output_tokens`, `image_output_tokens` are inside `output_tokens`;
+    // `audio_input_tokens`, `image_tokens` are inside the uncached `input_tokens`; D336).
+    // Price-aware: only carve a subset out of its base when the effective price has a
+    // rule for that subset, so text-only prices keep billing the whole base count.
+    let has_rule = |measure: &str| price.rules.iter().any(|rule| rule.measure == measure);
+    let subtract_subsets = |base: f64, subsets: &[&str]| -> f64 {
+        let mut quantity = base;
+        for subset in subsets {
+            if has_rule(subset) {
+                quantity -= usage.measures.get(*subset).copied().unwrap_or(0.0);
+            }
+        }
+        quantity.max(0.0)
+    };
     let mut quantities: Vec<(&str, f64)> = vec![
-        ("input_tokens", usage.input_tokens as f64),
-        ("output_tokens", usage.output_tokens as f64),
+        (
+            "input_tokens",
+            subtract_subsets(usage.input_tokens as f64, &INPUT_SUBSETS),
+        ),
+        (
+            "output_tokens",
+            subtract_subsets(usage.output_tokens as f64, &OUTPUT_SUBSETS),
+        ),
         ("cached_input_tokens", usage.cached_tokens_in as f64),
     ];
     for (name, quantity) in &usage.measures {
@@ -192,6 +222,65 @@ mod tests {
         ]);
         let usage = usage_with_measures(&[("usd", 99.0)]);
         assert!((compute_cost(&tokens, &usage) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn detail_tokens_are_carved_out_of_the_base_when_priced_separately() {
+        // output 500 = 460 text + 40 reasoning; output 4.761/M, reasoning 2.645/M (D336).
+        let p = price(&[
+            ("input_tokens", 0.25, 1_000_000.0),
+            ("output_tokens", 4.761, 1_000_000.0),
+            ("reasoning_tokens", 2.645, 1_000_000.0),
+        ]);
+        let usage = usage_with_measures(&[("reasoning_tokens", 40.0)]);
+        let expected = 1000.0 * 0.25 / 1e6 + 460.0 * 4.761 / 1e6 + 40.0 * 2.645 / 1e6;
+        assert!((compute_cost(&p, &usage) - expected).abs() < 1e-12);
+        // Without a reasoning rule the whole completion bills at the output rate.
+        let plain = price(&[
+            ("input_tokens", 0.25, 1_000_000.0),
+            ("output_tokens", 4.761, 1_000_000.0),
+        ]);
+        let expected = 1000.0 * 0.25 / 1e6 + 500.0 * 4.761 / 1e6;
+        assert!((compute_cost(&plain, &usage) - expected).abs() < 1e-12);
+    }
+
+    #[test]
+    fn audio_and_image_detail_tokens_are_subtracted_from_their_base_counters() {
+        let p = price(&[
+            ("input_tokens", 0.25, 1_000_000.0),
+            ("audio_input_tokens", 0.5, 1_000_000.0),
+            ("image_tokens", 1.5, 1_000_000.0),
+            ("output_tokens", 4.761, 1_000_000.0),
+            ("audio_output_tokens", 12.0, 1_000_000.0),
+            ("image_output_tokens", 0.3174, 1_000_000.0),
+        ]);
+        let mut usage = usage_with_measures(&[
+            ("audio_input_tokens", 200.0),
+            ("image_tokens", 100.0),
+            ("audio_output_tokens", 50.0),
+            ("image_output_tokens", 25.0),
+        ]);
+        usage.input_tokens = 1000;
+        usage.output_tokens = 200;
+        // input base 1000 - 200 - 100 = 700; output base 200 - 50 - 25 = 125.
+        let expected = (700.0 * 0.25
+            + 200.0 * 0.5
+            + 100.0 * 1.5
+            + 125.0 * 4.761
+            + 50.0 * 12.0
+            + 25.0 * 0.3174)
+            / 1e6;
+        assert!((compute_cost(&p, &usage) - expected).abs() < 1e-12);
+        // A detail measure larger than its base clamps the base at zero (never negative).
+        let mut oversized = usage_with_measures(&[("audio_input_tokens", 5000.0)]);
+        oversized.input_tokens = 1000;
+        oversized.output_tokens = 0;
+        let p2 = price(&[
+            ("input_tokens", 0.25, 1_000_000.0),
+            ("audio_input_tokens", 0.5, 1_000_000.0),
+        ]);
+        let expected = (5000.0 * 0.5) / 1e6;
+        assert!((compute_cost(&p2, &oversized) - expected).abs() < 1e-12);
     }
 
     #[test]

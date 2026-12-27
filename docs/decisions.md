@@ -82,6 +82,7 @@ Rules:
 - [D202](decisions/02-surfaces-and-realtime.md#d202-v1modelssurface-filter) — `/v1/models?surface=` filter
 - [D295](decisions/02-surfaces-and-realtime.md#d295-per-model-media-entry-invocation-pinned-target-sync-vs-submitpoll-poll-budget-from-timeout_ms) — Per-model media entry invocation: pinned target, sync vs submit+poll, poll budget from `timeout_ms`
 - [D296](decisions/02-surfaces-and-realtime.md#d296-per-tool-entry-invocation-flattened-tool-schema--runtime-controls-collisions-actual-usd) — Per-tool entry invocation: flattened tool schema + runtime controls, collisions, actual `usd`
+- [D338](decisions/02-surfaces-and-realtime.md#d338-timeout-error-code-is-upstream_timeout-the-host-also-classifies-legacy-timeout) — Timeout error code is `upstream_timeout`; the host also classifies legacy `timeout`
 
 ## Routing, aliases, pricing, and failover
 
@@ -103,6 +104,7 @@ Rules:
 - [D203](decisions/03-routing-pricing-failover.md#d203-rate_limited--retry-after-provider-attribution-model-before-budget-adminconnect-fixes) — `rate_limited` + `Retry-After`, provider attribution, model-before-budget, admin/connect fixes
 - [D205](decisions/03-routing-pricing-failover.md#d205-tool-merge-stopwordwhole-word-matching-default-merge_max-32-merged-count-header) — Tool merge: stopword/whole-word matching, default `merge_max` 32, merged-count header
 - [D294](decisions/03-routing-pricing-failover.md#d294-pricing-and-measures-for-full-catalogs-usd-authoritative-cost-toolmedia-sort_price-decision-canonical-usage) — Pricing and measures for full catalogs: `usd`-authoritative cost, Tool/Media `sort_price`, decision canonical usage
+- [D336](decisions/03-routing-pricing-failover.md#d336-token-detail-measures-are-subsets-of-the-base-token-counters-and-are-carved-out-price-aware) — Token-detail measures are subsets of the base token counters and are carved out price-aware
 
 ## Provider: AI/ML API
 
@@ -116,6 +118,7 @@ Rules:
 - [D310](decisions/04-provider-aimlapi.md#d310-provider-aimlapi-snapshot-v2-per-item-schema-cache-fingerprint-reuse--bounded-refresh) — `provider-aimlapi` snapshot v2 per-item schema cache: fingerprint reuse + bounded refresh
 - [D311](decisions/04-provider-aimlapi.md#d311-provider-aimlapi-hosts-add-filesaimlapicom-for-the-v1tts-audio-url) — `provider-aimlapi` hosts add `files.aimlapi.com` for the `/v1/tts` audio URL
 - [D312](decisions/04-provider-aimlapi.md#d312-provider-aimlapi-keyless-sync-bounds-the-public-docsjson-phase-90-s) — `provider-aimlapi` keyless sync bounds the public docsJson phase (90 s)
+- [D337](decisions/04-provider-aimlapi.md#d337-aimlapi-per-tool-usd-is-forced-to-0-only-on-failed-runs-schema_unavailable-reserves-a-tag-slot) — aimlapi per-tool `usd` is forced to 0 only on failed runs; `schema_unavailable` reserves a tag slot
 
 ## Providers: OpenRouter, fal, Monid
 
@@ -261,6 +264,7 @@ Rules:
 - [D297](decisions/12-security-and-limits.md#d297-host-limits-and-budgets-for-5000-entry-catalogs-64-mib-descriptor-16-kib-schema-cap-30-s-describe-45-min-sync-120-s-cpu-512-mib) — Host limits and budgets for 5,000-entry catalogs (64 MiB descriptor, 16 KiB schema cap, 30 s describe, 45 min sync, 120 s CPU, 512 MiB)
 - [D300](decisions/12-security-and-limits.md#d300-oauth-correctness-oauth-kind-settings-do-not-block-sync-connect-wakes-sync-non-blocking-status-with-expiry-locked-disconnectstart) — OAuth correctness: oauth-kind settings do not block sync, connect wakes sync, non-blocking status with expiry, locked disconnect/start
 - [D335](decisions/12-security-and-limits.md#d335-remembered-oauth-config-oauth_configs-stays-fresh-from-the-persisted-descriptor-snapshot) — Remembered OAuth config (`oauth_configs`) stays fresh from the persisted descriptor snapshot
+- [D340](decisions/12-security-and-limits.md#d340-oauth-pending-reconnect-keeps-the-grant-admin_plugin_oauth_cancel-is-op-40) — OAuth pending reconnect keeps the grant; `admin_plugin_oauth_cancel` is op 40
 
 ## Storage, request records, usage analytics, and telemetry
 
@@ -277,6 +281,7 @@ Rules:
 - [D251](decisions/13-storage-records-analytics-telemetry.md#d251-user-usage-analytics-sqlite-native-hourly-rollups-covering-indexes-structured-query-op-rest--mcp--csv-read-only-reader-retention-percentiles) — User usage analytics: SQLite-native hourly rollups, covering indexes, structured query op (REST + MCP + CSV), read-only reader, retention, percentiles
 - [D255](decisions/13-storage-records-analytics-telemetry.md#d255-anonymous-telemetry-without-signoz-or-posthog-first-party-collector-design-github-native-interim-baseline-implementation-deferred-from-v040) — Anonymous telemetry without SigNoz or PostHog: first-party collector design, GitHub-native interim baseline; implementation deferred from v0.4.0
 - [D298](decisions/13-storage-records-analytics-telemetry.md#d298-host-storageingest-scale-fixes-timeout-columns-inside-the-refresh-transaction-hash-only-snapshot-validity-conditional-boot-fts-rebuild-wal-bounding) — Host storage/ingest scale fixes: timeout columns inside the refresh transaction, hash-only snapshot validity, conditional boot FTS rebuild, WAL bounding
+- [D342](decisions/13-storage-records-analytics-telemetry.md#d342-descriptor-timeout-digest-adds-per-row-hashes-d298-amendment) — Descriptor timeout digest adds per-row hashes (D298 amendment)
 
 ## Admin API, admin operations, and the Admin UI
 
@@ -304,6 +309,8 @@ Rules:
 - [D277](decisions/14-admin-api-and-ui.md#d277-ui-docs-links-docslinkhelphint-one-anchor-map-in-uisrclibdocsts-anchor-guard-test) — UI docs links: `DocsLink`/`HelpHint`, one anchor map in `ui/src/lib/docs.ts`, anchor guard test
 - [D299](decisions/14-admin-api-and-ui.md#d299-admin-exposure-and-ui-at-5000-entries-pagedsummary-admin_tools_list-descriptor-mode-on-admin_plugins_get-paged-ui-tables-lazy-full-descriptor) — Admin exposure and UI at 5,000 entries: paged/summary `admin_tools_list`, `descriptor` mode on `admin_plugins_get`, paged UI tables, lazy full descriptor
 - [D307](decisions/14-admin-api-and-ui.md#d307-oauth-settings-flicker-fix-name-keyed-cards-edge-triggered-onchanged-loading-badge-in-flight-status-dedupe) — OAuth Settings flicker fix: name-keyed cards, edge-triggered `onChanged`, loading badge, in-flight status dedupe
+- [D339](decisions/14-admin-api-and-ui.md#d339-admin_tools_list-server-side-filters-exact-name-lookup-and-paged-fts-with-a-real-total) — `admin_tools_list` server-side filters, exact-name lookup and paged FTS with a real total
+- [D341](decisions/14-admin-api-and-ui.md#d341-admin-ui-treats-oauth-settings-as-connection-state-plugin-help-and-sync-text-match-v06) — Admin UI treats OAuth settings as connection state; plugin help and sync text match v0.6
 
 ## MCP plane, tool search, tool resolution, and opaque tools
 
@@ -351,6 +358,7 @@ Rules:
 - [D259](decisions/16-docs-and-agent-process.md#d259-decision-log-is-a-tree-of-semantic-cluster-files-with-a-generated-index) — Decision log is a tree of semantic cluster files with a generated index
 - [D279](decisions/16-docs-and-agent-process.md#d279-design-assets-readme-banner-recomposed-for-github-width-aiml-api-mark-as-banner-logo-and-favicon) — Design assets: README banner recomposed for GitHub width, AI/ML API mark as banner logo and favicon
 - [D309](decisions/16-docs-and-agent-process.md#d309-v06-design-truth-pass-docsspecskills-updated-in-the-design-commit-open-questions-q92q95) — v0.6 design truth pass: docs/spec/skills updated in the design commit, open questions Q92–Q95
+- [D343](decisions/16-docs-and-agent-process.md#d343-v06-docs-truth-pass-fal-entriesexceptions-oauth-missing-setting-wording-version-agnostic-references) — v0.6 docs truth pass: fal entries/exceptions, OAuth missing-setting wording, version-agnostic references
 
 ## Release waves, truth passes, and CI hardening
 

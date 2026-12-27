@@ -732,6 +732,58 @@ async fn p29_oauth_callback_errors_paste_and_disconnect() {
     assert_eq!(oauth_status["status"], "disconnected");
 }
 
+#[tokio::test]
+async fn p29_oauth_pending_reconnect_keeps_the_grant_and_cancel_clears_the_flow() {
+    let (base, _state) = spawn_mock().await;
+    let h = start_harness().await;
+    install_oauth_plugin(&h, &base).await;
+    let redirect_uri = format!("http://{}/oauth/callback", h.admin_addr);
+
+    // Connect once.
+    let (auth_url, _) = start_flow(&h).await;
+    let good = authorize_query(&auth_url).await;
+    let (status, completed) = admin_post(
+        &h,
+        &format!("/plugins/{PID}/oauth/complete"),
+        json!({"redirect_url": format!("{redirect_uri}?{good}")}),
+    )
+    .await;
+    assert_eq!(status, 200, "{completed}");
+    assert_eq!(completed["status"], "connected");
+
+    // A misclicked Reconnect leaves a pending flow; the existing grant stays visible as
+    // `connected: true` with `status: "pending"` (D336).
+    let (_auth_url, _started) = start_flow(&h).await;
+    let (status, oauth_status) = admin_get(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(status, 200, "{oauth_status}");
+    assert_eq!(oauth_status["status"], "pending", "{oauth_status}");
+    assert_eq!(oauth_status["connected"], true, "{oauth_status}");
+    assert_eq!(oauth_status["scope"], "read write");
+    assert!(oauth_status["flow"].is_object(), "{oauth_status}");
+
+    // Cancel clears the pending flow without touching the grant; idempotent.
+    let (status, body) = admin_post(&h, &format!("/plugins/{PID}/oauth/cancel"), json!({})).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["cancelled"], true);
+    let (_, oauth_status) = admin_get(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(oauth_status["status"], "connected", "{oauth_status}");
+    assert_eq!(oauth_status["connected"], true);
+    assert!(oauth_status.get("flow").is_none(), "{oauth_status}");
+    let (_, body) = admin_post(&h, &format!("/plugins/{PID}/oauth/cancel"), json!({})).await;
+    assert_eq!(body["cancelled"], false);
+
+    // Cancel with no grant: pending start → cancel → disconnected.
+    let (status, body) = admin_delete(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(status, 200, "{body}");
+    let (_auth_url, _started) = start_flow(&h).await;
+    let (_, body) = admin_post(&h, &format!("/plugins/{PID}/oauth/cancel"), json!({})).await;
+    assert_eq!(body["cancelled"], true);
+    let (_, oauth_status) = admin_get(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(oauth_status["status"], "disconnected", "{oauth_status}");
+    assert_eq!(oauth_status["connected"], false);
+    assert!(oauth_status.get("flow").is_none());
+}
+
 fn query_value(query: &str, key: &str) -> String {
     url::form_urlencoded::parse(query.as_bytes())
         .into_owned()

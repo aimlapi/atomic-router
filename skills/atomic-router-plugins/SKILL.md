@@ -116,7 +116,7 @@ protocol shape needs one.
   monid 5,300 entries + 9 embedding models, hirebase 16 static, Atomic Mail 14, Jev 5.
   Slow syncs: aimlapi ~10 min, fal ~17 min, monid first sync ~43 min budget-sliced
   (D325); openrouter ~17 s.
-- Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 39 admin tools by
+- Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 40 admin tools by
   name, catalog entries by `mcp_name`; `GET /mcp` is 405 `Allow: POST`; D204);
   `search_tool` ORs terms (4+ chars prefix, shorter tokens exact), drops stopwords,
   ranks known-price entries first then name/tag-weighted bm25/price/name and adds a `hint`

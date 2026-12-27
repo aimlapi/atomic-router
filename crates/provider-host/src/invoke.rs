@@ -765,8 +765,11 @@ fn map_nested_error(error: HostError) -> (wit::ProviderError, AttemptStatus, Str
     }
 }
 
+/// Attempt `http_status` for a dependency provider error: a 504 timeout is classified as
+/// `AttemptStatus::Timeout` (no http status, error code `timeout`); the canonical D295
+/// code is `upstream_timeout`, `timeout` stays accepted for legacy plugins (D336).
 fn provider_error_status(error: &wit::ProviderError) -> Option<i64> {
-    if error.status == 504 && error.code == "timeout" {
+    if error.status == 504 && matches!(error.code.as_str(), "timeout" | "upstream_timeout") {
         None
     } else {
         Some(error.status as i64)
@@ -1622,5 +1625,23 @@ mod tests {
 
         // install/invoke keep the plain CPU budget.
         assert_eq!(op_cpu_budget_ms(120_000, 120_000), 120_000);
+    }
+
+    #[test]
+    fn timeout_errors_are_classified_for_both_canonical_and_legacy_codes() {
+        let error = |code: &str| wit::ProviderError {
+            status: 504,
+            code: code.to_string(),
+            message: "timed out".to_string(),
+        };
+        assert_eq!(provider_error_status(&error("upstream_timeout")), None);
+        assert_eq!(provider_error_status(&error("timeout")), None);
+        assert_eq!(provider_error_status(&error("upstream_error")), Some(504));
+        let other = wit::ProviderError {
+            status: 500,
+            code: "upstream_timeout".to_string(),
+            message: "boom".to_string(),
+        };
+        assert_eq!(provider_error_status(&other), Some(500));
     }
 }

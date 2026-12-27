@@ -795,3 +795,42 @@ usage); per provider pricing fixture tests for every mapped field and the correc
 `aimlapi_tools_*` calls+usd; openrouter `request`-priced lyria-4, web_search on 185 rows;
 monid PER_RESULT headline and embedded usd; fal unit mapping) and live spot checks in D303–
 D306.
+
+### D336. Token-detail measures are subsets of the base token counters and are carved out price-aware
+
+*2026-12-27*
+
+**Decision.** The normalized usage convention is: `input_tokens` is uncached prompt input
+(already excluding `cached_input_tokens` and cache writes), and detail measures are
+subsets of those base counters — `audio_input_tokens` and `image_tokens` ⊂ `input_tokens`;
+`reasoning_tokens`, `audio_output_tokens` and `image_output_tokens` ⊂ `output_tokens`.
+`compute_cost` subtracts a subset measure's quantity from its base quantity (clamped at 0)
+**only when the effective price has a rule for that subset**; when the price has no such
+rule the whole base count bills at the base rate. `provider-aimlapi` `normalize_usage`
+keeps its uncached/cached split, applies `cached.min(prompt)` only to OpenAI-style usage
+(Anthropic-style `cache_read_input_tokens` may exceed `input_tokens`, D336 M1), and emits
+`image_output_tokens` from completion/output `image_tokens` (D336 M4). The `usd`-authoritative
+rule is unchanged.
+
+**Why.** Detail tokens overlap the base prompt/completion counters, so adding both rule
+families double-billed every response whose detail rate differs from the base rate (e.g.
+`google/gemini-2.5-flash-image` reasoning 2.645/M vs output 4.761/M billed ~37% extra).
+Clamping Anthropic cache reads to `input_tokens` under-counted cached tokens by ~99% when
+cache reads exceed input tokens, and the aimlapi `image_output_tokens` rule could never
+match because the measure was never emitted.
+
+**Cross-repo follow-up (plugins repo, read-only here).** `provider-openrouter`'s
+`normalize_usage` follows the same subset convention; two plugin-side gaps remain and are
+recorded in the fix report: (a) `tts_response` in `provider-openrouter/src/invoke.rs`
+hardcodes `input_tokens`/`output_tokens = 0` instead of parsing upstream token usage for
+token-priced TTS rows (M3); (b) openrouter `input_tokens = prompt - cached` leaves
+`cache_write_tokens` inside the input base (should subtract it like aimlapi), and the
+relationship of `cached_audio_input_tokens` to `audio_input_tokens`/`cached_input_tokens`
+needs a price-aware carve-out or removal.
+
+**Refs.** D62, D85, D105, D294; `crates/telemetry/src/cost.rs`,
+`crates/provider-aimlapi/src/lib.rs`; `spec/data-shapes.md` §3.
+
+**Tests.** `telemetry::cost`: distinct-rate reasoning carve-out (+ text-only fallback),
+audio/image input and output carve-outs, base clamp at zero; `provider-aimlapi`:
+Anthropic cache read > input tokens, `image_output_tokens` from completion details.

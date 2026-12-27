@@ -1148,8 +1148,10 @@ fn upstream_http_error(status: u16, body: &[u8]) -> ProviderError {
 /// uncached `input_tokens`, `output_tokens`, `cached_input_tokens` and the additional
 /// `measures` counters — `cache_write_tokens` / `cache_write_1h_tokens` (cache creation),
 /// `reasoning_tokens` (completion/output token details), `audio_input_tokens` /
-/// `audio_output_tokens` (prompt/completion token details audio), `image_tokens` and
-/// server-tool `call_<slug>` counts. Absent upstream counters stay 0.
+/// `audio_output_tokens` (prompt/completion token details audio), `image_tokens` /
+/// `image_output_tokens` (prompt/completion token details image) and server-tool
+/// `call_<slug>` counts. Detail tokens are subsets of the base prompt/completion counts
+/// (the cost layer carves them out when priced separately, D336). Absent counters stay 0.
 fn normalize_usage(usage: &Value) -> Value {
     let object = usage.as_object();
     let get_u64 = |key: &str| {
@@ -1198,7 +1200,13 @@ fn normalize_usage(usage: &Value) -> Value {
         }
     }
     let prompt = prompt.unwrap_or(0);
-    let cached = cached.min(prompt);
+    // Anthropic-style input_tokens excludes cache reads, so cache_read_input_tokens may
+    // legitimately exceed input_tokens; only clamp the OpenAI-style subset (D336).
+    let cached = if anthropic_style {
+        cached
+    } else {
+        cached.min(prompt)
+    };
     // OpenAI-style prompt/input token counts include cached and cache-write subsets;
     // Anthropic-style input_tokens already excludes cache read/creation.
     let uncached = if anthropic_style {
@@ -1220,6 +1228,9 @@ fn normalize_usage(usage: &Value) -> Value {
     let image_tokens = detail("prompt_tokens_details", "image_tokens")
         .or_else(|| detail("input_tokens_details", "image_tokens"))
         .unwrap_or(0);
+    let image_output = detail("completion_tokens_details", "image_tokens")
+        .or_else(|| detail("output_tokens_details", "image_tokens"))
+        .unwrap_or(0);
     let mut measures = Map::new();
     measures.insert("cache_write_tokens".to_string(), json!(cache_write_5m));
     measures.insert("cache_write_1h_tokens".to_string(), json!(cache_write_1h));
@@ -1227,6 +1238,7 @@ fn normalize_usage(usage: &Value) -> Value {
     measures.insert("audio_input_tokens".to_string(), json!(audio_input));
     measures.insert("audio_output_tokens".to_string(), json!(audio_output));
     measures.insert("image_tokens".to_string(), json!(image_tokens));
+    measures.insert("image_output_tokens".to_string(), json!(image_output));
     // Server-tool call counts from known upstream maps (`server_tool_use` Anthropic,
     // `server_tool_calls`/`server_tools` normalized variants); each numeric entry becomes
     // `call_<slug(name)>` with known upstream aliases mapped to catalog tag names.
@@ -2597,6 +2609,7 @@ data: [DONE]
         assert_eq!(measures["audio_input_tokens"], 12);
         assert_eq!(measures["audio_output_tokens"], 4);
         assert_eq!(measures["image_tokens"], 3);
+        assert_eq!(measures["image_output_tokens"], 0);
         assert_eq!(measures["call_websearch_tool"], 2);
         assert_eq!(measures["call_code_execution"], 1);
 
@@ -2609,13 +2622,26 @@ data: [DONE]
                 "cache_write_tokens": 10,
                 "audio_tokens": 5
             },
-            "completion_tokens_details": {"reasoning_tokens": 3}
+            "completion_tokens_details": {"reasoning_tokens": 3, "image_tokens": 6}
         }));
         assert_eq!(openai["input_tokens"], 50);
         assert_eq!(openai["cached_input_tokens"], 40);
         assert_eq!(openai["measures"]["cache_write_tokens"], 10);
         assert_eq!(openai["measures"]["audio_input_tokens"], 5);
         assert_eq!(openai["measures"]["reasoning_tokens"], 3);
+        assert_eq!(openai["measures"]["image_output_tokens"], 6);
+
+        // Anthropic-style cache reads are not clamped to input_tokens (D336): input_tokens
+        // excludes cache reads, so cache_read_input_tokens > input_tokens is valid.
+        let anthropic = normalize_usage(&json!({
+            "input_tokens": 10,
+            "output_tokens": 20,
+            "cache_read_input_tokens": 1000,
+            "cache_creation_input_tokens": 50
+        }));
+        assert_eq!(anthropic["input_tokens"], 10);
+        assert_eq!(anthropic["cached_input_tokens"], 1000);
+        assert_eq!(anthropic["measures"]["cache_write_tokens"], 50);
 
         // Absent counters stay 0.
         let bare = normalize_usage(&json!({"prompt_tokens": 4, "completion_tokens": 2}));

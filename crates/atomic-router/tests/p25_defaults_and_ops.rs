@@ -1,7 +1,7 @@
 //! P25 defaults and op inventory (D247, D248, D249, D251, D255): the embedded default
 //! config ships one default plugin (aimlapi), the documented timeout/update/telemetry
-//! defaults surface, 39 admin ops exist (25 base + 4 plugin updates + 6 registries +
-//! 4 oauth; no telemetry ops), MCP `tools/list` lists exactly those 39 `admin_*` tools,
+//! defaults surface, 40 admin ops exist (25 base + 4 plugin updates + 6 registries +
+//! 5 oauth; no telemetry ops), MCP `tools/list` lists exactly those 40 `admin_*` tools,
 //! boot installs only the configured default plugin ids, and the database schema migrated
 //! through 0011.
 
@@ -112,8 +112,8 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
     let ops = atomic_router_control::Control::admin_ops();
     assert_eq!(
         ops.len(),
-        39,
-        "39 implemented admin ops: 25 base + 4 plugin updates + 6 registries + 4 oauth"
+        40,
+        "40 implemented admin ops: 25 base + 4 plugin updates + 6 registries + 5 oauth"
     );
     for expected in [
         "admin_plugins_updates",
@@ -143,6 +143,7 @@ fn p25_admin_ops_are_25_with_update_and_analytics_and_no_telemetry() {
         "admin_plugin_oauth_status",
         "admin_plugin_oauth_complete",
         "admin_plugin_oauth_disconnect",
+        "admin_plugin_oauth_cancel",
     ] {
         assert!(names.contains(&expected), "missing admin op {expected}");
     }
@@ -243,12 +244,13 @@ async fn p25_admin_ops_are_contiguous_in_table_order_and_match_routes_and_call_a
         "admin_plugin_oauth_status",
         "admin_plugin_oauth_complete",
         "admin_plugin_oauth_disconnect",
+        "admin_plugin_oauth_cancel",
     ];
     let ops = atomic_router_control::Control::admin_ops();
     let names: Vec<&str> = ops.iter().map(|meta| meta.mcp).collect();
     assert_eq!(names, expected, "admin_ops() must stay in spec table order");
     let routes = atomic_router_control::router::admin_routes();
-    assert_eq!(routes.len(), 39);
+    assert_eq!(routes.len(), 40);
     for meta in &ops {
         assert!(
             routes.contains(&(meta.method, meta.path)),
@@ -319,13 +321,13 @@ async fn p25_tools_list_has_every_admin_tool_and_search_tool_on_fresh_boot() {
     let list = mcp_rpc(&h, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().expect("tools array");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names.len(), 40, "{names:?}");
+    assert_eq!(names.len(), 41, "{names:?}");
     assert_eq!(names[0], "search_tool");
     let admin: Vec<&&str> = names
         .iter()
         .filter(|name| name.starts_with("admin_"))
         .collect();
-    assert_eq!(admin.len(), 39, "{names:?}");
+    assert_eq!(admin.len(), 40, "{names:?}");
     for expected in [
         "admin_update_info",
         "admin_update_check",

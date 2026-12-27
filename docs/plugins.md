@@ -8,10 +8,10 @@ config and outbound host allowlist. **Catalogs are dynamic by default** (D147): 
 plugin's `sync()` pulls the provider's live list into a `/data` snapshot and `describe()`
 exposes it, so a new model or tool on an existing surface needs no new plugin version.
 Anything non-standard is an MCP tool, not a `/v1/models` row. Plugins built for the
-`0.3.0` contract (or older) are incompatible with the v0.5.0 host
+`0.3.0` contract (or older) are incompatible with the current host
 (`atomic-router:provider@0.4.0`; `status = incompatible`): reinstall or refresh them from
-the plugins-repo release (`aimlapi/atomic-router-plugins`, contract 0.4.0) or the v0.5.0
-release assets.
+the plugins-repo release (`aimlapi/atomic-router-plugins`, contract 0.4.0) or the
+matching router release assets.
 
 ## The plugins
 
@@ -30,7 +30,7 @@ Two places hold plugins (D260–D262, D273):
 | --- | --- | --- | --- |
 | aimlapi (`atomic_router_provider_aimlapi.wasm`) | this repo | chat, embedding, decision, audio, realtime; full dynamic catalog: 448 models across all six surfaces, 1,348 entries (371 per-model media incl. 3D + 968 per-tool + 9 generic baseline; own schema, listed price + `usd`); hosts `api.aimlapi.com`, `tools.aimlapi.com`, `files.aimlapi.com` (TTS audio, D311); snapshot v2 | `api_key` |
 | openrouter | registry | chat, embedding, decision, audio_tts, audio_stt, realtime + 133 entries (70 image, 37 video, 1 3D, 13 rerank, 11 server tools, `or_video_get`); 625 models; snapshot v2 | `api_key` |
-| fal | registry | 1,499 entries: 1,497 per-model entries (62 tool + 1,435 media, own schema + unit price) + `fal_schema` + `fal_request_get`; 1,497 models; snapshot v2 | `api_key` |
+| fal | registry | 1,499 entries: 1,497 per-model entries (62 tool + 1,435 media; 1,465 own schema, 32 generic `schema_unavailable`; 1,447 priced, 50 unpriced) + `fal_schema` + `fal_request_get`; 0 Model rows (entries only); snapshot v2 | `api_key` |
 | monid | registry | 5,300 entries (5,292 pinned, own inspect schema + listed price + actual `usd`, generators are `media`; 8 static; 7 documented `schema_unavailable`) + 9 `embedding` models + `monid` skill; snapshot v2; first sync budget-sliced at 43 min (D325) | `api_key` |
 | hirebase | registry | 16 static job-market tools + `hirebase` skill | `api_key` |
 | atomic-mail-agentic | registry | the hosted Atomic Mail MCP's 14 `mail_*` tools with **OAuth sign-in** + `atomic-mail` skill; the only Atomic Mail plugin (API-key `atomic-mail` removed in v0.6, D301) | `oauth` setting (no key; §OAuth settings) |
@@ -173,7 +173,7 @@ the background sync loop immediately (D185) — no `admin_plugins_refresh` neede
 | `bool` | `"true"` / `"false"` | |
 | `number` | decimal string | |
 | `url` | absolute URL | validated |
-| `oauth` | always `null` | set by connecting an account (ops 36–39, §OAuth settings); the guest reads the current access token via `get_setting("oauth")` |
+| `oauth` | always `null` | set by connecting an account (ops 36–40, §OAuth settings); the guest reads the current access token via `get_setting("oauth")` |
 
 ## OAuth settings
 
@@ -191,7 +191,7 @@ it is absent. `admin_settings_set` with a non-null value on an `oauth` setting i
 `invalid_request`. The host fills the token before every `describe`/`install`/`sync`/`invoke`
 and refreshes single-flight when due (D270–D272); a successful connect wakes the catalog
 sync and a required `oauth` setting never blocks `sync()` (D300). Connect/Disconnect it from the admin UI
-(**Plugins → <plugin> → Settings** → OAuth control) or ops 36–39; full flow, browser
+(**Plugins → <plugin> → Settings** → OAuth control) or ops 36–40; full flow, browser
 handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.md`
 "OAuth settings", `spec/security.md` "OAuth".
 
@@ -206,7 +206,8 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
   to sync the full catalog"**, and the admin `Plugin` JSON lists the names in
   `missing_settings` (`[]` when satisfied) with `models_count` and `entries_count`
   (D184). A keyless default install therefore succeeds quickly. An `oauth` setting with
-  no grant counts as missing the same way.
+  no grant stays listed in `missing_settings` for onboarding, but it does not gate
+  `sync()` (D300; `atomic-mail-agentic`'s keyless `sync()` is a no-op ok).
 - Sync triggers: after `install()` with the TTL set (the install returns after
   hook/describe with `synced_at = 0` and wakes the background loop instead of calling
   `sync()` inline, D216), on `admin_plugins_refresh` ("Sync now" — the blocking sync-now
@@ -222,7 +223,7 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
   operator price edits on surviving rows are kept.
 - Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 KiB entry `input_schema`, ≤ 16 tags (≤ 64
   chars), ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 64 MiB descriptor.
-- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 39 admin
+- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 40 admin
   tools sorted by name, then catalog entries sorted by `mcp_name`, D204); `search_tool`
   splits the query into OR-ed terms (4+ chars prefix, shorter tokens exact), drops
   stopwords and ranks known-price entries first, then weighted bm25 (name/tags over
@@ -304,7 +305,7 @@ through `POST /api/v1/admin/plugins` as above. The complete walkthrough is the a
 - A combo plugin inherits its dependencies' trust (D148); it can call only its declared
   dependencies, and the host validates the entry/model.
 - **MCP is admin** unless `[mcp] require_token = true` (D211): anything reaching `/mcp`
-  can call all 39 `admin_*` tools; see [`self-hosting.md`](./self-hosting.md#exposing-beyond-loopback).
+  can call all 40 `admin_*` tools; see [`self-hosting.md`](./self-hosting.md#exposing-beyond-loopback).
 - Plugin `/data` files are private: 0700 data dirs, 0600 files (created under the
   router's `umask 0o077`; the jobs crate also writes 0600 explicitly). OAuth tokens live in
   `router.sqlite3` (0600), never in `/data`, admin responses or logs.

@@ -795,3 +795,24 @@ for the next interview.
 **Tests.** `python3 scripts/gen-adr-index.py --check`, `python3 scripts/check-adr-refs.py
 --quiet`; skills size check (`scripts/skills-budget` test / CI); docs-link anchor guard
 (`ui` `docs.test.ts` when anchors move), `grep` checks for removed `atomic-mail`.
+
+### D343. v0.6 docs truth pass: fal entries/exceptions, OAuth missing-setting wording, version-agnostic references
+
+*2026-12-27*
+
+**Decision.** Docs/spec updated in the same change: fal is 1,497 entries (0 Model rows) in
+`docs/plugins.md`, `spec/L4-tech.md`, `spec/open-questions.md` Q85; fal schema/price
+exceptions (1,465 own schemas / 32 generic `schema_unavailable`; 1,447 priced / 50
+unpriced) stated in `docs/usage.md`, `docs/plugins.md`, `docs/keys-needed.md`; retired
+curated count fixed to 7 generative entries with `fal_schema` kept; `docs/plugins.md`
+OAuth paragraph now says a grantless oauth setting stays in `missing_settings` but does
+not gate `sync()` (D300); `docs/usage.md` qualifies that only `atomic-mail-agentic`'s
+keyless `sync()` is a no-op (others sync keyless against public lists); `registry.md`,
+`docs/plugins.md` and `skills/add-a-plugin/SKILL.md` use version-agnostic wording instead
+of v0.5.0-only references; admin op count is 40 everywhere.
+
+**Why.** Real-user review must-fix 7–10: post-v0.6 readers saw wrong fal counts and stale
+v0.5-only references that the release version bump does not touch.
+
+**Refs.** D297, D300, D304, D325, D339, D340; `docs/{usage,plugins,keys-needed,registry}.md`,
+`spec/*.md`, `skills/add-a-plugin/SKILL.md`, `llms.txt`, `README.md`.

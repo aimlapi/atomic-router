@@ -44,6 +44,8 @@ fn descriptor_timeout_digest(descriptor: &Value) -> atomic_router_store::Catalog
         entries: 0,
         entry_timeouts: 0,
         entry_timeout_sum: 0,
+        model_timeout_hash: 0,
+        entry_timeout_hash: 0,
     };
     for model in descriptor
         .get("models")
@@ -52,10 +54,23 @@ fn descriptor_timeout_digest(descriptor: &Value) -> atomic_router_store::Catalog
         .unwrap_or_default()
     {
         digest.models += 1;
-        if let Some(timeout) = timeout_ms_from(model.get("timeout_ms")) {
+        let declared_name = model
+            .get("declared_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let surface = model
+            .get("surface")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let timeout = timeout_ms_from(model.get("timeout_ms"));
+        if let Some(timeout) = timeout {
             digest.model_timeouts += 1;
             digest.model_timeout_sum += timeout;
         }
+        let identity = format!("model|{surface}|{declared_name}");
+        digest.model_timeout_hash = digest
+            .model_timeout_hash
+            .wrapping_add(atomic_router_store::timeout_row_hash(&identity, timeout));
     }
     for entry in descriptor
         .get("entries")
@@ -64,12 +79,24 @@ fn descriptor_timeout_digest(descriptor: &Value) -> atomic_router_store::Catalog
         .unwrap_or_default()
     {
         digest.entries += 1;
-        if let Some(timeout) =
-            timeout_ms_from(entry.get("manifest").and_then(|m| m.get("timeout_ms")))
-        {
+        let kind = entry
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let local_name = entry
+            .get("manifest")
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let timeout = timeout_ms_from(entry.get("manifest").and_then(|m| m.get("timeout_ms")));
+        if let Some(timeout) = timeout {
             digest.entry_timeouts += 1;
             digest.entry_timeout_sum += timeout;
         }
+        let identity = format!("entry|{kind}|{local_name}");
+        digest.entry_timeout_hash = digest
+            .entry_timeout_hash
+            .wrapping_add(atomic_router_store::timeout_row_hash(&identity, timeout));
     }
     digest
 }

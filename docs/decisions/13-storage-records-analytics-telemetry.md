@@ -643,3 +643,23 @@ per-row update calls), `snapshot_valid` true without JSON parse when the hash ma
 false on mismatch, boot FTS rebuild skipped when the version/count match and run when
 changed, `journal_size_limit` set; `p30_plugin_scale` still passes; a timed ingest of 5k
 entries records the before/after in the stream report.
+
+### D342. Descriptor timeout digest adds per-row hashes (D298 amendment)
+
+*2026-12-27*
+
+**Decision.** `CatalogTimeoutDigest` adds `model_timeout_hash` and `entry_timeout_hash`:
+an order-independent `wrapping_add` of FNV-1a 64 hashes over each row's
+`(surface|declared_name, timeout_ms)` / `(kind|local_name, timeout_ms)`
+(`store::timeout_row_hash`), computed identically from the descriptor
+(`catalog::ingest::descriptor_timeout_digest`) and the stored catalog
+(`Db::catalog_timeout_digest`). The D298 unchanged-snapshot fast path compares the full
+digest, so permuted/swapped per-row timeouts no longer match.
+
+**Why.** The previous count/non-null-count/sum digest treated two rows whose timeouts were
+swapped (or any permutation) as unchanged and skipped the repair (adversarial m6).
+
+**Refs.** D298; `crates/store/src/catalog.rs`, `crates/catalog/src/ingest.rs`.
+
+**Tests.** `store::catalog` digest test (swapped model/entry timeouts change the digest);
+existing catalog timeout-digest repair tests.

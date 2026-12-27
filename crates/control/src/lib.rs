@@ -1,4 +1,4 @@
-//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 39 admin
+//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 40 admin
 //! operations as annotated functions, the bearer token check and the axum router.
 
 pub mod aliases;
@@ -751,10 +751,11 @@ impl Control {
         let router = Self::__admin_op_plugin_oauth_start_route(router);
         let router = Self::__admin_op_plugin_oauth_status_route(router);
         let router = Self::__admin_op_plugin_oauth_complete_route(router);
-        Self::__admin_op_plugin_oauth_disconnect_route(router)
+        let router = Self::__admin_op_plugin_oauth_disconnect_route(router);
+        Self::__admin_op_plugin_oauth_cancel_route(router)
     }
 
-    /// Metadata of all 39 admin operations (data-shapes §6), in table order: the MCP
+    /// Metadata of all 40 admin operations (data-shapes §6), in table order: the MCP
     /// admin tool name, REST method/path, description (doc comment) and flat input schema.
     pub fn admin_ops() -> Vec<router::AdminOpMeta> {
         vec![
@@ -797,6 +798,7 @@ impl Control {
             Self::__admin_op_plugin_oauth_status_meta(),
             Self::__admin_op_plugin_oauth_complete_meta(),
             Self::__admin_op_plugin_oauth_disconnect_meta(),
+            Self::__admin_op_plugin_oauth_cancel_meta(),
         ]
     }
 
@@ -882,6 +884,9 @@ impl Control {
             }
             "admin_plugin_oauth_disconnect" => {
                 Some(Self::__admin_op_plugin_oauth_disconnect_call(self, args).await)
+            }
+            "admin_plugin_oauth_cancel" => {
+                Some(Self::__admin_op_plugin_oauth_cancel_call(self, args).await)
             }
             _ => None,
         }

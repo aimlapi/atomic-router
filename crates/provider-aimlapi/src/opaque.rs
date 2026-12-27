@@ -820,7 +820,7 @@ fn poll_timeout_error(
         ),
         None => format!("{label} `{id}` did not finish within {budget_ms} ms (job id `{id}`)"),
     };
-    provider_error(504, "timeout", message)
+    provider_error(504, "upstream_timeout", message)
 }
 
 async fn poll_job(
@@ -1327,7 +1327,7 @@ async fn tools_run(
             if host_api::now_ms().saturating_sub(started) >= TOOL_POLL_BUDGET_MS {
                 return Err(provider_error(
                     504,
-                    "timeout",
+                    "upstream_timeout",
                     format!(
                         "tool run `{id}` still pending after {TOOL_POLL_BUDGET_MS} ms (run id `{id}`); resume with tools_run id={id}"
                     ),
@@ -1359,7 +1359,9 @@ async fn tools_run(
 
 fn finish_tool_outcome(value: &Value, force_usd: bool) -> Outcome {
     let mut outcome = run_outcome(value);
-    if force_usd && outcome.usd.is_none() {
+    // Only a failed run reports `usd: 0.0` (upstream charged nothing); a successful run
+    // without an upstream cost leaves `usd` absent so the listed `calls` rule applies (D336).
+    if force_usd && outcome.usd.is_none() && outcome.is_error {
         outcome.usd = Some(0.0);
     }
     outcome
@@ -1620,6 +1622,31 @@ mod tests {
         assert!(failed.is_error);
         let provider_error_flag = run_outcome(&json!({"status": "completed", "is_error": true}));
         assert!(provider_error_flag.is_error);
+        // Per-tool entries: only failed runs force `usd: 0.0`; a successful run without an
+        // upstream cost leaves `usd` absent so the listed `calls` rule applies (D336).
+        let no_cost = finish_tool_outcome(
+            &json!({"id": "r2", "status": "completed", "is_error": false}),
+            true,
+        );
+        assert_eq!(no_cost.usd, None);
+        let failed_cost = finish_tool_outcome(
+            &json!({"id": "r3", "status": "failed", "is_error": true}),
+            true,
+        );
+        assert_eq!(failed_cost.usd, Some(0.0));
+        let reported = finish_tool_outcome(
+            &json!({
+                "id": "r4", "status": "completed", "is_error": false,
+                "cost": {"actual_usd": 0.25}
+            }),
+            true,
+        );
+        assert_eq!(reported.usd, Some(0.25));
+        let not_forced = finish_tool_outcome(
+            &json!({"id": "r5", "status": "completed", "is_error": false}),
+            false,
+        );
+        assert_eq!(not_forced.usd, None);
         assert_eq!(retry_after_ms(Some("3")), 3000);
         assert_eq!(retry_after_ms(Some("30")), 5000);
         assert_eq!(retry_after_ms(Some("0")), 1000);
@@ -1911,7 +1938,7 @@ mod tests {
         assert_eq!(poll_budget_ms(Some(0)), u64::MAX);
         let error = poll_timeout_error("video generation", "job-123", 1_785_000, Some("video_get"));
         assert_eq!(error.status, 504);
-        assert_eq!(error.code, "timeout");
+        assert_eq!(error.code, "upstream_timeout");
         assert!(error.message.contains("job-123"));
         assert!(error.message.contains("video_get"));
         let error = poll_timeout_error("audio generation", "a-9", 885_000, None);

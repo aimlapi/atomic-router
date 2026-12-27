@@ -6,9 +6,9 @@ description: Build a wasm provider module for atomic-router and install it with 
 # Add a plugin to atomic-router
 
 A plugin is a wasm component typed by the WIT package `atomic-router:provider@0.4.0`
-(plugins built for the old `0.3.0` contract are incompatible with v0.5.0: `status =
-incompatible`; reinstall or refresh them from the plugins repo or the v0.5.0 release
-assets) (`wit/provider.wit` in the atomic-router repository). It exports `describe`, `install`,
+(plugins built for the old `0.3.0` contract are incompatible with the current host
+(`status = incompatible`); reinstall or refresh them from the plugins repo or the
+matching router release assets) (`wit/provider.wit` in the atomic-router repository). It exports `describe`, `install`,
 `sync` and one generic `invoke` (covering every surface); `/data` files must be written
 0600 in 0700 dirs (the host runs with `umask 0o077`, D199). It may call the `host-api` imports
 (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`, `now-ms`) plus WASI 0.3

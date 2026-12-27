@@ -40,7 +40,7 @@ flowchart TB
 ## Annotations
 
 - **Two faces to agents.** The standardized API listeners and the MCP server (D26, D27). The
-  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 39
+  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 40
   router-admin tools with feature parity with the admin HTTP API (D63, D247, D251, D261, D266, D272; anonymous usage telemetry is design-only in v0.5.0, D255),
   Agent Skills over the MCP Skills extension (D41), and the `instructions` field pointing at
   them (D47). An available update is surfaced in `_meta["io.atomic-router/update"]` and the

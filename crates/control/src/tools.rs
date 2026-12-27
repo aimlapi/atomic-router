@@ -7,7 +7,7 @@ use atomic_router_catalog::Catalog;
 use atomic_router_control_macros::{admin_args, admin_op};
 use atomic_router_shared::error::{ErrorKind, RouterError};
 use atomic_router_shared::price::sort_price;
-use atomic_router_shared::surface::{EntryKind, Surface};
+use atomic_router_shared::surface::{EntryKind, PriceSource, Surface};
 use atomic_router_store::rows::EntryRow;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -73,16 +73,29 @@ pub struct ToolsListArgs {
     /// Page size, 1..=500 (default 100).
     #[arg(query)]
     pub limit: Option<i64>,
-    /// Keyset cursor: the last `mcp_name` of the previous page.
+    /// Cursor: the last `mcp_name` of the previous page for a plain list, or the numeric
+    /// offset returned by the previous page's `next_cursor` when `q` is set.
     #[arg(query)]
     pub cursor: Option<String>,
     /// `summary` (default; omits `input_schema`/`output_schema`) or `full`.
     #[arg(query)]
     pub fields: Option<String>,
-    /// Optional FTS search query (same ranking as `admin_tools_search`, limit clamped
-    /// 1..=50).
+    /// Optional FTS search query (same ranking as `admin_tools_search`, paged with a real
+    /// `total`).
     #[arg(query)]
     pub q: Option<String>,
+    /// Optional entry kind filter: `tool` or `media`.
+    #[arg(query)]
+    pub kind: Option<String>,
+    /// Optional plugin filter (plugin id, key, slug or short provider name).
+    #[arg(query)]
+    pub plugin: Option<String>,
+    /// Exact `mcp_name` lookup (single row; ignores `q`/`cursor`).
+    #[arg(query)]
+    pub name: Option<String>,
+    /// Optional price source filter: `plugin` or `operator`.
+    #[arg(query)]
+    pub price_source: Option<String>,
 }
 
 #[admin_args]
@@ -121,7 +134,8 @@ pub struct ToolSetPriceArgs {
 impl Control {
     #[admin_op(mcp = "admin_tools_list", method = "GET", path = "/tools")]
     /// Lists catalog tool and media entries ordered by sort_price, then mcp_name (paged,
-    /// summary by default, optional FTS `q` search; D299).
+    /// summary by default; server-side `kind`/`plugin`/`price_source` filters, FTS `q`
+    /// search with a real `total` and cursor paging, exact `name` lookup; D299, D336).
     async fn tools_list(&self, args: ToolsListArgs) -> Result<Value, RouterError> {
         let full = match args.fields.as_deref() {
             None | Some("") | Some("summary") => false,
@@ -133,35 +147,124 @@ impl Control {
                 ));
             }
         };
+        let kind = match args
+            .kind
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            Some(token) => Some(parse_kind(token)?),
+            None => None,
+        };
+        let price_source = match args
+            .price_source
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            Some("plugin") => Some(PriceSource::Plugin),
+            Some("operator") => Some(PriceSource::Operator),
+            Some(other) => {
+                return Err(RouterError::invalid_field(
+                    "price_source",
+                    format!("must be plugin or operator, got {other:?}"),
+                ));
+            }
+            None => None,
+        };
+        let plugin_key = match args
+            .plugin
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            Some(reference) => Some(self.resolve_plugin_ref(reference)?.plugin_key),
+            None => None,
+        };
+        let filter = atomic_router_store::EntryFilter {
+            kind,
+            plugin_key: plugin_key.as_deref(),
+            price_source,
+        };
         let limit = args.limit.unwrap_or(100).clamp(1, 500) as usize;
         let plugins = plugin_ids(self)?;
-        let query = args.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
-        if let Some(query) = query {
-            // D299: delegates to the same FTS search as `admin_tools_search`, limit clamp
-            // 1..=50; `q` results are not keyset-paged (`next_cursor: null`).
-            let search_limit = limit.clamp(1, 50) as i64;
-            let catalog = Catalog::new(self.db.clone());
-            let hits = catalog.search_tool(query, search_limit)?;
-            let mut items = Vec::new();
-            for hit in hits {
-                let Some(row) = self
-                    .db
-                    .get_entry_by_mcp_name(&hit.name)
-                    .map_err(store_internal)?
-                else {
-                    continue;
-                };
-                let plugin_id = plugins.get(&row.plugin_key).cloned().unwrap_or_default();
-                items.push(tool_entry_json_fields(&plugin_id, &row, full));
-            }
+        let to_item = |row: &EntryRow, plugins: &HashMap<String, String>| {
+            let plugin_id = plugins.get(&row.plugin_key).cloned().unwrap_or_default();
+            tool_entry_json_fields(&plugin_id, row, full)
+        };
+        // Exact-name lookup (D336): the UI detail dialog resolves one entry by `mcp_name`
+        // without depending on FTS ranking.
+        if let Some(name) = args
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+        {
+            let Some(row) = self
+                .db
+                .get_entry_by_mcp_name(name)
+                .map_err(store_internal)?
+            else {
+                return Ok(json!({ "items": [], "next_cursor": Value::Null, "total": 0 }));
+            };
+            let matches = filter.kind.is_none_or(|kind| row.kind == kind)
+                && filter
+                    .plugin_key
+                    .is_none_or(|plugin_key| row.plugin_key == plugin_key)
+                && filter
+                    .price_source
+                    .is_none_or(|price_source| row.price_source == price_source);
+            let items = if matches {
+                vec![to_item(&row, &plugins)]
+            } else {
+                Vec::new()
+            };
             let total = items.len();
             return Ok(json!({ "items": items, "next_cursor": Value::Null, "total": total }));
         }
-        let total = self.db.count_entries().map_err(store_internal)?;
+        let query = args.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+        if let Some(query) = query {
+            // D336: FTS-ranked results are offset-paged (`cursor` is the numeric offset)
+            // with the real match count as `total`; `limit` follows the list clamp 1..=500.
+            let offset = match args
+                .cursor
+                .as_deref()
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+            {
+                None => 0usize,
+                Some(cursor) => cursor.parse::<usize>().map_err(|_| {
+                    RouterError::invalid_field(
+                        "cursor",
+                        format!("q cursor must be a numeric offset, got {cursor:?}"),
+                    )
+                })?,
+            };
+            let total = self
+                .db
+                .count_entries_fts_filtered(query, &filter)
+                .map_err(store_internal)?;
+            let rows = self
+                .db
+                .search_entries_fts_filtered_page(query, &filter, limit, offset)
+                .map_err(store_internal)?;
+            let items: Vec<Value> = rows.iter().map(|row| to_item(row, &plugins)).collect();
+            let next_offset = offset + items.len();
+            let next_cursor = if !items.is_empty() && next_offset < total {
+                Value::String(next_offset.to_string())
+            } else {
+                Value::Null
+            };
+            return Ok(json!({ "items": items, "next_cursor": next_cursor, "total": total }));
+        }
+        let total = self
+            .db
+            .count_entries_filtered(&filter)
+            .map_err(store_internal)?;
         let cursor = args.cursor.as_deref().filter(|cursor| !cursor.is_empty());
         let mut rows = self
             .db
-            .list_entries_page_after_price(cursor, limit + 1)
+            .list_entries_page_filtered_after_price(&filter, cursor, limit + 1)
             .map_err(store_internal)?;
         let next_cursor = if rows.len() > limit {
             rows.get(limit - 1)
@@ -171,13 +274,7 @@ impl Control {
             Value::Null
         };
         rows.truncate(limit);
-        let items: Vec<Value> = rows
-            .iter()
-            .map(|row| {
-                let plugin_id = plugins.get(&row.plugin_key).cloned().unwrap_or_default();
-                tool_entry_json_fields(&plugin_id, row, full)
-            })
-            .collect();
+        let items: Vec<Value> = rows.iter().map(|row| to_item(row, &plugins)).collect();
         Ok(json!({ "items": items, "next_cursor": next_cursor, "total": total }))
     }
 
@@ -441,7 +538,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_list_q_delegates_to_fts_search_and_fields_validates() {
+    async fn tools_list_q_reports_the_real_total_and_pages_by_offset_cursor() {
         let dir = tempfile::tempdir().unwrap();
         let control = test_control(&dir, 60);
         let page = tools_list(&control, json!({"q": "synthetic", "limit": 10}))
@@ -449,19 +546,190 @@ mod tests {
             .expect("q search");
         let items = page["items"].as_array().unwrap();
         assert_eq!(items.len(), 10);
-        assert_eq!(page["total"], 10);
-        assert!(page["next_cursor"].is_null());
+        assert_eq!(page["total"], 60);
+        assert_eq!(page["next_cursor"], "10");
         assert!(items[0]["mcp_name"].as_str().unwrap().contains("tool"));
-        // q clamps the limit to 1..=50 even when a larger limit is requested.
-        let page = tools_list(&control, json!({"q": "synthetic", "limit": 500}))
+
+        // Walking the offset cursor covers every match once with no gaps.
+        let mut seen = std::collections::HashSet::new();
+        for item in items {
+            assert!(seen.insert(item["mcp_name"].as_str().unwrap().to_string()));
+        }
+        let mut cursor = page["next_cursor"].as_str().unwrap().to_string();
+        let mut pages = 1;
+        while !cursor.is_empty() {
+            let next = tools_list(
+                &control,
+                json!({"q": "synthetic", "limit": 10, "cursor": cursor}),
+            )
             .await
-            .expect("q search clamped");
-        assert!(page["items"].as_array().unwrap().len() <= 50);
+            .expect("next page");
+            assert_eq!(next["total"], 60);
+            for item in next["items"].as_array().unwrap() {
+                assert!(seen.insert(item["mcp_name"].as_str().unwrap().to_string()));
+            }
+            cursor = next["next_cursor"].as_str().unwrap_or("").to_string();
+            pages += 1;
+        }
+        assert_eq!(pages, 6);
+        assert_eq!(seen.len(), 60);
+        // q follows the list limit clamp 1..=500 (no silent 50 cap).
+        let all = tools_list(&control, json!({"q": "synthetic", "limit": 500}))
+            .await
+            .expect("all matches");
+        assert_eq!(all["items"].as_array().unwrap().len(), 60);
+        assert!(all["next_cursor"].is_null());
+        // A non-numeric cursor is rejected.
+        let error = tools_list(&control, json!({"q": "synthetic", "cursor": "abc"}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+        assert_eq!(error.details.unwrap()["field"], "cursor");
 
         let error = tools_list(&control, json!({"fields": "bogus"}))
             .await
             .unwrap_err();
         assert_eq!(error.code, "invalid_request");
         assert_eq!(error.details.unwrap()["field"], "fields");
+    }
+
+    #[tokio::test]
+    async fn tools_list_filters_kind_plugin_price_source_and_looks_up_exact_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = test_control(&dir, 30);
+        // Add a second plugin with two media entries, one carrying an operator price.
+        let other = PluginRow {
+            id: "local:other".to_string(),
+            plugin_key: "local:other".to_string(),
+            slug: "local_other".to_string(),
+            ..control
+                .db
+                .list_plugins()
+                .unwrap()
+                .into_iter()
+                .next()
+                .unwrap()
+        };
+        control.db.insert_plugin(&other).unwrap();
+        let price = atomic_router_shared::price::Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let media: Vec<EntryRow> = (0..2)
+            .map(|index| {
+                let local_name = format!("media{index}");
+                EntryRow {
+                    plugin_key: "local:other".to_string(),
+                    kind: EntryKind::Media,
+                    mcp_name: atomic_router_shared::naming::mcp_name("local:other", &local_name),
+                    local_name,
+                    description: format!("synthetic media {index}"),
+                    input_schema: json!({"type": "object"}),
+                    output_schema: None,
+                    tags: vec![],
+                    plugin_price: price.clone(),
+                    price: price.clone(),
+                    price_source: PriceSource::Plugin,
+                    sort_price: 1.0 + index as f64,
+                    refreshed_at: 1,
+                }
+            })
+            .collect();
+        control.db.replace_entries("local:other", &media).unwrap();
+        // Promote one tool to an operator price on the first plugin.
+        let promoted = atomic_router_shared::naming::mcp_name("local:big", "tool00007");
+        control
+            .db
+            .set_entry_price("local:big", EntryKind::Tool, "tool00007", &price, 0.0)
+            .unwrap();
+        let promoted_row = control
+            .db
+            .get_entry_by_mcp_name(&promoted)
+            .unwrap()
+            .unwrap();
+        assert_eq!(promoted_row.price_source, PriceSource::Operator);
+
+        let media_page = tools_list(&control, json!({"kind": "media"}))
+            .await
+            .expect("media");
+        assert_eq!(media_page["total"], 2);
+        assert_eq!(media_page["items"].as_array().unwrap().len(), 2);
+        assert!(
+            media_page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["kind"] == "media")
+        );
+        let tool_page = tools_list(&control, json!({"kind": "tool", "limit": 500}))
+            .await
+            .expect("tools");
+        assert_eq!(tool_page["total"], 30);
+
+        let plugin_page = tools_list(&control, json!({"plugin": "other"}))
+            .await
+            .expect("plugin");
+        assert_eq!(plugin_page["total"], 2);
+        assert!(
+            plugin_page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["plugin_key"] == "local:other")
+        );
+        let combined = tools_list(&control, json!({"kind": "media", "plugin": "local:big"}))
+            .await
+            .expect("combined");
+        assert_eq!(combined["total"], 0);
+
+        let operator_page = tools_list(&control, json!({"price_source": "operator"}))
+            .await
+            .expect("operator");
+        assert_eq!(operator_page["total"], 1);
+        assert_eq!(operator_page["items"][0]["mcp_name"], promoted);
+        let plugin_price = tools_list(
+            &control,
+            json!({"price_source": "plugin", "plugin": "other", "limit": 1}),
+        )
+        .await
+        .expect("plugin price");
+        assert_eq!(plugin_price["total"], 2);
+
+        // Exact-name lookup ignores the FTS ranking and returns only that row.
+        let exact = tools_list(
+            &control,
+            json!({"name": promoted, "fields": "full", "q": "synthetic"}),
+        )
+        .await
+        .expect("exact");
+        assert_eq!(exact["total"], 1);
+        assert!(exact["next_cursor"].is_null());
+        assert_eq!(exact["items"].as_array().unwrap().len(), 1);
+        assert_eq!(exact["items"][0]["mcp_name"], promoted);
+        assert!(exact["items"][0].get("input_schema").is_some());
+        let missing = tools_list(&control, json!({"name": "local_big__missing"}))
+            .await
+            .expect("missing");
+        assert_eq!(missing["total"], 0);
+        assert!(missing["items"].as_array().unwrap().is_empty());
+        // q respects the kind/plugin filters too.
+        let filtered_q = tools_list(&control, json!({"q": "synthetic", "kind": "media"}))
+            .await
+            .expect("filtered q");
+        assert_eq!(filtered_q["total"], 2);
+        assert_eq!(filtered_q["items"].as_array().unwrap().len(), 2);
+
+        let error = tools_list(&control, json!({"kind": "bogus"}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.details.unwrap()["field"], "kind");
+        let error = tools_list(&control, json!({"price_source": "bogus"}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.details.unwrap()["field"], "price_source");
+        let error = tools_list(&control, json!({"plugin": "missing"}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, "not_found");
     }
 }

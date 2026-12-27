@@ -544,7 +544,7 @@ pub(super) async fn audio_stt(
         if host_api::now_ms().saturating_sub(started) >= AUDIO_POLL_BUDGET_MS {
             return Err(provider_error(
                 504,
-                "timeout",
+                "upstream_timeout",
                 format!("stt generation `{id}` did not finish within {AUDIO_POLL_BUDGET_MS} ms"),
             ));
         }

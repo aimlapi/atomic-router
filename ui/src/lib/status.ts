@@ -1,6 +1,6 @@
 import type { BadgeColor } from '../uikit/components/Badge';
 import { formatTtl } from './format';
-import type { Plugin, PluginStatus, RequestStatus } from './types';
+import type { OauthStatus, Plugin, PluginStatus, RequestStatus, Setting } from './types';
 
 export function pluginStatusColor(status: PluginStatus): BadgeColor {
   switch (status) {
@@ -68,19 +68,75 @@ export function refreshTooltip(plugin: Plugin): string {
 
 export type CatalogState = 'static' | 'needs-settings' | 'failed' | 'syncing' | 'synced';
 
-/** Dynamic-catalog UI state: a missing required setting cannot sync (D184, D186). */
-export function catalogState(plugin: Plugin): CatalogState {
+/** OAuth connection state for a plugin's required `kind: "oauth"` settings (D336): the
+ * backend keeps those names in `missing_settings` for onboarding (D300), but the UI treats
+ * them as connection state, not as an unset key. A valid grant kept while a reconnect
+ * flow is pending counts as connected. */
+export interface CatalogOauth {
+  /** Names of the plugin's settings declared with `kind: "oauth"`. */
+  oauthSettings?: readonly string[];
+  /** An existing valid grant (even with a pending reconnect flow). */
+  connected?: boolean;
+  /** A pending flow without a valid grant. */
+  pending?: boolean;
+}
+
+/** Names of a plugin's `kind: "oauth"` settings from admin settings rows. */
+export function oauthSettingNames(settings: readonly Pick<Setting, 'name' | 'kind'>[]): string[] {
+  return settings.filter((setting) => setting.kind === 'oauth').map((setting) => setting.name);
+}
+
+/** Builds the `CatalogOauth` input from the declared oauth setting names and live status. */
+export function oauthCatalog(
+  oauthSettings: readonly string[] | undefined,
+  status: Pick<OauthStatus, 'connected' | 'status'> | null | undefined,
+): CatalogOauth {
+  return {
+    oauthSettings: oauthSettings ?? [],
+    connected: status?.connected === true,
+    pending: status?.status === 'pending',
+  };
+}
+
+/** Required setting names split into missing OAuth connections and missing keys. */
+export function splitMissingSettings(
+  plugin: Plugin,
+  oauthSettings: readonly string[] = [],
+): { oauth: string[]; keys: string[] } {
+  const oauth = plugin.missing_settings.filter((name) => oauthSettings.includes(name));
+  const keys = plugin.missing_settings.filter((name) => !oauthSettings.includes(name));
+  return { oauth, keys };
+}
+
+/** Dynamic-catalog UI state: a missing required setting cannot sync (D184, D186); a
+ * missing OAuth setting is connection state — connected (or a pending reconnect over a
+ * valid grant) lets the counts show (D336). */
+export function catalogState(plugin: Plugin, oauth?: CatalogOauth): CatalogState {
   if (plugin.catalog_ttl_s <= 0) return 'static';
-  if (plugin.missing_settings.length > 0) return 'needs-settings';
+  const { oauth: missingOauth, keys: missingKeys } = splitMissingSettings(plugin, oauth?.oauthSettings);
+  if (missingKeys.length > 0) return 'needs-settings';
+  if (missingOauth.length > 0 && !oauth?.connected) return 'needs-settings';
   if (plugin.sync_error) return 'failed';
   if (plugin.synced_at === 0) return 'syncing';
   return 'synced';
 }
 
-/** "Needs api_key — set the key to sync the full catalog" (D186). */
-export function needsSettingsMessage(plugin: Plugin): string {
-  const names = plugin.missing_settings.join(', ');
-  const hasKey = plugin.missing_settings.some((name) => name.toLowerCase().includes('key'));
+/** "Needs api_key — set the key to sync the full catalog" (D186); OAuth-only missing
+ * settings use connection wording, never "Needs oauth — set oauth" (D336). */
+export function needsSettingsMessage(plugin: Plugin, oauth?: CatalogOauth): string {
+  const { oauth: missingOauth, keys: missingKeys } = splitMissingSettings(plugin, oauth?.oauthSettings);
+  if (missingKeys.length === 0 && missingOauth.length > 0) {
+    return oauth?.pending && !oauth.connected
+      ? `OAuth authorization pending (${missingOauth.join(', ')}) — finish connecting to load the full catalog`
+      : `OAuth account not connected — click Connect for ${missingOauth.join(', ')} to load the full catalog`;
+  }
+  const names = (missingKeys.length > 0 ? missingKeys : plugin.missing_settings).join(', ');
+  const hasKey = (missingKeys.length > 0 ? missingKeys : plugin.missing_settings).some((name) =>
+    name.toLowerCase().includes('key'),
+  );
+  if (missingKeys.length === 0) {
+    return `Needs ${names} — set ${names} to sync the full catalog`;
+  }
   return hasKey
     ? `Needs ${names} — set the key to sync the full catalog`
     : `Needs ${names} — set ${names} to sync the full catalog`;

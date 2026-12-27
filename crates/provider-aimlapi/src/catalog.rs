@@ -48,6 +48,17 @@ const KEYLESS_SCHEMA_BUDGET_MS: u64 = 90_000;
 const MAX_TIMEOUT_MS: u64 = 2_592_000_000;
 const MAX_NAME_CHARS: usize = 128;
 const MAX_TAGS: usize = 16;
+
+/// Appends the `schema_unavailable` tag when the schema fell back to the generic one,
+/// reserving a slot so the marker is never the tag truncated at `MAX_TAGS` (D336).
+fn push_unavailable_tag(tags: &mut Vec<String>, unavailable: bool) {
+    if unavailable && !tags.iter().any(|tag| tag == "schema_unavailable") {
+        if tags.len() >= MAX_TAGS {
+            tags.truncate(MAX_TAGS - 1);
+        }
+        tags.push("schema_unavailable".to_string());
+    }
+}
 const MAX_TAG_CHARS: usize = 64;
 const MAX_PRICE_RULES: usize = 64;
 const MAX_MODELS: usize = 8_192;
@@ -2036,9 +2047,7 @@ fn sync_inner(
             }
         };
         let mut tags = candidate.tags.clone();
-        if unavailable && !tags.iter().any(|tag| tag == "schema_unavailable") {
-            tags.push("schema_unavailable".to_string());
-        }
+        push_unavailable_tag(&mut tags, unavailable);
         tags.truncate(MAX_TAGS);
         let description = candidate.description.clone();
         let refreshed_ms = if reuse {
@@ -2142,9 +2151,7 @@ fn sync_inner(
                 ),
             }
         };
-        if unavailable && !tags.iter().any(|tag| tag == "schema_unavailable") {
-            tags.push("schema_unavailable".to_string());
-        }
+        push_unavailable_tag(&mut tags, unavailable);
         tags.truncate(MAX_TAGS);
         entries.push(SnapshotEntry {
             kind: EntryKind::Tool,
@@ -3285,5 +3292,22 @@ mod tests {
             .unwrap();
         assert_eq!(media["schema_unavailable"], false);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unavailable_tag_keeps_its_slot_when_the_candidate_already_has_max_tags() {
+        let mut tags: Vec<String> = (0..MAX_TAGS).map(|index| format!("tag{index}")).collect();
+        push_unavailable_tag(&mut tags, true);
+        tags.truncate(MAX_TAGS);
+        assert_eq!(tags.len(), MAX_TAGS);
+        assert_eq!(tags.last().map(String::as_str), Some("schema_unavailable"));
+        assert!(!tags.iter().any(|tag| tag == "tag15"));
+        // Existing marker and non-unavailable candidates are left untouched.
+        let mut has = vec!["schema_unavailable".to_string()];
+        push_unavailable_tag(&mut has, true);
+        assert_eq!(has.len(), 1);
+        let mut none = vec!["a".to_string()];
+        push_unavailable_tag(&mut none, false);
+        assert_eq!(none, vec!["a".to_string()]);
     }
 }

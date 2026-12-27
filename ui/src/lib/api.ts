@@ -288,6 +288,8 @@ export const adminApi = {
       }),
     disconnect: (id: string) =>
       request<{ removed: boolean }>(`/plugins/${enc(id)}/oauth`, { method: 'DELETE' }),
+    cancel: (id: string) =>
+      request<{ cancelled: boolean }>(`/plugins/${enc(id)}/oauth/cancel`, { method: 'POST', body: {} }),
   },
   settings: {
     list: (pluginId?: string, reveal?: boolean) =>
@@ -319,10 +321,30 @@ export const adminApi = {
       }),
   },
   tools: {
-    /** `admin_tools_list` (D299): keyset-paged, `fields=summary` omits entry schemas. */
-    list: (args?: { limit?: number; cursor?: string; fields?: 'summary' | 'full'; q?: string }) =>
+    /** `admin_tools_list` (D299/D336): keyset-paged (offset cursor with `q`),
+     * server-side `kind`/`plugin`/`priceSource` filters, exact `name` lookup,
+     * `fields=summary` omits entry schemas. */
+    list: (args?: {
+      limit?: number;
+      cursor?: string;
+      fields?: 'summary' | 'full';
+      q?: string;
+      kind?: 'tool' | 'media';
+      plugin?: string;
+      name?: string;
+      priceSource?: 'plugin' | 'operator';
+    }) =>
       request<ToolListResponse>('/tools', {
-        query: { limit: args?.limit, cursor: args?.cursor, fields: args?.fields, q: args?.q },
+        query: {
+          limit: args?.limit,
+          cursor: args?.cursor,
+          fields: args?.fields,
+          q: args?.q,
+          kind: args?.kind,
+          plugin: args?.plugin,
+          name: args?.name,
+          price_source: args?.priceSource,
+        },
       }),
     search: (q: string, limit?: number) =>
       request<Items<SearchItem>>('/tools/search', { query: { q, limit } }),

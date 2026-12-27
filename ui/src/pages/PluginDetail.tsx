@@ -13,10 +13,10 @@ import { adminApi, errorDependents, errorText } from '../lib/api';
 import { formatPrice, formatRelative, formatTimestamp, formatTtl, prettyJson } from '../lib/format';
 import { pluginHelp, pluginLabel } from '../lib/pluginHelp';
 import { isKeySetting } from '../lib/settings';
-import { surfaceColor } from '../lib/status';
+import { oauthCatalog, oauthSettingNames as oauthNamesOf, surfaceColor } from '../lib/status';
 import { toast } from '../lib/toast';
 import { pluginUpdateReason, pluginUpdateSupported } from '../lib/update';
-import type { DescriptorEntry, DescriptorModel, DescriptorSkill, Setting } from '../lib/types';
+import type { DescriptorEntry, DescriptorModel, DescriptorSkill, OauthStatus, Setting } from '../lib/types';
 import {
   SYNC_POLL_MS,
   catalogCountsLabel,
@@ -64,6 +64,9 @@ export function PluginDetail() {
   const [editing, setEditing] = createSignal<Setting | null>(null);
   const [editorOpen, setEditorOpen] = createSignal(false);
   const [entriesPage, setEntriesPage] = createSignal(1);
+  // D336: live OAuth connection status reported by the OAuth card — oauth settings are
+  // connection state, not a missing key.
+  const [oauthStatus, setOauthStatus] = createSignal<OauthStatus | null>(null);
 
   const [data, { refetch }] = createResource(
     () => ({ id: pluginId(), reveal: reveal() }),
@@ -106,15 +109,17 @@ export function PluginDetail() {
     if (tab() === 'descriptor') setFullWanted(true);
   });
 
+  const oauth = () =>
+    oauthCatalog(oauthNamesOf(data()?.settingRows ?? []), oauthStatus());
   const syncState = () => {
     const plugin = data()?.plugin;
-    return plugin ? catalogState(plugin) : null;
+    return plugin ? catalogState(plugin, oauth()) : null;
   };
   const syncing = () => syncState() === 'syncing';
   const syncActive = () => busy() || syncing();
   const [elapsed, setElapsed] = createSignal(0);
 
-  // Elapsed-seconds feedback while a sync runs (fal ~44 s, monid ~80 s, D186).
+  // Elapsed-seconds feedback while a sync runs (D186).
   createEffect(() => {
     if (!syncActive()) {
       setElapsed(0);
@@ -366,6 +371,10 @@ export function PluginDetail() {
             fullDetail()?.descriptor ? (fullDetail()!.descriptor!.skills ?? []) : (descriptor()?.skills ?? []);
           const settingRows = () => detail().settingRows;
           const oauthSettings = () => settingRows().filter((setting) => setting.kind === 'oauth');
+          const oauthOnlyMissing = () => {
+            const names = oauthSettings().map((setting) => setting.name);
+            return names.length > 0 && plugin().missing_settings.every((name) => names.includes(name));
+          };
           // D307: key the OAuth cards on the setting name (a primitive), so a refetch that
           // returns fresh setting objects never disposes/recreates <OauthSettingControl>.
           const oauthSettingNames = createMemo(() => oauthSettings().map((setting) => setting.name));
@@ -489,16 +498,28 @@ export function PluginDetail() {
                 <div class="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
                   <Icon name="ph:warning" class="size-4 shrink-0 text-warning" />
                   <div class="min-w-0 flex-1">
-                    <div class="font-semibold text-foreground">{needsSettingsMessage(plugin())}</div>
-                    <div class="mt-0.5 text-muted-foreground">
-                      Required settings unset:{' '}
-                      <span class="font-mono">{plugin().missing_settings.join(', ')}</span>. Only the static baseline
-                      is in the catalog until they are set. <DocsLink to="catalogs">Dynamic catalogs &amp; sync →</DocsLink>
-                    </div>
+                    <div class="font-semibold text-foreground">{needsSettingsMessage(plugin(), oauth())}</div>
+                    <Show
+                      when={oauthOnlyMissing()}
+                      fallback={
+                        <div class="mt-0.5 text-muted-foreground">
+                          Required settings unset:{' '}
+                          <span class="font-mono">{plugin().missing_settings.join(', ')}</span>. Only the static
+                          baseline is in the catalog until they are set.{' '}
+                          <DocsLink to="catalogs">Dynamic catalogs &amp; sync →</DocsLink>
+                        </div>
+                      }
+                    >
+                      <div class="mt-0.5 text-muted-foreground">
+                        <span class="font-mono">{plugin().missing_settings.join(', ')}</span> is an OAuth connection:
+                        the catalog syncs without it but stays empty until you connect an account on the Settings
+                        tab. <DocsLink to="oauth">OAuth connections →</DocsLink>
+                      </div>
+                    </Show>
                   </div>
                   <Button size="sm" onClick={() => setTab('settings')}>
                     <Icon name="ph:sliders-horizontal" />
-                    Open settings
+                    {oauthOnlyMissing() ? 'Connect account' : 'Open settings'}
                   </Button>
                 </div>
               </Show>
@@ -511,8 +532,9 @@ export function PluginDetail() {
                       Syncing catalog…{elapsed() > 0 ? ` ${elapsed()}s` : ''}
                     </div>
                     <div class="mt-0.5 text-muted-foreground">
-                      Sync now runs <code>sync()</code> then <code>describe()</code>. Large catalogs can take about a
-                      minute (fal ~44 s, monid ~80 s); this page refreshes automatically.{' '}
+                      Sync now runs <code>sync()</code> then <code>describe()</code> in the background (aimlapi ~10
+                      min, fal ~17 min cold, monid first sync ~43 min budget-sliced; warm syncs are faster); this
+                      page refreshes automatically.{' '}
                       <DocsLink to="catalogs">Dynamic catalogs &amp; sync →</DocsLink>
                     </div>
                   </div>
@@ -843,7 +865,11 @@ export function PluginDetail() {
                               </Show>
                             </CardHeader>
                             <CardContent>
-                              <OauthSettingControl pluginId={pluginId()} onChanged={() => void refetch()} />
+                              <OauthSettingControl
+                                pluginId={pluginId()}
+                                onChanged={() => void refetch()}
+                                onStatus={setOauthStatus}
+                              />
                             </CardContent>
                           </Card>
                         );

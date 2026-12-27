@@ -108,8 +108,8 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
 | `translation` | Switchyard codecs (the only importer): client wire format ↔ router-owned normalized JSON (D75); error mapping; tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes and matching rule, prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, the generic `invoke`, streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) incl. the injected `oauth` access token (D270); bounded `WasmCache`/`ComponentCache` LRUs and single-flight off-thread `compile_async`, Wasmtime precompiled cache under `<managed_dir>/cache/wasmtime`, optional pooling allocator (`pool.rs`, D267, D269); `compile_async`/`cache_stats` | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases; tools/media entries, skills, setting descriptors; the FTS5 search index; refresh (admin and lazy) | serving requests, routing policy |
-| `control` | the 39 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141), update (4), analytics (1) and plugin updates (4), registries (6), OAuth (4) ops (D247, D251, D261, D266, D272); telemetry ops are planned (D255) | the data path |
-| `oauth` | host-managed OAuth (`crates/oauth`, D271): discovery (RFC 9728/8414), DCR (7591), PKCE S256 + state + `iss`, token/device/client-credentials flows, single-flight refresh with rotation, revocation, browser opener (`open`, `ATOMIC_ROUTER_NO_BROWSER=1`); `oauth_grants`/`oauth_flows`/`oauth_configs` tables; callback route on the admin listener (ops 36–39 in `control`) | wire formats, routing |
+| `control` | the 40 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63); plugins, settings, aliases, models, tools, records (filters, counts, CSV export, budget expose — D141), update (4), analytics (1) and plugin updates (4), registries (6), OAuth (5) ops (D247, D251, D261, D266, D272); telemetry ops are planned (D255) | the data path |
+| `oauth` | host-managed OAuth (`crates/oauth`, D271): discovery (RFC 9728/8414), DCR (7591), PKCE S256 + state + `iss`, token/device/client-credentials flows, single-flight refresh with rotation, revocation, browser opener (`open`, `ATOMIC_ROUTER_NO_BROWSER=1`); `oauth_grants`/`oauth_flows`/`oauth_configs` tables; callback route on the admin listener (ops 36–40 in `control`) | wire formats, routing |
 | `update` | self-update: GitHub release check (stable web redirect / prerelease REST list with ETag), target-triple asset match, minisign Ed25519 verification of `SHA256SUMS`, staged download + `--version` check, apply/restart (exit 75 vs `execv`), crash-loop guard, post-update default-plugin refresh (`[update] update_plugins`, aimlapi-only; `DEFAULT_PROVIDER_ASSETS`, D247, D260); the plugin-update loop lives in `control::plugin_updates` (D265, D266) | the data path, routing policy |
 | `admin_ui` | the embedded admin SPA (`ui/dist` built from `ui/` with SolidJS + Vite + TypeScript + Tailwind v4, committed and `include_dir!`-ed, D131) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, every other path → the SPA with its cache headers (D132) | API logic, data |
 | `telemetry` | request and attempt records in `store`, cost computation (D62), retention (D68), hourly analytics rollup upserts in the insert transaction (D251); asynchronous, never blocks a request | blocking a request |
@@ -155,7 +155,7 @@ Invariants — the boundaries that must not leak:
     only host capabilities are the WIT `host-api` imports and the WASI clocks/random and
     single filesystem preopen (D57, D85).
 11. **The admin listener is API-first**: `/api/v1/admin/*` goes to `control` unchanged
-    (bearer, 39 ops, JSON 404/405 envelopes); all other paths are served from the embedded
+    (bearer, 40 ops, JSON 404/405 envelopes); all other paths are served from the embedded
     `ui/dist` (`/assets/*` immutable, `index.html` no-cache). Any committed `ui/dist` file
     (e.g. `/fonts/*`, the Inter OFL notice) is served by its relative path before the
     `index.html` fallback. Unknown `/api/...` paths stay JSON 404 and are never swallowed
@@ -354,9 +354,9 @@ and the removed D128 plugin).
   literal on a wildcard bind; logged at boot; others 403, D135). Streamable HTTP requests
   must send `Accept: application/json, text/event-stream` on `POST /mcp` (missing → 406
   `Not Acceptable: Client must accept both application/json and text/event-stream`).
-- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 39 admin
+- **MCP tools**: every opaque entry (tools, media) plus `search_tool` and the 40 admin
   tools (any-key unless `[mcp] require_token = true`, D79, D211). `tools/list` order is
-  `search_tool`, then the 39 admin tools sorted by name, then catalog entries by
+  `search_tool`, then the 40 admin tools sorted by name, then catalog entries by
   `mcp_name`, paginated 100 (cursor = last tool name; D204). `GET /mcp` is 405 `Allow:
   POST`; `initialize` negotiates `2025-11-25` (also when offered `2026-07-28`).
   Standardized models are not MCP tools in v1 (D74).
@@ -502,7 +502,7 @@ and the removed D128 plugin).
 > with the wire/content commit points (D248) is folded into `llm-chat-request.md`
 > (best-effort, D51). v0.5.0 adds registry install/update (D261, D263, D265, D266), OAuth
 > (D270–D272) and lazy boot / caches (D267–D269): provider-load follows the source
-> grammar and registry resolution, `mcp-admin.md` covers ops 26–39, and the registry/OAuth
+> grammar and registry resolution, `mcp-admin.md` covers ops 26–40, and the registry/OAuth
 > flows are folded into `provider-load.md` and `admin-ui.md` (best-effort, D51).
 
 ## 9. State and configuration
@@ -579,7 +579,7 @@ and the removed D128 plugin).
   admin UI SPA (D131, D132). Admin REST
   POST/PUT require `Content-Type: application/json` (415 `unsupported_media_type`) and bodies
   are capped at `body_limit_bytes` (413 `payload_too_large`), like the data plane (D115).
-- **Parity by construction** (D37, D63, D93): the 39 operations are annotated Rust
+- **Parity by construction** (D37, D63, D93): the 40 operations are annotated Rust
   functions; one macro generates the REST route and the `admin_*` MCP tool. Shapes, path
   keys, list wrapper and error details: [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
   `Plugin` carries `dependencies`, `missing_dependencies`, `catalog_ttl_s`, `synced_at`,
@@ -593,8 +593,8 @@ and the removed D128 plugin).
   query (`admin_analytics_query`, `GET /analytics`, `?format=csv`; D251). Ops 26–29 are
   plugin updates (`admin_plugins_updates`, `_updates_check`, `_update`, `_update_all`,
   D266), 30–35 the registries (`admin_registries_list|get|add|remove|sync|plugins`, D261)
-  and 36–39 the OAuth surface (`admin_plugin_oauth_start|status|complete|disconnect`,
-  D272). The three telemetry ops are planned, not in v0.5.0 (D255). Shapes:
+  and 36–40 the OAuth surface (`admin_plugin_oauth_start|status|complete|disconnect|cancel`,
+  D272, D336). The three telemetry ops are planned, not in v0.5.0 (D255). Shapes:
   [`spec/data-shapes.md`](../spec/data-shapes.md) §6.
 - **Admin UI** (D131, D132): the admin listener also serves an embedded SolidJS + Tailwind
   v4 SPA, styled as a sibling of aimlapi.com, built from `ui/` (`npm run build` →
@@ -608,7 +608,7 @@ and the removed D128 plugin).
   one tab per client (`?client=` deep links: Claude Code, Codex, Cursor, OpenCode, Hermes,
   Pi, Freehand, OpenAI SDK, MCP client). Plugins adds the Discover registry browser
   (install / update / reinstall / replace, Add repository, Sync now), update badges,
-  Update all / Check for updates. It covers all 39 operations plus the **Analytics** page
+  Update all / Check for updates. It covers all 40 operations plus the **Analytics** page
   and the update banner: login, overview, connect (URLs, client key rule, client
   snippets, `admin_connect_info`), plugins, models (operator prices), tools & media (FTS
   search with prices, prices), aliases, records (alias/plugin/model filters, counts,
@@ -652,7 +652,7 @@ and the removed D128 plugin).
   plugins sandboxed (D31, D57); loopback by default (non-loopback binds log a WARN); data
   and MCP (including admin tools) accept any key (D15) unless `[auth] data_tokens` is set
   (data plane) and/or `[mcp] require_token = true` (MCP plane, same tokens, D211); a LAN
-  MCP bind exposes all 39 admin tools without it; only REST admin requires the bearer
+  MCP bind exposes all 40 admin tools without it; only REST admin requires the bearer
   token; secret settings masked (`reveal` over MCP needs the admin bearer or `[mcp]
   reveal_secrets = true`); managed tree private (0700 dirs / 0600 files incl. logs and
   plugin `/data`, D199); backups are `router.sqlite3` (`.backup`), `admin.token`,

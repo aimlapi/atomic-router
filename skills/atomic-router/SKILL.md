@@ -7,7 +7,7 @@ description: Use the local atomic-router for LLM chat, realtime, decisions, audi
 
 A local router on `127.0.0.1` with three listeners (defaults): data plane `:8787`, MCP
 Streamable HTTP `:8788/mcp`, admin REST `:8789/api/v1/admin` + admin UI `:8789/`
-(v0.5.0, provider contract `atomic-router:provider@0.4.0`; 39 admin ops). The
+(v0.5.0, provider contract `atomic-router:provider@0.4.0`; 40 admin ops). The
 data and MCP planes accept any client key or none unless `[auth] data_tokens` is set
 (then a data-plane request must send `Authorization: Bearer <token>` or
 `x-api-key: <token>` matching one configured token; paste `atomic-router-local`
@@ -152,7 +152,7 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `.wasm` and `atomic_router_provider_`), then a unique declared name; ambiguity lists
   priced-first candidates and a resolvable example; unknown names suggest closest and
   point at `search_tool`/`/v1/models` (D201).
-- `tools/list` order: `search_tool`, then the 39 `admin_*` tools sorted by name, then
+- `tools/list` order: `search_tool`, then the 40 `admin_*` tools sorted by name, then
   catalog entries by `mcp_name`, 100 per page (cursor = last name). Catalogs are dynamic
   (D147): a new model/tool appears without a new plugin version.
 - **MCP Streamable HTTP.** `POST /mcp` only (`GET /mcp`, `GET /mcp/` → 405 `Allow: POST`);
