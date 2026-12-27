@@ -18,10 +18,10 @@ protocol shape needs one.
 ## Install, update, remove
 
 - **Two worlds (D260–D273).** This repo ships `aimlapi` only (the sole `[plugins]
-  default`, D249). The other eight — openrouter, fal, monid, hirebase, atomic-mail,
+  default`, D249). The other seven — openrouter, fal, monid, hirebase,
   atomic-mail-agentic, jev, jobs — live in the default registry
-  `github:aimlapi/atomic-router-plugins` v0.1.0 (contract 0.4.0, `min_router_version
-  0.5.0`), boot-seeded from `[registries] default`. Install with `registry:<id>` or
+  `github:aimlapi/atomic-router-plugins` v0.2.0 (contract 0.4.0, `min_router_version
+  0.6.0`), boot-seeded from `[registries] default`. Install with `registry:<id>` or
   `registry:<owner>/<repo>:<id>`; add to `[plugins] default` to keep at boot.
 - **Sources (D263).** Primary `https://github.com/<o>/<r>/releases/download/<tag>/<asset>`
   and `file:/abs/path.wasm`; aliases `github:<o>/<r>:<tag>:<asset>` and
@@ -88,7 +88,7 @@ protocol shape needs one.
 
 - `descriptor.catalog_ttl_s` (seconds; 0 = static) declares when the snapshot is stale.
 - `sync()` pulls the provider's live list and rewrites the snapshot; `sync_ms` (default
-  180 s) bounds one sync. With a required setting (API key) unset, `sync()` is a no-op
+  45 min, D297) bounds one sync. With a required setting (API key) unset, `sync()` is a no-op
   and `synced_at` stays 0 — the plugin stays due and a keyless default install succeeds
   quickly (D184).
 - **Needs api_key:** the admin `Plugin` JSON carries `missing_settings` (sorted unset
@@ -108,13 +108,15 @@ protocol shape needs one.
   operator price edits on surviving rows are kept.
 - Hosts are `host[:port]` (any scheme/port unless given) or scheme-qualified
   `http://`/`https://`/`ws://`/`wss://host[:port]` (that scheme required, D225).
-- Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
-  dependencies, ≤ 16 MiB descriptor. A model or entry manifest may set optional `timeout_ms` (0 = no
-  deadline, clamp 30 days, D248). Observed full catalogs (counts drift with upstream):
-  fal ~1,500 endpoints, aimlapi ~450 models + ~980 Agent Tools, openrouter ~530 chat +
-  ~40 embedding models, monid ~5,300 endpoints, hirebase 16 static tools, Atomic Mail 14
-  MCP tools, Jev 5 models. Slow syncs (fal ~45 s, monid ~80 s, openrouter ~85 s) are expected.
-- Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 39 admin tools by
+- Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 KiB entry `input_schema`, ≤ 16 tags × 64
+  chars, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 64 MiB descriptor
+  (D297). A model or entry manifest may set optional `timeout_ms` (0 = no deadline, clamp
+  30 days, D248). Observed full catalogs (counts drift): fal 1,497 per-model entries +
+  2 helpers, aimlapi 448 models + 1,348 entries, openrouter 625 models + 133 entries,
+  monid 5,300 entries + 9 embedding models, hirebase 16 static, Atomic Mail 14, Jev 5.
+  Slow syncs: aimlapi ~10 min, fal ~17 min, monid first sync ~43 min budget-sliced
+  (D325); openrouter ~17 s.
+- Large catalogs: `tools/list` is 100 per page (order: `search_tool`, 40 admin tools by
   name, catalog entries by `mcp_name`; `GET /mcp` is 405 `Allow: POST`; D204);
   `search_tool` ORs terms (4+ chars prefix, shorter tokens exact), drops stopwords,
   ranks known-price entries first then name/tag-weighted bm25/price/name and adds a `hint`
@@ -142,7 +144,7 @@ protocol shape needs one.
   the declaration and the dependency's catalog entry/model. Dependencies keep their own
   settings (a combo declares none of their keys). Every nested call is recorded as an
   attempt row on the same request, cost attributed to the dependency (budget included).
-- Example: the `jobs` combo depends on `hirebase`, `atomic-mail` and `jev` — install
+- Example: the `jobs` combo depends on `hirebase`, `atomic-mail-agentic` and `jev` — install
   `jobs` and the three come with it. Jobs tools validate the profile (`links` optional,
   14 required fields), parse a text resume locally on a Free plan, refetch text-less
   `jobs_match` objects with `hirebase_get_job` ($0.005), return estimate `limit: 0`

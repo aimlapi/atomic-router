@@ -648,3 +648,299 @@ trusted only for the exact contract and sha; one more migration column pair.
 
 **Tests.** `p30_plugin_scale` (64 seeded plugins boot with zero compiles from snapshot;
 changed snapshot swept; due-sync bounded concurrency); new `describe` on contract change.
+
+---
+
+### D290. Full provider catalogs: one standardized `Model` row per upstream model per surface
+
+*2026-12-27*
+
+**Decision.** An aggregator plugin's dynamic catalog exposes **every** upstream model that fits
+a standardized surface as its own `Model` row `(surface, declared_name)`; no curated 12-row
+stand-in when a snapshot exists. The mapping per provider (measured 2026-12-27):
+
+- **aimlapi**: 448 rows / 447 ids — `chat` 363 (best row per chat id, priority
+  `chat-completions` > `messages` > `responses/submit`; translated rows are not duplicated),
+  `decision` 12, `audio_tts` 24, `audio_stt` 24, `embedding` 15, `realtime` 10
+  (`openai/gpt-6-luna` is both `chat` and `decision`). `batches*` (28 ids) are skipped: no
+  batch surface and their chat ids already have chat rows. Aliases (704) are not rows (no
+  alias field on `Model`; same price); `capabilities`/`modalities` come from the
+  `?include=pricing,modalities,capabilities` response, never from description substrings:
+  `streaming` ← capabilities.streaming, `tools` ← capabilities.tools, `vision` ←
+  modalities.input contains `image`, `reasoning` ← capabilities.reasoning, `audio_in` ←
+  modalities.input contains `audio`, `audio_out` ← modalities.output contains `audio`
+  (closed set). `capabilities.structured_output`/`parallel_tool_calls`/`file_input`/
+  `web_search`/`cache` have no slot in the closed capability set and are not emitted.
+- **openrouter**: 625 rows — `chat` 402, `embedding` 42, `audio_tts` 56, `audio_stt` 41,
+  `decision` 56, `realtime` 28. `:batch` rows (94 chat + 5 embedding + 4 STT-only) are
+  skipped until a batch submit/poll flow exists (Q93); `:tee`, `:free` and `~` ids stay as
+  their own rows (upstream ids, own prices); all six surfaces are translated in the plugin.
+- **fal**: 0 Model rows. fal's queue API is not a standardized chat/embedding/decision/audio
+  wire (even `openrouter/router/openai/v1/chat/completions` is a non-streaming queue POST);
+  every model is an `Entry` (D291) with its own schema and price (Q95).
+- **monid**: 9 `embedding` rows for the 3 embedding endpoints' `model` selector variants
+  (`pplx-embed-*` ×6, `octen` ×3); its 3 decision, 5–6 TTS and 3 STT endpoints stay entries
+  (vendor payloads, Q94). No chat/realtime endpoints exist in the monid catalog.
+
+`declared_name` is the upstream model id verbatim (already lowercase, ≤128 chars); no
+provider prefix — models are addressed by bare canonical name and routing picks the provider
+(D14). Cross-surface reuse of an id is allowed (`(surface, declared_name)` is the key).
+`timeout_ms` is `NULL` on model rows (host surface deadlines apply). Unknown price stays
+`{"currency":"USD","rules":[]}` (D147). A `Model` row's price and capabilities come from the
+catalog response, not from hard-coded baseline tables (D158/D156 amended).
+
+**Why.** The person requirement: every LLM, realtime, decision, TTS, STT and embedding model
+is its own model row with its own price and capabilities, not 12 static rows. Surface
+coverage is the contract's six standardized surfaces; anything without a standard wire is an
+aggregator entry.
+
+**Cost.** aimlapi `/v1/models?include=pricing,modalities,capabilities` is 3.08 MB / 1.1 s;
+openrouter adds `/models?output_modalities=all`, `/audio/speech/models`,
+`/v1/models?output_modalities=transcription`, `/v1/models?output_modalities=decisions`,
+`/api/alpha/realtime/models` (Bearer), `/api/alpha/3d/models` (Bearer) — 1.5 MB / ~2 s total.
+Capabilities and prices of the dropped/renamed heuristics (aimlapi description substring
+match, openrouter top-provider caveat) are documented per provider (D303, D305).
+
+**Refs.** D14, D147, D158, D156, D273; `crates/provider-aimlapi/src/catalog.rs`,
+`crates/provider-openrouter/src/lib.rs`, `crates/provider-monid/src/{catalog,lib}.rs`;
+`spec/open-questions.md` Q93–Q95.
+
+**Tests.** Per provider offline fixture tests assert the exact model-row counts per surface,
+zero duplicate `(surface, declared_name)`, capabilities from catalog fields (aimlapi
+`tools` on ≥900 chat rows, `vision` == image modality count), empty price for `-1` routers
+(openrouter) and the 3 aimlapi router ids, and no alias rows; live sync test asserts the
+same counts against the live catalogs and records them in the stream report.
+
+---
+
+### D291. Full provider catalogs: per-model media and tool `Entry` rows — naming, kind, tags, helpers, baseline
+
+*2026-12-27*
+
+**Decision.** Every media model and every tool becomes its own `Entry` with its own input
+schema (D293) and its own price (D294), `kind` `media` or `tool`:
+
+- **aimlapi** — 371 media entries, one per `(type, id)` row (multi-type ids produce one entry
+  per type, e.g. `pixverse/swap` video + mask): image-generations 128 (incl. the 3 3D ids,
+  tagged `3d`, GLB outcome), image-editing 11, video-generations 198, audio-generations
+  submit 22, audio-generations preprocess 3, OCR 8, video-masks 1; plus 968 Agent Tool tool
+  entries; plus the 9 generic entries unchanged (`image_generate`, `image_edit`,
+  `video_generate`, `video_get`, `audio_generate`, `ocr`, `mesh_generate`, `tools_search`,
+  `tools_run`) as ad-hoc/discovery/resume fallback — total 1,348 entries.
+- **fal** — 1,497 per-model entries from `/v1/models`: 62 `tool` (categories `llm`, `vision`,
+  `text-to-text`, `text-to-json`, `json`, `image-to-json`, `image-to-text`, `video-to-text`,
+  `audio-to-text`, `unknown`; 60 s default tool deadline) and 1,435 `media` (everything else,
+  incl. 51 `training` tagged `training`, 7 no-POST `realtime` tagged `realtime` + generic
+  schema, 18 `openapi.error` tagged `schema_unavailable` + generic schema). The 7 curated
+  generative entries (`image_generate`, `image_edit`, `video_generate`, `audio_tts`,
+  `audio_stt`, `upscale`, `background_remove`) are retired — their endpoint ids become
+  ordinary `fal_*` entries; keep two helpers: `fal_schema` (tool, raw Queue OpenAPI/output
+  schema, calls 0) and `fal_request_get` (tool, free read of a queue request by
+  `endpoint_id`+`request_id` or status/response URLs; supersedes `video_get`) — total 1,499
+  entries, ≥2 helper entries always present.
+- **openrouter** — 133 entries: 70 image (`or_image_*`), 37 video (`or_video_*`), 1 3D
+  (`or_3d_tencent_hy-3d-3.6`), 13 rerank (`or_rerank_*`), 11 server tools (`or_tool_*`), and
+  the `or_video_get` resume helper (tool, free). Image/video/3D are `media`; rerank, server
+  tools and helpers are `tool`.
+- **monid** — the 5,292 pinned endpoints (`monid_<provider>_<endpoint-slug>`, existing
+  scheme, 0 collisions) + the 8 static control entries unchanged (`monid_discover`,
+  `monid_inspect`, `monid_run`, `monid_run_get`, `monid_run_stop`, `monid_balance`,
+  `monid_catalog`, `monid_whoami`) = 5,300 entries. Generators (categories
+  image-generation, image-enhancement, video-generation, video-enhancement, video-editing,
+  3d-generation, audio, music-generation, and the TTS/STT/speech-to-speech endpoints) are
+  `kind: media` with timeout 300,000 ms; everything else is `kind: tool`.
+
+**Naming.** Provider-prefixed, lowercase, ≤128 chars, stable across syncs, and unique by
+`(kind, local_name)` **and** registered `mcp_name` (host validation catches conflicts; the
+plugin must avoid them deterministically):
+
+- aimlapi media: `aimlapi_<flow>_<slug>` with `<flow>` ∈ `image_generate`, `image_edit`,
+  `video_generate`, `audio_generate`, `audio_preprocess`, `ocr`, `video_mask`;
+  aimlapi tools: `aimlapi_tools_<slug>` (frozen prefix; e.g.
+  `aimlapi_image_generate_flux_schnell`, `aimlapi_tools_accuweather_list_cities`).
+- fal: `fal_<slug(endpoint_id)>` (frozen algorithm: `/`, `.`, `_` → `_`, verified 0
+  collisions on 1,497 ids, max 66 chars; keep the full endpoint id, never strip `fal-ai/`).
+- openrouter: `or_image_<slug>`, `or_video_<slug>`, `or_3d_<slug>`, `or_rerank_<slug>`,
+  `or_tool_<slug>`, `or_video_get`.
+- monid: `monid_<provider>_<endpoint-slug>` (frozen; existing >128-char hash suffix kept).
+
+New slug rules (aimlapi media/openrouter): lowercase; keep `[a-z0-9.-]`; any other char
+(`/`, `:`, `_`, space, …) → `_`; collapse runs of `_`; trim leading/trailing `_`; truncate so
+the full name ≤ 100 chars. Preserve `.` and `-` distinctly (naive replacement collides
+aimlapi ids 47 times, e.g. `gemini-3.1-flash-lite-image` vs `gemini-3-1-flash-lite-image`).
+If a resulting `local_name` or its registered `mcp_name` collides with another entry in the
+descriptor, append `_<sha256_hex(kind + "|" + upstream_id)[..8]>` and re-check (deterministic
+hash fallback, no counters). Each provider's offline test asserts 0 collisions over the live
+id set and `<name>.chars().count() <= 128`.
+
+**Kind, tags, description.** `kind` is per the list above (host entry timeout and tool surface
+follow `kind`: `tool` → `tool_run_ms` 60 s, `media` → `media_ms` 300 s, unless the entry sets
+`timeout_ms`, D295). Tags: first `<provider>` (`aimlapi`/`fal`/`openrouter`/`monid`), then
+`media` or `tools`, then kind (`image`/`edit`/`video`/`audio`/`ocr`/`3d`/`mask`), upstream
+provider slug (≤6), capability/category, state tags (`schema_unavailable`, `realtime`,
+`training`, `retiring`, `free`). Host caps: ≤16 tags per entry, each ≤64 chars. Description:
+cleaned upstream description truncated to 900 chars (media) or 1,200 chars (tools) with the
+pinned upstream id and price text (e.g. `(model anthropic/claude-opus-5-6; $5/M input, …)` /
+`per call $0.013` / `from $0.001` / `unit price $0.000047 per result; requires max_cost_usd`
+for passthrough/unit/tiered tools); no marketing boilerplate beyond the first sentence.
+
+**Static baseline.** Static model tables and generic entries are the **no-snapshot
+fallback** only: a valid v2 snapshot wins the `(surface, declared_name)` and
+`(kind, local_name)` dedupe (aimlapi `merged_models` order is fixed: snapshot rows first,
+baseline fills absent keys); when the snapshot is absent/v1/malformed `describe()` returns a
+valid baseline descriptor (aimlapi 12 static models + 9 generic entries, openrouter 16 static
+models, fal 2 helpers, monid 8 static entries, no network). The 9 aimlapi generic entries,
+2 fal helpers, 8 monid control entries and `or_video_get` stay alongside per-model entries.
+
+**Why.** The person requirement: every media model and tool is its own Tools & media entry
+with its own flow and price, and every call records the specific model/entry for per-model /
+per-tool analytics. Generic entries remain the fallback for ad-hoc models, discovery and
+resume.
+
+**Cost.** Large catalogs: aimlapi 1,348 entries, fal 1,499, openrouter 133, monid 5,300 —
+all under `MAX_ENTRIES` 8,192; static baselines must no longer shadow live rows.
+
+**Refs.** D30, D66, D86, D147, D158–D159; `spec/data-shapes.md` §1, §9;
+`crates/provider-aimlapi/src/{lib,catalog}.rs`, `crates/provider-fal/src/lib.rs`,
+`crates/provider-openrouter/src/lib.rs`, `crates/provider-monid/src/catalog.rs`.
+
+**Tests.** Offline descriptor tests per provider: exact entry counts by kind, unique
+`(kind, local_name)` and `mcp_name` across the descriptor, naming/slug collision fixtures,
+generic entries present, baseline fallback valid when the snapshot is missing/v1/malformed,
+snapshot rows win the merged baseline; live sync tests assert the live counts (aimlapi
+371 media + 968 tools + 9 generic, fal 1,499, openrouter 133, monid 5,300).
+
+---
+
+### D292. Catalog snapshot schema v2: full-replacement sync, partial failure, sequential budget, v1 fallback
+
+*2026-12-27*
+
+**Decision.** Every dynamic plugin's `/data/catalog.json` snapshot moves to
+`schema_version: 2`: it stores everything `describe()` needs to build the full descriptor
+offline — `models` (declared_name, surface, capabilities, price, timeout_ms) and `entries`
+(kind, name, description, `input_schema`, `output_schema`, tags, price, timeout_ms) plus the
+provider-private invocation metadata (aimlapi: flow + pinned model id; fal: `endpoint_id`;
+openrouter: entry kind + upstream model id; monid: provider + endpoint + method/body_type +
+raw price) and `synced_at_ms`. Snapshot schema v1 (or malformed) is **invalid**: `describe()`
+falls back to the static baseline (D291) and never errors; the update/resync path replaces it
+with v2. `catalog_ttl_s` stays 86,400 s for all four providers. No WIT or contract change
+(contract stays 0.4.0).
+
+**Sync semantics (all four providers).** `sync()` is synchronous in the guest and fetches
+**sequentially** (no host parallel fetch, no WIT change); the host budget is raised to fit
+(D297): `sync_ms = 2,700,000` (45 min), `describe_ms = 30,000`, `cpu_budget_ms = 120,000`,
+`memory_mib = 512`. Measured worst-case sequential times and margins: aimlapi lists 3 s +
+968 tool inspects 424 s + 371 docsJson 70 s warm / 304 s cold ≈ 500–730 s (2.5–3.6× margin);
+fal catalog 10 s + 150 OpenAPI pages 185 s + rate-limited pricing ≤ ~150 s ≈ 345 s (5×);
+openrouter lists + 70 image endpoint fetches + 28 realtime detail fetches ≈ 17 s (100×);
+monid list 160 s + 5,292 inspects at 200/min ≈ 26.5 min ≈ 29.2 min (1.54× margin). ETag/
+If-None-Match reuse is not required in v0.6 (latency is per request; noted as future).
+
+- **Order**: fetch lists → build model rows and entry skeletons → fetch per-entry schemas and
+  prices → validate the built snapshot locally (counts, unique names/mcp_names, each
+  `input_schema` ≤ 16 KiB, each `name` ≤ 128) → write atomically (tmp + rename).
+- **Complete replacement**: a successful sync replaces the whole snapshot; removed upstream
+  models/tools disappear.
+- **Partial failure**: a failed primary list fetch (aimlapi models/tools lists, fal catalog
+  pages, openrouter `/models` or `/embeddings/models`, monid endpoint list) returns an error
+  and leaves the previous snapshot (host keeps the previous catalog, sets `sync_error`).
+  Per-item failures degrade that item and the sync still succeeds: schema fetch failure →
+  the provider's generic object schema + tag `schema_unavailable`; price fetch failure →
+  keep the previous snapshot's price for that id if present, else `rules: []`; openrouter
+  alpha/auth-gated lists (`/api/v1/tools`, `/api/alpha/realtime/models`, `/api/alpha/3d/models`)
+  missing/failing → that surface/entry set is omitted for this sync (retried next TTL).
+  monid: an inspect failure keeps the cached schema if present, else generic composite
+  schema + tag `schema_unavailable` (do not fail the sync).
+- **monid incremental schema cache**: the snapshot persists `schema_cache` keyed
+  `provider + endpoint`; a sync re-inspects only endpoints whose cache is missing or whose
+  list item fingerprint (`displayName`, `price`, `tags`, `categories` hash) changed, plus a
+  bounded refresh of ≤200 existing cached endpoints per sync. First sync hydrates all 5,292
+  schemas inside the 45-min budget; steady-state sync is the list (~160 s) plus a few dozen
+  inspects.
+- **No `USD`/price invention**: unknown stays `rules: []`.
+- **Describe**: parse the snapshot once and move owned strings into the descriptor (no
+  double tree/copies); 512 MiB guest memory covers a 16 MiB descriptor + serde tree.
+
+**Why.** v1 snapshots had no media entries, no per-entry schema, no entries' invocation
+metadata and no monid schema cache; v2 is the minimum to make `describe()` a pure read of the
+snapshot. A single long sync with adequate budget is preferred over staged hydration: the
+first catalog is complete immediately (monid's 45-min worst case is the accepted cost).
+
+**Cost.** `sync()` can hold a pooled instance up to 45 min (pool 64, sync concurrency 4);
+first monid sync is slow; WAL/ingest fixed in D298.
+
+**Refs.** D147, D155, D158–D159, D268; `spec/data-shapes.md` §2, §9;
+`crates/provider-aimlapi/src/catalog.rs`, `crates/provider-fal/src/lib.rs`,
+`crates/provider-openrouter/src/lib.rs`, `crates/provider-monid/src/catalog.rs`;
+`crates/shared/src/validate.rs`; `crates/catalog/src/refresh.rs`.
+
+**Tests.** Per provider: snapshot v2 round-trip; v1/malformed snapshot → baseline descriptor
+(no panic); atomic write; primary-list failure keeps the previous snapshot and returns an
+error; per-item schema failure yields generic schema + `schema_unavailable`; monid cache
+reuses unchanged schemas and re-inspects changed ones; live sync asserts wall time under
+`sync_ms`, exact counts and descriptor bytes.
+
+---
+
+### D293. Per-entry input schema: provider source, compaction allowlist, 16 KiB cap, fallback ladder
+
+*2026-12-27*
+
+**Decision.** Every per-model media entry and every per-tool entry carries its own
+`manifest.input_schema` — the model's or tool's actual request schema, compacted. Sources:
+
+| Provider | Source | Extraction |
+| --- | --- | --- |
+| aimlapi media | `GET https://api.aimlapi.com/docs-json?model=<id>&endpoint=<type>` per media `(type,id)` (371 docs, 1.73 MiB raw, no `$ref`) | take the single path's `post.requestBody.content["application/json"].schema`; remove `properties.model` and `"model"` from `required` recursively inside every `anyOf`/`oneOf` branch (27 router models have `model` without enum — remove by key); keep the root `anyOf` branches (they encode text-to-video vs image-to-video etc.); image-editing entries adapt file-object fields (`image`/`mask`/`markup`) to accept a URL or data-URI `string` or array of strings (D295) |
+| aimlapi tools | `POST https://tools.aimlapi.com/v1/tools/inspect {"tool":"<id>"}` (Bearer; 968 × top-level `input_schema`, total 1.10 MB, free) | take `input_schema` (an object schema); add runtime controls `max_cost_usd` (number; 199 tools require it — add a default 0.25 in the schema description when the tool is `requires_max_cost`), `idempotency_key`, `wait_ms`, `store_output`, `prefer`; tools whose own properties collide with a runtime name (`input` ×4, `prefer` ×1) use the nested envelope schema `{input: {<tool schema>}, max_cost_usd?, idempotency_key?, wait_ms?, store_output?, prefer?}` (D296) |
+| fal | `GET https://api.fal.ai/v1/models?limit=10&expand=openapi-3.0&cursor=…` (150 pages) | `openapi.paths["/<endpoint_id>"].post.requestBody.content["application/json"].schema`, inlining `$ref` from `components.schemas`; no POST body / `openapi.error` → provider generic object schema + tag `schema_unavailable` |
+| openrouter | no per-model JSON Schema endpoint: image entries from the model's `supported_parameters`; video/3D entries from the model object's `supported_resolutions`/`supported_aspect_ratios`/`supported_durations`/`frame_images`/`generate_audio`; rerank entries fixed `{query, documents[], top_n?, return_documents?}`; server tools from `GET /api/v1/tools` `input_schema` (MCP args) ; `or_video_get` fixed `{id}` | build an object schema `{type:"object", properties:{…}, required:["prompt"]}` from the declared parameters (enums per `supported_parameters` value lists; `prompt` required for image/video/3D); server tools copy `input_schema` verbatim (compacted) + optional `model` argument (default cheap tool model) |
+| monid | `POST https://api.monid.ai/v1/inspect {provider, endpoint}` (free, 200/min) | take `input` (`body`/`queryParams`/`pathParams` JSON Schemas) and wrap it with pinned `provider`/`endpoint` removed: when only one of body/queryParams/pathParams exists (126/150 sampled) flatten its properties to the top level; when 2–3 exist keep `{body?, queryParams?, pathParams?}`; always add optional controls `max_cost_usd`, `tag`, `wait_ms`; `bodyType` is always `json` |
+
+**Compaction rules (all providers).** Applied recursively to the request/input schema:
+
+- Allowed keywords only: `type`, `properties`, `required`, `enum`, `items`,
+  `additionalProperties`, `minimum`, `maximum`, `minLength`, `maxLength`, `minItems`,
+  `maxItems`, `default`, `anyOf`, `oneOf`, `allOf`, `const`, `nullable`, `format`, `pattern`,
+  `description`. Drop everything else (`title`, `example`, `examples`, `$schema`, `$id`,
+  `x-*`, `readOnly`, `deprecated`, `$defs`, `definitions`).
+- Resolve all `$ref` first (fal); any unresolvable `$ref` or non-object root → generic
+  fallback schema + tag `schema_unavailable`.
+- Remove the pinned target field (`model` for aimlapi media; `tool`/`provider`/`endpoint`
+  for tools; `model` for openrouter image/video; `endpoint_id` for fal) at every object level
+  and from `required`.
+- `description` truncated to 160 Unicode scalar values (no ellipsis).
+- Per-schema byte cap: **16 KiB (16,384 bytes) of compact JSON**, matching the host validation
+  cap `MAX_ENTRY_INPUT_SCHEMA_BYTES` (D297). Fallback ladder when the serialized schema
+  exceeds it: (1) compact with descriptions ≤160 chars; (2) drop all `description`; (3) drop
+  `default`/`format`/`pattern`/`min*`/`max*` (keep type/enum/required/items/anyOf/const);
+  (4) provider generic object schema `{"type":"object","additionalProperties":true}` plus
+  `description` naming the pinned id and tag `schema_unavailable`. Every provider asserts
+  every emitted schema is an object and ≤16 KiB in its unit tests.
+- Measured inputs: aimlapi media request schemas 1.06 MiB total (max 45,292 B raw; tight
+  25 KB total), tool `input_schema` 1.10 MiB total (max 10,396 B); fal inlined inputs 4.42
+  MiB (median 2,430 B, p95 8,078 B, max 35,567 B; 3.59 MiB with 160-char descriptions);
+  monid compacted `input` ~1.37 KB avg (max 19,645 B), wrapped ~1.8 KB avg. With the 16 KiB
+  cap the emitted totals are: aimlapi ≤ ~1.6 MiB, fal ≤ ~4.0 MiB, monid ≤ ~9–10 MiB
+  (descriptor totals D293/D297), all within `MAX_DESCRIPTOR_BYTES` 64 MiB (D297).
+
+**Why.** The schema is the entry's "flow": an agent must see the model's/tool's actual
+parameters (not one generic `{properties:{}}` and a `fal_schema`/`monid_inspect` detour). The
+allowlist keeps descriptions (tool-calling quality) while cutting ~70% of bytes; the host
+cap bounds a single pathological schema and names the offending entry.
+
+**Cost.** Schema material is the dominant descriptor share (monid ~10 MiB, fal ~4 MiB); a
+few >16 KiB provider schemas degrade to the generic schema and `schema_unavailable` (still
+listed and invocable via the pinned target). Output schemas are omitted on fal (would add
+0.89 MiB) and only copied for the 5 aimlapi curated tools and openrouter server tools.
+
+**Refs.** D66, D86, D147, D148; `spec/provider-contract.md` (descriptor validation, 16 KiB
+entry schema cap); `spec/data-shapes.md` §1, §9; provider `catalog.rs`/`lib.rs`.
+
+**Tests.** Per provider: compaction unit fixtures (pinned field removed at every level incl.
+`anyOf` branches, `$ref` inlined, keywords allowlisted, description truncated at 160, caps
+and each fallback step triggered by a synthetic oversized schema, every emitted schema ≤
+16 KiB and an object); live sync asserts schema totals, sample spot checks (aimlapi
+`web/search` tool has `query`/`max_results`/`include_domains` and no `model` property; a
+video entry keeps `anyOf`), and the descriptor byte totals.

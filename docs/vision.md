@@ -67,8 +67,8 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   budget, memory limit). Plugins compose: a plugin declares dependencies and calls their
   entries/models through the host (`call-plugin`), so combo plugins sit above single
   providers (D148, D151). The aimlapi plugin ships in this repository and installs at boot
-  from `[plugins] default`; the other eight providers (openrouter, fal, monid, hirebase,
-  atomic-mail, atomic-mail-agentic, jev, jobs) live in the default registry repo
+  from `[plugins] default`; the other seven plugins (openrouter, fal, monid, hirebase,
+  atomic-mail-agentic, jev, jobs) live in the default registry repo
   `aimlapi/atomic-router-plugins` (D260–D262, D273) and install on demand through the
   registry, the Admin UI Discover tab or `[plugins] default`, plus a one-liner
   `install.sh` (D152).
@@ -85,7 +85,8 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   with `state`/`iss` checks, opens the browser, receives the loopback callback on the
   admin listener, refreshes single-flight with rotation and injects the access token into
   the plugin's settings snapshot (`get_setting("oauth")`). Tokens live in SQLite (0600)
-  and are never shown. `atomic-mail-agentic` is the first OAuth plugin (D273).
+  and are never shown. `atomic-mail-agentic` is the only Atomic Mail OAuth plugin
+  (D273, D301).
 - **Same-name models form a price-sorted fallback chain (D14, D18, D62).** Bare names; the
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
   first (plugin rate rules, operator-editable); fail over before the response starts;
@@ -183,8 +184,8 @@ The same picture, as the best-effort system-context layer:
 - **An app embeds or transcribes.** It calls `/v1/embeddings` or `/v1/audio/transcriptions`;
   a provider module that declares an embedding or audio model answers in the OpenAI shape (D36).
 - **An app generates an image.** It calls `POST /v1/images/generations` (OpenAI Images
-  shape); the router resolves `model` to the catalog media entry (`image_generate` on
-  fal/aimlapi), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
+  shape); the router resolves `model` to the catalog media entry (`aimlapi_image_generate_flux_schnell`
+  on aimlapi, `fal_fal-ai_flux_schnell` on fal), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
   the output URL/metadata on the record (`media_output`) for the admin UI preview (D143).
 - **An agent edits the router.** `admin_plugins_install`, `admin_settings_set`,
   `admin_aliases_set` … are MCP admin tools — the same 39 operations as `/api/v1/admin` (D37,
@@ -214,7 +215,9 @@ The same picture, as the best-effort system-context layer:
    MCP `search_tool`; skills (D15, D36, D70, D41).
 7. **Plugins from GitHub releases or a local file, strongly isolated.** (D29, D31, D40).
 8. **Scale without a fixed endpoint list.** Plugins add tools and media without a fixed
-   endpoint list; their catalogs sync from the provider (dynamic by default, D147);
+   endpoint list; their catalogs sync from the provider (dynamic by default, D147) and
+   expose the provider's full catalog — every model as a standardized `Model` row, every
+   media model and tool as its own entry with its own schema and price (D290–D294);
    `search_tool` searches them (FTS5 in v1, D27, D28, D70).
 9. **Docs live with the code.** ADRs, dated research, vision, architecture — with diagrams as
    a best-effort reading aid kept current (D51).

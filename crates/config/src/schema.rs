@@ -118,8 +118,12 @@ impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
             default: vec![
-                "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm"
-                    .to_string(),
+                concat!(
+                    "github:aimlapi/atomic-router:v",
+                    env!("CARGO_PKG_VERSION"),
+                    ":atomic_router_provider_aimlapi.wasm"
+                )
+                .to_string(),
             ],
         }
     }
@@ -222,9 +226,9 @@ impl Default for TimeoutsConfig {
             embedding_ms: 30000,
             realtime_idle_s: 300,
             realtime_max_s: 3600,
-            describe_ms: 5000,
+            describe_ms: 30000,
             install_ms: 30000,
-            sync_ms: 180000,
+            sync_ms: 2700000,
             registry_sync_ms: 15000,
             connect_ms: 10000,
             allow_request_override: false,
@@ -319,8 +323,8 @@ impl Default for LimitsConfig {
             max_plugin_bytes: 67108864,
             telemetry_queue: 1024,
             tool_rounds: 5,
-            cpu_budget_ms: 5000,
-            memory_mib: 256,
+            cpu_budget_ms: 120000,
+            memory_mib: 512,
             refresh_min_interval_ms: 10000,
             catalog_check_interval_s: 60,
             rate_limit_rpm: 0,
@@ -1574,7 +1578,7 @@ mod tests {
     #[test]
     fn sync_and_merge_max_defaults_and_validation() {
         let config = Config::default();
-        assert_eq!(config.timeouts.sync_ms, 180000);
+        assert_eq!(config.timeouts.sync_ms, 2700000);
         assert_eq!(config.limits.catalog_check_interval_s, 60);
         assert_eq!(config.tools.merge_max, 32);
         let parsed = parse_toml(
@@ -1607,7 +1611,11 @@ mod tests {
     #[test]
     fn default_plugin_list_is_only_the_aimlapi_plugin() {
         let config = parse_toml(DEFAULT_CONFIG).unwrap();
-        let expected = ["github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm"];
+        let expected = [concat!(
+            "github:aimlapi/atomic-router:v",
+            env!("CARGO_PKG_VERSION"),
+            ":atomic_router_provider_aimlapi.wasm"
+        )];
         assert_eq!(config.plugins.default, expected);
         assert_eq!(config.plugins.default, PluginsConfig::default().default);
     }
@@ -1702,12 +1710,15 @@ mod tests {
         assert_eq!(t.embedding_ms, 30000);
         assert_eq!(t.realtime_idle_s, 300);
         assert_eq!(t.realtime_max_s, 3600);
-        assert_eq!(t.describe_ms, 5000);
+        assert_eq!(t.describe_ms, 30000);
         assert_eq!(t.install_ms, 30000);
-        assert_eq!(t.sync_ms, 180000);
+        assert_eq!(t.sync_ms, 2700000);
         assert_eq!(t.connect_ms, 10000);
         assert!(!t.allow_request_override);
         assert_eq!(config.timeouts, TimeoutsConfig::default());
+        // D297: limits defaults for 5,000-entry catalogs.
+        assert_eq!(config.limits.cpu_budget_ms, 120000);
+        assert_eq!(config.limits.memory_mib, 512);
     }
 
     #[test]

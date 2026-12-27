@@ -14,7 +14,7 @@ exposing beyond loopback, Docker, backups, logs) are in
 | Listener | Default | What it serves |
 | --- | --- | --- |
 | data plane | `http://127.0.0.1:8787` | `/v1/chat/completions`, `/v1/responses`, `/v1/messages`, `/v1/embeddings`, `/v1/audio/speech`, `/v1/audio/transcriptions`, `/v1/decisions`, `/v1/images/generations`, `/v1/realtime`, `/v1/models`; `/healthz`, `/readyz` |
-| MCP plane | `http://127.0.0.1:8788/mcp` | Streamable HTTP MCP (revision 2026-07-28, POST only — `GET /mcp` is 405 `Allow: POST`): catalog tools and media, `search_tool`, the 39 `admin_*` tools, skills, `instructions`; `/healthz`, `/readyz` |
+| MCP plane | `http://127.0.0.1:8788/mcp` | Streamable HTTP MCP (revision 2026-07-28, POST only — `GET /mcp` is 405 `Allow: POST`): catalog tools and media, `search_tool`, the 40 `admin_*` tools, skills, `instructions`; `/healthz`, `/readyz` |
 | admin plane | `http://127.0.0.1:8789/` | embedded admin UI; REST `/api/v1/admin/*` (bearer token); `/healthz`, `/readyz`, `/metrics` |
 
 Ports and paths live in `~/.atomic-router/config.toml` (defaults in
@@ -46,7 +46,7 @@ reports the flag and `client_key.note` states both planes.
 `~/.atomic-router/admin.token`, mode 0600). The admin UI asks for it at login. The
 `admin_*` MCP tools need no admin token — anything that can reach `/mcp` can call them
 unless `[mcp] require_token = true`, in which case a configured data token (which still
-grants all 39 admin tools) is required.
+grants all 40 admin tools) is required.
 
 **Where to get the exact URLs and snippets.**
 
@@ -342,7 +342,7 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `price` (`{currency, rules}`) and `sort_price` (USD per canonical call) so you can pick
   the cheapest entry (`admin_tools_search` returns the same fields).
 - `tools/call` with `{"name": "<name>", "arguments": {...}}` runs the entry.
-- `tools/list` lists `search_tool` first, then the 39 `admin_*` tools sorted by name,
+- `tools/list` lists `search_tool` first, then the 40 `admin_*` tools sorted by name,
   then every catalog tool ordered by `mcp_name`, paginated 100 per page with the cursor
   being the last tool name of the page (large dynamic catalogs such as monid's ~5,300
   endpoints are many pages — use `search_tool` to pick one). Catalogs are dynamic:
@@ -376,7 +376,7 @@ and the chat `tools` merge return the **registered** name. `tools/call` (and
 `/v1/images/generations`) resolves, in order: the exact (or normalized) registered name,
 then a provider-qualified `<short>:<local_name>` (or `<plugin_key>:<local_name>`), where
 `short` is the `local:<stem>` stem or the GitHub asset stem without `.wasm` and without
-`atomic_router_provider_` — e.g. `fal:image_generate` resolves unambiguously — then the
+`atomic_router_provider_` — e.g. `fal:fal_fal-ai_flux_schnell` resolves unambiguously — then the
 declared plugin-local name (`hirebase_estimate`, `monid_run`, `arxiv_search`) when exactly
 one installed entry has it. Ambiguous candidates are ranked priced/curated first
 (cheapest first), and the error lists them plus a resolvable example; an unknown name
@@ -410,12 +410,11 @@ changed content is `invalid_request`, D229). See [`keys-needed.md`](./keys-neede
 ## 6. Images and fal media entries
 
 `POST /v1/images/generations` accepts the OpenAI Images shape
-`{"model": "fal:image_generate", "prompt": "…", "n": 1, "size": "1024x1024", "response_format": "url"}`
+`{"model": "fal_fal-ai_flux_schnell", "prompt": "…", "n": 1, "size": "1024x1024", "response_format": "url"}`
 and maps it onto the catalog media entry named by `model` (registered `mcp_name`,
-provider-qualified `<short>:<local_name>` such as `fal:image_generate`, or a unique
-declared name; one lazy catalog refresh on a miss). `image_generate` is declared by more
-than one plugin (aimlapi + fal), so on a default install the qualified example resolves
-unambiguously — an ambiguous name returns the priced-first candidates and a resolvable
+provider-qualified `<short>:<local_name>` such as `fal_fal-ai_flux_schnell`, or a unique
+declared name; one lazy catalog refresh on a miss). Per-model entries (`fal_fal-ai_flux_schnell`, `aimlapi_image_generate_flux_schnell`, …) are
+plugin-local; an ambiguous name returns the priced-first candidates and a resolvable
 example (D201):
 `n` → `n`/`num_images` (whichever the entry schema declares, bounded by its schema
 `maximum` when present; default 10 for `n` / 4 for `num_images`), `size` → `image_size`
@@ -428,39 +427,35 @@ example (D201):
 ```sh
 curl -sS http://127.0.0.1:8787/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"fal:image_generate","prompt":"a red bicycle on a white background","size":"1024x1024"}'
+  -d '{"model":"fal_fal-ai_flux_schnell","prompt":"a red bicycle on a white background","size":"1024x1024"}'
 ```
 
-The fal plugin (`aimlapi/atomic-router-plugins` `crates/provider-fal`) is media-only: the eight curated `media` entries
-below with static per-call price estimates, plus the full endpoint catalog synced from
-`api.fal.ai/v1/models` (about 1,500 endpoints) as `fal_<endpoint>` media entries with
-unknown price (`rules: []`), fal.ai pricing prose in the description when available, and
-a `fal_schema` helper for per-endpoint input schemas. Settings `api_base_url` (default
+The fal plugin (`aimlapi/atomic-router-plugins` `crates/provider-fal`) exposes the full
+endpoint catalog synced from `api.fal.ai/v1/models`: 1,497 per-model entries named
+`fal_<slug(endpoint_id)>` (e.g. `fal_fal-ai_flux_schnell`; 62 `tool`, 1,435 `media`; they
+are entries, 0 `Model` rows), each with a compacted input schema (1,465 own schemas; 32
+fall back to a generic schema tagged `schema_unavailable`), per-entry `timeout_ms` by
+category (60 s tool, 120 s speech/realtime, 180 s image/text/audio, 300 s
+3D/audio-to-video, 900 s video) and a listed unit price + `usd 1/1` (1,447 priced, 50
+unpriced with empty rules; the old 7 curated generative entries are retired, `fal_schema`
+is kept; `video_get` is superseded by `fal_request_get`). Helpers: `fal_schema` (free,
+fetch a model's Queue OpenAPI input schema) and `fal_request_get` (free read of a queued
+job by `request_id`). Entries poll the queue inside `timeout_ms − 30 s`; a 504 carries
+`request_id`/`status_url`/`response_url`. Settings `api_base_url` (default
 `https://api.fal.ai`) and `fal_base_url` (default `https://fal.ai`) point the listing and
 schema/pricing calls at overrides; hosts are `queue.fal.run`, `api.fal.ai`, `fal.ai`.
 Effective `price` and `sort_price` are in `search_tool`, `admin_tools_search` and the
 admin UI Tools page; operator overrides work like any entry. Unknown price means cost 0
 from rules unless the plugin reports `measures.usd`; `sort_price` sentinel 1e30.
 
-| fal entry | What it does | Estimate / call |
-| --- | --- | --- |
-| `image_generate` | Text → image (`fal-ai/flux/schnell`), `prompt`; `image_size`, `num_images` (1..4) | $0.003 (1 MP minimum) |
-| `image_edit` | Text + `image_url` → edited image (`ideogram/v4.6/edit`) | $0.06 |
-| `video_generate` | Text → video, polls the queue (`fal-ai/pixverse/v6/text-to-video`); on timeout call `video_get` with the id | $0.225 (5 s, 720p, no audio) |
-| `video_get` | Free read of a queued video job by `id` | free |
-| `audio_tts` | Text → speech (`heygen/heygen-voice/turbo`) | $0.004 (1,000 chars) |
-| `audio_stt` | Audio URL → text (`fal-ai/cohere-transcribe`) | $0.004167 (60 s clip) |
-| `upscale` | Image URL → upscaled image (`fal-ai/esrgan`) | $0.000575 |
-| `background_remove` | Image URL → background removed (`fal-ai/imageutils/rembg`) | $0.000575 |
-
 ## 7. Plugins and keys
 
 Every provider is served by one sandboxed WebAssembly plugin (provider module)
 (`atomic-router:provider@0.4.0`) carrying its connector, models, tools, media, skills,
 prices, settings, dependencies and host allowlist. One plugin (`aimlapi`) lives in this
-repository and installs from the GitHub id in `[plugins] default`; the other eight
-(`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`, `jev`, `jobs`,
-`atomic-mail-agentic`) live in the default plugin registry `github:aimlapi/atomic-router-plugins`
+repository and installs from the GitHub id in `[plugins] default`; the other seven
+(`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail-agentic`, `jev`, `jobs`) live in
+the default plugin registry `github:aimlapi/atomic-router-plugins`
 and are installed on demand through `registry:<id>` or the Admin UI Discover tab —
 see [`plugins.md`](./plugins.md) and [`registry.md`](./registry.md).
 
@@ -511,7 +506,7 @@ by its relative path before the `index.html` fallback. Static assets need no tok
 in with the token from `<managed_dir>/admin.token`. Unknown `/api/...` paths stay JSON
 404/405 and are never swallowed by the SPA fallback.
 
-**Thirty-nine** admin operations, available both as REST under `/api/v1/admin` (bearer
+**Forty** admin operations, available both as REST under `/api/v1/admin` (bearer
 token) and as MCP `admin_*` tools (no admin token; any key unless `[mcp] require_token =
 true`, then a configured data token) with the same JSON bodies and responses:
 `admin_plugins_list`, `admin_plugins_get`, `admin_plugins_install`,
@@ -519,7 +514,14 @@ true`, then a configured data token) with the same JSON bodies and responses:
 `admin_settings_set`; `admin_aliases_list`, `admin_aliases_set`, `admin_aliases_remove`;
 `admin_models_list`, `admin_models_set_price`, `admin_models_reset_price`;
 `admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`,
-`admin_tools_reset_price`; `admin_records_list`, `admin_records_get`;
+`admin_tools_reset_price` (`admin_tools_list` is paged/summarised: `limit` 1..=500
+(default 100), `cursor` (keyset `mcp_name`, or the numeric offset when `q` is set),
+`fields=summary|full`, `q` (FTS, paged with the real match count), `kind=tool|media`,
+`plugin=<plugin id/key/short ref>`, `price_source=plugin|operator`, `name=<exact mcp_name>`
+→ `{items, next_cursor, total}`; `admin_models_list` returns
+all models (the Models page slices 100 rows client-side); `admin_plugins_get` takes
+`descriptor=full|summary|none`; D299);
+`admin_records_list`, `admin_records_get`;
 `admin_connect_info` (`GET /api/v1/admin/connect`); `admin_update_info`,
 `admin_update_check`, `admin_update_apply`, `admin_update_ignore` (§14);
 `admin_analytics_query` (`GET /api/v1/admin/analytics`, §15);
@@ -529,7 +531,7 @@ true`, then a configured data token) with the same JSON bodies and responses:
 `admin_registries_remove`, `admin_registries_sync`, `admin_registries_plugins`
 ([`registry.md`](./registry.md#admin-ops));
 `admin_plugin_oauth_start`, `admin_plugin_oauth_status`, `admin_plugin_oauth_complete`,
-`admin_plugin_oauth_disconnect` (§17). Anonymous usage telemetry is design-only in v0.5.0
+`admin_plugin_oauth_disconnect`, `admin_plugin_oauth_cancel` (§17, D336). Anonymous usage telemetry is design-only in v0.6.0
 (no `admin_telemetry_*` ops; §16, D255). Lists are `{"items": [...]}`; `SearchItem`
 carries `price` and `sort_price`; `Record` carries `media_output` and `entry` (the
 plugin-local tool name for `kind = "mcp_tool"` rows, `null` otherwise, D208); errors are
@@ -548,7 +550,7 @@ that cannot be read or is not a wasm component is a 400 `invalid_request` (`deta
 **Anything that can reach `/mcp` can call all `admin_*` tools** — treat `/mcp` as admin
 access; the bearer token only gates REST, and `[mcp] require_token = true` (with
 `[auth] data_tokens`) requires a configured data token on every `/mcp` request (that token
-still grants all 39 admin tools). `admin_settings_list` returns secret values
+still grants all 40 admin tools). `admin_settings_list` returns secret values
 masked `"••••"` (`null` when unset); `reveal=true` returns plaintext only over REST, or
 over MCP with the admin bearer on the request or `[mcp] reveal_secrets = true`.
 
@@ -575,7 +577,11 @@ URLs/metadata (`media_output`).
 
 Every model and tool has operator-editable prices (`admin_models_set_price`,
 `admin_tools_set_price`, or the admin UI); `GET /v1/models?include=pricing` publishes
-effective per-million-token rates. `[limits] budget_usd` + `budget_period`
+effective per-million-token rates. When the effective price has a `usd` rule and an
+attempt reports `measures.usd` (even 0), only the `usd` rule is billed (`usd × rate /
+per`; no `calls` + `usd` double count, D294); otherwise cost is Σ over all matching
+rules. `sort_price` for tool/media rows uses `calls` rules first, else a `usd` rule's
+`rate / per` (1e30 sentinel when neither matches). `[limits] budget_usd` + `budget_period`
 (`day`/`month`/`total`, 0 = unlimited) returns 429 `budget_exceeded` before upstream
 spend, after the model is validated; MCP catalog `tools/call` entries enforce the same
 cap (tool error `code = budget_exceeded`; admin ops and `search_tool` are free, D215);
@@ -624,7 +630,7 @@ Read `skill://router/atomic-router-security/SKILL.md` before sending email or up
 resume, and [`spec/security.md`](../spec/security.md) for the threat model. In brief:
 
 - **Any-key loopback.** Data and MCP accept any key or none; anything that can reach
-  `/mcp` can call all 39 admin tools (read settings masked, or plaintext with the admin
+  `/mcp` can call all 40 admin tools (read settings masked, or plaintext with the admin
   bearer / `reveal_secrets`, and change configuration). A LAN MCP bind exposes them to
   the network. Bind loopback (default), or set `[auth] data_tokens`, `[mcp]
   require_token = true`, `[mcp] allowed_hosts`, `[limits] rate_limit_rpm` and
@@ -651,13 +657,14 @@ resume, and [`spec/security.md`](../spec/security.md) for the threat model. In b
   port unless one is given, and `https://`/`http://`/`ws://`/`wss://` entries require that
   scheme, D225; response bodies capped at 64 MiB while streaming, stream channels hold 64
   chunks, nested streams cap at 64 MiB, guest logs 8 KiB, `cpu_budget_ms` cumulative per
-  invocation, 256 MiB linear memory with table/instance limits, deadlines, D223/D224); a
+  invocation (120 s; D297), 512 MiB linear memory with table/instance limits, deadlines,
+  D223/D224, D297); a
   combo plugin inherits its dependencies' trust (D148) and key-form cross-repo
   dependencies resolve via `/releases/latest`. GitHub asset fetches are size-capped while
   streaming (D228).
 - **What leaves the machine.** Prompts, inputs and images go to the provider whose plugin
-  serves the request (aimlapi, openrouter, fal, monid, hirebase, atomic-mail,
-  atomic-mail-agentic, jev).
+  serves the request (aimlapi, openrouter, fal, monid, hirebase, atomic-mail-agentic,
+  jev).
   Dynamic catalogs fetch model/tool lists from the provider (fal and openrouter listing
   endpoints are unauthenticated). Sending mail is an external side effect — confirm
   recipient, subject, body and attachment first (`jobs` requires `confirm: true` with
@@ -714,7 +721,7 @@ proxies forward the bytes.
 | `connect_ms` | 10000 | upstream `http-fetch` connect timeout |
 | `decision_ms` / `embedding_ms` / `audio_ms` | 30000 / 30000 / 300000 | complete-only surfaces |
 | `realtime_idle_s` / `realtime_max_s` | 300 / 3600 | realtime session |
-| `describe_ms` / `install_ms` / `sync_ms` | 5000 / 30000 / 180000 | plugin lifecycle |
+| `describe_ms` / `install_ms` / `sync_ms` | 30000 / 30000 / 2700000 (45 min) | plugin lifecycle; the CPU tick budget for describe/sync is `max(cpu_budget_ms, deadline)` (D297) |
 | `registry_sync_ms` | 15000 | one plugin registry index fetch (`1000..=120000`; §14 Plugin updates) |
 | `allow_request_override` | false | opt-in per-request timeout headers |
 
@@ -823,7 +830,7 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8789/api/v1/
   whose source is this repo's previous release tag
   (`github:aimlapi/atomic-router:v<old>:<asset>`) is reinstalled from the new tag right
   after the binary comes back (a plugin built for the old 0.3.0 contract is incompatible
-  with the v0.5.0 host's `atomic-router:provider@0.4.0` contract and is refreshed this
+  with the v0.6.0 host's `atomic-router:provider@0.4.0` contract and is refreshed this
   way); a failure is
   recorded as `plugin_error` and never rolls the binary back.
 - `[update] enabled = false` disables checks and downloads, and `POST /update/apply`
@@ -936,7 +943,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8789/api/v1/admin/a
 
 ## 16. Telemetry (planned, D255)
 
-**No telemetry is sent in v0.5.0.** Anonymous usage telemetry is design-only (D255):
+**No telemetry is sent in v0.6.0.** Anonymous usage telemetry is design-only (D255):
 there is no client, no endpoint, no `[telemetry]` usage keys and no admin ops yet. The
 planned design sends one anonymous snapshot a day (`atomic_router.usage/1`, ≤ 2 KiB:
 version, OS/arch, run mode, request/error counts, surface and feature booleans — no
@@ -959,11 +966,15 @@ authorization server metadata), dynamic client registration (RFC 7591), PKCE S25
 `GET /oauth/callback` on the admin listener, refreshes access tokens single-flight with
 rotation, and revokes best-effort on disconnect. The guest simply calls
 `get_setting("oauth")` and receives the current access token (the host injects it into the
-settings snapshot); with no grant or after `needs_reauth` the setting is absent and the
-guest returns `missing_setting` `oauth`.
+settings snapshot); with no grant, an expired token that cannot be refreshed, or after
+`needs_reauth` the setting is absent and the guest returns `missing_setting` `oauth`. A
+required `kind: "oauth"` setting does not block catalog sync: monid/fal/openrouter/aimlapi
+`sync()` run keyless against public lists, and `atomic-mail-agentic`'s guest `sync()`
+without a token is a no-op ok; connecting wakes the sync loop (D300).
 
 - **Connect**: admin UI (plugin → Settings → OAuth control → Connect) or
-  `admin_plugin_oauth_start` (`POST /api/v1/admin/plugins/{id}/oauth/start`, MCP
+  `admin_plugin_oauth_start` (a successful connect wakes the catalog sync so OAuth plugins
+  populate their entries; D300) (`POST /api/v1/admin/plugins/{id}/oauth/start`, MCP
   `admin_plugin_oauth_start`) with `{"flow": "authorization_code"|"device_code"|"client_credentials",
   "open_browser": true, "scopes": [...]}`. The authorization URL is always returned;
   `browser_opened` says whether the router launched the default browser.
@@ -979,13 +990,24 @@ guest returns `missing_setting` `oauth`.
   expiry repeats the grant.
 - **Status**: `admin_plugin_oauth_status` (`GET /plugins/{id}/oauth`) →
   `{configured, connected, status, scope?, token_type?, expires_at?, connected_at?, issuer?,
-  client_id?, redirect_uri?, last_error?, flow?}` — never tokens.
+  client_id?, redirect_uri?, last_error?, flow?}` — never tokens. Polls are lock-free; an
+  expired access token is refreshed single-flight on read or reported `expired` /
+  `needs_reauth` with `last_error` (never `connected`); an expired pending flow falls
+  through to a still-connected grant (D300). A pending reconnect flow over a valid grant
+  reports `connected: true` with `status: "pending"` and `flow` (D336), so the UI keeps
+  Disconnect available and can cancel the flow.
 - **Refresh / reconnect**: before every guest call the host refreshes when
   `expires_at - now <= refresh_skew_s` (default 60 s) and persists the rotated refresh
-  token immediately; `invalid_grant`/`invalid_client` marks `needs_reauth` and the UI/next
-  call asks to Connect again (the stored client registration is reused). Step-up
+  token immediately; `invalid_grant`/`invalid_client`/401 marks `needs_reauth` and the
+  UI/next call asks to Connect again (the stored client registration is reused); a
+  transient refresh failure keeps the grant, persists `last_error` and reports `expired`
+  until the next refresh succeeds (D300). Step-up
   (`insufficient_scope`) passes through as a `provider_error` (403) and the UI keeps the
   Reconnect control available (no auto step-up; Q90).
+- **Cancel**: `admin_plugin_oauth_cancel` (`POST /plugins/{id}/oauth/cancel`, body `{}`,
+  idempotent `{cancelled: bool}`) cancels pending flows without touching an existing grant
+  (D336); the admin UI shows a Cancel button while a flow is pending — a misclicked
+  Reconnect does not lock the control for `flow_timeout_s`.
 - **Disconnect**: `admin_plugin_oauth_disconnect` (`DELETE /plugins/{id}/oauth`, idempotent
   `{removed: bool}`) revokes at `revocation_endpoint` (best effort) and deletes the grant
   and pending flows.

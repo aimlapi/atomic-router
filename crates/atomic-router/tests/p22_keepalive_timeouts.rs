@@ -124,6 +124,23 @@ async fn wait_for_request(h: &Harness, id: &str) -> (Value, Vec<Value>) {
     }
 }
 
+fn approx_value(actual: &Value, expected: f64) {
+    let value = actual
+        .as_f64()
+        .unwrap_or_else(|| panic!("not a number: {actual}"));
+    assert!(
+        (value - expected).abs() <= 1e-12 + expected.abs() * 1e-9,
+        "expected {expected}, got {value}"
+    );
+}
+
+fn attempt_usage_value(attempt: &Value) -> Value {
+    match attempt["usage"].as_str() {
+        Some(text) => serde_json::from_str(text).unwrap_or(Value::Null),
+        None => attempt["usage"].clone(),
+    }
+}
+
 fn header_str(response: &reqwest::Response, name: &str) -> Option<String> {
     response
         .headers()
@@ -974,4 +991,145 @@ async fn p22_nonstream_ms_deadline_three_envelopes() {
             .unwrap();
         assert_eq!(response.status(), 200, "{path}");
     }
+}
+
+#[tokio::test]
+async fn p22_audio_tts_audio_ms_timeout_and_usd_authoritative_cost() {
+    // `/v1/audio/speech` (TTS, including aimlapi's `/v1/tts` path) is bound by `audio_ms`,
+    // not `media_ms`; a slow audio_tts upstream times out with `deadline: audio_ms`.
+    let h = Harness::start_with("[timeouts]\nkeepalive_ms = 0\naudio_ms = 150\nmedia_ms = 30000\n");
+    let plugin = install_plugin(&h, "ttst", "ttst1").await;
+    configure_plugin(&h, &plugin, "ok").await;
+    support::set_surface_delay("ttst1", "audio_tts", Duration::from_millis(700));
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/audio/speech"))
+        .json(&json!({
+            "model": "test-tts",
+            "input": "hi",
+            "voice": "alloy",
+            "response_format": "wav",
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status().as_u16();
+    let request_id = header_str(&response, "x-request-id").expect("X-Request-Id");
+    let body: Value = response.json().await.unwrap_or(Value::Null);
+    assert_eq!(status, 504, "{body}");
+    assert_eq!(body["error"]["code"], "timeout", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("audio_ms"),
+        "{body}"
+    );
+    let (request, attempts) = wait_for_request(&h, &request_id).await;
+    assert_eq!(request["status"], "error");
+    assert_eq!(attempts[0]["status"], "timeout");
+
+    // `usd` is authoritative (D294): a model row priced `seconds + usd` that reports
+    // `{seconds, usd}` bills the actual `usd` only, no seconds+usd double count.
+    support::set_surface_delay("ttst1", "audio_tts", Duration::ZERO);
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::PUT,
+        &format!("/models/{}/audio_tts/test-tts/price", pid(&plugin)),
+        Some(json!({
+            "price": {
+                "currency": "USD",
+                "rules": [
+                    {"measure": "seconds", "rate": 0.00009, "per": 1.0},
+                    {"measure": "usd", "rate": 1.0, "per": 1.0}
+                ]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    support::script_surface(
+        "ttst1",
+        "audio_tts",
+        json!({
+            "schema": "atomic-router.audio_tts.response/v1",
+            "audio_base64": "aGVsbG8=",
+            "mime": "audio/wav",
+            "usage": {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cached_input_tokens": 0,
+                "measures": {"seconds": 1.5, "usd": 0.00003}
+            }
+        })
+        .to_string(),
+    );
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/audio/speech"))
+        .json(&json!({
+            "model": "test-tts",
+            "input": "hi",
+            "voice": "alloy",
+            "response_format": "wav",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let request_id = header_str(&response, "x-request-id").expect("X-Request-Id");
+    let _ = response.bytes().await.unwrap();
+    let (request, attempts) = wait_for_request(&h, &request_id).await;
+    approx_value(&request["cost_usd"], 0.00003);
+    approx_value(&attempts[0]["cost_usd"], 0.00003);
+    approx_value(
+        &attempt_usage_value(&attempts[0])["measures"]["usd"],
+        0.00003,
+    );
+    approx_value(
+        &attempt_usage_value(&attempts[0])["measures"]["seconds"],
+        1.5,
+    );
+
+    // A media entry priced `[calls, usd]` that reports `{calls: 1, usd: 0.003}` bills the
+    // actual `usd` only (`calls` is not charged on top).
+    let (status, body) = admin_request(
+        &h,
+        reqwest::Method::PUT,
+        &format!("/tools/{}/media/image/price", pid(&plugin)),
+        Some(json!({
+            "price": {
+                "currency": "USD",
+                "rules": [
+                    {"measure": "calls", "rate": 0.01, "per": 1.0},
+                    {"measure": "usd", "rate": 1.0, "per": 1.0}
+                ]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    support::script_surface(
+        "ttst1",
+        "media",
+        json!({
+            "schema": "atomic-router.opaque.response/v1",
+            "content": [{"type": "text", "text": json!({
+                "images": [{"url": "https://example.test/x.jpg", "width": 1, "height": 1, "content_type": "image/jpeg"}]
+            }).to_string()}],
+            "is_error": false,
+            "usage": {"measures": {"calls": 1, "usd": 0.003}}
+        })
+        .to_string(),
+    );
+    let response = reqwest::Client::new()
+        .post(h.data_url("/v1/images/generations"))
+        .json(&json!({"model": "local_ttst__image", "prompt": "x"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 200);
+    let request_id = header_str(&response, "x-request-id").expect("X-Request-Id");
+    let _ = response.bytes().await.unwrap();
+    let (request, attempts) = wait_for_request(&h, &request_id).await;
+    approx_value(&request["cost_usd"], 0.003);
+    approx_value(&attempts[0]["cost_usd"], 0.003);
 }

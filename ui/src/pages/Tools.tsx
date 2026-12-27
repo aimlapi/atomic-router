@@ -1,56 +1,146 @@
-import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
+import { For, Show, createMemo, createResource, createSignal, onCleanup } from 'solid-js';
 import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { PriceEditorDialog } from '../components/PriceEditor';
 import { Badge, Button, DataTable, Dialog, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
 import { adminApi, errorText } from '../lib/api';
+import { pluginLabel } from '../lib/pluginHelp';
 import { formatPrice, formatRelative, formatSortPrice, prettyJson } from '../lib/format';
 import { toast } from '../lib/toast';
-import type { Price, SearchItem, ToolEntry } from '../lib/types';
+import type { Price, ToolEntry } from '../lib/types';
+
+const PAGE_SIZE = 100;
 
 export function Tools() {
-  const [tools, { refetch }] = createResource(async () => (await adminApi.tools.list()).items);
+  // D299/D336: server-side paging (cursor stack), summary rows with lazy schemas,
+  // server-side FTS search (paged with a real total) and server-side kind/plugin filters.
   const [query, setQuery] = createSignal('');
+  const [filterInput, setFilterInput] = createSignal('');
   const [kind, setKind] = createSignal('');
+  const [plugin, setPlugin] = createSignal('');
+  const [cursors, setCursors] = createSignal<(string | null)[]>([null]);
+  const [pageIndex, setPageIndex] = createSignal(0);
   const [refreshing, setRefreshing] = createSignal(false);
 
-  const [searchInput, setSearchInput] = createSignal('');
-  const [searchQuery, setSearchQuery] = createSignal('');
-  const [searchLimit, setSearchLimit] = createSignal(10);
-  const [search, { refetch: rerunSearch }] = createResource(
-    () => ({ q: searchQuery(), limit: searchLimit() }),
+  const [plugins] = createResource(async () => (await adminApi.plugins.list()).items);
+
+  const cursor = createMemo(() => cursors()[pageIndex()] ?? undefined);
+  const filters = createMemo(() => ({
+    q: query().trim(),
+    kind: kind() || undefined,
+    plugin: plugin() || undefined,
+  }));
+  const [tools, { refetch }] = createResource(
+    () => ({ cursor: cursor(), ...filters() }),
+    async (key) =>
+      adminApi.tools.list({
+        limit: PAGE_SIZE,
+        cursor: key.cursor,
+        fields: 'summary',
+        q: key.q || undefined,
+        kind: key.kind as 'tool' | 'media' | undefined,
+        plugin: key.plugin,
+      }),
+  );
+  const [operatorCount] = createResource(
+    () => filters(),
     async (key) => {
-      if (!key.q.trim()) return [] as SearchItem[];
-      return (await adminApi.tools.search(key.q, key.limit)).items;
+      try {
+        const response = await adminApi.tools.list({
+          limit: 1,
+          fields: 'summary',
+          q: key.q || undefined,
+          kind: key.kind as 'tool' | 'media' | undefined,
+          plugin: key.plugin,
+          priceSource: 'operator',
+        });
+        return response.total;
+      } catch {
+        return 0;
+      }
     },
   );
+  const total = () => tools()?.total ?? 0;
+  const nextCursor = () => tools()?.next_cursor ?? null;
+  const pageStart = () => (total() === 0 ? 0 : pageIndex() * PAGE_SIZE + 1);
+  const pageEnd = () =>
+    total() === 0 ? 0 : pageStart() + (tools()?.items.length ?? 1) - 1;
+
+  const resetPaging = () => {
+    setPageIndex(0);
+    setCursors([null]);
+  };
+  const applyFilter = (value: string) => {
+    setQuery(value);
+    resetPaging();
+  };
+
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (filterTimer) clearTimeout(filterTimer);
+  });
+  const onFilterInput = (value: string) => {
+    setFilterInput(value);
+    if (filterTimer) clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => applyFilter(value), 250);
+  };
+  const changeKind = (value: string) => {
+    setKind(value);
+    resetPaging();
+  };
+  const changePlugin = (value: string) => {
+    setPlugin(value);
+    resetPaging();
+  };
+  const clearFilters = () => {
+    setFilterInput('');
+    setQuery('');
+    setKind('');
+    setPlugin('');
+    resetPaging();
+  };
+  const goNext = () => {
+    const next = nextCursor();
+    if (!next) return;
+    const stack = cursors();
+    if (stack.length > pageIndex() + 1) {
+      setPageIndex(pageIndex() + 1);
+    } else {
+      setCursors([...stack, next]);
+      setPageIndex(pageIndex() + 1);
+    }
+  };
+  const goPrev = () => {
+    if (pageIndex() > 0) setPageIndex(pageIndex() - 1);
+  };
 
   const [priceTarget, setPriceTarget] = createSignal<ToolEntry | null>(null);
   const [detailTarget, setDetailTarget] = createSignal<ToolEntry | null>(null);
+  const [detailFull, setDetailFull] = createSignal<ToolEntry | null>(null);
   const [busyKey, setBusyKey] = createSignal<string | null>(null);
 
   const keyOf = (tool: ToolEntry) => `${tool.plugin_id}|${tool.kind}|${tool.local_name}`;
 
-  const filtered = createMemo(() => {
-    const q = query().trim().toLowerCase();
-    return (tools() ?? []).filter((tool) => {
-      if (kind() && tool.kind !== kind()) return false;
-      if (!q) return true;
-      return (
-        tool.mcp_name.toLowerCase().includes(q) ||
-        tool.local_name.toLowerCase().includes(q) ||
-        tool.description.toLowerCase().includes(q) ||
-        tool.plugin_key.toLowerCase().includes(q) ||
-        tool.tags.some((tag) => tag.toLowerCase().includes(q))
-      );
-    });
-  });
-
-  const byName = createMemo(() => {
-    const map = new Map<string, ToolEntry>();
-    for (const tool of tools() ?? []) map.set(tool.mcp_name, tool);
-    return map;
-  });
+  /** Fetches the full row (with schemas) for one entry by exact `mcp_name` (D336). */
+  const loadFullEntry = async (mcpName: string): Promise<ToolEntry | null> => {
+    try {
+      const response = await adminApi.tools.list({ name: mcpName, limit: 1, fields: 'full' });
+      return response.items.find((item) => item.mcp_name === mcpName) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const openDetail = async (tool: ToolEntry) => {
+    setDetailTarget(tool);
+    if (tool.input_schema !== undefined) {
+      setDetailFull(tool);
+      return;
+    }
+    setDetailFull(null);
+    const full = await loadFullEntry(tool.mcp_name);
+    if (full && detailTarget()?.mcp_name === tool.mcp_name) setDetailFull(full);
+  };
+  const detail = () => detailFull() ?? detailTarget();
 
   const refresh = async () => {
     setRefreshing(true);
@@ -59,11 +149,6 @@ export function Tools() {
     } finally {
       setRefreshing(false);
     }
-  };
-
-  const submitSearch = () => {
-    setSearchQuery(searchInput());
-    if (searchQuery() === searchInput()) void rerunSearch();
   };
 
   const savePrice = async (price: Price) => {
@@ -93,7 +178,10 @@ export function Tools() {
     }
   };
 
-  const operatorCount = () => (tools() ?? []).filter((t) => t.price_source === 'operator').length;
+  const pluginOptions = () => [
+    { label: 'All plugins', value: '' },
+    ...((plugins() ?? []).map((item) => ({ label: pluginLabel(item), value: item.id })) ?? []),
+  ];
 
   const columns: Column<ToolEntry>[] = [
     {
@@ -104,7 +192,7 @@ export function Tools() {
           <button
             type="button"
             class="text-left font-mono text-xs font-medium hover:text-brand hover:underline"
-            onClick={() => setDetailTarget(tool)}
+            onClick={() => void openDetail(tool)}
           >
             {tool.mcp_name}
           </button>
@@ -170,8 +258,10 @@ export function Tools() {
         description={
           <>
             Opaque tool and media entries registered by plugins (MCP tools).{' '}
-            <span class="font-medium text-foreground">{operatorCount()}</span> of {(tools() ?? []).length} entries
-            carry an operator price override. <DocsLink to="tools">Tools &amp; media →</DocsLink>{' '}
+            <span class="font-medium text-foreground">{operatorCount() ?? 0}</span> of{' '}
+            <span class="font-medium text-foreground">{total()}</span> matching entries carry an operator price
+            override.{' '}
+            <DocsLink to="tools">Tools &amp; media →</DocsLink>{' '}
             <DocsLink to="media">fal media →</DocsLink>{' '}
             <DocsLink to="records">Prices &amp; budgets →</DocsLink>
           </>
@@ -185,124 +275,44 @@ export function Tools() {
       />
 
       <div class="mb-6 rounded-xl border border-border bg-card p-3">
-        <form
-          class="flex flex-col gap-2 sm:flex-row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            submitSearch();
-          }}
-        >
+        <div class="flex flex-col gap-2 sm:flex-row">
           <div class="relative flex-1">
             <Icon name="ph:magnifying-glass" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
             <Input
-              class="pl-9"
               placeholder="Search tools and media by name or description…"
-              value={searchInput()}
-              onInput={(event) => setSearchInput(event.currentTarget.value)}
+              class="pl-9"
+              value={filterInput()}
+              onInput={(event) => onFilterInput(event.currentTarget.value)}
             />
           </div>
           <Select
-            value={String(searchLimit())}
+            value={kind()}
             items={[
-              { label: 'limit 10', value: '10' },
-              { label: 'limit 25', value: '25' },
-              { label: 'limit 50', value: '50' },
+              { label: 'All kinds', value: '' },
+              { label: 'tool', value: 'tool' },
+              { label: 'media', value: 'media' },
             ]}
-            onValueChange={(value) => setSearchLimit(Number(value))}
-            class="sm:w-32"
-            ariaLabel="Search limit"
+            onValueChange={changeKind}
+            class="sm:w-40"
+            ariaLabel="Kind"
           />
-          <Button type="submit">
-            <Icon name="ph:magnifying-glass" />
-            Search
-          </Button>
-          <Show when={searchQuery().trim()}>
-            <Button
-              variant="ghost"
-              onClick={() => {
-                setSearchInput('');
-                setSearchQuery('');
-              }}
-            >
-              Clear
+          <Select
+            value={plugin()}
+            items={pluginOptions()}
+            onValueChange={changePlugin}
+            class="sm:w-56"
+            ariaLabel="Plugin"
+          />
+          <Show when={query().trim() || kind() || plugin()}>
+            <Button variant="ghost" onClick={clearFilters}>
+              Clear filters
             </Button>
           </Show>
-        </form>
-
-        <Show when={searchQuery().trim()}>
-          <div class="mt-4 border-t border-border pt-4">
-            <div class="mb-2 flex items-center gap-2 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              <Icon name="ph:magnifying-glass" class="size-3.5" />
-              Ranked results for “{searchQuery()}”{' '}
-              <span class="font-normal normal-case">(bm25 score, lower is better)</span>
-            </div>
-            <Show when={search.error}>
-              <ErrorState error={search.error} onRetry={() => void rerunSearch()} />
-            </Show>
-            <Show when={search.loading}>
-              <div class="flex justify-center py-4 text-muted-foreground">
-                <Spinner class="size-5" text="Searching…" />
-              </div>
-            </Show>
-            <Show when={search() && !search.loading}>
-              <Show
-                when={(search() ?? []).length > 0}
-                fallback={<div class="py-3 text-sm text-muted-foreground">No catalog entries matched that query.</div>}
-              >
-                <div class="flex flex-col divide-y divide-border">
-                  <For each={search()}>
-                    {(item) => {
-                      const entry = () => byName().get(item.name);
-                      return (
-                        <div class="flex items-start justify-between gap-3 py-2.5">
-                          <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                              <span class="font-mono text-xs font-medium">{item.name}</span>
-                              <Badge color="gray">score {item.score.toFixed(3)}</Badge>
-                              <Badge color="brand">{formatSortPrice(item.sort_price)} / call</Badge>
-                              <span class="text-[11px] text-muted-foreground">{item.plugin_id}</span>
-                            </div>
-                            <p class="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.description}</p>
-                          </div>
-                          <Show when={entry()}>
-                            {(tool) => (
-                              <Button variant="outline" size="xs" onClick={() => setDetailTarget(tool())}>
-                                Details
-                              </Button>
-                            )}
-                          </Show>
-                        </div>
-                      );
-                    }}
-                  </For>
-                </div>
-              </Show>
-            </Show>
-          </div>
-        </Show>
-      </div>
-
-      <div class="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center">
-        <div class="relative flex-1">
-          <Icon name="ph:magnifying-glass" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            placeholder="Filter catalog rows…"
-            class="pl-9"
-            value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)}
-          />
         </div>
-        <Select
-          value={kind()}
-          items={[
-            { label: 'All kinds', value: '' },
-            { label: 'tool', value: 'tool' },
-            { label: 'media', value: 'media' },
-          ]}
-          onValueChange={setKind}
-          class="sm:w-40"
-          ariaLabel="Kind"
-        />
+        <p class="mt-2 text-xs text-muted-foreground">
+          Search, kind and plugin filters run on the router across the whole catalog; results are paged server-side
+          with the real match count.
+        </p>
       </div>
 
       <Show when={tools.error}>
@@ -314,26 +324,19 @@ export function Tools() {
 
       <Show when={tools()}>
         <Show
-          when={filtered().length > 0}
+          when={(tools()?.items.length ?? 0) > 0}
           fallback={
             <EmptyState
               icon="ph:wrench"
-              title={(tools() ?? []).length === 0 ? 'No tools or media entries' : 'No entries match the filter'}
+              title={total() === 0 ? 'No tools or media entries' : 'No entries match the filter'}
               description={
-                (tools() ?? []).length === 0
+                total() === 0
                   ? 'Install a plugin that declares opaque tool/media entries (fal, monid, hirebase, aimlapi…).'
-                  : 'Clear the filter or change the kind to see all entries.'
+                  : 'Clear the search or change the kind/plugin filter to see all entries.'
               }
               action={
-                (tools() ?? []).length > 0 ? (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      setQuery('');
-                      setKind('');
-                    }}
-                  >
+                query() || kind() || plugin() ? (
+                  <Button variant="outline" size="sm" onClick={clearFilters}>
                     Clear filters
                   </Button>
                 ) : undefined
@@ -343,7 +346,7 @@ export function Tools() {
         >
           <DataTable
             columns={columns}
-            data={filtered()}
+            data={tools()?.items ?? []}
             rowKey={(tool) => keyOf(tool)}
             actions={(tool) => (
               <>
@@ -366,6 +369,34 @@ export function Tools() {
               </>
             )}
           />
+          <div class="mt-3 mb-4 flex flex-wrap items-center justify-end gap-4">
+            <span class="text-sm whitespace-nowrap text-muted-foreground">
+              <span class="text-foreground">
+                {pageStart()}-{pageEnd()}
+              </span>{' '}
+              of <span class="text-foreground">{total()}</span>
+            </span>
+            <div class="flex items-center gap-1">
+              <button
+                type="button"
+                class="rounded-md border border-border p-2 text-muted-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={pageIndex() <= 0}
+                aria-label="Previous page"
+                onClick={goPrev}
+              >
+                <Icon name="ph:caret-left" class="size-4" />
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-border p-2 text-muted-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={!nextCursor()}
+                aria-label="Next page"
+                onClick={goNext}
+              >
+                <Icon name="ph:caret-right" class="size-4" />
+              </button>
+            </div>
+          </div>
         </Show>
       </Show>
 
@@ -390,7 +421,7 @@ export function Tools() {
         description={detailTarget()?.description}
         class="max-w-3xl"
       >
-        <Show when={detailTarget()}>
+        <Show when={detail()}>
           {(tool) => (
             <div class="flex flex-col gap-4 text-sm">
               <div class="grid grid-cols-1 gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-2">
@@ -415,23 +446,28 @@ export function Tools() {
                   <span>{formatPrice(tool().price)}</span>
                 </div>
               </div>
-              <div>
-                <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  Input schema
-                </div>
-                <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
-                  {prettyJson(tool().input_schema)}
-                </pre>
-              </div>
-              <Show when={tool().output_schema}>
+              <Show
+                when={tool().input_schema !== undefined}
+                fallback={<div class="text-xs text-muted-foreground">Loading schema…</div>}
+              >
                 <div>
                   <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                    Output schema
+                    Input schema
                   </div>
                   <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
-                    {prettyJson(tool().output_schema)}
+                    {prettyJson(tool().input_schema)}
                   </pre>
                 </div>
+                <Show when={tool().output_schema}>
+                  <div>
+                    <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      Output schema
+                    </div>
+                    <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
+                      {prettyJson(tool().output_schema)}
+                    </pre>
+                  </div>
+                </Show>
               </Show>
             </div>
           )}

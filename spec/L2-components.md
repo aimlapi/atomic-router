@@ -11,7 +11,7 @@ flowchart LR
     translation["translation<br/>Switchyard codecs<br/>wire format ↔ normalized JSON<br/>error mapping · extensions"]
     provider_host["provider_host<br/>Wasmtime · generic invoke · call-plugin<br/>streams · sessions · deadlines<br/>settings snapshot · sandbox"]
     catalog["catalog<br/>models · chains · aliases<br/>entries · skills · FTS5 index<br/>refresh · background sync loop"]
-    control["control<br/>39 admin ops (REST + MCP macro)<br/>dependency resolver · remove guard<br/>registries · plugin updates · OAuth ops<br/>admin bearer token · audit log · ops metrics<br/>records counts/CSV · budget status · connect info<br/>update · analytics ops"]
+    control["control<br/>40 admin ops (REST + MCP macro)<br/>dependency resolver · remove guard<br/>registries · plugin updates · OAuth ops<br/>admin bearer token · audit log · ops metrics<br/>records counts/CSV · budget status · connect info<br/>update · analytics ops"]
     oauth["oauth<br/>discovery · DCR · PKCE S256 · state/iss<br/>refresh single-flight + rotation<br/>loopback callback · revocation"]
     update["update<br/>release check · minisign verify<br/>stage · apply/restart · boot guard<br/>default-plugin refresh (aimlapi only)"]
     admin_ui["admin_ui<br/>embedded SolidJS SPA (ui/dist)<br/>/api ↔ SPA dispatch · /healthz /readyz /metrics"]
@@ -93,7 +93,7 @@ flowchart LR
   `complete_callback`/`complete_redirect_url`, `disconnect`, `startup_prune`,
   `OauthTokens::resolve` with single-flight refresh + rotation), `opener`
   (`BrowserOpener` via `open`, `ATOMIC_ROUTER_NO_BROWSER=1`), `config` (descriptor `oauth`
-  block). Host ops live in `crates/control/src/oauth.rs` (ops 36–39) and the callback
+  block). Host ops live in `crates/control/src/oauth.rs` (ops 36–40) and the callback
   route `GET /oauth/callback` in `crates/admin-ui/src/lib.rs`.
 
 | Component | Owns | Never does |
@@ -104,7 +104,7 @@ flowchart LR
 | `translation` | Switchyard codecs: wire format ↔ normalized JSON (D75); error mapping (D67); tool-call extraction/injection; `inject_system_prompt` (D129); catalog merge modes/matching (stopword-filtered, D140, D205) and prompt-token estimate (D140); `extensions` (D60, D88, D103) | network, policy, wasm |
 | `provider_host` | wasm lifecycle, `describe`/`install`/`sync`/`invoke`, nested `call-plugin` (D148), streams, realtime sessions, deadlines and cancellation (D59), sandbox and budgets (D31), settings snapshots (D73, D102) incl. the injected `oauth` token (D270); `pool.rs`: bounded `WasmCache`/`ComponentCache` LRUs, single-flight off-thread `compile_async`, Wasmtime precompiled cache under `<managed_dir>/cache/wasmtime`, optional pooling allocator, `cache_stats` (D267, D269) | wire formats, routing policy |
 | `catalog` | models by canonical name with chain data and aliases (D18, D72, D187 — alias set/remove renames rows and merges/splits chains in the same transaction); entries (tools, media), skills, setting descriptors; `described_at` and `sort_price` writes (D86); the FTS5 search index (D70); refresh (admin + lazy) and the background catalog sync loop (TTL, `sync()` + `describe()` + ingest, single flight, setting-change wake, keyless no-op, D147, D184, D185) | serving requests, routing policy |
-| `control` | the 39 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63), including `admin_connect_info` (`GET /api/v1/admin/connect`, D190, D231); recursive dependency resolution on install and the remove guard (`force`, 409 `dependents`, D148); sync on refresh and settings wake (D147, D185), `missing_settings`/`models_count`/`entries_count` on `Plugin` (D184); effective plugin status in list/get and boot module self-heal (D198); records filters/counts/CSV and budget expose (D141); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness, budget gauges, cache/pool gauges) (D136, D141, D269); recomputes `sort_price` on price edits (D86); modules `registries.rs` (index parse/sync, ops 30–35, `StoreRegistryIndex`), `plugin_updates.rs` (update loop, ops 26–29, `RegistryIndex` trait) and `oauth.rs` (ops 36–39, callback); install source grammar + actionable errors (D263, D264) | the data path |
+| `control` | the 40 operator operations over `/api/v1/admin` and the MCP admin tools, generated from one annotated Rust function each (D37, D63), including `admin_connect_info` (`GET /api/v1/admin/connect`, D190, D231); recursive dependency resolution on install and the remove guard (`force`, 409 `dependents`, D148); sync on refresh and settings wake (D147, D185), `missing_settings`/`models_count`/`entries_count` on `Plugin` (D184); effective plugin status in list/get and boot module self-heal (D198); records filters/counts/CSV and budget expose (D141); constant-time REST admin bearer token with live rotation (D69, D79, D136); `admin op` audit lines (D136); ops metrics (`/metrics` text, readiness, budget gauges, cache/pool gauges) (D136, D141, D269); recomputes `sort_price` on price edits (D86); modules `registries.rs` (index parse/sync, ops 30–35, `StoreRegistryIndex`), `plugin_updates.rs` (update loop, ops 26–29, `RegistryIndex` trait) and `oauth.rs` (ops 36–40, callback); install source grammar + actionable errors (D263, D264) | the data path |
 | `oauth` | (`crates/oauth`) host-managed OAuth manager (D271): discovery (RFC 9728 → RFC 8414/OIDC, issuer + S256 checks), DCR (RFC 7591), PKCE S256 + state + `iss` validation, authorization-code/device-code/client-credentials flows, token endpoint client auth, single-flight refresh with rotation persisted, revocation, browser opener (`open`, `ATOMIC_ROUTER_NO_BROWSER=1`), startup prune | wire formats, routing |
 | `admin_ui` | the embedded admin SPA (`ui/dist`, `include_dir!`, D131) with the v0.5 IA, Connect tabs, Discover/updates/OAuth controls, root-portaled popovers and docs-link map (D275–D277), the admin-listener dispatch `/api/v1/admin/*` → `control`, `GET /oauth/callback` (D271), any committed `ui/dist` file then everything else → the SPA with its cache headers (D132, D256), and the unauthenticated `/healthz`, `/readyz`, `/metrics` routes (D136) | API logic, data |
 | `telemetry` | `requests` + `request_attempts` in `store` (D68), cost computation (D62), retention, async writer, hourly analytics rollup upserts in the insert transaction (D251) | blocking a request |
@@ -114,7 +114,7 @@ flowchart LR
 
 Shipped provider modules: `crates/provider-aimlapi` is the only provider crate in this
 repository (guest `crates/provider-sdk` + `test-plugin`/`test-dep-plugin` fixtures stay);
-the other eight (`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`,
+the other seven (`openrouter`, `fal`, `monid`, `hirebase`,
 `atomic-mail-agentic`, `jev`, `jobs`) live in the default registry repo
 `aimlapi/atomic-router-plugins` (D260–D262, D273), whose `crates/registry-gen` generates
 `registry.json` and `registry.schema.json`. All are wasm components outside the binary;

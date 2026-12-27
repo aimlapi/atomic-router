@@ -11,7 +11,7 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub ids
-  "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
+  "github:aimlapi/atomic-router:v0.6.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
 
 [registries]               # plugin registries (D261)
@@ -37,9 +37,9 @@ audio_ms        = 300000
 embedding_ms    = 30000
 realtime_idle_s = 300
 realtime_max_s  = 3600
-describe_ms     = 5000
+describe_ms     = 30000   # guest describe() budget (D297)
 install_ms      = 30000
-sync_ms         = 180000   # one sync() call of a dynamic catalog (D147)
+sync_ms         = 2700000  # one sync() call of a dynamic catalog (45 min, D147/D297)
 registry_sync_ms = 15000   # plugin registry index fetch, 1000..=120000 (D261)
 # --- upstream connect ---
 connect_ms      = 10000    # host http-fetch connect timeout, 0 = off
@@ -53,8 +53,8 @@ body_limit_bytes        = 10485760
 max_plugin_bytes        = 67108864
 telemetry_queue         = 1024
 tool_rounds             = 5
-cpu_budget_ms           = 5000
-memory_mib              = 256
+cpu_budget_ms           = 120000
+memory_mib              = 512
 refresh_min_interval_ms = 10000
 catalog_check_interval_s = 60   # background sync loop period (D147); 0 = loop disabled
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)

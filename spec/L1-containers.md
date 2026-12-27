@@ -40,7 +40,7 @@ flowchart TB
 ## Annotations
 
 - **Two faces to agents.** The standardized API listeners and the MCP server (D26, D27). The
-  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 39
+  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 40
   router-admin tools with feature parity with the admin HTTP API (D63, D247, D251, D261, D266, D272; anonymous usage telemetry is design-only in v0.5.0, D255),
   Agent Skills over the MCP Skills extension (D41), and the `instructions` field pointing at
   them (D47). An available update is surfaced in `_meta["io.atomic-router/update"]` and the
@@ -74,7 +74,7 @@ flowchart TB
   plugins and call their entries/models through `call-plugin` (D148); catalogs are dynamic by
   default — a plugin's `sync()` writes a JSON snapshot under `/data` and `describe()` returns
   it (D147). The `aimlapi` plugin ships in this repository and installs at boot from `[plugins]
-  default` (D152, D249); the other eight providers live in the default plugin registry
+  default` (D152, D249); the other seven providers live in the default plugin registry
   `github:aimlapi/atomic-router-plugins` (D260–D263, D273) and install from it. Plugin
   updates come from the registry index or the GitHub `/releases/latest` fallback (D265,
   D266); OAuth settings are host-managed by `crates/oauth` (D270–D272).

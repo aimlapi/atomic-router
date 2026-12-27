@@ -700,3 +700,55 @@ D260–D279, D280.
 **Tests.** `p13_release_version_consistency`, `p25_defaults_and_ops`, `p4_mcp_admin`,
 `p27_registries`, `p28_plugin_updates`, `p29_oauth`, `p30_plugin_scale`, `p23_update`,
 `workspace_deps`, full v0.5.0 verification gate (39 ops, `user_version` 10).
+
+---
+
+### D302. v0.6.0 release train: router v0.6.0, plugins v0.2.0, contract stays 0.4.0, plugins `min_router_version 0.6.0`
+
+*2026-12-27*
+
+**Decision.** Router release **v0.6.0**; plugins repo (`aimlapi/atomic-router-plugins`)
+release **v0.2.0**. The provider contract stays **0.4.0** (no WIT change: D290–D309 only
+change descriptor contents within the existing validation, host caps/defaults and host
+behavior; `wit/provider.wit` is untouched). Consequences:
+
+- `[workspace.metadata.atomic-router]` in the plugins repo: `contract = "0.4.0"` unchanged,
+  `min_router_version = "0.6.0"` (the plugins rely on the new host behavior: 16 KiB schema
+  cap acceptance, `sync_ms` 45 min / `describe_ms` 30 s / `cpu_budget_ms` 120 s /
+  `memory_mib` 512, `usd`-authoritative cost, `sort_price` usd fallback, OAuth sync wake).
+  Its `ROUTER_PINNED_TAG` in `.github/workflows/ci.yml` stays `v0.5.0` until the router
+  v0.6.0 tag exists (the WIT drift diff stays green since WIT is unchanged), then is bumped to
+  `v0.6.0` in the release stream so the drift/conformance jobs run against v0.6.0.
+- Plugins repo version `0.2.0` (`Cargo.toml`, `Cargo.lock`, `RELEASING.md` tag `v0.2.0`);
+  7 wasm assets (atomic-mail removed, D301) + `SHA256SUMS` + `registry.json` regenerated
+  against the release assets by the release workflow (one owner at integration with
+  `registry-gen`, never hand-edited).
+- Router version `0.6.0` (`Cargo.toml`, `Cargo.lock`, `ui/package.json`/lock,
+  `config/default.toml`, `PluginsConfig::default` default plugin id tag `v0.6.0`,
+  `spec/data-shapes.md`, `spec/implementation-plan.md`, release tests
+  `p13_release_version_consistency`/`p25_defaults_and_ops`).
+- Plugin update: an installed v0.1.0 plugin is offered v0.2.0 only once router ≥ 0.6.0
+  (exact contract 0.4.0 and `min_router_version 0.6.0 <= current`); v0.1.0 wasms keep
+  working on v0.6.0 (same contract) but the old catalogs are replaced after the update
+  triggers a v2 sync (D292).
+- Registry `aimlapi/atomic-router-plugins` index v0.2.0 commits `registry.json` via the
+  release workflow; the router's boot default remains the aimlapi plugin at the v0.6.0 tag.
+- No contract bump procedure is run in v0.6; `sdk/`/`wit/` in the plugins repo stay the
+  0.4.0 copies.
+
+**Why.** Host behavior changes are backward compatible at the contract level; keeping 0.4.0
+avoids a coordinated contract bump and a re-vendored WIT, while `min_router_version 0.6.0`
+prevents installing v0.2.0 plugins on old routers that would reject 16 KiB schemas,
+trap large syncs or double-count `usd`.
+
+**Cost.** Two repos released a minor version apart; router v0.5.0 → v0.6.0 and plugins
+v0.1.0 → v0.2.0.
+
+**Refs.** D258, D260, D281; `Cargo.toml`, `Cargo.lock`, `ui/package.json`,
+`config/default.toml`, `spec/data-shapes.md` §9, `spec/implementation-plan.md`;
+plugins repo `Cargo.toml`, `RELEASING.md`, `.github/workflows/{ci,release}.yml`,
+`registry.json`.
+
+**Tests.** `p13_release_version_consistency`, `p25_defaults_and_ops`, `p4_mcp_admin`,
+`p27_registries`, `p28_plugin_updates` fixtures at 0.6.0; plugins repo full verification +
+CI drift job against `ROUTER_PINNED_TAG` (v0.5.0 then v0.6.0); release dry-run.

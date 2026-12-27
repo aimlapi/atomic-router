@@ -149,11 +149,11 @@ readiness line and the Connect page).
 - Three loopback listeners: data plane `127.0.0.1:8787`, MCP `127.0.0.1:8788/mcp`, admin
   `127.0.0.1:8789` (REST `/api/v1/admin/*`, admin UI, `/healthz`, `/readyz`, `/metrics`).
 - The data plane and MCP plane accept any key or none (D15); **anything that can reach
-  `/mcp` can call all 39 `admin_*` tools**, including `admin_settings_list` with
+  `/mcp` can call all 40 `admin_*` tools**, including `admin_settings_list` with
   `reveal=true` when the request carries the admin bearer token or `[mcp]
   reveal_secrets = true`. `[mcp] require_token = true` (with a non-empty
   `[auth] data_tokens`) puts the data tokens in front of every `/mcp` request (401
-  otherwise; `initialize` included), while one of those tokens still grants all 39 admin
+  otherwise; `initialize` included), while one of those tokens still grants all 40 admin
   tools. Admin REST requires `Authorization: Bearer <token>` from
   `<managed_dir>/admin.token` (mode 0600).
 - File permissions (D199): the process runs with `umask(0o077)`; `managed_dir`,
@@ -270,7 +270,7 @@ headers work out of the box; add hostnames to `[mcp] allowed_hosts`.
 ```toml
 [listen]
 data  = "0.0.0.0:8787"
-mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 39 admin_* tools with any key
+mcp   = "0.0.0.0:8788"      # WARNING: by default /mcp exposes all 40 admin_* tools with any key
 admin = "127.0.0.1:8789"    # keep admin on loopback or behind the proxy
 
 [mcp]
@@ -298,7 +298,7 @@ allowed_origins = ["https://app.example"]   # "*" or exact scheme://host[:port];
 ```
 
 - **MCP on the LAN is admin access.** By default `/mcp` accepts any key and exposes all
-  39 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
+  40 `admin_*` tools (settings writes, plugin install/remove, prices, aliases, records,
   updates, analytics).
   The sample above binds MCP on `0.0.0.0` and sets `[mcp] require_token = true` with a
   configured `[auth] data_tokens`: replace `<long-random-token>` with a long random value
@@ -448,7 +448,7 @@ version's stage; `POST /update/ignore {"version": null}` clears `ignored_version
 
 ## Usage telemetry (planned, D255)
 
-**v0.5.0 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
+**v0.6.0 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
 no endpoint, no token, no `[telemetry]` usage keys, no admin ops and no `telemetry` CLI
 subcommand. When it ships it will be opt-out, one snapshot per install per 24 h, to a
 first-party collector
@@ -461,7 +461,7 @@ first-party collector
 `ATOMIC_ROUTER_TELEMETRY_ENDPOINT|KEY|FORMAT`; kill switches `DO_NOT_TRACK=1` and
 `ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600); planned CLI
 `atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset` (no
-`telemetry` subcommand exists in v0.5.0; the CLI has only `rotate-admin-token`, `connect`, `auth`
+`telemetry` subcommand exists in v0.6.0; the CLI has only `rotate-admin-token`, `connect`, `auth`
 and `service`). The planned GitHub-native baseline — release asset download counts and a
 periodic snapshot of the GitHub 14-day traffic API — is also not yet shipped (no client
 code, no personal data).
@@ -500,10 +500,10 @@ default (the N=1000 benchmark decides; see `scripts/bench-plugins.sh`).
 ## Default plugins
 
 First boot installs only the aimlapi provider
-(`github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm`, D249) and
+(`github:aimlapi/atomic-router:v0.6.0:atomic_router_provider_aimlapi.wasm`, D249) and
 boot-seeds the default plugin registry `github:aimlapi/atomic-router-plugins` (D261). The
-other eight providers (openrouter, fal, monid, hirebase, atomic-mail, atomic-mail-agentic,
-jev, jobs) live in that registry (contract 0.4.0, plugins-repo v0.1.0) and are installed
+other seven plugins (openrouter, fal, monid, hirebase, atomic-mail-agentic, jev, jobs)
+live in that registry (contract 0.4.0, plugins-repo v0.2.0, `min_router_version 0.6.0`) and are installed
 from it (`registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins] default`).
 A `config.toml` written by an older version keeps its own list; the updater only rewrites
 `[plugins] default` for fresh installs and reinstalls default plugins from the new tag
@@ -554,10 +554,10 @@ redirect_uri  = ""                         # "" = http://127.0.0.1:<bound admin 
   [--disconnect] [--timeout <s>]`. Tokens are never returned by any op, logged or shown
   in settings (`kind: "oauth"` value is `null`). Details:
   [`usage.md#17-oauth-connections`](./usage.md#17-oauth-connections).
-- **Upgrading from a 0.3.0-contract plugin (v0.4.0 → v0.5.0).** Provider contract
+- **Upgrading from a 0.3.0-contract plugin (v0.4.0 → v0.6.0).** Provider contract
   0.4.0 is a breaking bump: a plugin built for 0.3.0 records `status = incompatible` with
   the `expected atomic-router:provider@0.4.0` message. `[update] update_plugins = true`
-  refreshes the default aimlapi plugin from the new tag automatically; the other eight
+  refreshes the default aimlapi plugin from the new tag automatically; the other seven
   are reinstalled from the plugins repo (`registry:<id>`, or `replace` to migrate an old
   per-provider install keeping settings and prices), or refreshed via
   `admin_plugins_refresh`. Rebuild third-party plugins against the 0.4.0 `wit/provider.wit`.

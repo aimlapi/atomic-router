@@ -250,14 +250,23 @@ export interface ToolEntry {
   local_name: string;
   mcp_name: string;
   description: string;
-  input_schema: Record<string, unknown>;
-  output_schema: Record<string, unknown> | null;
+  /** Omitted by `admin_tools_list?fields=summary` (D299). */
+  input_schema?: Record<string, unknown>;
+  /** Omitted by `admin_tools_list?fields=summary` (D299). */
+  output_schema?: Record<string, unknown> | null;
   tags: string[];
   plugin_price: Price;
   price: Price;
   price_source: 'plugin' | 'operator';
   sort_price: number;
   refreshed_at: number;
+}
+
+/** `admin_tools_list` response (D299): keyset-paged summary rows plus the catalog total. */
+export interface ToolListResponse {
+  items: ToolEntry[];
+  next_cursor: string | null;
+  total: number;
 }
 
 export interface SearchItem {
@@ -371,8 +380,10 @@ export interface DescriptorEntry {
   manifest: {
     name: string;
     description: string;
-    input_schema: Record<string, unknown>;
-    output_schema: Record<string, unknown> | null;
+    /** Omitted by `admin_plugins_get?descriptor=summary` (D299). */
+    input_schema?: Record<string, unknown>;
+    /** Omitted by `admin_plugins_get?descriptor=summary` (D299). */
+    output_schema?: Record<string, unknown> | null;
     tags: string[];
     price: Price;
   };
@@ -381,7 +392,8 @@ export interface DescriptorEntry {
 export interface DescriptorSkill {
   name: string;
   description: string;
-  files: { path: string; contents: string }[];
+  /** `contents` is omitted by `admin_plugins_get?descriptor=summary` (D299). */
+  files: { path: string; contents?: string }[];
 }
 
 export interface Descriptor {

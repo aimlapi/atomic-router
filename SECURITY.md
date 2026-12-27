@@ -67,7 +67,7 @@ atomic-router is a local, single-developer tool. The full threat model is
   `http://`/`https://`/`ws://`/`wss://host[:port]` entry requires that scheme (D225);
   both `http-fetch` and `ws-connect` are checked, redirects are re-checked and response
   bodies are capped at 64 MiB while streaming (D223, D228). `cpu_budget_ms` is
-  cumulative per invocation (D224), guest linear memory 256 MiB with persistent
+  cumulative per invocation (120 s, D224, D297), guest linear memory 512 MiB with persistent
   table/instance limits, stream channels hold 64 chunks, nested streams cap at 64 MiB
   and guest log messages at 8 KiB (D223); every call has a deadline.
 - **Secrets.** Provider keys live in the local SQLite database and are masked (`"••••"`) in

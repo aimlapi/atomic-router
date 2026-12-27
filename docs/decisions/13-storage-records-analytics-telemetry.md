@@ -596,3 +596,70 @@ no `telemetry-report`). When the client lands, D250's test list applies plus the
 first-party wire (`json` default), `Authorization: Bearer` +
 `X-Atomic-Router-Event-Id` headers, 202/401/413/429 handling, `access_interstitial` on a
 3xx HTML interstitial, the 8 KiB server cap and the Abacus installer ping.
+
+---
+
+### D298. Host storage/ingest scale fixes: timeout columns inside the refresh transaction, hash-only snapshot validity, conditional boot FTS rebuild, WAL bounding
+
+*2026-12-27*
+
+**Decision.** Fix the measured ingest/storage costs before 5k-entry catalogs are written and
+swept:
+
+1. **Timeout columns in the refresh transaction** (`crates/catalog/src/ingest.rs` :434-443,
+   `crates/store/src/plugins.rs` `apply_plugin_refresh`): write `models.timeout_ms` and
+   `entries.timeout_ms` inside the same SQLite transaction as the row insert (or drop the
+   out-of-transaction per-row `set_*_timeout_ms` autocommits) — today 2×N autocommit
+   `UPDATE`s at `synchronous=FULL` ≈ 10k fsyncs per ingest at 5k entries.
+2. **`snapshot_valid` hash-only** (`crates/control/src/plugins.rs` :2668-2696): compare the
+   stored `descriptor_hash` against `sha256(descriptor_json)` (and the wasm sha) without
+   re-parsing the whole 20–40 MB JSON on every 300 s sweep; parse only when the hash
+   check fails or rows are rebuilt.
+3. **Conditional boot FTS rebuild** (`crates/store/src/catalog.rs` :808-837,
+   `crates/atomic-router/src/lib.rs` :85): add a migration with a `meta` key (e.g.
+   `fts_schema_version`) set by writers and bumped only on an FTS schema change; rebuild the
+   `entries_fts` table at boot only when the stored version differs from the current one or
+   the FTS row count differs from `entries` (D219 incremental maintenance keeps it in sync
+   otherwise). Normal restarts skip re-tokenizing all schemas. (Amends D104/Q58.)
+4. **WAL bounding** (`crates/store/src/db.rs` :71-72): set `PRAGMA journal_size_limit =
+   67108864` (64 MiB) on open and run `PRAGMA wal_checkpoint(TRUNCATE)` after a catalog
+   ingest transaction commits (best-effort, outside the write lock); a full refresh writes
+   entries + FTS + `descriptor_json` (tens of MB) so the WAL must not grow without bound.
+
+**Why.** Measured: ~10k fsyncs after each big ingest; a 40 MB JSON parse+hash every 5 min
+per plugin; a full FTS re-tokenization of 5k schemas at every boot; a growing WAL
+(6.9 MB already on the small live router). All four make 5k catalogs unusable without being
+part of the catalog design.
+
+**Cost.** One migration (`fts_schema_version` meta row); a post-commit checkpoint adds a
+short WAL truncate after syncs.
+
+**Refs.** D55, D104, D219, D268; `crates/catalog/src/ingest.rs`,
+`crates/store/src/{plugins,catalog,db}.rs`, `crates/control/src/plugins.rs`,
+`crates/atomic-router/src/lib.rs`.
+
+**Tests.** `store`/`catalog` tests: refresh writes timeout columns in one transaction (no
+per-row update calls), `snapshot_valid` true without JSON parse when the hash matches and
+false on mismatch, boot FTS rebuild skipped when the version/count match and run when
+changed, `journal_size_limit` set; `p30_plugin_scale` still passes; a timed ingest of 5k
+entries records the before/after in the stream report.
+
+### D342. Descriptor timeout digest adds per-row hashes (D298 amendment)
+
+*2026-12-27*
+
+**Decision.** `CatalogTimeoutDigest` adds `model_timeout_hash` and `entry_timeout_hash`:
+an order-independent `wrapping_add` of FNV-1a 64 hashes over each row's
+`(surface|declared_name, timeout_ms)` / `(kind|local_name, timeout_ms)`
+(`store::timeout_row_hash`), computed identically from the descriptor
+(`catalog::ingest::descriptor_timeout_digest`) and the stored catalog
+(`Db::catalog_timeout_digest`). The D298 unchanged-snapshot fast path compares the full
+digest, so permuted/swapped per-row timeouts no longer match.
+
+**Why.** The previous count/non-null-count/sum digest treated two rows whose timeouts were
+swapped (or any permutation) as unchanged and skipped the repair (adversarial m6).
+
+**Refs.** D298; `crates/store/src/catalog.rs`, `crates/catalog/src/ingest.rs`.
+
+**Tests.** `store::catalog` digest test (swapped model/entry timeouts change the digest);
+existing catalog timeout-digest repair tests.

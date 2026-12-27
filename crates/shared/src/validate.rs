@@ -16,7 +16,13 @@ pub const MAX_SETTINGS: usize = 64;
 pub const MAX_HOSTS: usize = 64;
 pub const MAX_SKILLS: usize = 16;
 pub const MAX_DEPENDENCIES: usize = 16;
-pub const MAX_DESCRIPTOR_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_DESCRIPTOR_BYTES: usize = 64 * 1024 * 1024;
+/// Cap on one entry's compact `input_schema` JSON (D297).
+pub const MAX_ENTRY_INPUT_SCHEMA_BYTES: usize = 16 * 1024;
+/// Cap on an entry's `tags` count (D297).
+pub const MAX_TAGS: usize = 16;
+/// Cap on one tag's length in characters (D297).
+pub const MAX_TAG_CHARS: usize = 64;
 pub const MAX_CATALOG_TTL_S: u64 = 2_592_000;
 pub const MAX_SKILL_FILES: usize = 32;
 pub const MAX_SKILL_BYTES: usize = 128 * 1024;
@@ -289,8 +295,22 @@ fn validate_entries(plugin_key: &str, value: Option<&Value>, errors: &mut Valida
                 errors.conflicts.push(mcp);
             }
         }
+        let entry_label = match &name {
+            Some(name) => format!("{path} ({name})"),
+            None => path.clone(),
+        };
         match manifest.get("input_schema") {
-            Some(Value::Object(_)) => {}
+            Some(Value::Object(schema)) => {
+                let bytes = serde_json::to_vec(schema).map(|value| value.len());
+                match bytes {
+                    Ok(bytes) if bytes > MAX_ENTRY_INPUT_SCHEMA_BYTES => errors.descriptor.push(
+                        format!(
+                            "{entry_label}.manifest.input_schema: at most {MAX_ENTRY_INPUT_SCHEMA_BYTES} bytes, got {bytes}"
+                        ),
+                    ),
+                    _ => {}
+                }
+            }
             _ => errors.descriptor.push(format!(
                 "{path}.manifest.input_schema: must be a JSON object"
             )),
@@ -304,11 +324,23 @@ fn validate_entries(plugin_key: &str, value: Option<&Value>, errors: &mut Valida
         match manifest.get("tags") {
             None | Some(Value::Null) => {}
             Some(Value::Array(tags)) => {
+                if tags.len() > MAX_TAGS {
+                    errors.descriptor.push(format!(
+                        "{entry_label}.manifest.tags: at most {MAX_TAGS} tags, got {}",
+                        tags.len()
+                    ));
+                }
                 for (j, tag) in tags.iter().enumerate() {
-                    if tag.as_str().is_none() {
-                        errors
+                    match tag.as_str() {
+                        Some(text) if text.chars().count() > MAX_TAG_CHARS => {
+                            errors.descriptor.push(format!(
+                                "{entry_label}.manifest.tags[{j}]: at most {MAX_TAG_CHARS} characters"
+                            ));
+                        }
+                        Some(_) => {}
+                        None => errors
                             .descriptor
-                            .push(format!("{path}.manifest.tags[{j}]: must be a string"));
+                            .push(format!("{path}.manifest.tags[{j}]: must be a string")),
                     }
                 }
             }
@@ -1518,14 +1550,87 @@ mod tests {
         d["entries"][0]["manifest"]["price"]["rules"] = json!([]);
         assert_eq!(validate("local:demo", &d), Ok(()));
 
-        // Serialized descriptor size cap (16 MiB).
+        // Serialized descriptor size cap (64 MiB, D297): an oversize entry description
+        // crosses the cap and is reported.
         let mut d = valid_descriptor();
-        d["entries"][0]["manifest"]["description"] = json!("x".repeat(MAX_DESCRIPTOR_BYTES + 1));
+        d["entries"][0]["manifest"]["description"] = json!("x".repeat(MAX_DESCRIPTOR_BYTES));
         let err = validate("local:demo", &d).unwrap_err();
         assert!(
             err.descriptor
                 .iter()
-                .any(|message| message.contains("serialized size"))
+                .any(|message| message.contains("serialized size")),
+            "{err:?}"
+        );
+        assert_eq!(MAX_DESCRIPTOR_BYTES, 64 * 1024 * 1024);
+    }
+
+    fn schema_of_exact_bytes(bytes: usize) -> Value {
+        let empty = json!({"description": ""});
+        let overhead = serde_json::to_vec(&empty).unwrap().len();
+        assert!(bytes >= overhead);
+        json!({"description": "x".repeat(bytes - overhead)})
+    }
+
+    #[test]
+    fn entry_schema_size_cap_reports_the_entry_name() {
+        assert_eq!(MAX_ENTRY_INPUT_SCHEMA_BYTES, 16 * 1024);
+        let mut d = valid_descriptor();
+        let schema = schema_of_exact_bytes(MAX_ENTRY_INPUT_SCHEMA_BYTES);
+        assert_eq!(
+            serde_json::to_vec(&schema).unwrap().len(),
+            MAX_ENTRY_INPUT_SCHEMA_BYTES
+        );
+        d["entries"][0]["manifest"]["input_schema"] = schema;
+        assert_eq!(validate("local:demo", &d), Ok(()));
+
+        let mut d = valid_descriptor();
+        let schema = schema_of_exact_bytes(MAX_ENTRY_INPUT_SCHEMA_BYTES + 1);
+        d["entries"][0]["manifest"]["input_schema"] = schema;
+        let err = validate("local:demo", &d).unwrap_err();
+        assert_eq!(err.kind(), Some(ErrorKind::InvalidDescriptor));
+        assert!(
+            err.descriptor.iter().any(|message| message.contains(
+                "entries[0] (echo).manifest.input_schema: at most 16384 bytes, got 16385"
+            )),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn tag_count_and_length_caps_report_the_entry_name() {
+        assert_eq!(MAX_TAGS, 16);
+        assert_eq!(MAX_TAG_CHARS, 64);
+        let mut d = valid_descriptor();
+        d["entries"][0]["manifest"]["tags"] = json!(
+            (0..MAX_TAGS)
+                .map(|i| {
+                    let prefix = format!("{i}-");
+                    format!("{prefix}{}", "x".repeat(MAX_TAG_CHARS - prefix.len()))
+                })
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(validate("local:demo", &d), Ok(()));
+
+        let mut d = valid_descriptor();
+        d["entries"][0]["manifest"]["tags"] = json!(
+            (0..=MAX_TAGS)
+                .map(|i| format!("tag{i}"))
+                .collect::<Vec<_>>()
+        );
+        let err = validate("local:demo", &d).unwrap_err();
+        assert!(
+            err.descriptor.iter().any(|message| message
+                .contains("entries[0] (echo).manifest.tags: at most 16 tags, got 17")),
+            "{err:?}"
+        );
+
+        let mut d = valid_descriptor();
+        d["entries"][0]["manifest"]["tags"] = json!(["x".repeat(MAX_TAG_CHARS + 1)]);
+        let err = validate("local:demo", &d).unwrap_err();
+        assert!(
+            err.descriptor.iter().any(|message| message
+                .contains("entries[0] (echo).manifest.tags[0]: at most 64 characters")),
+            "{err:?}"
         );
     }
 

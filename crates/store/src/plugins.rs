@@ -1,6 +1,9 @@
 //! Plugin rows: install/update record writes and lookups (data-shapes §1, D80, D105).
 
+use std::collections::HashMap;
+
 use atomic_router_shared::price::Price;
+use atomic_router_shared::surface::{EntryKind, Surface};
 use rusqlite::OptionalExtension;
 use rusqlite::params;
 
@@ -267,10 +270,10 @@ impl Db {
         tx.execute("DELETE FROM skills WHERE plugin_key = ?1", params![key])?;
         tx.execute("DELETE FROM settings WHERE plugin_key = ?1", params![key])?;
         for model in &state.models {
-            insert_model_exact(&tx, model)?;
+            insert_model_exact(&tx, model, None)?;
         }
         for entry in &state.entries {
-            insert_entry_exact(&tx, entry)?;
+            insert_entry_exact(&tx, entry, None)?;
         }
         for skill in &state.skills {
             insert_skill(&tx, skill)?;
@@ -323,8 +326,8 @@ impl Db {
                 params![plugin_key, name, value, now_ms],
             )?;
         }
-        replace_models_preserving_operator(&tx, plugin_key, models)?;
-        replace_entries_preserving_operator(&tx, plugin_key, entries)?;
+        replace_models_preserving_operator(&tx, plugin_key, models, &HashMap::new())?;
+        replace_entries_preserving_operator(&tx, plugin_key, entries, &HashMap::new())?;
         tx.execute(
             "DELETE FROM skills WHERE plugin_key = ?1",
             params![plugin_key],
@@ -339,7 +342,10 @@ impl Db {
     }
 
     /// One transaction for an admin/boot refresh: plugin record, setting descriptors
-    /// (values preserved), catalog rows (operator prices preserved) and the FTS index.
+    /// (values preserved), catalog rows (operator prices preserved, per-model/per-entry
+    /// `timeout_ms` written in the same INSERT — D248, D298) and the FTS index. The WAL is
+    /// truncated best-effort after the commit (D298).
+    #[allow(clippy::too_many_arguments)]
     pub fn apply_plugin_refresh(
         &self,
         plugin: &PluginRow,
@@ -347,14 +353,26 @@ impl Db {
         models: &[ModelRow],
         entries: &[EntryRow],
         skills: &[SkillRow],
+        model_timeouts: &[(Surface, String, Option<i64>)],
+        entry_timeouts: &[(EntryKind, String, Option<i64>)],
     ) -> Result<()> {
+        let model_timeouts: HashMap<(Surface, String), Option<i64>> = model_timeouts
+            .iter()
+            .map(|(surface, declared_name, timeout_ms)| {
+                ((*surface, declared_name.clone()), *timeout_ms)
+            })
+            .collect();
+        let entry_timeouts: HashMap<(EntryKind, String), Option<i64>> = entry_timeouts
+            .iter()
+            .map(|(kind, local_name, timeout_ms)| ((*kind, local_name.clone()), *timeout_ms))
+            .collect();
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let plugin_key = &plugin.plugin_key;
         upsert_plugin_conn(&tx, plugin)?;
         replace_descriptors_tx(&tx, plugin_key, descriptors)?;
-        replace_models_preserving_operator(&tx, plugin_key, models)?;
-        replace_entries_preserving_operator(&tx, plugin_key, entries)?;
+        replace_models_preserving_operator(&tx, plugin_key, models, &model_timeouts)?;
+        replace_entries_preserving_operator(&tx, plugin_key, entries, &entry_timeouts)?;
         tx.execute(
             "DELETE FROM skills WHERE plugin_key = ?1",
             params![plugin_key],
@@ -364,7 +382,9 @@ impl Db {
         }
         recompute_model_names_conn(&tx)?;
         tx.commit()?;
+        drop(conn);
         self.bump_catalog_generation();
+        self.truncate_wal();
         Ok(())
     }
 
@@ -479,10 +499,14 @@ fn replace_descriptors_tx(
     Ok(())
 }
 
-fn insert_model_exact(conn: &rusqlite::Connection, model: &ModelRow) -> Result<()> {
+fn insert_model_exact(
+    conn: &rusqlite::Connection,
+    model: &ModelRow,
+    timeout_ms: Option<i64>,
+) -> Result<()> {
     conn.execute(
-        "INSERT INTO models (plugin_key, surface, declared_name, name, capabilities, plugin_price, price, price_source, sort_price, refreshed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        "INSERT INTO models (plugin_key, surface, declared_name, name, capabilities, plugin_price, price, price_source, sort_price, refreshed_at, timeout_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![
             &model.plugin_key,
             model.surface.as_str(),
@@ -494,15 +518,20 @@ fn insert_model_exact(conn: &rusqlite::Connection, model: &ModelRow) -> Result<(
             model.price_source.as_str(),
             model.sort_price,
             model.refreshed_at,
+            timeout_ms,
         ],
     )?;
     Ok(())
 }
 
-fn insert_entry_exact(conn: &rusqlite::Connection, entry: &EntryRow) -> Result<()> {
+fn insert_entry_exact(
+    conn: &rusqlite::Connection,
+    entry: &EntryRow,
+    timeout_ms: Option<i64>,
+) -> Result<()> {
     conn.execute(
-        "INSERT INTO entries (plugin_key, kind, local_name, mcp_name, description, input_schema, output_schema, tags, plugin_price, price, price_source, sort_price, refreshed_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        "INSERT INTO entries (plugin_key, kind, local_name, mcp_name, description, input_schema, output_schema, tags, plugin_price, price, price_source, sort_price, refreshed_at, timeout_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             &entry.plugin_key,
             entry.kind.as_str(),
@@ -521,6 +550,7 @@ fn insert_entry_exact(conn: &rusqlite::Connection, entry: &EntryRow) -> Result<(
             entry.price_source.as_str(),
             entry.sort_price,
             entry.refreshed_at,
+            timeout_ms,
         ],
     )?;
     Ok(())
@@ -543,6 +573,7 @@ fn replace_models_preserving_operator(
     conn: &rusqlite::Connection,
     plugin_key: &str,
     models: &[ModelRow],
+    timeouts: &HashMap<(Surface, String), Option<i64>>,
 ) -> Result<()> {
     let mut operator: std::collections::HashMap<
         (atomic_router_shared::surface::Surface, String),
@@ -593,7 +624,7 @@ fn replace_models_preserving_operator(
         row.price = price;
         row.price_source = price_source;
         row.sort_price = sort_price;
-        insert_model_exact(conn, &row)?;
+        insert_model_exact(conn, &row, timeouts.get(&key).copied().flatten())?;
     }
     Ok(())
 }
@@ -602,6 +633,7 @@ fn replace_entries_preserving_operator(
     conn: &rusqlite::Connection,
     plugin_key: &str,
     entries: &[EntryRow],
+    timeouts: &HashMap<(EntryKind, String), Option<i64>>,
 ) -> Result<()> {
     let mut operator: std::collections::HashMap<
         (atomic_router_shared::surface::EntryKind, String),
@@ -650,7 +682,7 @@ fn replace_entries_preserving_operator(
         row.price = price;
         row.price_source = price_source;
         row.sort_price = sort_price;
-        insert_entry_exact(conn, &row)?;
+        insert_entry_exact(conn, &row, timeouts.get(&key).copied().flatten())?;
     }
     refresh_plugin_fts_tx(conn, plugin_key, &old_names)?;
     Ok(())
@@ -723,5 +755,91 @@ mod tests {
         assert_eq!(loaded.status, PluginStatus::Error);
         assert_eq!(loaded.sync_error.as_deref(), Some("kept"));
         assert_eq!(loaded.dependencies.len(), 2);
+    }
+
+    #[test]
+    fn apply_plugin_refresh_writes_timeouts_in_the_refresh_transaction() {
+        let (_dir, db) = temp_db();
+        let plugin = PluginRow {
+            id: "local:timeouts".to_string(),
+            plugin_key: "local:timeouts".to_string(),
+            slug: "local_timeouts".to_string(),
+            source: PluginSource::Local,
+            source_ref: "/tmp/timeouts.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        };
+        let price = atomic_router_shared::price::Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let model = ModelRow {
+            plugin_key: "local:timeouts".to_string(),
+            surface: Surface::Chat,
+            declared_name: "chat-model".to_string(),
+            name: "chat-model".to_string(),
+            capabilities: vec![],
+            plugin_price: price.clone(),
+            price: price.clone(),
+            price_source: atomic_router_shared::surface::PriceSource::Plugin,
+            sort_price: 0.0,
+            refreshed_at: 1,
+        };
+        let entry = EntryRow {
+            plugin_key: "local:timeouts".to_string(),
+            kind: EntryKind::Tool,
+            local_name: "echo".to_string(),
+            mcp_name: atomic_router_shared::naming::mcp_name("local:timeouts", "echo"),
+            description: "echo".to_string(),
+            input_schema: serde_json::json!({"type": "object"}),
+            output_schema: None,
+            tags: vec![],
+            plugin_price: price.clone(),
+            price,
+            price_source: atomic_router_shared::surface::PriceSource::Plugin,
+            sort_price: 0.0,
+            refreshed_at: 1,
+        };
+        db.apply_plugin_refresh(
+            &plugin,
+            &[],
+            &[model],
+            &[entry],
+            &[],
+            &[(Surface::Chat, "chat-model".to_string(), Some(12_345))],
+            &[(EntryKind::Tool, "echo".to_string(), Some(67_890))],
+        )
+        .unwrap();
+        assert_eq!(
+            db.chain_targets(Surface::Chat, "chat-model").unwrap()[0].timeout_ms,
+            Some(12_345)
+        );
+        assert_eq!(
+            db.entry_timeout_ms("local:timeouts", EntryKind::Tool, "echo")
+                .unwrap(),
+            Some(67_890)
+        );
+        // Per-row update helpers remain available for operator paths (D248).
+        assert!(
+            db.set_model_timeout_ms("local:timeouts", Surface::Chat, "chat-model", Some(1))
+                .unwrap()
+        );
+        assert_eq!(
+            db.chain_targets(Surface::Chat, "chat-model").unwrap()[0].timeout_ms,
+            Some(1)
+        );
     }
 }

@@ -642,3 +642,195 @@ prompts, and clients need a cheap signal of how much was added.
 `p9_tools_merge_matching_filters_by_request_words`, `p11_merge_default_matching_and_merge_max_cap`,
 `translation::tools::tests::matching_ignores_stopwords_and_short_words`,
 `config::schema::tests::tools_merge_defaults_and_values`.
+
+---
+
+### D294. Pricing and measures for full catalogs: `usd`-authoritative cost, Tool/Media `sort_price`, decision canonical usage
+
+*2026-12-27*
+
+**Decision.** Three host cost/price semantics change before per-model entries carry both a
+listed price and an actual `usd`:
+
+1. **`usd` is authoritative** (`crates/telemetry/src/cost.rs`): if the effective price has a
+   `usd` rule **and** the usage block contains a `usd` measure (even `0.0`), cost = Σ over
+   `usd` rules of `usage.measures.usd × rate / per`, and every non-`usd` rule is skipped.
+   Otherwise the existing sum over all matching rules applies. This removes the `calls` +
+   `usd` double count: an entry may carry its listed `calls` estimate (for `sort_price`/UI)
+   plus `usd:1/1`, and a call bills the upstream-reported actual USD (0 for free/failed
+   calls when upstream reports 0). Existing plugins that report `measures.usd` with token
+   rules and no `usd` rule (openrouter) are unchanged; entries with only `calls` (no `usd`
+   measure reported) keep listed-price billing.
+2. **`sort_price` for Tool/Media** (`crates/shared/src/price.rs`): use the `calls` rule
+   first (unchanged; a zero `calls` rule sorts 0); when no `calls` rule exists but a `usd`
+   rule with `per > 0` exists, return `rate / per`; else `SORT_PRICE_NONE` (1e30). Decision
+   ordering never uses the `usd` rule when a `calls` headline exists. `is_zero_price`
+   unchanged: any positive-rate rule (including `usd`) is priced (D245).
+3. **Decision canonical usage**: `canonical_usage(Surface::Decision)` becomes
+   `{input_tokens: 1000, output_tokens: 1000, requests: 1}` so token-priced decision models
+   sort by a 1k/1k-token proxy and per-request models by their request price; no estimated
+   `requests` rate is added to token-priced models (it would double count with actual
+   tokens).
+
+**Measures convention (all providers).** Normalized top-level `input_tokens`,
+`output_tokens`, `cached_input_tokens` for uncached/cached token counts; every other
+counter goes in `usage.measures` under one shared vocabulary: `cache_write_tokens`,
+`cache_write_1h_tokens`, `reasoning_tokens`, `audio_input_tokens`, `audio_output_tokens`,
+`cached_audio_input_tokens`, `image_tokens`, `image_output_tokens`, `web_search`,
+`requests`, `images`, `megapixels`, `seconds`, `characters`, `input_characters`, `tokens`,
+`pages`, `compute_seconds`, `steps`, `calls`, `usd`; aimlapi server-tool calls use
+`call_<slug(tag.name)>` (e.g. `call_code_execution`, `call_websearch_tool`,
+`call_google_search`). Price-rule measures must use these exact names. **Every per-model
+media/tool entry reports `calls: 1` and, when the upstream response carries it, `usd`**
+(actual: aimlapi `meta.usage.usd_spent`/`cost.actual_usd`, openrouter `usage.cost`, monid
+`run.cost`/`billing.reportedCost`, fal `output.usage.cost` when present); aimlapi
+preprocess/video-masks have no upstream `usd` → `calls: 1` only and listed-price billing.
+Tool entries report `calls: 1` + `usd` (`cost.actual_usd`/`run.cost`/`usage.cost`, 0 on
+failed runs where upstream returns 0). Media unit measures are reported where known
+(`images`, `megapixels`, `seconds`/`characters`/`tokens`/`pages`/`compute_seconds`).
+
+**Price-rule mapping (per provider: listed price for sorting/UI + actual `usd`).**
+
+- **aimlapi media**: fixed/unit catalog rows → one rule on the matching measure (`calls`
+  for generation/image units, `seconds`, `megapixels`, `pages`, `tokens`) at the listed
+  unit price; `variants` → the default branch (`when:{}`) when present, else the minimum
+  variant; `variable` with unit prices → unit rule, else `rules: []`; plus `usd:1/1` when
+  the flow returns upstream `usd`. **aimlapi tools**: `[calls, usd]` where `calls` =
+  `amount_usd` (`per_call`, 761), `unit_price_usd` (`per_unit`, 103; unit name and request
+  lower bound in description), `min_usd` (`tiered`, 5; "from", worst case in description),
+  `0` (`passthrough`, 99; no amount, `requires_max_cost` in description); plus `usd:1/1`.
+  **aimlapi chat**: `input_tokens`, `cached_input_tokens`, `output_tokens` (base band;
+  thresholds/batch documented approximations) + `cache_write_tokens` (origin `cache_write`,
+  64 rows) + `cache_write_1h_tokens` (origin `cache_write_1h`, 34 rows) +
+  `reasoning_tokens` (phase `reasoning` when the rate differs, 5 rows) + content-specific
+  input rates when the catalog has them (`audio_input_tokens` etc., 13 rows) + server-tool
+  `call_<tag>` rates (84 rows). `normalize_usage` is extended to emit those counters from
+  the upstream usage block (cache creation, reasoning tokens, prompt token details audio,
+  server tool counts); absent upstream counts stay 0. **embedding**: unchanged
+  (`input_tokens`). **decision**: `input_tokens` at the real provided token rate +
+  `output_tokens` at the generated rate (0 for all 12 rows); a `requests` rule only when
+  the catalog prices a request unit; `requests: 1` still reported. **tts**: `seconds` from
+  the `second` unit (bytedance 0.0025/s) or provided token rate × 6 tokens/s estimate;
+  add `usd:1/1`, report `seconds` (required) + `usd` from the JSON `/v1/tts`
+  `meta.usage.usd_spent` when present (binary `/v1/audio/speech` has no usage →
+  seconds estimate applies; `gpt-4o-mini-tts` generated-audio token component remains an
+  approximation). **stt**: `seconds` from the `second` unit, else provided token rate × 6
+  tokens/s, else generated token rate × 6 tokens/s; **fix the 6 empty rows** — read
+  `variants` when `units[].price` is null (deepgram `nova-3`/`nova-3-general`/
+  `nova-3-medical` default 7.1667e-5/s) and emit `usd:1/1` + `measures.usd` from the final
+  poll's `meta.usage.usd_spent` (audio.rs:390-397). **realtime**: `seconds` from the
+  `second` unit (5 exact rows, rate/per as listed); 5 token-priced rows keep the documented
+  `(max input rate + max output rate) × 30 tokens/s` blend (wrong for
+  `qwen3-tts-flash-realtime` by orders of magnitude — documented); x-ai `call` unit
+  dropped (documented).
+- **fal** (from `/v1/models/pricing`, best-effort: 429/404 keep previous/empty, sync never
+  fails): `seconds`→`seconds`/1, `minutes`→`seconds`/60, `input seconds`→`seconds`/1,
+  `images`→`images`/1, `megapixels`/`processed megapixels`→`megapixels`/1, `compute
+  seconds`→`compute_seconds`/1, `1000 characters`/`1000 UTF-8 bytes`→`characters`/1000,
+  `1000 tokens`→`tokens`/1000, `1m tokens`→`tokens`/1_000_000; fixed-bundle and opaque
+  units (`generations`, `requests`, `audios`, `videos`, `video segments`, `30 frames`,
+  `16 frames`, `5 seconds`, `30 seconds`, `cloned voices`, `trainings`, `train units`,
+  `steps`, `10 steps`, `units`, `credits`, `"1"`, `""`) → `calls` at the listed
+  `unit_price` per 1; null price/unpriced → `rules: []`. All priced entries also
+  `usd:1/1`; `usd` = `output.usage.cost` when the output schema has it, else the listed
+  unit × reported quantity when known, else the listed estimate; tiered prose prices are
+  approximate and documented.
+- **openrouter**: models get token/measure rules only (no `usd` rule; `measures.usd =
+  usage.cost` recorded): `prompt`→`input_tokens`/1e6, `completion`→`output_tokens`/1e6,
+  `input_cache_read`→`cached_input_tokens`/1e6, `input_cache_write`→`cache_write_tokens`/
+  1e6, `input_cache_write_1h`→`cache_write_1h_tokens`/1e6, `internal_reasoning`→
+  `reasoning_tokens`/1e6, `web_search`→`web_search`/1, `request`→`requests`/1,
+  `image`→`images`/1, `image_token`→`image_tokens`/1e6, `image_output`→`images`/1 or
+  `image_output_tokens`/1e6 from the source unit, `audio`→`audio_input_tokens`/1e6,
+  `audio_output`→`audio_output_tokens`/1e6, `input_audio_cache`→
+  `cached_audio_input_tokens`/1e6; STT: duration (`completion=="0"`) → `seconds` rate
+  `prompt`/1, token (5) → `input_tokens`/`output_tokens` per 1e6; TTS: char `prompt` →
+  `input_characters`/1 (52 rows), per-second `completion` → `seconds`/1 (2 rows), token
+  prompt+completion → `input_tokens`/`output_tokens` per 1e6; realtime: per-minute/hour →
+  `seconds` (rate/60, rate/3600), token → blended seconds estimate; `-1` → `rules: []`.
+  Entries: image video/3D per-model price from `/v1/models/{a}/{s}/endpoints` cheapest/
+  default line when expressible (`images`/`megapixels`/`image_output_tokens`/`seconds`),
+  else `[calls 0, usd 1/1]`; 3D `calls` 1.4/1.3 + `usd`; rerank `request`→`calls`/1 (4) or
+  `prompt`→`input_tokens`/1e6 (9) + `usd`; server tools engine rate as `calls`/`seconds`
+  (web_search 0.007, web_fetch 0.001, shell/bash 0.0001) + `usd 1/1`. `overrides` (86)
+  and batch prices are documented approximations; `usage.cost` is the ground truth.
+- **monid**: `PER_CALL` → `calls` amount + `usd 1/1`; `PER_RESULT` → `calls` = amount +
+  flatFee (min one result) + `usd 1/1`; `PER_UNIT` → `{mapped measure, amount, per}` +
+  headline `calls` = amount/per + `usd 1/1` (token→`tokens`, character→`characters`,
+  second→`seconds`, image→`images`, result→`results`, page→`pages`, url→`urls`,
+  step→`steps`, credit→`credits`, cent→`cents`); `PER_UNIT_MATRIX` → `calls` = default
+  (`when.model` variants split into rows for embedding models) else min variant, "from" in
+  description + `usd 1/1`; `TIERED` → `calls` = min/default (+ per-unit rule when default
+  is per-unit) + `usd 1/1`; free (amount 0) → `calls 0/1` only (cost 0). Embedding model
+  rule: `input_tokens` = amount × 1000 / per (per-1000-token list price) + `usd 1/1`
+  recorded. `run.cost`/`billing.reportedCost` actual is reported as `usd` exactly once by
+  whichever call first observes terminal (fix `read_outcome` losing it).
+
+**Description rule.** Non-expressible pricing details (threshold bands, batch discount,
+variants/matrix "from", tiered max, per-result lower bound, `requires_max_cost`) go into the
+entry/model description text; actual `usd` is authoritative wherever upstream reports it.
+
+**Why.** With `compute_cost` additive, a nonzero `calls` rule plus a `usd` rule billed
+twice; and `sort_price(Tool/Media)` only read `calls`, so usd-only pricing sorted last.
+The corrections fix measured under-billing (aimlapi dropped cache_write/reasoning/server
+tool rows and 6 empty STT prices, decision fixed-fee estimate, tools/media empty prices;
+openrouter dropped 13 components; monid every entry sorted `$0`).
+
+**Cost.** A few hundred extra price rules across catalogs (max 64 per row; aimlapi chat
+rows ≤ 10 rules); documented approximations remain for thresholds, batch, content-specific
+TTS/realtime and openrouter top-provider prices.
+
+**Refs.** D62, D85, D86, D121, D143, D147, D156, D158, D159, D245; `crates/telemetry/src/cost.rs`,
+`crates/shared/src/price.rs`, `crates/ingress/src/decision.rs`,
+`crates/provider-aimlapi/src/{catalog,lib,audio,opaque}.rs`,
+`crates/provider-fal/src/lib.rs`, `crates/provider-openrouter/src/lib.rs`,
+`crates/provider-monid/src/{catalog,opaque}.rs`; `spec/data-shapes.md` §3.
+
+**Tests.** `telemetry::cost` unit tests (usd rule + measure wins even when `usd: 0`;
+usd rule without measure falls back to sum; calls+usd does not double count);
+`shared::price` tests (Tool/Media calls first, usd fallback, sentinel; Decision canonical
+usage); per provider pricing fixture tests for every mapped field and the corrected rows
+(aimlapi `anthropic/claude-opus-5-6` cache_write 5/M, `deepgram/nova-3` variant seconds,
+`openai/gpt-4o-mini-transcribe` token price, decision `liquid/d1.2` input_tokens 0.02/M,
+`aimlapi_tools_*` calls+usd; openrouter `request`-priced lyria-4, web_search on 185 rows;
+monid PER_RESULT headline and embedded usd; fal unit mapping) and live spot checks in D303–
+D306.
+
+### D336. Token-detail measures are subsets of the base token counters and are carved out price-aware
+
+*2026-12-27*
+
+**Decision.** The normalized usage convention is: `input_tokens` is uncached prompt input
+(already excluding `cached_input_tokens` and cache writes), and detail measures are
+subsets of those base counters — `audio_input_tokens` and `image_tokens` ⊂ `input_tokens`;
+`reasoning_tokens`, `audio_output_tokens` and `image_output_tokens` ⊂ `output_tokens`.
+`compute_cost` subtracts a subset measure's quantity from its base quantity (clamped at 0)
+**only when the effective price has a rule for that subset**; when the price has no such
+rule the whole base count bills at the base rate. `provider-aimlapi` `normalize_usage`
+keeps its uncached/cached split, applies `cached.min(prompt)` only to OpenAI-style usage
+(Anthropic-style `cache_read_input_tokens` may exceed `input_tokens`, D336 M1), and emits
+`image_output_tokens` from completion/output `image_tokens` (D336 M4). The `usd`-authoritative
+rule is unchanged.
+
+**Why.** Detail tokens overlap the base prompt/completion counters, so adding both rule
+families double-billed every response whose detail rate differs from the base rate (e.g.
+`google/gemini-2.5-flash-image` reasoning 2.645/M vs output 4.761/M billed ~37% extra).
+Clamping Anthropic cache reads to `input_tokens` under-counted cached tokens by ~99% when
+cache reads exceed input tokens, and the aimlapi `image_output_tokens` rule could never
+match because the measure was never emitted.
+
+**Cross-repo follow-up (plugins repo, read-only here).** `provider-openrouter`'s
+`normalize_usage` follows the same subset convention; two plugin-side gaps remain and are
+recorded in the fix report: (a) `tts_response` in `provider-openrouter/src/invoke.rs`
+hardcodes `input_tokens`/`output_tokens = 0` instead of parsing upstream token usage for
+token-priced TTS rows (M3); (b) openrouter `input_tokens = prompt - cached` leaves
+`cache_write_tokens` inside the input base (should subtract it like aimlapi), and the
+relationship of `cached_audio_input_tokens` to `audio_input_tokens`/`cached_input_tokens`
+needs a price-aware carve-out or removal.
+
+**Refs.** D62, D85, D105, D294; `crates/telemetry/src/cost.rs`,
+`crates/provider-aimlapi/src/lib.rs`; `spec/data-shapes.md` §3.
+
+**Tests.** `telemetry::cost`: distinct-rate reasoning carve-out (+ text-only fallback),
+audio/image input and output carve-outs, base clamp at zero; `provider-aimlapi`:
+Anthropic cache read > input tokens, `image_output_tokens` from completion details.

@@ -26,9 +26,9 @@ The JSON Schema 2020-12 contract is `registry.schema.json` in the registry repo.
       "homepage": "https://openrouter.ai",
       "category": "llm",
       "tags": ["chat", "embedding"],
-      "version": "v0.1.0",
+      "version": "v0.2.0",
       "contract": "0.4.0",
-      "min_router_version": "0.5.0",
+      "min_router_version": "0.6.0",
       "asset": "atomic_router_provider_openrouter.wasm",
       "sha256": "279ee44a580a8bf60d2b8c48c8c2be395abf91a7353d746e054cda5551e8900c",
       "size_bytes": 503891,
@@ -57,7 +57,7 @@ The JSON Schema 2020-12 contract is `registry.schema.json` in the registry repo.
 | `dependencies` | optional ≤ 16 plugin ids, each present in the same index |
 
 Install gates: the entry's `contract` must equal the host provider contract
-version (`0.4.0` for router v0.5.x) and `min_router_version` must be ≤ the
+version (provider contract `0.4.0`) and `min_router_version` must be ≤ the
 running router version; otherwise the install is a 409 `conflict`
 (`contract_incompatible` / `router_version_too_old`). The same gates apply to
 update offers (`Plugin.update` carries `compatible` and `incompatibility`).
@@ -72,7 +72,7 @@ The default `aimlapi/atomic-router-plugins` repository is the reference implemen
    release assets under an exact immutable tag (`vX.Y.Z`), together with a
    `SHA256SUMS`. Give each crate `[package.metadata.atomic-router]` (`display_name`,
    `description`, `category`, `tags`, optional `dependencies` ids) and the workspace
-   `[workspace.metadata.atomic-router] contract = "0.4.0"`, `min_router_version = "0.5.0"`.
+   `[workspace.metadata.atomic-router] contract = "0.4.0"`, `min_router_version = "0.6.0"`.
 2. Generate `registry.json` with `registry-gen --tag vX.Y.Z --wasm-dir <dir> --out
    registry.json` (in the plugins repo): it reads `cargo metadata`, requires the
    matching `atomic_router_provider_<id>.wasm`, derives `id`, and records the asset's

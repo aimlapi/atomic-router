@@ -30,7 +30,7 @@ Detects Linux x86_64 or macOS (x86_64/arm64), verifies `SHA256SUMS`, installs to
 1. **Check it is running** — `atomic-router service status` prints the live URLs (or run `atomic-router` in the foreground).
 2. **Open the admin UI** at `http://127.0.0.1:8789/` and paste the token from `~/.atomic-router/admin.token` — the Connect page has one tab per client (Claude Code, Codex, Cursor, OpenCode, Hermes, Pi, Freehand, OpenAI SDK, MCP client).
 3. **Point a client at it** — base URL `http://127.0.0.1:8787` (`/v1` for OpenAI-style clients, `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` for Anthropic), MCP `http://127.0.0.1:8788/mcp`; any key is accepted unless you set `[auth] data_tokens`.
-4. **Add a provider key** — Admin UI → Plugins → the plugin → Settings → set `api_key`; the dynamic catalog syncs in the background. More providers (openrouter, fal, monid, hirebase, atomic-mail, atomic-mail-agentic, jev, jobs) come from the registry's **Discover** tab. Keys needed: [`docs/keys-needed.md`](docs/keys-needed.md).
+4. **Add a provider key** — Admin UI → Plugins → the plugin → Settings → set `api_key`; the dynamic catalog syncs in the background. More providers (openrouter, fal, monid, hirebase, atomic-mail-agentic, jev, jobs) come from the registry's **Discover** tab. Keys needed: [`docs/keys-needed.md`](docs/keys-needed.md).
 
 ```sh
 # after step 4 — one real request (an aimlapi chat model)
@@ -52,8 +52,8 @@ Admin UI at `http://127.0.0.1:8789/` — overview, Connect tabs, plugins (regist
 | Surface | What |
 | --- | --- |
 | [LLM APIs](docs/usage.md#3-models-and-standardized-surfaces) | OpenAI Chat Completions, OpenAI Responses, Anthropic Messages, embeddings, audio, decisions, images (incl. the `mesh_generate` 3D media entry), realtime — one base URL; streaming keepalives and configurable timeouts |
-| [MCP](docs/usage.md#5-tools-and-media-over-mcp) | Streamable HTTP `/mcp`: catalog tools and media, `search_tool`, 39 admin tools (plugins, registries, updates, OAuth, models, records, analytics), 4 bundled skills + plugin skills |
-| [Wasm providers](docs/plugins.md) | `aimlapi` ships in this repo and installs by default; 8 more (openrouter, fal, monid, hirebase, atomic-mail, atomic-mail-agentic, jev, jobs) live in the default registry [`aimlapi/atomic-router-plugins`](https://github.com/aimlapi/atomic-router-plugins) (contract 0.4.0); dynamic catalogs, dependencies, `registry:<id>` / GitHub release / `file:/abs/path.wasm` sources; typed by [`wit/provider.wit`](wit/provider.wit) |
+| [MCP](docs/usage.md#5-tools-and-media-over-mcp) | Streamable HTTP `/mcp`: catalog tools and media, `search_tool`, 40 admin tools (plugins, registries, updates, OAuth, models, records, analytics), 4 bundled skills + plugin skills |
+| [Wasm providers](docs/plugins.md) | `aimlapi` ships in this repo and installs by default; 7 more (openrouter, fal, monid, hirebase, atomic-mail-agentic, jev, jobs) live in the default registry [`aimlapi/atomic-router-plugins`](https://github.com/aimlapi/atomic-router-plugins) (contract 0.4.0); dynamic catalogs, dependencies, `registry:<id>` / GitHub release / `file:/abs/path.wasm` sources; typed by [`wit/provider.wit`](wit/provider.wit) |
 | [Registries & updates](docs/registry.md) | add community registries (`admin_registries_*`), browse/install/replace from the Discover tab, sha256-verified assets, plugin update checks with manual **Update** / **Update all** ([`docs/usage.md#plugin-updates`](docs/usage.md#plugin-updates)) |
 | [OAuth](docs/usage.md#17-oauth-connections) | host-managed OAuth (PKCE S256, discovery, DCR, refresh with rotation); connect `atomic-mail-agentic` from the UI or `admin_plugin_oauth_*` |
 | [Routing & spend](docs/usage.md#4-fallback-aliases-and-failover) | aliases, cross-family failover before the first content event, `[limits] budget_usd` caps, rate limits, price sort, per-attempt records |
@@ -73,17 +73,16 @@ Admin UI at `http://127.0.0.1:8789/` — overview, Connect tabs, plugins (regist
 
 | Plugin | Where | Surfaces | Credentials |
 | --- | --- | --- | --- |
-| aimlapi | this repo (default) | chat, embedding, decision, audio, realtime, image/video/audio/3D media entries | `api_key` |
-| openrouter | registry | chat, embedding | `api_key` |
-| fal | registry | media + dynamic endpoint catalog | `api_key` |
-| monid | registry | tools + dynamic endpoint catalog | `api_key` |
+| aimlapi | this repo (default) | all 6 surfaces (~448 models), 371 per-model media entries, 968 per-tool entries (full catalog) | `api_key` |
+| openrouter | registry | 6 surfaces (625 models) + 133 media/rerank/server-tool entries | `api_key` |
+| fal | registry | 1,497 per-model entries (media + text tools, own schema/pricing) + 2 helpers | `api_key` |
+| monid | registry | 5,300 entries (per-endpoint schema/pricing) + 9 embedding models | `api_key` |
 | hirebase | registry | 16 job-market tools | `api_key` |
-| atomic-mail | registry | 14 `mail_*` tools | `api_key` |
-| atomic-mail-agentic | registry | 14 `mail_*` tools over the hosted MCP | OAuth sign-in |
+| atomic-mail-agentic | registry | 14 `mail_*` tools over the hosted MCP (OAuth; only Atomic Mail plugin) | OAuth sign-in |
 | jev | registry | decision | `api_key` |
-| jobs | registry | 6 job-workflow tools; depends on hirebase, atomic-mail, jev | none |
+| jobs | registry | 6 job-workflow tools; depends on hirebase, atomic-mail-agentic, jev | none |
 
-The eight registry plugins live in [`aimlapi/atomic-router-plugins`](https://github.com/aimlapi/atomic-router-plugins) v0.1.0 (contract 0.4.0, default registry `github:aimlapi/atomic-router-plugins`); only `aimlapi` is installed at first boot. Install any other with `registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins] default`; update with **Update** / **Update all**. Writing a plugin, registries and sources: [`docs/plugins.md`](docs/plugins.md) · [`docs/registry.md`](docs/registry.md).
+The seven registry plugins live in [`aimlapi/atomic-router-plugins`](https://github.com/aimlapi/atomic-router-plugins) v0.2.0 (contract 0.4.0, `min_router_version 0.6.0`, default registry `github:aimlapi/atomic-router-plugins`); only `aimlapi` is installed at first boot. Install any other with `registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins] default`; update with **Update** / **Update all**. Writing a plugin, registries and sources: [`docs/plugins.md`](docs/plugins.md) · [`docs/registry.md`](docs/registry.md).
 
 ## Skills
 
@@ -94,7 +93,7 @@ Four bundled Agent Skills are served over MCP (`skills/list`, `skills/get`, `res
 - `skill://router/atomic-router-security/SKILL.md` — caveats, risks, secrets, what leaves the machine.
 - `skill://router/add-a-plugin/SKILL.md` — build and install your own provider plugin.
 
-Plugin-bundled skills (`monid`, `hirebase`, `atomic-mail`, `atomic-mail-agentic`, `jobs` in the registry plugins) appear in `skills/list` too.
+Plugin-bundled skills (`monid`, `hirebase`, `atomic-mail`, `jobs` in the registry plugins) appear in `skills/list` too.
 
 ## Architecture
 
@@ -118,12 +117,12 @@ One Wasmtime host, one SQLite store, three loopback listeners. Design and contra
 | [`docs/registry.md`](docs/registry.md) | Registry index schema 1, publishing a registry, install sources, `admin_registries_*`, caching/offline/trust |
 | [`docs/self-hosting.md`](docs/self-hosting.md) | Install flags, service mode, ports, connect, exposure, Docker, backups, logs, registries/updates/OAuth config, uninstall |
 | [`docs/keys-needed.md`](docs/keys-needed.md) | Keys and credentials each workflow needs (OAuth needs no key) |
-| [`docs/privacy.md`](docs/privacy.md) | Anonymous usage telemetry: design, planned payload, opt-out (nothing is sent in v0.5.0) |
+| [`docs/privacy.md`](docs/privacy.md) | Anonymous usage telemetry: design, planned payload, opt-out (nothing is sent in v0.6.0) |
 | [`docs/architecture.md`](docs/architecture.md) · [`docs/vision.md`](docs/vision.md) · [`docs/decisions.md`](docs/decisions.md) · [`docs/decisions/`](docs/decisions/) | Design, target picture, generated ADR index and cluster files |
 | [`spec/README.md`](spec/README.md) | Layered spec, provider contract, data shapes, security, implementation plan |
 | [`llms.txt`](llms.txt) · [`AGENTS.md`](AGENTS.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) | LLM index, coding-agent rules, dev setup |
 
-**No telemetry is sent in v0.5.0.** Anonymous usage telemetry is design-only this release; the planned daily snapshot and its opt-out (`DO_NOT_TRACK=1`) are in [`docs/privacy.md`](docs/privacy.md).
+**No telemetry is sent in v0.6.0.** Anonymous usage telemetry is design-only this release; the planned daily snapshot and its opt-out (`DO_NOT_TRACK=1`) are in [`docs/privacy.md`](docs/privacy.md).
 
 ## Community
 

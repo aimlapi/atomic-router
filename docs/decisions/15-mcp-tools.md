@@ -417,3 +417,48 @@ over `/mcp` bypassed it. Parity with D141.
 `crates/atomic-router/src/lib.rs`; `spec/data-shapes.md` §2/§4; `spec/security.md`.
 
 **Tests.** `p8_mcp_tools_call_enforces_spend_budget`.
+
+---
+
+### D308. MCP exposure under 5,000-entry catalogs: paginated `tools/list` unchanged, `search_tool` first-class, bounded chat merge, long-name truncation
+
+*2026-12-27*
+
+**Decision.** No MCP protocol or op change; the existing bounded paths carry the full
+catalogs and are the recommended agent path:
+
+- `tools/list` stays keyset-paginated at `PAGE_SIZE = 100` (`crates/mcp/src/tools.rs`),
+  emitting `search_tool` + 39 admin tools + one page of catalog entries with their
+  per-entry `inputSchema` (median ~2–3 KB ⇒ ~200–400 KB/page; fal 1,499 = 15 pages, monid
+  5,300 = 53 pages, aimlapi 1,348 = 14 pages). Cursor is base64url of the last `mcp_name`.
+- `search_tool` / `admin_tools_search` (FTS5 `entries_fts`, bm25 name/tags weighted, schema
+  text 0.2×, limit 1..=50, known-price first) is the discovery path for 5k catalogs; its
+  ranking now uses the corrected `sort_price` (D294: `usd` fallback, monid/aimlapi/tool
+  headline prices) instead of `$0`/sentinel.
+- Chat tools merge: matching over cached `EntryMeta` (no schemas), then load schemas only
+  for the selected ≤ `merge_max = 32` entries (D205) — unchanged; with real tool schemas in
+  the catalog the merged tool list is bounded by `merge_max` and `X-Atomic-Router-Merged-Tools`.
+- Long registered names: GitHub plugin names are already `raw[..55]_hash8` truncated at 64
+  chars (`naming::mcp_name`); openrouter entry names (`or_*`) may truncate there — unique by
+  hash, `tools/call` resolves the registered name, short declared name, and `<short>:<local_name>`
+  (D137, D201). No change.
+- `admin_tools_list` paging/summary (D299) is the admin/MCP list path for 5k entries;
+  `all_tools` stays test-only.
+- Per-entry analytics: attempts record `entry = manifest.name`, `kind = tool|media`,
+  `plugin_id` (`request_attempts` + `analytics_attempts_hourly`); because every
+  model/tool/media row has a unique name, analytics roll up per model/tool (D294/D296).
+
+**Why.** 5k entries with real schemas make unpaged lists and broad chat merge loops the
+risk; the paged/keyed paths already exist and only needed correct prices/ranking and admin
+paging.
+
+**Cost.** Agents must use `search_tool` or page `tools/list` on big catalogs; `tools/list`
+pages grow with real schemas (~200–400 KB).
+
+**Refs.** D28, D47, D64, D70, D137, D204, D205, D218, D219, D294, D299;
+`crates/mcp/src/{tools,server}.rs`, `crates/store/src/catalog.rs`,
+`crates/translation/src/tools.rs`, `crates/ingress/src/tool_loop.rs`.
+
+**Tests.** `mcp` paging tests at 5k seeded entries (page size 100, cursor walk covers all entries), `search_tool` returns the correct specific model/tool entry and ranks priced entries by
+the new `sort_price`, chat merge cap still 32 with schema loads ≤ 32, long openrouter name
+truncation + short resolution, per-entry attempts rows carry the entry name.

@@ -32,7 +32,12 @@ const MIGRATIONS: &[(u32, &str)] = &[
         10,
         include_str!("../migrations/0010_descriptor_snapshot.sql"),
     ),
+    (11, include_str!("../migrations/0011_fts_meta.sql")),
 ];
+
+/// WAL size bound set on open (D298): 64 MiB; a checkpoint truncates it to 0 after a
+/// catalog ingest commits.
+pub const JOURNAL_SIZE_LIMIT_BYTES: i64 = 67_108_864;
 
 /// Mode of the database and its sidecar files (`-wal`, `-shm`) (D135).
 pub const STATE_FILE_MODE: u32 = 0o600;
@@ -70,6 +75,7 @@ impl Db {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))?;
         let _mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+        conn.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT_BYTES)?;
         migrate_conn(&mut conn)?;
         let reader = open_reader(&path)?;
         Ok(Self {
@@ -129,6 +135,13 @@ impl Db {
     /// Must be called after a catalog-changing transaction commits.
     pub(crate) fn bump_catalog_generation(&self) {
         self.catalog_generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Truncates the WAL after a large catalog ingest (D298), best-effort: a busy WAL
+    /// (an active reader) is left for SQLite's next autocheckpoint.
+    pub fn truncate_wal(&self) {
+        let conn = self.lock();
+        let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
     }
 
     /// Number of `entries` rows loaded by catalog reads since the last reset (H-2 tests).

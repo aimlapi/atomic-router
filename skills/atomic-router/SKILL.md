@@ -7,7 +7,7 @@ description: Use the local atomic-router for LLM chat, realtime, decisions, audi
 
 A local router on `127.0.0.1` with three listeners (defaults): data plane `:8787`, MCP
 Streamable HTTP `:8788/mcp`, admin REST `:8789/api/v1/admin` + admin UI `:8789/`
-(v0.5.0, provider contract `atomic-router:provider@0.4.0`; 39 admin ops). The
+(v0.5.0, provider contract `atomic-router:provider@0.4.0`; 40 admin ops). The
 data and MCP planes accept any client key or none unless `[auth] data_tokens` is set
 (then a data-plane request must send `Authorization: Bearer <token>` or
 `x-api-key: <token>` matching one configured token; paste `atomic-router-local`
@@ -35,7 +35,7 @@ service that never answers exits 1). Env vars: `ATOMIC_ROUTER_VERSION`,
 the GitHub base origin). First boot writes
 `~/.atomic-router/{config.toml,admin.token,router.sqlite3}` and installs the aimlapi
 provider plugin (the only default plugin, D249) and boot-seeds the default plugin
-registry `github:aimlapi/atomic-router-plugins` (8 more providers, contract 0.4.0,
+registry `github:aimlapi/atomic-router-plugins` (7 more providers, contract 0.4.0,
 installed on demand with `registry:<id>`).
 
 - **Service (D197):** `atomic-router service install|status|start|stop|restart|uninstall`
@@ -152,7 +152,7 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `.wasm` and `atomic_router_provider_`), then a unique declared name; ambiguity lists
   priced-first candidates and a resolvable example; unknown names suggest closest and
   point at `search_tool`/`/v1/models` (D201).
-- `tools/list` order: `search_tool`, then the 39 `admin_*` tools sorted by name, then
+- `tools/list` order: `search_tool`, then the 40 `admin_*` tools sorted by name, then
   catalog entries by `mcp_name`, 100 per page (cursor = last name). Catalogs are dynamic
   (D147): a new model/tool appears without a new plugin version.
 - **MCP Streamable HTTP.** `POST /mcp` only (`GET /mcp`, `GET /mcp/` → 405 `Allow: POST`);
@@ -164,15 +164,16 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   Example: `curl -sS http://127.0.0.1:8788/mcp -H 'Content-Type: application/json' -H
   'Accept: application/json, text/event-stream' -d '{...}'`.
 - **Images endpoint.** `POST /v1/images/generations` with
-  `{"model": "fal:image_generate", "prompt": "...", "size"?: "1024x1024", "response_format"?: "url"}`
-  (qualified `<short>:<local_name>` when a bare name is ambiguous, e.g. `image_generate`
-  exists in aimlapi and fal) maps onto the catalog media entry, returns
+  `{"model": "fal:fal_fal-ai_flux_schnell", "prompt": "...", "size"?: "1024x1024", "response_format"?: "url"}`
+  (qualified `<short>:<local_name>`; per-model entries such as `fal_fal-ai_flux_schnell`
+  are plugin-local) maps onto the catalog media entry, returns
   `{"created", "data": [{"url"}]}`, and records an `image` request with its `media`
   attempt row and cost. Only `response_format: "url"` is supported.
-- **fal media entries and prices.** Eight curated entries carry static estimates (e.g.
-  `image_generate` $0.003, `video_generate` $0.225); dynamic `fal_<endpoint>` entries are
-  unpriced (`rules: []`), call `fal_schema` for a schema. Unknown price costs 0 unless
-  the plugin reports `measures.usd`.
+- **Full provider catalogs and prices.** fal exposes 1,497 per-model `fal_<slug>` entries
+  (own schema, listed unit price + `usd 1/1`, plus `fal_schema`/`fal_request_get`);
+  aimlapi 448 models + 1,348 entries; openrouter 625 models + 133 entries; monid 5,300
+  entries + 9 embedding models. Unknown price costs 0 unless the plugin reports
+  `measures.usd`.
 - **Media output on records.** Media invocations (`tools/call`, `/v1/images/generations`,
   chat tool loop) store the returned URLs/metadata (≤ 8 items, URL ≤ 2,048 chars) as
   `media_output`; `admin_records_get` returns it and the UI previews images/video/audio.
@@ -259,7 +260,8 @@ row plus `request_attempts` per failover attempt, model round, tool run and nest
 `call-plugin` (dependency plugin id and cost). `admin_records_list` filters by model,
 alias, plugin, kind and status, returns counts by model/alias/plugin plus remaining
 budget, and REST `?format=csv` exports them; record detail shows `media_output` and the
-estimated `prompt_breakdown`. Prices are editable per model/tool (`admin_*_set_price`);
+estimated `prompt_breakdown`. Prices are editable per model/tool (`admin_*_set_price`); a `usd` rule plus a `usd`
+measure is authoritative (bills `usd` only, no `calls`+`usd` double count, D294);
 `[limits] budget_usd`/`budget_period` rejects billable requests with 429
 `budget_exceeded` before upstream (after validating the model) and caps MCP catalog
 `tools/call` entries (tool error `budget_exceeded`, D215); stored error text is sanitized

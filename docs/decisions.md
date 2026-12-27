@@ -80,6 +80,9 @@ Rules:
 - [D143](decisions/02-surfaces-and-realtime.md#d143-wire-format-validation-media-search-prices-v1imagesgenerations-media-output-persistence-issues-18-17) — Wire-format validation, media search prices, `/v1/images/generations`, media output persistence (issues #18, #17)
 - [D168](decisions/02-surfaces-and-realtime.md#d168-decision-envelope-assets-in-translationdecisions-stream-5-d150) — Decision envelope `assets` in `translation::decisions` (Stream 5, D150)
 - [D202](decisions/02-surfaces-and-realtime.md#d202-v1modelssurface-filter) — `/v1/models?surface=` filter
+- [D295](decisions/02-surfaces-and-realtime.md#d295-per-model-media-entry-invocation-pinned-target-sync-vs-submitpoll-poll-budget-from-timeout_ms) — Per-model media entry invocation: pinned target, sync vs submit+poll, poll budget from `timeout_ms`
+- [D296](decisions/02-surfaces-and-realtime.md#d296-per-tool-entry-invocation-flattened-tool-schema--runtime-controls-collisions-actual-usd) — Per-tool entry invocation: flattened tool schema + runtime controls, collisions, actual `usd`
+- [D338](decisions/02-surfaces-and-realtime.md#d338-timeout-error-code-is-upstream_timeout-the-host-also-classifies-legacy-timeout) — Timeout error code is `upstream_timeout`; the host also classifies legacy `timeout`
 
 ## Routing, aliases, pricing, and failover
 
@@ -100,6 +103,8 @@ Rules:
 - [D201](decisions/03-routing-pricing-failover.md#d201-provider-qualified-mediatool-names-priced-first-ambiguity-and-resolvable-examples) — Provider-qualified media/tool names, priced-first ambiguity and resolvable examples
 - [D203](decisions/03-routing-pricing-failover.md#d203-rate_limited--retry-after-provider-attribution-model-before-budget-adminconnect-fixes) — `rate_limited` + `Retry-After`, provider attribution, model-before-budget, admin/connect fixes
 - [D205](decisions/03-routing-pricing-failover.md#d205-tool-merge-stopwordwhole-word-matching-default-merge_max-32-merged-count-header) — Tool merge: stopword/whole-word matching, default `merge_max` 32, merged-count header
+- [D294](decisions/03-routing-pricing-failover.md#d294-pricing-and-measures-for-full-catalogs-usd-authoritative-cost-toolmedia-sort_price-decision-canonical-usage) — Pricing and measures for full catalogs: `usd`-authoritative cost, Tool/Media `sort_price`, decision canonical usage
+- [D336](decisions/03-routing-pricing-failover.md#d336-token-detail-measures-are-subsets-of-the-base-token-counters-and-are-carved-out-price-aware) — Token-detail measures are subsets of the base token counters and are carved out price-aware
 
 ## Provider: AI/ML API
 
@@ -109,6 +114,11 @@ Rules:
 - [D122](decisions/04-provider-aimlapi.md#d122-aimlapi-provider-free-video_get-read-tools_search-limit-40-observed-media-default-prices) — aimlapi provider: free `video_get` read, `tools_search` limit 40, observed media default prices
 - [D158](decisions/04-provider-aimlapi.md#d158-provider-aimlapi-dynamic-catalog-modelstools-mapping-pricing-derivation-and-snapshot-stream-2b-of-d147) — `provider-aimlapi` dynamic catalog: models/tools mapping, pricing derivation and snapshot (Stream 2b of D147)
 - [D278](decisions/04-provider-aimlapi.md#d278-3d-generation-no-formal-standard--provider-aimlapi-mesh_generate-media-entry-only) — 3D generation: no formal standard — `provider-aimlapi` `mesh_generate` media entry only
+- [D303](decisions/04-provider-aimlapi.md#d303-provider-aimlapi-full-catalog-448-models-371-per-model-media-entries-968-per-tool-entries-corrected-pricing-and-flows) — `provider-aimlapi` full catalog: 448 models, 371 per-model media entries, 968 per-tool entries, corrected pricing and flows
+- [D310](decisions/04-provider-aimlapi.md#d310-provider-aimlapi-snapshot-v2-per-item-schema-cache-fingerprint-reuse--bounded-refresh) — `provider-aimlapi` snapshot v2 per-item schema cache: fingerprint reuse + bounded refresh
+- [D311](decisions/04-provider-aimlapi.md#d311-provider-aimlapi-hosts-add-filesaimlapicom-for-the-v1tts-audio-url) — `provider-aimlapi` hosts add `files.aimlapi.com` for the `/v1/tts` audio URL
+- [D312](decisions/04-provider-aimlapi.md#d312-provider-aimlapi-keyless-sync-bounds-the-public-docsjson-phase-90-s) — `provider-aimlapi` keyless sync bounds the public docsJson phase (90 s)
+- [D337](decisions/04-provider-aimlapi.md#d337-aimlapi-per-tool-usd-is-forced-to-0-only-on-failed-runs-schema_unavailable-reserves-a-tag-slot) — aimlapi per-tool `usd` is forced to 0 only on failed runs; `schema_unavailable` reserves a tag slot
 
 ## Providers: OpenRouter, fal, Monid
 
@@ -118,6 +128,17 @@ Rules:
 - [D156](decisions/05-provider-openrouter-fal-monid.md#d156-provider-openrouter-dynamic-catalog-489-chat--43-embedding-models-public-listing-capabilityprice-mapping-stream-2a) — `provider-openrouter` dynamic catalog: 489 chat + 43 embedding models, public listing, capability/price mapping (Stream 2a)
 - [D157](decisions/05-provider-openrouter-fal-monid.md#d157-provider-fal-dynamic-catalog-1493-dynamic-media-entries--8-curated--fal_schema-pricing-prose-catalog-base-url-settings-stream-2a) — `provider-fal` dynamic catalog: 1,493 dynamic media entries + 8 curated + `fal_schema`, pricing prose, catalog base-URL settings (Stream 2a)
 - [D159](decisions/05-provider-openrouter-fal-monid.md#d159-provider-monid-dynamic-endpoint-catalog-provider-hirebase-static-no-op-stream-2b-of-d147) — `provider-monid` dynamic endpoint catalog, `provider-hirebase` static no-op (Stream 2b of D147)
+- [D304](decisions/05-provider-openrouter-fal-monid.md#d304-provider-fal-full-catalog-1499-per-model-entries-with-own-schemapricing-curated-entries-retired) — `provider-fal` full catalog: 1,499 per-model entries with own schema/pricing, curated entries retired
+- [D305](decisions/05-provider-openrouter-fal-monid.md#d305-provider-openrouter-full-catalog-625-models-across-six-surfaces--133-entries) — `provider-openrouter` full catalog: 625 models across six surfaces + 133 entries
+- [D306](decisions/05-provider-openrouter-fal-monid.md#d306-provider-monid-full-catalog-5300-entries-with-per-endpoint-schemasprices-9-embedding-models-incremental-schema-cache) — `provider-monid` full catalog: 5,300 entries with per-endpoint schemas/prices, 9 embedding models, incremental schema cache
+- [D315](decisions/05-provider-openrouter-fal-monid.md#d315-provider-sync-retrypacing-sleeps-use-stdthreadsleep-not-wit_bindgenblock_on) — Provider `sync()` retry/pacing sleeps use `std::thread::sleep`, not `wit_bindgen::block_on`
+- [D316](decisions/05-provider-openrouter-fal-monid.md#d316-provider-fal-pricing-404-handling-batch-split-to-8-then-single-id-probes) — `provider-fal` pricing 404 handling: batch split to 8, then single-id probes
+- [D317](decisions/05-provider-openrouter-fal-monid.md#d317-provider-fal-category--timeout_ms-mapping-details-left-implicit-by-d304) — `provider-fal` category → `timeout_ms` mapping (details left implicit by D304)
+- [D320](decisions/05-provider-openrouter-fal-monid.md#d320-provider-openrouter-ttsstt-sort_price-finite-rule-rows-1e30-sentinel-for-seconds-canonical-rows) — `provider-openrouter` TTS/STT `sort_price`: finite-rule rows, 1e30 sentinel for seconds-canonical rows
+- [D321](decisions/05-provider-openrouter-fal-monid.md#d321-provider-openrouter-realtime-pricing-units-inferred-from-catalog-rates--billing-docs) — `provider-openrouter` realtime pricing units inferred from catalog rates + billing docs
+- [D322](decisions/05-provider-openrouter-fal-monid.md#d322-provider-openrouter-native-realtime-protocols-are-best-effort) — `provider-openrouter` native realtime protocols are best-effort
+- [D325](decisions/05-provider-openrouter-fal-monid.md#d325-provider-monid-first-sync-is-budget-sliced-43-minute-inspect-budget) — `provider-monid` first sync is budget-sliced: 43-minute inspect budget
+- [D326](decisions/05-provider-openrouter-fal-monid.md#d326-provider-monid-pending-attempts-bill-the-listed-calls-floor-terminal-monid_run_get-bills-actual-usd-once) — `provider-monid` pending attempts bill the listed `calls` floor; terminal `monid_run_get` bills actual `usd` once
 
 ## Providers: Atomic Mail and Jev
 
@@ -127,6 +148,7 @@ Rules:
 - [D166](decisions/06-provider-atomic-mail-jev.md#d166-provider-atomic-mail-live-smoke-record-stream-4-of-d149) — `provider-atomic-mail` live smoke record (Stream 4 of D149)
 - [D167](decisions/06-provider-atomic-mail-jev.md#d167-provider-jev-implementation-system-one-requestresponse-mapping-assets-errors-catalog-and-pricing-stream-5-d150) — `provider-jev` implementation: System One request/response mapping, assets, errors, catalog and pricing (Stream 5, D150)
 - [D208](decisions/06-provider-atomic-mail-jev.md#d208-atomic-mail-skill-matches-verbatim-jmap-responses-recordentry-names-the-mcp_tool-in-records) — Atomic Mail skill matches verbatim JMAP responses; `Record.entry` names the `mcp_tool` in records
+- [D301](decisions/06-provider-atomic-mail-jev.md#d301-remove-api-key-atomic-mail-atomic-mail-agentic-is-the-only-atomic-mail-plugin-jobs-depends-on-it) — Remove API-key `atomic-mail`; `atomic-mail-agentic` is the only Atomic Mail plugin; `jobs` depends on it
 
 ## Provider: Hirebase (and the superseded Jobs API plugin)
 
@@ -189,6 +211,10 @@ Rules:
 - [D219](decisions/10-plugin-deps-and-catalogs.md#d219-incremental-per-plugin-fts5-maintenance) — Incremental per-plugin FTS5 maintenance
 - [D267](decisions/10-plugin-deps-and-catalogs.md#d267-bounded-plugin-caches-lru-wasmcomponent-caches-single-flight-compile_async-wasmtime-disk-cache) — Bounded plugin caches: LRU wasm/component caches, single-flight `compile_async`, Wasmtime disk cache
 - [D268](decisions/10-plugin-deps-and-catalogs.md#d268-lazy-boot-persisted-descriptor-snapshot-background-sweep-due-time-catalog-sync-generation-caches) — Lazy boot: persisted descriptor snapshot, background sweep, due-time catalog sync, generation caches
+- [D290](decisions/10-plugin-deps-and-catalogs.md#d290-full-provider-catalogs-one-standardized-model-row-per-upstream-model-per-surface) — Full provider catalogs: one standardized `Model` row per upstream model per surface
+- [D291](decisions/10-plugin-deps-and-catalogs.md#d291-full-provider-catalogs-per-model-media-and-tool-entry-rows--naming-kind-tags-helpers-baseline) — Full provider catalogs: per-model media and tool `Entry` rows — naming, kind, tags, helpers, baseline
+- [D292](decisions/10-plugin-deps-and-catalogs.md#d292-catalog-snapshot-schema-v2-full-replacement-sync-partial-failure-sequential-budget-v1-fallback) — Catalog snapshot schema v2: full-replacement sync, partial failure, sequential budget, v1 fallback
+- [D293](decisions/10-plugin-deps-and-catalogs.md#d293-per-entry-input-schema-provider-source-compaction-allowlist-16-kib-cap-fallback-ladder) — Per-entry input schema: provider source, compaction allowlist, 16 KiB cap, fallback ladder
 
 ## Boot config, settings, CLI, service mode, and connect
 
@@ -235,6 +261,10 @@ Rules:
 - [D269](decisions/12-security-and-limits.md#d269-scale-limits-config-metrics-and-the-pooling-allocator-decision-gated-on-the-n1000-benchmark) — Scale limits config, metrics and the pooling-allocator decision gated on the N=1000 benchmark
 - [D271](decisions/12-security-and-limits.md#d271-oauth-manager-discovery-dcr-pkce-grantsflows-storage-refresh-rotation-callback-security) — OAuth manager: discovery, DCR, PKCE, grants/flows storage, refresh rotation, callback security
 - [D280](decisions/12-security-and-limits.md#d280-oauth-implementation-notes-remembered-oauth_configs-block-resource-wit-escape-client-auth-from-the-remembered-block) — OAuth implementation notes: remembered `oauth_configs` block, `%resource` WIT escape, client-auth from the remembered block
+- [D297](decisions/12-security-and-limits.md#d297-host-limits-and-budgets-for-5000-entry-catalogs-64-mib-descriptor-16-kib-schema-cap-30-s-describe-45-min-sync-120-s-cpu-512-mib) — Host limits and budgets for 5,000-entry catalogs (64 MiB descriptor, 16 KiB schema cap, 30 s describe, 45 min sync, 120 s CPU, 512 MiB)
+- [D300](decisions/12-security-and-limits.md#d300-oauth-correctness-oauth-kind-settings-do-not-block-sync-connect-wakes-sync-non-blocking-status-with-expiry-locked-disconnectstart) — OAuth correctness: oauth-kind settings do not block sync, connect wakes sync, non-blocking status with expiry, locked disconnect/start
+- [D335](decisions/12-security-and-limits.md#d335-remembered-oauth-config-oauth_configs-stays-fresh-from-the-persisted-descriptor-snapshot) — Remembered OAuth config (`oauth_configs`) stays fresh from the persisted descriptor snapshot
+- [D340](decisions/12-security-and-limits.md#d340-oauth-pending-reconnect-keeps-the-grant-admin_plugin_oauth_cancel-is-op-40) — OAuth pending reconnect keeps the grant; `admin_plugin_oauth_cancel` is op 40
 
 ## Storage, request records, usage analytics, and telemetry
 
@@ -250,6 +280,8 @@ Rules:
 - [D250](decisions/13-storage-records-analytics-telemetry.md#d250-anonymous-usage-telemetry-vendor-neutral-exporter-posthog-eu-capture-v1-default-opt-out-with-first-run-notice-no-secrets) — Anonymous usage telemetry: vendor-neutral exporter, PostHog EU capture v1 default, opt-out with first-run notice, no secrets
 - [D251](decisions/13-storage-records-analytics-telemetry.md#d251-user-usage-analytics-sqlite-native-hourly-rollups-covering-indexes-structured-query-op-rest--mcp--csv-read-only-reader-retention-percentiles) — User usage analytics: SQLite-native hourly rollups, covering indexes, structured query op (REST + MCP + CSV), read-only reader, retention, percentiles
 - [D255](decisions/13-storage-records-analytics-telemetry.md#d255-anonymous-telemetry-without-signoz-or-posthog-first-party-collector-design-github-native-interim-baseline-implementation-deferred-from-v040) — Anonymous telemetry without SigNoz or PostHog: first-party collector design, GitHub-native interim baseline; implementation deferred from v0.4.0
+- [D298](decisions/13-storage-records-analytics-telemetry.md#d298-host-storageingest-scale-fixes-timeout-columns-inside-the-refresh-transaction-hash-only-snapshot-validity-conditional-boot-fts-rebuild-wal-bounding) — Host storage/ingest scale fixes: timeout columns inside the refresh transaction, hash-only snapshot validity, conditional boot FTS rebuild, WAL bounding
+- [D342](decisions/13-storage-records-analytics-telemetry.md#d342-descriptor-timeout-digest-adds-per-row-hashes-d298-amendment) — Descriptor timeout digest adds per-row hashes (D298 amendment)
 
 ## Admin API, admin operations, and the Admin UI
 
@@ -275,6 +307,10 @@ Rules:
 - [D275](decisions/14-admin-api-and-ui.md#d275-admin-ui-information-architecture-grouped-sidebar-instance-only-settings-connect-tabs) — Admin UI information architecture: grouped sidebar, instance-only Settings, Connect tabs
 - [D276](decisions/14-admin-api-and-ui.md#d276-floating-primitives-portal-to-documentbody-with-fixed-positioning-and-one-layer-scale) — Floating primitives portal to `document.body` with fixed positioning and one layer scale
 - [D277](decisions/14-admin-api-and-ui.md#d277-ui-docs-links-docslinkhelphint-one-anchor-map-in-uisrclibdocsts-anchor-guard-test) — UI docs links: `DocsLink`/`HelpHint`, one anchor map in `ui/src/lib/docs.ts`, anchor guard test
+- [D299](decisions/14-admin-api-and-ui.md#d299-admin-exposure-and-ui-at-5000-entries-pagedsummary-admin_tools_list-descriptor-mode-on-admin_plugins_get-paged-ui-tables-lazy-full-descriptor) — Admin exposure and UI at 5,000 entries: paged/summary `admin_tools_list`, `descriptor` mode on `admin_plugins_get`, paged UI tables, lazy full descriptor
+- [D307](decisions/14-admin-api-and-ui.md#d307-oauth-settings-flicker-fix-name-keyed-cards-edge-triggered-onchanged-loading-badge-in-flight-status-dedupe) — OAuth Settings flicker fix: name-keyed cards, edge-triggered `onChanged`, loading badge, in-flight status dedupe
+- [D339](decisions/14-admin-api-and-ui.md#d339-admin_tools_list-server-side-filters-exact-name-lookup-and-paged-fts-with-a-real-total) — `admin_tools_list` server-side filters, exact-name lookup and paged FTS with a real total
+- [D341](decisions/14-admin-api-and-ui.md#d341-admin-ui-treats-oauth-settings-as-connection-state-plugin-help-and-sync-text-match-v06) — Admin UI treats OAuth settings as connection state; plugin help and sync text match v0.6
 
 ## MCP plane, tool search, tool resolution, and opaque tools
 
@@ -296,6 +332,7 @@ Rules:
 - [D113](decisions/15-mcp-tools.md#d113-skill-uris-and-result-shapes-follow-rmcp-317-skillmd-skill) — Skill URIs and result shapes follow rmcp 3.17 (`…/SKILL.md`, `Skill`)
 - [D204](decisions/15-mcp-tools.md#d204-mcp-get-mcp-405-toolslist-order-protocol-negotiation-search_tool-orprefix-ranking) — MCP `GET /mcp` 405, `tools/list` order, protocol negotiation, `search_tool` OR/prefix ranking
 - [D215](decisions/15-mcp-tools.md#d215-mcp-catalog-toolscall-enforces-the-limits-budget_usd-spend-cap) — MCP catalog `tools/call` enforces the `\[limits\] budget_usd` spend cap
+- [D308](decisions/15-mcp-tools.md#d308-mcp-exposure-under-5000-entry-catalogs-paginated-toolslist-unchanged-search_tool-first-class-bounded-chat-merge-long-name-truncation) — MCP exposure under 5,000-entry catalogs: paginated `tools/list` unchanged, `search_tool` first-class, bounded chat merge, long-name truncation
 
 ## Docs, spec, skills, and agent workflow
 
@@ -320,6 +357,8 @@ Rules:
 - [D253](decisions/16-docs-and-agent-process.md#d253-public-presentation-readme-rewrite-bannersocial-assets-design-skill-repo-metadata) — Public presentation: README rewrite, banner/social assets, design skill, repo metadata
 - [D259](decisions/16-docs-and-agent-process.md#d259-decision-log-is-a-tree-of-semantic-cluster-files-with-a-generated-index) — Decision log is a tree of semantic cluster files with a generated index
 - [D279](decisions/16-docs-and-agent-process.md#d279-design-assets-readme-banner-recomposed-for-github-width-aiml-api-mark-as-banner-logo-and-favicon) — Design assets: README banner recomposed for GitHub width, AI/ML API mark as banner logo and favicon
+- [D309](decisions/16-docs-and-agent-process.md#d309-v06-design-truth-pass-docsspecskills-updated-in-the-design-commit-open-questions-q92q95) — v0.6 design truth pass: docs/spec/skills updated in the design commit, open questions Q92–Q95
+- [D343](decisions/16-docs-and-agent-process.md#d343-v06-docs-truth-pass-fal-entriesexceptions-oauth-missing-setting-wording-version-agnostic-references) — v0.6 docs truth pass: fal entries/exceptions, OAuth missing-setting wording, version-agnostic references
 
 ## Release waves, truth passes, and CI hardening
 
@@ -355,5 +394,6 @@ Rules:
 - [D260](decisions/18-release-distribution-updates.md#d260-v050-release-train-contract-040-routerplugins-repo-boundary-versions) — v0.5.0 release train: contract 0.4.0, router/plugins repo boundary, versions
 - [D274](decisions/18-release-distribution-updates.md#d274-ci-e2e-smoke-script--loopback-stub--empty-network-namespace) — CI e2e smoke: script + loopback stub + empty network namespace
 - [D281](decisions/18-release-distribution-updates.md#d281-v050-integration-seven-stream-union-merge-real-registry-index-seam-39-ops-release-version-050--contract-040) — v0.5.0 integration: seven-stream union merge, real registry index seam, 39 ops, release version 0.5.0 / contract 0.4.0
+- [D302](decisions/18-release-distribution-updates.md#d302-v060-release-train-router-v060-plugins-v020-contract-stays-040-plugins-min_router_version-060) — v0.6.0 release train: router v0.6.0, plugins v0.2.0, contract stays 0.4.0, plugins `min_router_version 0.6.0`
 
 <!-- END GENERATED -->

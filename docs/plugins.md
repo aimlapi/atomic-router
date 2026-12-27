@@ -8,10 +8,10 @@ config and outbound host allowlist. **Catalogs are dynamic by default** (D147): 
 plugin's `sync()` pulls the provider's live list into a `/data` snapshot and `describe()`
 exposes it, so a new model or tool on an existing surface needs no new plugin version.
 Anything non-standard is an MCP tool, not a `/v1/models` row. Plugins built for the
-`0.3.0` contract (or older) are incompatible with the v0.5.0 host
+`0.3.0` contract (or older) are incompatible with the current host
 (`atomic-router:provider@0.4.0`; `status = incompatible`): reinstall or refresh them from
-the plugins-repo release (`aimlapi/atomic-router-plugins`, contract 0.4.0) or the v0.5.0
-release assets.
+the plugins-repo release (`aimlapi/atomic-router-plugins`, contract 0.4.0) or the
+matching router release assets.
 
 ## The plugins
 
@@ -21,25 +21,27 @@ Two places hold plugins (D260–D262, D273):
   `[plugins] default` and installed at first boot (D249). It ships as a release asset of
   `aimlapi/atomic-router` (`atomic_router_provider_aimlapi.wasm`).
 - **The default plugin registry** `github:aimlapi/atomic-router-plugins` (separate public
-  repo, v0.1.0, contract 0.4.0, `min_router_version 0.5.0`) holds the other eight:
-  `openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`, `jev`, `jobs`,
-  `atomic-mail-agentic`. Install any of them with `registry:<id>`, the Admin UI Plugins →
-  Discover tab, or `[plugins] default`.
+  repo, v0.2.0, contract 0.4.0, `min_router_version 0.6.0`) holds the other seven:
+  `openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail-agentic`, `jev`, `jobs`. Install
+  any of them with `registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins]
+  default`.
 
 | Plugin | Where | Surfaces / catalog | Credentials |
 | --- | --- | --- | --- |
-| aimlapi (`atomic_router_provider_aimlapi.wasm`) | this repo | chat, embedding, decision, audio, realtime, tools/media (incl. `mesh_generate` 3D media entry); dynamic catalog (~450 models + ~980 Agent Tools) | `api_key` |
-| openrouter | registry | chat, embedding; dynamic models with pricing (~530 chat + ~40 embedding) | `api_key` |
-| fal | registry | media; the dynamic endpoint catalog (~1,500 entries) + 8 curated entries + `fal_schema` | `api_key` |
-| monid | registry | tools; 8 static + dynamic endpoint catalog (~5,300 entries) + `monid` skill | `api_key` |
+| aimlapi (`atomic_router_provider_aimlapi.wasm`) | this repo | chat, embedding, decision, audio, realtime; full dynamic catalog: 448 models across all six surfaces, 1,348 entries (371 per-model media incl. 3D + 968 per-tool + 9 generic baseline; own schema, listed price + `usd`); hosts `api.aimlapi.com`, `tools.aimlapi.com`, `files.aimlapi.com` (TTS audio, D311); snapshot v2 | `api_key` |
+| openrouter | registry | chat, embedding, decision, audio_tts, audio_stt, realtime + 133 entries (70 image, 37 video, 1 3D, 13 rerank, 11 server tools, `or_video_get`); 625 models; snapshot v2 | `api_key` |
+| fal | registry | 1,499 entries: 1,497 per-model entries (62 tool + 1,435 media; 1,465 own schema, 32 generic `schema_unavailable`; 1,447 priced, 50 unpriced) + `fal_schema` + `fal_request_get`; 0 Model rows (entries only); snapshot v2 | `api_key` |
+| monid | registry | 5,300 entries (5,292 pinned, own inspect schema + listed price + actual `usd`, generators are `media`; 8 static; 7 documented `schema_unavailable`) + 9 `embedding` models + `monid` skill; snapshot v2; first sync budget-sliced at 43 min (D325) | `api_key` |
 | hirebase | registry | 16 static job-market tools + `hirebase` skill | `api_key` |
-| atomic-mail | registry | the hosted Atomic Mail MCP's 14 `mail_*` tools (dynamic) + `atomic-mail` skill | `api_key` |
-| atomic-mail-agentic | registry | the same 14 `mail_*` tools over the hosted MCP with **OAuth sign-in** + `atomic-mail-agentic` skill | `oauth` setting (no key; §OAuth settings) |
+| atomic-mail-agentic | registry | the hosted Atomic Mail MCP's 14 `mail_*` tools with **OAuth sign-in** + `atomic-mail` skill; the only Atomic Mail plugin (API-key `atomic-mail` removed in v0.6, D301) | `oauth` setting (no key; §OAuth settings) |
 | jev | registry | decision (TypeSafe System One: `noul`/`choice`/`score`/`box`), dynamic models | `api_key` |
-| jobs | registry | six `jobs_*` workflow tools + `jobs` skill; depends on `hirebase`, `atomic-mail`, `jev` | none (dependencies) |
+| jobs | registry | six `jobs_*` workflow tools + `jobs` skill; depends on `hirebase`, `atomic-mail-agentic`, `jev` | none (dependencies) |
 
-Catalog sizes drift with the upstream; the admin UI shows live counts. Keys and
-credentials each workflow needs are tracked in [`keys-needed.md`](./keys-needed.md).
+Catalog sizes drift with the upstream; the admin UI shows live counts. Full catalogs mean
+first syncs are longer (aimlapi ~10 min, fal ~17 min, openrouter ~17 s, monid first sync
+~43 min budget-sliced with the next sync completing the rest, D325; `sync_ms` 45 min,
+D297) and entries load in paged/summary responses (D299). Keys and credentials each workflow needs are tracked in
+[`keys-needed.md`](./keys-needed.md).
 The `jobs` combo chains Hirebase job data, Atomic Mail and Jev: interview → profile →
 anti-slop resume → estimate → search → match → contacts → confirmed send. Its tools
 were hardened in D206–D208: `jobs_find_companies` accepts `estimate: true` with
@@ -171,7 +173,7 @@ the background sync loop immediately (D185) — no `admin_plugins_refresh` neede
 | `bool` | `"true"` / `"false"` | |
 | `number` | decimal string | |
 | `url` | absolute URL | validated |
-| `oauth` | always `null` | set by connecting an account (ops 36–39, §OAuth settings); the guest reads the current access token via `get_setting("oauth")` |
+| `oauth` | always `null` | set by connecting an account (ops 36–40, §OAuth settings); the guest reads the current access token via `get_setting("oauth")` |
 
 ## OAuth settings
 
@@ -187,8 +189,9 @@ DCR), `client_auth` (`none` | `client_secret_post` | `client_secret_basic`),
 `get_setting("oauth")` and returns `provider_error(400, "missing_setting", "oauth")` when
 it is absent. `admin_settings_set` with a non-null value on an `oauth` setting is 400
 `invalid_request`. The host fills the token before every `describe`/`install`/`sync`/`invoke`
-and refreshes single-flight when due (D270–D272). Connect/Disconnect it from the admin UI
-(**Plugins → <plugin> → Settings** → OAuth control) or ops 36–39; full flow, browser
+and refreshes single-flight when due (D270–D272); a successful connect wakes the catalog
+sync and a required `oauth` setting never blocks `sync()` (D300). Connect/Disconnect it from the admin UI
+(**Plugins → <plugin> → Settings** → OAuth control) or ops 36–40; full flow, browser
 handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.md`
 "OAuth settings", `spec/security.md` "OAuth".
 
@@ -196,14 +199,15 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
 
 - `descriptor.catalog_ttl_s` (seconds; 0 = static) declares when the snapshot is stale;
   the dynamic plugins use 86400 s. `sync()` pulls the provider's live list and
-  rewrites the snapshot under the plugin's private `/data`; `sync_ms` (default 180 s)
-  bounds one sync.
+  rewrites the snapshot under the plugin's private `/data`; `sync_ms` (default 2700000,
+  45 min, D297) bounds one sync.
 - With a required setting (API key) unset, `sync()` is a no-op and the plugin's
   `synced_at` stays 0 — it stays due, the admin UI shows **"Needs api_key — set the key
   to sync the full catalog"**, and the admin `Plugin` JSON lists the names in
   `missing_settings` (`[]` when satisfied) with `models_count` and `entries_count`
   (D184). A keyless default install therefore succeeds quickly. An `oauth` setting with
-  no grant counts as missing the same way.
+  no grant stays listed in `missing_settings` for onboarding, but it does not gate
+  `sync()` (D300; `atomic-mail-agentic`'s keyless `sync()` is a no-op ok).
 - Sync triggers: after `install()` with the TTL set (the install returns after
   hook/describe with `synced_at = 0` and wakes the background loop instead of calling
   `sync()` inline, D216), on `admin_plugins_refresh` ("Sync now" — the blocking sync-now
@@ -217,9 +221,9 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
   `status = active`; a describe failure keeps the last good catalog and sets
   `status = error` (D99, D109). Removed provider entries disappear on the next ingest;
   operator price edits on surviving rows are kept.
-- Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
-  dependencies, ≤ 16 MiB descriptor.
-- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 39 admin
+- Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 KiB entry `input_schema`, ≤ 16 tags (≤ 64
+  chars), ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 64 MiB descriptor.
+- Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 40 admin
   tools sorted by name, then catalog entries sorted by `mcp_name`, D204); `search_tool`
   splits the query into OR-ed terms (4+ chars prefix, shorter tokens exact), drops
   stopwords and ranks known-price entries first, then weighted bm25 (name/tags over
@@ -230,7 +234,7 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
 - **Tool name qualification.** The provider short name is the `local:<stem>` stem or the
   GitHub asset stem without `.wasm` and without a leading `atomic_router_provider_`
   (e.g. `fal`, `aimlapi`, `monid`); `tools/call` and `/v1/images/generations` accept
-  `<short>:<local_name>` such as `fal:image_generate` to disambiguate (D201). Ambiguous
+  `<short>:<local_name>` such as `fal:fal_fal-ai_flux_schnell` to disambiguate (D201). Ambiguous
   names list priced/curated candidates first and a resolvable example.
 
 ## Dependencies and combo plugins
@@ -294,14 +298,14 @@ through `POST /api/v1/admin/plugins` as above. The complete walkthrough is the a
   sha256 is recorded and shown by `admin_plugins_get`, and registry installs verify the
   index's `sha256`/`size_bytes` before install (no minisign on the index in v1, Q89;
   trust is the GitHub owner). A plugin runs sandboxed (default-deny WASI, one `/data`
-  preopen, host allowlist, `cpu_budget_ms` 5 s cumulative per invocation, 256 MiB linear
+  preopen, host allowlist, `cpu_budget_ms` 120 s cumulative per invocation (D297), 512 MiB linear
   memory plus table/instance limits, 64-chunk stream channels, 64 MiB nested-stream cap,
   8 KiB guest log cap, deadlines on every call — D223/D224). The Wasmtime precompiled
   cache lives under `<managed_dir>/cache/wasmtime` (0700 managed tree).
 - A combo plugin inherits its dependencies' trust (D148); it can call only its declared
   dependencies, and the host validates the entry/model.
 - **MCP is admin** unless `[mcp] require_token = true` (D211): anything reaching `/mcp`
-  can call all 39 `admin_*` tools; see [`self-hosting.md`](./self-hosting.md#exposing-beyond-loopback).
+  can call all 40 `admin_*` tools; see [`self-hosting.md`](./self-hosting.md#exposing-beyond-loopback).
 - Plugin `/data` files are private: 0700 data dirs, 0600 files (created under the
   router's `umask 0o077`; the jobs crate also writes 0600 explicitly). OAuth tokens live in
   `router.sqlite3` (0600), never in `/data`, admin responses or logs.

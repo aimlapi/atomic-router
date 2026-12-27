@@ -21,7 +21,7 @@ pub use ingest::{
     Prepared, apply_descriptor, catalog_ttl_s_from, dependencies_from, descriptor_snapshot,
     hosts_from, prepare, validate_descriptor, write_catalog,
 };
-pub use snapshot::descriptor_json;
+pub use snapshot::{DescriptorMode, descriptor_json};
 
 pub(crate) fn internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("catalog: {error}"))

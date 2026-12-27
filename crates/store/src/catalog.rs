@@ -9,6 +9,20 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::aliases::recompute_model_names_conn;
 use crate::rows::{EntryRow, ModelRow, SearchRow, SkillRow, TargetRow};
+
+/// Version of the `entries_fts` index/tokenization schema (D298): bump together with any
+/// change to the FTS columns/tokenizer so boot rebuilds once; `meta.fts_schema_version`
+/// stores the version last written.
+pub const FTS_SCHEMA_VERSION: i64 = 1;
+
+fn set_fts_schema_version_tx(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('fts_schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![FTS_SCHEMA_VERSION.to_string()],
+    )?;
+    Ok(())
+}
 use crate::{Db, Result, StoreError};
 
 /// Lightweight catalog-entry metadata for tool selection without parsing `input_schema`
@@ -19,6 +33,118 @@ pub struct EntryMeta {
     pub local_name: String,
     pub description: String,
     pub tags: Vec<String>,
+}
+
+/// Server-side `admin_tools_list` filters (D336): entry kind, owning plugin key and
+/// price source. All `None` matches every entry.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EntryFilter<'a> {
+    pub kind: Option<EntryKind>,
+    pub plugin_key: Option<&'a str>,
+    pub price_source: Option<PriceSource>,
+}
+
+impl EntryFilter<'_> {
+    /// `WHERE` fragments on alias `e` with one bind parameter per set filter.
+    fn sql(&self) -> (String, Vec<rusqlite::types::Value>) {
+        let mut clauses = Vec::new();
+        let mut params = Vec::new();
+        if let Some(kind) = self.kind {
+            clauses.push("e.kind = ?".to_string());
+            params.push(rusqlite::types::Value::Text(kind.as_str().to_string()));
+        }
+        if let Some(plugin_key) = self.plugin_key {
+            clauses.push("e.plugin_key = ?".to_string());
+            params.push(rusqlite::types::Value::Text(plugin_key.to_string()));
+        }
+        if let Some(price_source) = self.price_source {
+            clauses.push("e.price_source = ?".to_string());
+            params.push(rusqlite::types::Value::Text(
+                price_source.as_str().to_string(),
+            ));
+        }
+        (clauses.join(" AND "), params)
+    }
+}
+
+fn entry_row_columns(alias: &str) -> String {
+    EntryRow::COLUMNS
+        .split(", ")
+        .map(|column| format!("{alias}.{column}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// FTS5 OR-of-prefix-phrases match expression for a natural-language query (D104, D204):
+/// empty when the query has no usable token. Shared by `search_tool` and the paged
+/// `admin_tools_list?q=` path (D336).
+fn fts_match_expr(query: &str) -> Option<String> {
+    let raw_tokens: Vec<String> = query
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .filter(|token| !token.is_empty())
+        .map(str::to_ascii_lowercase)
+        .collect();
+    let filtered: Vec<String> = raw_tokens
+        .iter()
+        .filter(|token| token.len() >= 2 && !atomic_router_shared::text::is_stopword(token))
+        .cloned()
+        .collect();
+    let tokens = if filtered.is_empty() {
+        raw_tokens
+    } else {
+        filtered
+    };
+    let mut terms: Vec<String> = Vec::new();
+    for token in tokens {
+        let escaped = token.replace('"', "\"\"");
+        let term = if token.len() >= 4 {
+            format!("\"{escaped}\"*")
+        } else {
+            format!("\"{escaped}\"")
+        };
+        if !terms.contains(&term) {
+            terms.push(term);
+        }
+    }
+    if terms.is_empty() {
+        None
+    } else {
+        Some(terms.join(" OR "))
+    }
+}
+
+/// Catalog row counts and per-row `timeout_ms` totals for one plugin (D298).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogTimeoutDigest {
+    pub models: i64,
+    pub model_timeouts: i64,
+    pub model_timeout_sum: i64,
+    pub entries: i64,
+    pub entry_timeouts: i64,
+    pub entry_timeout_sum: i64,
+    /// Order-independent hash over every model row's `(surface, declared_name,
+    /// timeout_ms)` (D336): detects permuted/swapped per-row timeouts, not just totals.
+    pub model_timeout_hash: i64,
+    /// Order-independent hash over every entry row's `(kind, local_name, timeout_ms)`.
+    pub entry_timeout_hash: i64,
+}
+
+/// FNV-1a 64 over one row's `(identity, timeout_ms)` for `CatalogTimeoutDigest` (D336):
+/// both the descriptor digest and the stored-catalog digest fold rows with
+/// `wrapping_add`, so row order does not matter but a timeout moved between two rows
+/// changes the digest.
+pub fn timeout_row_hash(identity: &str, timeout_ms: Option<i64>) -> i64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in identity.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash ^= match timeout_ms {
+        Some(ms) => ms as u64,
+        None => u64::MAX,
+    };
+    hash = hash.wrapping_mul(0x0100_0000_01b3);
+    hash as i64
 }
 
 impl Db {
@@ -83,6 +209,44 @@ impl Db {
         tx.commit()?;
         self.bump_catalog_generation();
         Ok(())
+    }
+
+    /// Ensures `entries_fts` is current at boot (D298): rebuilds only when the stored
+    /// `meta.fts_schema_version` differs from [`FTS_SCHEMA_VERSION`] or the `entries_fts`
+    /// row count differs from `entries`. Returns true when a rebuild ran; an up-to-date
+    /// index is skipped without re-tokenizing any schema.
+    pub fn ensure_entries_fts(&self) -> Result<bool> {
+        let mut conn = self.lock();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'fts_schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current = stored
+            .as_deref()
+            .and_then(|value| value.parse::<i64>().ok())
+            == Some(FTS_SCHEMA_VERSION);
+        let entries_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))?;
+        let fts_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM entries_fts", [], |row| row.get(0))?;
+        if current && entries_count == fts_count {
+            return Ok(false);
+        }
+        let tx = conn.transaction()?;
+        rebuild_fts_tx(&tx)?;
+        tx.commit()?;
+        self.bump_catalog_generation();
+        Ok(true)
+    }
+
+    /// Total number of catalog entries, across all plugins.
+    pub fn count_entries(&self) -> Result<usize> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))?;
+        Ok(count as usize)
     }
 
     /// Sets the operator price of a model row: `price`, `price_source = 'operator'` and
@@ -382,6 +546,195 @@ impl Db {
         Ok(rows)
     }
 
+    /// One keyset page of entries ordered by `sort_price` ascending, ties `mcp_name`
+    /// ascending (D105), for `admin_tools_list` (D299): the rows strictly after the cursor
+    /// entry `after` (the last `mcp_name` of the previous page), at most `limit` rows. An
+    /// unknown cursor yields an empty page; only the page's schemas are parsed.
+    pub fn list_entries_page_after_price(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EntryRow>> {
+        let conn = self.lock();
+        let rows = match after {
+            Some(after) => {
+                let anchor: Option<(f64, String)> = conn
+                    .query_row(
+                        "SELECT sort_price, mcp_name FROM entries WHERE mcp_name = ?1",
+                        params![after],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((sort_price, mcp_name)) = anchor else {
+                    return Ok(Vec::new());
+                };
+                let sql = format!(
+                    "SELECT {} FROM entries WHERE sort_price > ?1 OR (sort_price = ?1 AND mcp_name > ?2) ORDER BY sort_price ASC, mcp_name ASC LIMIT ?3",
+                    EntryRow::COLUMNS
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(
+                    params![sort_price, mcp_name, limit as i64],
+                    EntryRow::from_row,
+                )?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            None => {
+                let sql = format!(
+                    "SELECT {} FROM entries ORDER BY sort_price ASC, mcp_name ASC LIMIT ?1",
+                    EntryRow::COLUMNS
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(params![limit as i64], EntryRow::from_row)?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+        };
+        self.count_entry_rows_read(rows.len());
+        Ok(rows)
+    }
+
+    /// Number of entries matching `filter` (D336).
+    pub fn count_entries_filtered(&self, filter: &EntryFilter<'_>) -> Result<usize> {
+        let conn = self.lock();
+        let (clauses, params) = filter.sql();
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {clauses}")
+        };
+        let sql = format!("SELECT COUNT(*) FROM entries e{where_sql}");
+        let count: i64 =
+            conn.query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
+                row.get(0)
+            })?;
+        Ok(count as usize)
+    }
+
+    /// One keyset page of entries matching `filter`, ordered by `sort_price` ascending,
+    /// ties `mcp_name` ascending, strictly after cursor `after` (D299/D336): the filtered
+    /// analogue of [`Db::list_entries_page_after_price`].
+    pub fn list_entries_page_filtered_after_price(
+        &self,
+        filter: &EntryFilter<'_>,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EntryRow>> {
+        let conn = self.lock();
+        let (clauses, filter_params) = filter.sql();
+        let mut binds: Vec<rusqlite::types::Value> = Vec::new();
+        let sql = match after {
+            Some(after) => {
+                let anchor: Option<(f64, String)> = conn
+                    .query_row(
+                        "SELECT sort_price, mcp_name FROM entries WHERE mcp_name = ?1",
+                        params![after],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((sort_price, mcp_name)) = anchor else {
+                    return Ok(Vec::new());
+                };
+                let mut condition =
+                    "(e.sort_price > ? OR (e.sort_price = ? AND e.mcp_name > ?))".to_string();
+                if !clauses.is_empty() {
+                    condition.push_str(&format!(" AND {clauses}"));
+                }
+                binds.push(rusqlite::types::Value::Real(sort_price));
+                binds.push(rusqlite::types::Value::Real(sort_price));
+                binds.push(rusqlite::types::Value::Text(mcp_name));
+                binds.extend(filter_params);
+                binds.push(rusqlite::types::Value::Integer(limit as i64));
+                format!(
+                    "SELECT {} FROM entries e WHERE {condition} ORDER BY e.sort_price ASC, e.mcp_name ASC LIMIT ?",
+                    entry_row_columns("e")
+                )
+            }
+            None => {
+                let where_sql = if clauses.is_empty() {
+                    String::new()
+                } else {
+                    format!(" WHERE {clauses}")
+                };
+                binds.extend(filter_params);
+                binds.push(rusqlite::types::Value::Integer(limit as i64));
+                format!(
+                    "SELECT {} FROM entries e{where_sql} ORDER BY e.sort_price ASC, e.mcp_name ASC LIMIT ?",
+                    entry_row_columns("e")
+                )
+            }
+        };
+        let mut stmt = conn.prepare(&sql)?;
+        let mapped =
+            stmt.query_map(rusqlite::params_from_iter(binds.iter()), EntryRow::from_row)?;
+        let rows = mapped.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count_entry_rows_read(rows.len());
+        Ok(rows)
+    }
+
+    /// Number of entries matching FTS `query` and `filter` (D336): the real match count
+    /// for `admin_tools_list?q=` page metadata.
+    pub fn count_entries_fts_filtered(
+        &self,
+        query: &str,
+        filter: &EntryFilter<'_>,
+    ) -> Result<usize> {
+        let Some(match_expr) = fts_match_expr(query) else {
+            return Ok(0);
+        };
+        let conn = self.lock();
+        let (clauses, filter_params) = filter.sql();
+        let mut binds = vec![rusqlite::types::Value::Text(match_expr)];
+        binds.extend(filter_params);
+        let where_extra = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" AND {clauses}")
+        };
+        let sql = format!(
+            "SELECT COUNT(*) FROM entries_fts JOIN entries e ON e.mcp_name = entries_fts.mcp_name WHERE entries_fts MATCH ?{where_extra}"
+        );
+        let count: i64 = conn.query_row(&sql, rusqlite::params_from_iter(binds.iter()), |row| {
+            row.get(0)
+        })?;
+        Ok(count as usize)
+    }
+
+    /// One offset page of entries matching FTS `query` and `filter` in `search_tool`
+    /// ranking order (known price first, weighted bm25 ascending, `sort_price`,
+    /// `mcp_name`), returning the full `EntryRow`s (D336).
+    pub fn search_entries_fts_filtered_page(
+        &self,
+        query: &str,
+        filter: &EntryFilter<'_>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<EntryRow>> {
+        let Some(match_expr) = fts_match_expr(query) else {
+            return Ok(Vec::new());
+        };
+        let conn = self.lock();
+        let (clauses, filter_params) = filter.sql();
+        let mut binds = vec![rusqlite::types::Value::Text(match_expr)];
+        binds.extend(filter_params);
+        binds.push(rusqlite::types::Value::Integer(limit as i64));
+        binds.push(rusqlite::types::Value::Integer(offset as i64));
+        let where_extra = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" AND {clauses}")
+        };
+        let sql = format!(
+            "SELECT {} FROM entries_fts JOIN entries e ON e.mcp_name = entries_fts.mcp_name WHERE entries_fts MATCH ?{where_extra} ORDER BY (e.sort_price >= 1e30) ASC, bm25(entries_fts, 1.0, 8.0, 1.0, 8.0, 0.2) ASC, e.sort_price ASC, entries_fts.mcp_name ASC LIMIT ? OFFSET ?",
+            entry_row_columns("e")
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let mapped =
+            stmt.query_map(rusqlite::params_from_iter(binds.iter()), EntryRow::from_row)?;
+        let rows = mapped.collect::<rusqlite::Result<Vec<_>>>()?;
+        self.count_entry_rows_read(rows.len());
+        Ok(rows)
+    }
+
     /// Lightweight metadata of every entry, ordered by `mcp_name` (H-2): no schema JSON
     /// is parsed.
     pub fn list_entry_meta(&self) -> Result<Vec<EntryMeta>> {
@@ -471,6 +824,132 @@ impl Db {
         Ok(updated > 0)
     }
 
+    /// Per-model `timeout_ms` overrides of one plugin as `(surface, declared_name, timeout_ms)`
+    /// for rebuilding the admin descriptor view from catalog rows (D299).
+    pub fn list_model_timeouts(
+        &self,
+        plugin_key: &str,
+    ) -> Result<Vec<(Surface, String, Option<i64>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT surface, declared_name, timeout_ms FROM models WHERE plugin_key = ?1",
+        )?;
+        let rows = stmt.query_map(params![plugin_key], |row| {
+            let surface: String = row.get(0)?;
+            let declared_name: String = row.get(1)?;
+            let timeout_ms: Option<i64> = row.get(2)?;
+            Ok((surface, declared_name, timeout_ms))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (surface, declared_name, timeout_ms) = row?;
+            out.push((
+                surface.parse().map_err(StoreError::Data)?,
+                declared_name,
+                timeout_ms,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Per-entry `timeout_ms` overrides of one plugin as `(kind, local_name, timeout_ms)`
+    /// for rebuilding the admin descriptor view from catalog rows (D299).
+    pub fn list_entry_timeouts(
+        &self,
+        plugin_key: &str,
+    ) -> Result<Vec<(EntryKind, String, Option<i64>)>> {
+        let conn = self.lock();
+        let mut stmt =
+            conn.prepare("SELECT kind, local_name, timeout_ms FROM entries WHERE plugin_key = ?1")?;
+        let rows = stmt.query_map(params![plugin_key], |row| {
+            let kind: String = row.get(0)?;
+            let local_name: String = row.get(1)?;
+            let timeout_ms: Option<i64> = row.get(2)?;
+            Ok((kind, local_name, timeout_ms))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (kind, local_name, timeout_ms) = row?;
+            out.push((
+                kind.parse().map_err(StoreError::Data)?,
+                local_name,
+                timeout_ms,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Row counts and per-row `timeout_ms` totals of one plugin's catalog (D298): lets the
+    /// idempotent re-describe fast path detect rows the old host wrote without timeout
+    /// columns and rewrite them, while still skipping the full write when they match.
+    pub fn catalog_timeout_digest(&self, plugin_key: &str) -> Result<CatalogTimeoutDigest> {
+        let conn = self.lock();
+        let (models, model_timeouts, model_timeout_sum): (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN timeout_ms IS NOT NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(COALESCE(timeout_ms, 0)), 0)
+             FROM models WHERE plugin_key = ?1",
+            params![plugin_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (entries, entry_timeouts, entry_timeout_sum): (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN timeout_ms IS NOT NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(COALESCE(timeout_ms, 0)), 0)
+             FROM entries WHERE plugin_key = ?1",
+            params![plugin_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let mut model_timeout_hash: i64 = 0;
+        {
+            let mut stmt = conn.prepare(
+                "SELECT surface, declared_name, timeout_ms FROM models WHERE plugin_key = ?1",
+            )?;
+            let rows = stmt.query_map(params![plugin_key], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (surface, declared_name, timeout_ms) = row?;
+                let identity = format!("model|{surface}|{declared_name}");
+                model_timeout_hash =
+                    model_timeout_hash.wrapping_add(timeout_row_hash(&identity, timeout_ms));
+            }
+        }
+        let mut entry_timeout_hash: i64 = 0;
+        {
+            let mut stmt = conn.prepare(
+                "SELECT kind, local_name, timeout_ms FROM entries WHERE plugin_key = ?1",
+            )?;
+            let rows = stmt.query_map(params![plugin_key], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (kind, local_name, timeout_ms) = row?;
+                let identity = format!("entry|{kind}|{local_name}");
+                entry_timeout_hash =
+                    entry_timeout_hash.wrapping_add(timeout_row_hash(&identity, timeout_ms));
+            }
+        }
+        Ok(CatalogTimeoutDigest {
+            models,
+            model_timeouts,
+            model_timeout_sum,
+            entries,
+            entry_timeouts,
+            entry_timeout_sum,
+            model_timeout_hash,
+            entry_timeout_hash,
+        })
+    }
+
     /// One entry's per-entry `timeout_ms` override (D248); `None` = absent.
     pub fn entry_timeout_ms(
         &self,
@@ -547,37 +1026,9 @@ impl Db {
     /// sentinel) rank before unknown-price entries, then weighted `bm25` ascending, then
     /// `sort_price` ascending, ties `mcp_name` ascending; `name` = `mcp_name`.
     pub fn search_entries_fts(&self, query: &str, limit: i64) -> Result<Vec<SearchRow>> {
-        let raw_tokens: Vec<String> = query
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|token| !token.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect();
-        let filtered: Vec<String> = raw_tokens
-            .iter()
-            .filter(|token| token.len() >= 2 && !atomic_router_shared::text::is_stopword(token))
-            .cloned()
-            .collect();
-        let tokens = if filtered.is_empty() {
-            raw_tokens
-        } else {
-            filtered
-        };
-        let mut terms: Vec<String> = Vec::new();
-        for token in tokens {
-            let escaped = token.replace('"', "\"\"");
-            let term = if token.len() >= 4 {
-                format!("\"{escaped}\"*")
-            } else {
-                format!("\"{escaped}\"")
-            };
-            if !terms.contains(&term) {
-                terms.push(term);
-            }
-        }
-        if terms.is_empty() {
+        let Some(match_expr) = fts_match_expr(query) else {
             return Ok(Vec::new());
-        }
-        let match_expr = terms.join(" OR ");
+        };
         let limit = limit.clamp(1, 50);
         let conn = self.lock();
         let mut stmt = conn.prepare(
@@ -797,6 +1248,7 @@ pub(crate) fn refresh_plugin_fts_tx(
 ) -> Result<()> {
     delete_fts_names(conn, old_mcp_names)?;
     insert_fts_for_plugin(conn, plugin_key)?;
+    set_fts_schema_version_tx(conn)?;
     Ok(())
 }
 
@@ -830,6 +1282,7 @@ pub(crate) fn rebuild_fts_tx(conn: &Connection) -> Result<()> {
             params![mcp_name, local_name, description, tags.join(" "), schema_text],
         )?;
     }
+    set_fts_schema_version_tx(conn)?;
     Ok(())
 }
 
@@ -1014,5 +1467,209 @@ mod tests {
         let models = db.list_models().unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, "new-name");
+    }
+
+    #[test]
+    fn list_entries_page_after_price_orders_by_sort_price_then_mcp_name() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:ord")).unwrap();
+        let mut entries: Vec<EntryRow> = (0..6).map(|i| entry("local:ord", i)).collect();
+        // Deliberate tie on sort_price 0.1 between indices 1 and 2.
+        let prices = [0.5, 0.1, 0.1, 1e30, 0.2, 0.1];
+        for (row, price) in entries.iter_mut().zip(prices) {
+            row.sort_price = price;
+        }
+        entries.sort_by(|a, b| a.mcp_name.cmp(&b.mcp_name));
+        db.replace_entries("local:ord", &entries).unwrap();
+
+        let first = db.list_entries_page_after_price(None, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].sort_price, 0.1);
+        assert_eq!(first[1].sort_price, 0.1);
+        assert!(first[0].mcp_name < first[1].mcp_name);
+
+        let mut seen: Vec<String> = first.iter().map(|row| row.mcp_name.clone()).collect();
+        let mut cursor = seen.last().cloned();
+        db.reset_entry_rows_read();
+        while let Some(after) = cursor {
+            let page = db.list_entries_page_after_price(Some(&after), 2).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            assert!(page.len() <= 2);
+            for row in &page {
+                assert!(seen.last().is_none_or(|last| row.mcp_name != *last));
+                seen.push(row.mcp_name.clone());
+            }
+            cursor = page.last().map(|row| row.mcp_name.clone());
+        }
+        assert_eq!(seen.len(), entries.len());
+        let unique: std::collections::HashSet<&String> = seen.iter().collect();
+        assert_eq!(unique.len(), entries.len(), "no duplicates across pages");
+        let mut expected: Vec<String> = entries.iter().map(|row| row.mcp_name.clone()).collect();
+        expected.sort_by(|a, b| {
+            let left = entries.iter().find(|row| &row.mcp_name == a).unwrap();
+            let right = entries.iter().find(|row| &row.mcp_name == b).unwrap();
+            left.sort_price
+                .partial_cmp(&right.sort_price)
+                .unwrap()
+                .then_with(|| left.mcp_name.cmp(&right.mcp_name))
+        });
+        assert_eq!(seen, expected);
+        // Keyset pages parse only their own rows (plus the cursor lookup reads no schema).
+        assert!(db.entry_rows_read() <= 6);
+
+        // An unknown cursor yields an empty page.
+        assert!(
+            db.list_entries_page_after_price(Some("missing__entry"), 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.count_entries().unwrap(), entries.len());
+    }
+
+    #[test]
+    fn ensure_entries_fts_skips_up_to_date_index_and_rebuilds_when_stale() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:fts")).unwrap();
+        let entries: Vec<EntryRow> = (0..3).map(|i| entry("local:fts", i)).collect();
+        db.replace_entries("local:fts", &entries).unwrap();
+        // Writer stamped the schema version; version + counts match → skip.
+        assert!(!db.ensure_entries_fts().unwrap());
+        assert_eq!(db.search_entries_fts("synthetic", 10).unwrap().len(), 3);
+
+        // Row count mismatch (stale/incomplete index) → rebuild.
+        db.lock()
+            .execute(
+                "DELETE FROM entries_fts WHERE mcp_name = ?1",
+                params![&entries[0].mcp_name],
+            )
+            .unwrap();
+        assert_eq!(db.search_entries_fts("synthetic", 10).unwrap().len(), 2);
+        assert!(db.ensure_entries_fts().unwrap());
+        assert_eq!(db.search_entries_fts("synthetic", 10).unwrap().len(), 3);
+        assert!(!db.ensure_entries_fts().unwrap());
+
+        // Schema version mismatch → rebuild even when counts match.
+        db.lock()
+            .execute(
+                "UPDATE meta SET value = '0' WHERE key = 'fts_schema_version'",
+                [],
+            )
+            .unwrap();
+        assert!(db.ensure_entries_fts().unwrap());
+        let stored: String = db
+            .lock()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'fts_schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, FTS_SCHEMA_VERSION.to_string());
+        assert!(!db.ensure_entries_fts().unwrap());
+    }
+
+    #[test]
+    fn journal_size_limit_is_set_on_open_and_wal_truncate_runs() {
+        let (_dir, db) = temp_db();
+        let limit: i64 = db
+            .lock()
+            .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(limit, 67_108_864);
+        assert_eq!(limit, crate::db::JOURNAL_SIZE_LIMIT_BYTES);
+        db.truncate_wal();
+    }
+
+    #[test]
+    fn search_ranks_usd_only_prices_by_the_sort_price_fallback() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:usd")).unwrap();
+        let tool = |local: &str, price: Price| EntryRow {
+            plugin_key: "local:usd".to_string(),
+            kind: EntryKind::Tool,
+            local_name: local.to_string(),
+            mcp_name: atomic_router_shared::naming::mcp_name("local:usd", local),
+            description: "synthetic usd rank".to_string(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            tags: vec!["synthetic".to_string()],
+            sort_price: atomic_router_shared::price::sort_price(Surface::Tool, &price),
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            refreshed_at: 1,
+        };
+        let usd_only = Price {
+            currency: "USD".to_string(),
+            rules: vec![atomic_router_shared::price::PriceRule {
+                measure: "usd".to_string(),
+                rate: 1.0,
+                per: 1.0,
+            }],
+        };
+        let cheap = Price {
+            currency: "USD".to_string(),
+            rules: vec![atomic_router_shared::price::PriceRule {
+                measure: "calls".to_string(),
+                rate: 0.01,
+                per: 1.0,
+            }],
+        };
+        let unknown = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let entries = vec![
+            tool("unknown", unknown),
+            tool("usd_only", usd_only),
+            tool("cheap", cheap),
+        ];
+        // The usd-only row is priced by the D294 fallback (1/1), not the sentinel.
+        assert_eq!(
+            entries[0].sort_price,
+            atomic_router_shared::price::SORT_PRICE_NONE
+        );
+        assert_eq!(entries[1].sort_price, 1.0);
+        assert_eq!(entries[2].sort_price, 0.01);
+        db.replace_entries("local:usd", &entries).unwrap();
+        let hits = db.search_entries_fts("synthetic", 10).unwrap();
+        let names: Vec<&str> = hits.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                entries[2].mcp_name.as_str(),
+                entries[1].mcp_name.as_str(),
+                entries[0].mcp_name.as_str(),
+            ]
+        );
+    }
+
+    #[test]
+    fn timeout_digest_detects_swapped_per_row_timeouts() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:digest")).unwrap();
+        let entries: Vec<EntryRow> = (0..2).map(|i| entry("local:digest", i)).collect();
+        db.replace_entries("local:digest", &entries).unwrap();
+        db.lock()
+            .execute(
+                "UPDATE entries SET timeout_ms = CASE local_name WHEN ?1 THEN 100 WHEN ?2 THEN 200 END WHERE plugin_key = 'local:digest'",
+                params![entries[0].local_name, entries[1].local_name],
+            )
+            .unwrap();
+        let before = db.catalog_timeout_digest("local:digest").unwrap();
+        assert_eq!((before.entry_timeouts, before.entry_timeout_sum), (2, 300));
+        // Swapping the per-row timeouts keeps counts and sums identical but changes the hash.
+        db.lock()
+            .execute(
+                "UPDATE entries SET timeout_ms = CASE local_name WHEN ?1 THEN 200 WHEN ?2 THEN 100 END WHERE plugin_key = 'local:digest'",
+                params![entries[0].local_name, entries[1].local_name],
+            )
+            .unwrap();
+        let after = db.catalog_timeout_digest("local:digest").unwrap();
+        assert_eq!((after.entry_timeouts, after.entry_timeout_sum), (2, 300));
+        assert_ne!(after.entry_timeout_hash, before.entry_timeout_hash);
+        assert_ne!(after, before);
     }
 }

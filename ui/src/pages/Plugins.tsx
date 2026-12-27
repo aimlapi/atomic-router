@@ -12,15 +12,18 @@ import { formatRelative, formatTimestamp, formatTtl, shortHash } from '../lib/fo
 import { pluginLabel, pluginPurpose } from '../lib/pluginHelp';
 import { toast } from '../lib/toast';
 import { pluginUpdateBadge, pluginUpdateReason, pluginUpdateSupported, updateAllLabel } from '../lib/update';
-import type { Plugin } from '../lib/types';
+import type { Plugin, Setting } from '../lib/types';
 import {
   SYNC_POLL_MS,
+  type CatalogOauth,
   catalogCountsLabel,
   catalogState,
   needsSettingsMessage,
+  oauthCatalog,
   pluginDependents,
   pluginStatusColor,
   refreshTooltip,
+  splitMissingSettings,
 } from '../lib/status';
 
 interface SettingPair {
@@ -30,7 +33,38 @@ interface SettingPair {
 
 export function Plugins() {
   const navigate = useNavigate();
-  const [plugins, { refetch }] = createResource(async () => (await adminApi.plugins.list()).items);
+  // D336: OAuth settings are connection state (the backend keeps them in `missing_settings`
+  // for onboarding, D300); load their live status next to the plugin list so connected
+  // OAuth plugins show their catalog counts and connection wording.
+  const [oauthStates, setOauthStates] = createSignal<Record<string, CatalogOauth>>({});
+  const [plugins, { refetch }] = createResource(async () => {
+    const items = (await adminApi.plugins.list()).items;
+    const settings = await adminApi.settings
+      .list()
+      .then((response) => response.items)
+      .catch(() => [] as Setting[]);
+    const namesByPlugin = new Map<string, string[]>();
+    for (const setting of settings) {
+      if (setting.kind !== 'oauth') continue;
+      for (const key of [setting.plugin_id, setting.plugin_key]) {
+        const names = namesByPlugin.get(key) ?? [];
+        if (!names.includes(setting.name)) names.push(setting.name);
+        namesByPlugin.set(key, names);
+      }
+    }
+    const states: Record<string, CatalogOauth> = {};
+    await Promise.all(
+      items.map(async (plugin) => {
+        const names = namesByPlugin.get(plugin.id) ?? namesByPlugin.get(plugin.plugin_key) ?? [];
+        if (names.length === 0) return;
+        const status = await adminApi.oauth.status(plugin.id).catch(() => null);
+        states[plugin.id] = oauthCatalog(names, status);
+      }),
+    );
+    setOauthStates(states);
+    return items;
+  });
+  const oauthFor = (plugin: Plugin): CatalogOauth | undefined => oauthStates()[plugin.id];
   const [updates, { mutate: mutateUpdates, refetch: refetchUpdates }] = createResource(async () => {
     try {
       return await adminApi.plugins.updates();
@@ -45,7 +79,7 @@ export function Plugins() {
 
   // While a dynamic catalog sync is running (for example right after a key was set), poll so
   // "Syncing…" turns into counts without a manual refresh (D186).
-  const anySyncing = () => (plugins() ?? []).some((plugin) => catalogState(plugin) === 'syncing');
+  const anySyncing = () => (plugins() ?? []).some((plugin) => catalogState(plugin, oauthFor(plugin)) === 'syncing');
   createEffect(() => {
     if (!anySyncing()) return;
     const timer = window.setInterval(() => void refetch(), SYNC_POLL_MS);
@@ -341,27 +375,34 @@ export function Plugins() {
     {
       name: 'catalog',
       label: 'Catalog',
-      render: (plugin) => (
+      render: (plugin) => {
+        const oauth = () => oauthFor(plugin);
+        const state = () => catalogState(plugin, oauth());
+        const oauthOnly = () => {
+          const split = splitMissingSettings(plugin, oauth()?.oauthSettings);
+          return split.oauth.length > 0 && split.keys.length === 0;
+        };
+        return (
         <div class="max-w-[260px] whitespace-normal">
           <Show when={plugin.catalog_ttl_s > 0} fallback={<Badge color="gray">static</Badge>}>
             <Badge color="blue">dynamic</Badge>
             <div class="mt-1 text-xs text-muted-foreground">TTL {formatTtl(plugin.catalog_ttl_s)}</div>
           </Show>
-          <Show when={catalogState(plugin) === 'needs-settings'}>
+          <Show when={state() === 'needs-settings'}>
             <div class="mt-1.5 max-w-[260px] rounded-lg border border-warning/40 bg-warning/10 px-2 py-1 text-xs">
               <div class="flex items-start gap-1">
                 <Icon name="ph:warning" class="mt-0.5 size-3.5 shrink-0 text-warning" />
-                <span class="whitespace-normal">{needsSettingsMessage(plugin)}</span>
+                <span class="whitespace-normal">{needsSettingsMessage(plugin, oauth())}</span>
               </div>
               <A
                 href={`/plugins/${encodeURIComponent(plugin.id)}?tab=settings`}
                 class="mt-0.5 inline-flex font-medium text-brand hover:underline"
               >
-                Set {plugin.missing_settings.join(', ')} →
+                {oauthOnly() ? 'Connect account →' : `Set ${plugin.missing_settings.join(', ')} →`}
               </A>
             </div>
           </Show>
-          <Show when={catalogState(plugin) === 'syncing'}>
+          <Show when={state() === 'syncing'}>
             <div class="mt-1 flex items-center gap-1.5 text-xs text-brand">
               <Spinner class="size-3.5" />
               Syncing…
@@ -369,8 +410,8 @@ export function Plugins() {
           </Show>
           <Show
             when={
-              catalogState(plugin) !== 'needs-settings' &&
-              catalogState(plugin) !== 'syncing' &&
+              state() !== 'needs-settings' &&
+              state() !== 'syncing' &&
               (plugin.catalog_ttl_s === 0 || plugin.synced_at > 0)
             }
           >
@@ -388,7 +429,8 @@ export function Plugins() {
             </div>
           </Show>
         </div>
-      ),
+        );
+      },
     },
     {
       name: 'installed_at',

@@ -36,7 +36,7 @@ D95).
 | Models listing | OpenAI `/v1/models`; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value) | `GET /v1/models` | standardized API (D36, D76, D120) |
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 OR/prefix tokens, stopwords dropped, known-price entries first then `bm25` (D70, D204) | MCP tool | MCP |
 | Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
-| Router administration | 39 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63, D190; update D247, analytics D251, plugin updates D266, registries D261, OAuth D272; telemetry ops are planned, D255) | — | admin API + MCP |
+| Router administration | 40 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63, D190; update D247, analytics D251, plugin updates D266, registries D261, OAuth D272; telemetry ops are planned, D255) | — | admin API + MCP |
 | Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg`, any other committed `ui/dist` file (e.g. `/fonts/*`) by path before `index.html` | admin listener, no auth (D256) |
 | Ops endpoints | status, readiness, Prometheus metrics (D136) | `GET /healthz`, `GET /readyz` (all listeners); `GET /metrics` (admin listener) | no auth; aggregate counters only |
 | MCP transport | Streamable HTTP, revision 2026-07-28 (stateless headers; `initialize` negotiates 2025-11-25; `GET /mcp` 405 `Allow: POST`), `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp` (`/mcp/` alias), any key or none unless `[mcp] require_token = true` (D211) | — | MCP (D32, D75, D204, D211) |
@@ -47,24 +47,27 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 `instructions` field.
 
 Shipped provider modules: `provider-aimlapi` (D117, D121, D147 — all surfaces plus opaque
-entries incl. the `mesh_generate` 3D media entry, D278; dynamic models + Agent Tools) is
-the only provider crate in this repository. The other eight live in the default registry
-repo `aimlapi/atomic-router-plugins` v0.1.0 (contract 0.4.0, vendored `sdk/` + `wit/`,
-`registry-gen`, `registry.json`, `registry.schema.json`, CI/release; D260–D262, D273):
-`provider-openrouter` (D125, D147 — chat, embedding; dynamic ~530 chat + ~40 embedding
-models, D156), `provider-fal` (D126, D147, D157 — the full ~1,500-endpoint catalog as
-dynamic `media` entries plus the 8 curated ones and `fal_schema` on the fal Queue API;
-hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 — eight
-static `tool` entries plus the ~5,300-endpoint dynamic catalog and a bundled `monid` skill
-on `https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
+entries incl. the `mesh_generate` 3D media entry, D278; dynamic catalog 448 models + 1,348
+entries (371 per-model media + 968 tools + 9 generic), D303; hosts `api.aimlapi.com`,
+`tools.aimlapi.com`, `files.aimlapi.com`) is
+the only provider crate in this repository. The other seven live in the default registry
+repo `aimlapi/atomic-router-plugins` v0.2.0 (contract 0.4.0, vendored `sdk/` + `wit/`,
+`registry-gen`, `registry.json`, `registry.schema.json`, CI/release; D260–D262, D273,
+D302):
+`provider-openrouter` (D125, D147 — 625 models across six surfaces + 133 entries, D305),
+`provider-fal` (D126, D147 — 1,499 entries: 1,497 per-model media/tool entries + `fal_schema`
++ `fal_request_get` on the fal Queue API; 0 Model rows; hosts `queue.fal.run`, `api.fal.ai`,
+`fal.ai`, D304), `provider-monid` (D127, D147 — 5,300 entries (5,292 pinned + 8 static) and 9
+`embedding` models plus a bundled `monid` skill on `https://api.monid.ai`; run cost as
+`measures.usd`, D306), `provider-hirebase` (D130, D151 —
 sixteen static `tool` entries (`hirebase_contacts`, D172) and the bundled `hirebase` skill
-on `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail` (D149 —
-the hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
-`https://mcp.atomicmail.ai/mcp`), `provider-atomic-mail-agentic` (D273 — the same hosted
-MCP with host-managed OAuth, `descriptor.oauth`, setting kind `oauth`; no API key),
+on `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail-agentic` (D273,
+D301 — the hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
+`https://mcp.atomicmail.ai/mcp` with host-managed OAuth, `descriptor.oauth`, setting kind
+`oauth`; no API key; the API-key `provider-atomic-mail` was removed in v0.6),
 `provider-jev` (D150 — TypeSafe System One decision models on `https://api.typesafe.ai`)
 and the `provider-jobs` combo (D151 — six `jobs_*` tools and the `jobs` skill over the
-`hirebase`, `atomic-mail` and `jev` dependencies, now the plugins-repo ids;
+`hirebase`, `atomic_mail_agentic` and `jev` dependencies, now the plugins-repo ids (D301);
 supersedes the removed D128 plugin and D130's `jobs` skill).
 
 ## Shapes (index)
@@ -77,7 +80,7 @@ supersedes the removed D128 plugin and D130's `jobs` skill).
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
 | Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115, D248, D251, D257) |
 | Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100, D141, D143, D202) |
-| Admin operations (39), shapes and path keys (`Plugin.update`, `PluginsUpdates`, `Registry`, registry index schema 1, OAuth shapes) | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105, D148, D184, D190, D203, D231, D247, D251, D255, D256, D257, D261, D263, D264, D266, D272) |
+| Admin operations (40), shapes and path keys (`Plugin.update`, `PluginsUpdates`, `Registry`, registry index schema 1, OAuth shapes) | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105, D148, D184, D190, D203, D231, D247, D251, D255, D256, D257, D261, D263, D264, D266, D272) |
 | Admin UI serving, routes and auth model | [data-shapes.md](./data-shapes.md) §6, [security.md](./security.md), [L3 admin-ui flow](./L3-flows/admin-ui.md) | decided (D131, D132, D252, D256, D257) |
 | MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113, D120, D137, D201, D204, D211, D247, D256, D257) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68, D85, D89, D100, D105) |
@@ -131,7 +134,7 @@ deliberately. Sources: research [spec-closeout-references](../docs/research/2026
   `atomic-router-provider-aimlapi` (3 wasm builds); host clippy/check/test exclude 4 crates
   (`provider-sdk` + the 3 wasm crates); provider `--lib` test list is 1 (aimlapi).
 - **OAuth manager**: `crates/oauth` (`atomic-router-oauth`) + migration 0009 + 4 ops
-  (36–39) + admin-listener callback + `atomic-router auth` CLI + `[oauth]` config; tokens
+  (36–40) + admin-listener callback + `atomic-router auth` CLI + `[oauth]` config; tokens
   injected into settings snapshots via `OauthTokens`/`ProviderHost::set_oauth`; tokens only
   in SQLite 0600 (`oauth_grants`), never returned/logged.
 - **3D**: no new surface — `provider-aimlapi` `mesh_generate` media entry + `shared::media::scan_json`

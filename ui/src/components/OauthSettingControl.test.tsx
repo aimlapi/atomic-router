@@ -8,6 +8,7 @@ const api = vi.hoisted(() => ({
   start: vi.fn(),
   complete: vi.fn(),
   disconnect: vi.fn(),
+  cancel: vi.fn(),
 }));
 
 vi.mock('../lib/api', () => ({
@@ -56,6 +57,7 @@ describe('OauthSettingControl (D272)', () => {
     api.start.mockReset();
     api.complete.mockReset();
     api.disconnect.mockReset();
+    api.cancel.mockReset();
     api.status.mockResolvedValue(disconnected);
   });
   afterEach(() => {
@@ -151,6 +153,67 @@ describe('OauthSettingControl (D272)', () => {
     dispose();
   });
 
+  it('does not call onChanged when the initial status is already connected (D307 loop)', async () => {
+    api.status.mockResolvedValue(connected);
+    const onChanged = vi.fn();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => <OauthSettingControl pluginId="local:p" onChanged={onChanged} />, host);
+    await flush();
+    expect(host.textContent).toContain('connected');
+    expect(onChanged).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it('calls onChanged exactly once on pending → connected and not on a connected → connected refresh', async () => {
+    api.status.mockResolvedValue(pending);
+    const onChanged = vi.fn();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => <OauthSettingControl pluginId="local:p" onChanged={onChanged} />, host);
+    await flush();
+    expect(onChanged).not.toHaveBeenCalled();
+    // The poll sees the flow complete: pending → connected fires once.
+    api.status.mockResolvedValue(connected);
+    await vi.advanceTimersByTimeAsync(1600);
+    await flush();
+    expect(host.textContent).toContain('connected');
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    // A new connected object (e.g. after a parent refetch or Reconnect) does not re-fire.
+    api.start.mockResolvedValue({
+      flow_id: 'f2',
+      flow: 'client_credentials',
+      status: 'connected',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    });
+    api.status.mockResolvedValue({ ...connected });
+    const reconnect = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Reconnect'))!;
+    reconnect.click();
+    await flush();
+    expect(onChanged).toHaveBeenCalledTimes(1);
+    dispose();
+  });
+
+  it('shows checking… instead of disconnected while the status is loading', async () => {
+    let resolveStatus!: (value: OauthStatus) => void;
+    api.status.mockReturnValue(
+      new Promise<OauthStatus>((resolve) => {
+        resolveStatus = resolve;
+      }),
+    );
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => <OauthSettingControl pluginId="local:p" />, host);
+    await flush();
+    expect(host.textContent).toContain('checking…');
+    expect(host.textContent).not.toContain('disconnected');
+    resolveStatus(connected);
+    await flush();
+    expect(host.textContent).toContain('connected');
+    expect(host.textContent).not.toContain('checking…');
+    dispose();
+  });
+
   it('renders a device code and its verification link when the flow has one', async () => {
     api.status.mockResolvedValue({
       configured: true,
@@ -170,6 +233,34 @@ describe('OauthSettingControl (D272)', () => {
     await flush();
     expect(host.textContent).toContain('ABCD-1234');
     expect(host.querySelector('a[href="https://auth.example.com/device"]')).toBeTruthy();
+    dispose();
+  });
+
+  it('keeps a valid grant visible during a pending reconnect and cancels the flow (D336)', async () => {
+    const pendingOverGrant: OauthStatus = {
+      ...connected,
+      status: 'pending',
+      flow: pending.flow,
+    };
+    api.status.mockResolvedValue(pendingOverGrant);
+    api.cancel.mockResolvedValue({ cancelled: true });
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => <OauthSettingControl pluginId="local:p" />, host);
+    await flush();
+    expect(host.textContent).toContain('pending');
+    expect(host.textContent).toContain('The existing connection stays active');
+    // Disconnect stays available while a grant exists; Cancel unlocks the UI.
+    const buttons = Array.from(host.querySelectorAll('button'));
+    expect(buttons.some((b) => b.textContent?.includes('Disconnect'))).toBe(true);
+    const cancel = buttons.find((b) => b.textContent?.includes('Cancel'))!;
+    expect(cancel).toBeTruthy();
+    api.status.mockResolvedValue(connected);
+    cancel.click();
+    await flush();
+    expect(api.cancel).toHaveBeenCalledWith('local:p');
+    expect(host.textContent).toContain('connected');
+    expect(host.textContent).not.toContain('Waiting for authorization');
     dispose();
   });
 });

@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D281). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D309). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -257,7 +257,9 @@ decimal places; `REAL` sums drift). The rollups are exact at all times (no water
 refresh task). Analytics reads run on a dedicated read-only WAL reader connection
 (`SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only=ON`, `busy_timeout`), never the single
 `Mutex<Connection>` writer; `PRAGMA optimize`/`ANALYZE` after the migration and
-backfill.
+backfill. The writer opens with `PRAGMA journal_size_limit = 67108864` (64 MiB) and runs
+`PRAGMA wal_checkpoint(TRUNCATE)` best-effort after a catalog-ingest commit so the WAL
+stays bounded under 5,000-entry reloads (D298).
 
 Retention: `[telemetry] retention_days = 30` (0 = keep forever); delete `requests` older
 than the window (attempts cascade) at boot and every 24 h (D68). The rollups do not
@@ -403,8 +405,9 @@ authorization (`authorization_code` | `device_code` | `client_credentials`) with
 `state` (unique partial index `oauth_flows_state`), PKCE `code_verifier`, endpoints,
 `authorization_url` (device flows store `verification_uri_complete` there), device code
 fields and expiry; status `pending|connected|failed|expired`. `oauth_configs` remembers
-the plugin's descriptor `oauth` JSON from `describe()` so the manager can start flows
-without re-describing the wasm (D280). Grants and flows cascade on plugin removal; flows
+the plugin's descriptor `oauth` JSON so the manager can start flows without re-describing
+the wasm (D280); `oauth/start` keeps it fresh from the persisted descriptor snapshot
+(`plugins.descriptor_json`, D300, D335). Grants and flows cascade on plugin removal; flows
 older than 1 h are pruned at boot and on start; a new start deletes prior pending flows
 for `(plugin_key, name)`.
 
@@ -419,8 +422,25 @@ CREATE INDEX IF NOT EXISTS plugins_due_sync ON plugins(status, catalog_ttl_s, sy
 
 The snapshot is trusted on boot when its canonical hash equals `descriptor_hash`, the
 module file sha256 equals `plugins.sha256` and the contract equals the host contract; boot
-then restores the catalog without compiling wasm. `PRAGMA user_version` is **10** after
-all v0.5 migrations (0007–0010).
+then restores the catalog without compiling wasm.
+
+**Migration 0011 (D298).** `0011_fts_meta.sql` adds a small key/value `meta` table and
+seeds `fts_schema_version = 1`:
+
+```sql
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO meta (key, value) VALUES ('fts_schema_version', '1');
+```
+
+Boot rebuilds `entries_fts` only when `meta.fts_schema_version` differs from the writer's
+version or the FTS row count differs from `entries` (writers bump the version on an FTS
+schema change). The admin descriptor view rebuilt from catalog rows carries each model
+and entry `timeout_ms` (number or `null`) and the unchanged-snapshot fast path re-writes
+the catalog when the stored row counts or `timeout_ms` columns differ from the descriptor
+(D297, D298). `PRAGMA user_version` is **11** after the v0.6 migration (0011).
 
 ## 2. Boot config (`config.toml`)
 
@@ -506,9 +526,9 @@ audio_ms        = 300000
 embedding_ms    = 30000
 realtime_idle_s = 300
 realtime_max_s  = 3600
-describe_ms     = 5000
+describe_ms     = 30000    # one describe() call; CPU tick budget = max(cpu_budget_ms, describe_ms) (D297)
 install_ms      = 30000
-sync_ms         = 180000   # one sync() call of a dynamic catalog (D147)
+sync_ms         = 2700000  # one sync() call of a dynamic catalog (45 min, D147, D297); CPU tick budget likewise
 registry_sync_ms = 15000   # one plugin registry index fetch; 1000..=120000 (D261)
 connect_ms      = 10000    # host http-fetch connect timeout, 0 = off
 allow_request_override = false  # true = honour x-atomic-router-{timeout,first-event,idle,keepalive}-ms headers
@@ -520,8 +540,8 @@ body_limit_bytes        = 10485760
 max_plugin_bytes        = 67108864
 telemetry_queue         = 1024
 tool_rounds             = 5
-cpu_budget_ms           = 5000
-memory_mib              = 256
+cpu_budget_ms           = 120000  # D297 (describe/sync arm max(cpu_budget_ms, op deadline))
+memory_mib              = 512     # D297
 refresh_min_interval_ms = 10000
 catalog_check_interval_s = 60   # background sync loop period (D147); 0 = loop disabled
 rate_limit_rpm          = 0   # 0 = unlimited; per presented token, fixed 60 s window (D136)
@@ -869,7 +889,7 @@ the open); `total_ms` and `idle_ms` do not apply. Pool: `max_instances` is a glo
 wasm instances across all plugins; extra invocations wait in one global FIFO queue;
 realtime sessions pin one instance and are capped at `max_realtime_sessions` (a 17th is 503
 `overloaded` before upgrade); boot requires `max_realtime_sessions <= max_instances` (D101).
-Bounded by 64 × 256 MiB of guest linear memory (= 16 GiB arithmetic; not a separate
+Bounded by 64 × 512 MiB of guest linear memory (= 32 GiB arithmetic; not a separate
 enforced cap). Host-side limits (D223): guest `table_elements = memory_mib × 1024`
 (instances 16, tables 16, memories 8, trap on grow failure); stream pipe channels hold 64
 chunks with backpressure; a nested `call-plugin` stream is collected up to 64 MiB
@@ -1039,13 +1059,24 @@ drives the same admin REST ops from the CLI.
   `measures.usd`, `sort_price` = the 1e30 sentinel (sorts last), and `/v1/models`
   `?include=pricing` reports the absent token rates as `null`. A free per-call service
   declares a zero-rate `calls` rule instead (cost 0, `sort_price` 0).
+- **Authoritative `usd`** (D294): when the effective price has a `usd` rule **and** the
+  usage block has a `usd` measure (even `0`), cost = Σ `usd × rate / per` over the `usd`
+  rules and every non-`usd` rule is skipped; otherwise cost = Σ over all matching rules
+  as below. Entries may therefore carry a listed rule (for `sort_price`/UI) plus `usd`
+  without double counting.
 - **Usage** (reported by the module in the normalized `usage` block): `input_tokens`,
   `output_tokens`, `cached_input_tokens`, and `measures` — named counters for
   media/tools/realtime (`seconds`, `images`, `calls`). Convention (D85): `input_tokens` is
   uncached input, `cached_input_tokens` cached input; total prompt = their sum; modules
   normalize to it. Required per surface: see `provider-contract.md`.
-- **Cost** = Σ `usage[measure] × rate / per` over the effective price rules; a measure with
-  no rule costs 0. `telemetry` computes it; the module never does.
+- **Cost** = the authoritative-`usd` rule above, else Σ `usage[measure] × rate / per` over
+  the effective price rules; a measure with no rule costs 0. `telemetry` computes it; the
+  module never does. Measures outside the normalized token triple (`cache_write_tokens`,
+  `cache_write_1h_tokens`, `reasoning_tokens`, `audio_input_tokens`, `audio_output_tokens`,
+  `cached_audio_input_tokens`, `image_tokens`, `image_output_tokens`, `web_search`,
+  `requests`, `images`, `megapixels`, `seconds`, `characters`, `input_characters`,
+  `tokens`, `pages`, `compute_seconds`, `steps`, `calls`, `usd`, `call_<slug(tool tag)>`)
+  live in `usage.measures` (D294).
 - **`sort_price` owner** (D86): the pure function `shared::price::sort_price(surface,
   &price)` computes the scalar; `catalog` calls it on every catalog write and `control`
   calls it on every operator price set/reset, writing the effective price and scalar
@@ -1055,9 +1086,9 @@ drives the same admin REST ops from the CLI.
 | --- | --- |
 | chat | `{input_tokens: 1000, output_tokens: 1000}` |
 | embedding | `{input_tokens: 1000}` |
-| decision | `{requests: 1}` |
+| decision | `{input_tokens: 1000, output_tokens: 1000, requests: 1}` (D294) |
 | audio_tts, audio_stt, realtime | `{seconds: 60}` |
-| tool, media entry | `{calls: 1}` |
+| tool, media entry | `{calls: 1}`, else the `usd` rule's `rate / per` when no `calls` rule exists (D294) |
 
   No matching rule → `sort_price` sentinel (1e30, sorts last). Ties: `plugin_id`, then
   declared name. `entries.sort_price` orders `admin_tools_list` (ascending, ties
@@ -1241,7 +1272,7 @@ Valid bodies decode as before.
 **`POST /v1/images/generations` wire (D143)** — OpenAI Images request
 `{"model","prompt","n"?,"size"?,"response_format"?}`. `model` resolves like `tools/call`
 (D137, D201: exact registered `mcp_name`, then the provider-qualified `<short>:<local_name>`
-form such as `fal:image_generate`, else a unique declared entry name; one lazy refresh on a
+form such as `fal:fal_fal-ai_flux_schnell`, else a unique declared entry name; one lazy refresh on a
 miss) and must be a catalog `media` entry; tool entries, missing `model`/`prompt` and bad
 fields → 400 `invalid_request` (message naming the field; `RouterError.details.field` is
 set but no data-plane envelope carries `details`, D114), unknown name → 404
@@ -1272,7 +1303,7 @@ Realtime server `error` event + close 1011; the commit point is the first server
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79) — compared in constant time against the file re-read on each request, so
-`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 39
+`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 40
 `admin_*` MCP tools ride the MCP plane (D79): anything reaching `/mcp` can call all of
 them — any-key by default, or gated by `[mcp] require_token = true` + a configured
 `[auth] data_tokens` token (D211). Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
@@ -1438,7 +1469,7 @@ answers the resulting `UpdateInfo` (`status: "idle"`); `{"version": null}` clear
 400 `invalid_request` (`details.field = "version"`). Update
 responses never contain a token or secret.
 
-**Planned telemetry ops (not implemented in v0.5.0, D255; not among the 39 ops).**
+**Planned telemetry ops (not implemented in v0.5.0, D255; not among the 40 ops).**
 `admin_telemetry_info` (`GET /telemetry` → `TelemetryInfo`), `admin_telemetry_send`
 (`POST /telemetry/send`, body `{dry_run?: bool}` → `TelemetrySendResult`) and
 `admin_telemetry_rotate_id` (`POST /telemetry/rotate_id` → `TelemetryInfo`); shapes
@@ -1544,7 +1575,7 @@ the previous page), exclusive under that order (D105).
 | # | MCP admin tool | REST | request → response |
 | --- | --- | --- | --- |
 | 1 | `admin_plugins_list` | GET `/plugins` | — → `{"items":[Plugin]}`; each `Plugin.status`/`status_error` is the effective state (an active plugin whose `plugins/<slug>/module.wasm` is missing is `error` with the read error, same as `admin_plugins_get`, D199) |
-| 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`; same effective `status`/`status_error` as the list, D199) |
+| 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | query `descriptor?` = `full` (default) \| `summary` (no entry `input_schema`/`output_schema`, no skill file content) \| `none` (`descriptor: null`) (D299) → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`; same effective `status`/`status_error` as the list, D199) |
 | 3 | `admin_plugins_install` | POST `/plugins` | body `{"source": <source>, "settings"?: {<name>: <string>}, "replace"?: "<installed plugin id or ref>"}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107; missing dependencies install first, D148; `source` grammar in "Install source grammar" below, D263; `replace` migrates the named installed plugin's setting values, operator prices and `/data` after success, D261) |
 | 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}?force=true?` | → `{"removed":true}` (data dir removed too); 409 `conflict` `details.dependents` when installed dependents exist and `force` is not true (D148) |
 | 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout or a missing/unreadable `module.wasm` → `status = error` + `status_error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`; missing required setting is a 200 no-op with `synced_at` unchanged, D147, D184, D199) |
@@ -1556,7 +1587,7 @@ the previous page), exclusive under that order (D105).
 | 11 | `admin_models_list` | GET `/models` | — → `{"items":[Model]}` (includes `capabilities`, D86) |
 | 12 | `admin_models_set_price` | PUT `/models/{plugin_id}/{surface}/{declared_name}/price` | body `{"price":Price}` → `Model` |
 | 13 | `admin_models_reset_price` | DELETE `/models/{plugin_id}/{surface}/{declared_name}/price` | — → `Model` |
-| 14 | `admin_tools_list` | GET `/tools` | — → `{"items":[ToolEntry]}` ordered by `sort_price` ascending, ties `mcp_name` ascending (D105) |
+| 14 | `admin_tools_list` | GET `/tools` | query `limit?` (1..500, default 100), `cursor?` (last `mcp_name` of the previous page; numeric offset when `q` is set), `fields?` (`summary` default omits `input_schema`/`output_schema` \| `full`), `q?` (FTS search, paged, real match count), `kind?` (`tool`\|`media`), `plugin?` (plugin id/key/slug/short ref), `name?` (exact `mcp_name` lookup), `price_source?` (`plugin`\|`operator`) (D299, D336) → `{"items":[ToolEntry],"next_cursor":string\|null,"total":number}` ordered by `sort_price` ascending, ties `mcp_name` ascending (D105), or by `search_tool` rank when `q` is set; `total` is the filtered match count in every mode |
 | 15 | `admin_tools_search` | GET `/tools/search` | query `q`, `limit?` (1..50, default 10) → `{"items":[SearchItem]}` ranked as `search_tool` |
 | 16 | `admin_tools_set_price` | PUT `/tools/{plugin_id}/{kind}/{local_name}/price` | body `{"price":Price}` → `ToolEntry` |
 | 17 | `admin_tools_reset_price` | DELETE `/tools/{plugin_id}/{kind}/{local_name}/price` | — → `ToolEntry` |
@@ -1579,9 +1610,10 @@ the previous page), exclusive under that order (D105).
 | 34 | `admin_registries_sync` | POST `/registries/{registry_id}/sync` | body `{}` → `Registry` (an immediate conditional GET; failure keeps the last cached index and reports `sync_error`; 404 gives the push `registry.json` hint) |
 | 35 | `admin_registries_plugins` | GET `/registries/{registry_id}/plugins` | — → `{"registry": Registry, "items": [RegistryPlugin]}` (`items` from the cached index; `[]` before a first sync) |
 | 36 | `admin_plugin_oauth_start` | POST `/plugins/{plugin_id}/oauth/start` | `OauthStartRequest` → `OauthStartResult`; 400 `invalid_request` (no `oauth` block, unsupported flow/client-auth/scopes), 502 `provider_error` (discovery/DCR/token) |
-| 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lazy device poll when pending) |
+| 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lock-free read; lazy device poll when pending; a pending reconnect flow over a valid grant reports `connected: true`, `status: "pending"`, D336; an expired grant is refreshed single-flight or reported `expired`/`needs_reauth` with `last_error`, D300) |
 | 38 | `admin_plugin_oauth_complete` | POST `/plugins/{plugin_id}/oauth/complete` | `{redirect_url: string}` → `OauthStatus`; 400 `invalid_request` `details.reason ∈ state\|iss\|expired\|denied\|exchange_failed`, 502 `provider_error` |
 | 39 | `admin_plugin_oauth_disconnect` | DELETE `/plugins/{plugin_id}/oauth` | — → `{removed: bool}` idempotent |
+| 40 | `admin_plugin_oauth_cancel` | POST `/plugins/{plugin_id}/oauth/cancel` | body `{}` → `{cancelled: bool}` — cancels pending flows without touching an existing grant, idempotent (D336) |
 
 **Install source grammar (D263).** In the `source` field of op 3 and in `[plugins] default`
 (which accepts `github:`, `registry:` and local paths):
@@ -1762,7 +1794,7 @@ still requires an existing canonical target (D105).
 ```
 OauthStatus {
   configured: bool, connected: bool,
-  status: "disconnected" | "pending" | "connected" | "needs_reauth" | "failed" | "expired",
+  status: "disconnected" | "pending" | "connected" | "needs_reauth" | "failed" | "expired", // D300: connected only while the access token is usable; expired grant → expired/needs_reauth + last_error; D336: a pending reconnect flow over a still-usable grant reports connected: true with status: "pending" and flow
   scope?: string, token_type?: "Bearer", expires_at?: int, connected_at?: int,
   issuer?: string, client_id?: string, redirect_uri?: string, last_error?: string,
   flow?: { flow_id, flow, authorization_url?, user_code?, verification_uri?,
@@ -1779,7 +1811,8 @@ A `Setting` of kind `oauth` always shows `"value": null`; `admin_settings_set` w
 non-null value returns 400 `invalid_request` `details.field = "value"`, message
 `oauth settings are set by connecting an account`. The host settings snapshot returns the
 plugin's current access token under the `oauth` setting name (refresh single-flight when
-`expires_at - now <= refresh_skew_s`); no grant/`needs_reauth`/failed refresh → absent.
+`expires_at - now <= refresh_skew_s`); no grant/`needs_reauth`/failed transient refresh →
+absent (`last_error` persisted on the grant, D300).
 
 **`#[admin_op]` macro contract** (D37, D63, D93; `crates/control-macros`):
 `#[admin_op(mcp = "admin_plugins_get", method = "GET", path = "/plugins/{plugin_id}")]`
@@ -1882,7 +1915,7 @@ name when no other installed entry has it (D137, D201).
   control holds a plugin-updates service only when wired (tests may omit it: the op then
   answers with `enabled: false` and `items: []`).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is the last tool name of the
-  page; order is preserved across pages, D204) and lists `search_tool` first, then the 39
+  page; order is preserved across pages, D204) and lists `search_tool` first, then the 40
   `admin_*` tools sorted by name (the op count is dynamic: `1 + admin_ops().len()` plus
   catalog entries), then every catalog entry sorted by `mcp_name` with its
   manifest's `description` and `inputSchema` (object, parsed from the stored JSON text).
@@ -1895,7 +1928,7 @@ name when no other installed entry has it (D137, D201).
   the list can be thousands of entries (monid ~5,300 → ~53 pages); clients that need one
   tool use `search_tool` rather than walking every page. `tools/call` resolves an entry
   by registered `mcp_name`, else a normalized registered name, else a provider-qualified
-  `<short>:<local_name>` (`fal:image_generate`, D201), else the declared plugin-local
+  `<short>:<local_name>` (`fal:fal_fal-ai_flux_schnell`, D201), else the declared plugin-local
   `manifest.name` when exactly one installed entry has it (D137), and runs it
   (`surface = entry.kind`, `entry = manifest.name`, full opaque envelope, D90). An
   ambiguous declared name → JSON-RPC `-32602` listing the candidate registered names
@@ -1931,7 +1964,7 @@ name when no other installed entry has it (D137, D201).
   name)`); two owners may share a name. Bundled skills: `atomic-router`,
   `atomic-router-plugins`, `atomic-router-security`, `add-a-plugin` — embedded in the
   binary, not rows in `skills` (D104, D153); `skills.plugin_key` holds plugin skills only
-  (`jobs` on the jobs combo plugin, `hirebase`, `monid`, `atomic-mail`).
+  (`jobs` on the jobs combo plugin, `hirebase`, `monid`, `atomic-mail-agentic`).
 
 ## 8. Request record shape (D68, D85, D105)
 
@@ -1979,13 +2012,13 @@ start; D55, D89, D109).
 | data / MCP / admin ports | 8787 / 8788 / 8789 on 127.0.0.1 (port 0 = OS-assigned; busy port → same host OS-assigned + WARN, D180) | D71, D82 |
 | managed directory | `~/.atomic-router` | D71 |
 | database | `~/.atomic-router/router.sqlite3` | D71 |
-| timeouts | `keepalive_ms` 15000 (0 or 1000..=300000), `first_event_ms` 2700000, `idle_ms` 2700000, `nonstream_ms` 1200000, `total_ms` 0 (unlimited; was 600000 before D248), `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000, `sync_ms` 180000, `registry_sync_ms` 15000 (1000..=120000), `connect_ms` 10000, `allow_request_override` false; 0 disables, max 30 days (scopes, keepalive frames and overrides in §2) | D59, D82, D147, D248, D261 |
-| limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 5000, `memory_mib` 256, `refresh_min_interval_ms` 10000, `catalog_check_interval_s` 60 (0 = background sync loop off), `rate_limit_rpm` 0, `budget_usd` 0.0 (unlimited), `budget_period` `"month"`, `wasm_bytes_cache_mib` 128, `component_cache_max` 128, `component_cache_bytes_mib` 256, `precompiled_cache` true, `precompiled_cache_mib` 512, `descriptor_sweep_interval_s` 300, `catalog_sync_concurrency` 4, `wasm_pooling` false | D59, D61, D77, D82, D136, D141, D147, D267–D269 |
+| timeouts | `keepalive_ms` 15000 (0 or 1000..=300000), `first_event_ms` 2700000, `idle_ms` 2700000, `nonstream_ms` 1200000, `total_ms` 0 (unlimited; was 600000 before D248), `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 30000 (D297), `install_ms` 30000, `sync_ms` 2700000 (45 min, D297), `registry_sync_ms` 15000 (1000..=120000), `connect_ms` 10000, `allow_request_override` false; 0 disables, max 30 days (scopes, keepalive frames and overrides in §2) | D59, D82, D147, D248, D261, D297 |
+| limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 120000, `memory_mib` 512, `refresh_min_interval_ms` 10000, `catalog_check_interval_s` 60 (0 = background sync loop off), `rate_limit_rpm` 0, `budget_usd` 0.0 (unlimited), `budget_period` `"month"`, `wasm_bytes_cache_mib` 128, `component_cache_max` 128, `component_cache_bytes_mib` 256, `precompiled_cache` true, `precompiled_cache_mib` 512, `descriptor_sweep_interval_s` 300, `catalog_sync_concurrency` 4, `wasm_pooling` false | D59, D61, D77, D82, D136, D141, D147, D267–D269 |
 | catalog tool merge | `[tools] merge = "matching"`, `merge_max = 32` (`all` / `matching` / `off`; at most `merge_max` entries after filtering, 0 = uncapped; `X-Atomic-Router-Merged-Tools` header) | D88, D140, D147, D205 |
-| descriptor caps | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 16 MiB descriptor JSON | D84, D147, D148 |
-| dynamic catalog | `catalog_ttl_s = 0` (static; plugins that sync set 86400), background check every 60 s, `sync_ms` 180000 | D147 |
+| descriptor caps | ≤ 8192 models, ≤ 8192 entries, ≤ 16 KiB `input_schema` per entry (entry-named error), ≤ 16 tags per entry (≤ 64 chars each), ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 64 MiB descriptor JSON (`MAX_DESCRIPTOR_BYTES`; was 16 MiB) | D84, D147, D148, D293, D297 |
+| dynamic catalog | `catalog_ttl_s = 0` (static; plugins that sync set 86400), background check every 60 s, `sync_ms` 2700000 (45 min; plugins are sequential inside one sync), snapshot `schema_version: 2` (v1 falls back to baseline); OAuth connect wakes sync | D147, D292, D297, D300 |
 | retention | raw records 30 days (`budget_period = "total"` sums retained records only, so retention bounds the total window); analytics rollups 400 days (`[telemetry] analytics_retention_days`, 0 = forever) | D68, D141, D251 |
-| default plugins | `[plugins] default` = the aimlapi plugin only (`github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm`); the other eight providers (`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`, `atomic-mail-agentic`, `jev`, `jobs`) live in the default registry `github:aimlapi/atomic-router-plugins` (v0.1.0, contract 0.4.0, `min_router_version 0.5.0`) and are installed by the user | D249, D260, D261, D273 |
+| default plugins | `[plugins] default` = the aimlapi plugin only (`github:aimlapi/atomic-router:v0.6.0:atomic_router_provider_aimlapi.wasm`); the other seven plugins (`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail-agentic`, `jev`, `jobs`; API-key `atomic-mail` removed) live in the default registry `github:aimlapi/atomic-router-plugins` (v0.2.0, contract 0.4.0, `min_router_version 0.6.0`) and are installed by the user | D249, D260, D261, D273, D301, D302 |
 | registries | `[registries] default = ["github:aimlapi/atomic-router-plugins"]` (boot-seeded; `[0]` is the default for `registry:<id>`), `sync_interval_s = 21600` (0 = manual, else 3600..=604800); background loop checks every 60 s; `registry_sync_ms = 15000`; index max 1 MiB, ≤ 256 plugins | D261 |
 | update | `[update] enabled = true`, `check_interval_s = 86400` (0 = manual, else 3600..=604800), `plugin_check_interval_s = 21600` (0 = manual, else 3600..=604800), `channel = "stable"`, `repo = "aimlapi/atomic-router"`, `update_plugins = true` (refreshes installed plugins pinned to this repo's old tag; e.g. pre-0.3.0-contract wasms), `drain_timeout_s = 10`, `minisign_pubkey = ""` (built-in Ed25519 key); state under `<managed_dir>/updates/`; `enabled = false` also disables plugin update checks/applies (D265) | D247, D257, D265 |
 | plugin updates | registry index is the version source (ETag conditional GET; `github:` falls back to `/releases/latest` per repo), `local:` never; offered when newer + exact contract + `min_router_version <= current`; manual apply only (ops 26–29); settings, operator prices and `/data` preserved; offline backoff 1 h → 24 h ±10 % | D265, D266 |
@@ -1993,7 +2026,7 @@ start; D55, D89, D109).
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 64 KiB total | D65, D153, D212, D238 |
-| admin ops | 39 (20 + 4 update + 1 analytics + 4 oauth + 4 plugin updates + 6 registries); telemetry ops are planned (D255) | D63, D190, D247, D251, D255, D261, D266, D272 |
+| admin ops | 40 (20 + 4 update + 1 analytics + 5 oauth + 4 plugin updates + 6 registries); telemetry ops are planned (D255) | D63, D190, D247, D251, D255, D261, D266, D272 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | MCP spend budget | `[limits] budget_usd`/`budget_period` applies to priced catalog `tools/call` entries too; zero-price entries bypass the cap | D215, D245 |

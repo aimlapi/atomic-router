@@ -24,6 +24,8 @@ pub struct CallbackParams {
     pub iss: Option<String>,
     pub error: Option<String>,
     pub error_description: Option<String>,
+    /// Duplicate `code`/`state` query key rejected (`invalid_request`, D300).
+    pub invalid_request: Option<String>,
 }
 
 /// Parses an OAuth redirect URL or raw query string (`code`, `state`, `iss`, `error`,
@@ -35,12 +37,18 @@ pub fn parse_callback(input: &str) -> CallbackParams {
     };
     let query = query.split('#').next().unwrap_or(query);
     let mut map: BTreeMap<String, String> = BTreeMap::new();
+    // D300: a duplicate `code` or `state` key is ambiguous → `invalid_request`.
+    let mut invalid_request: Option<String> = None;
     for pair in query.split('&') {
         if pair.is_empty() {
             continue;
         }
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-        map.insert(percent_decode(key), percent_decode(value));
+        let key = percent_decode(key);
+        if matches!(key.as_str(), "code" | "state") && map.contains_key(&key) {
+            invalid_request.get_or_insert_with(|| key.clone());
+        }
+        map.insert(key, percent_decode(value));
     }
     let take = |key: &str| map.get(key).cloned().filter(|value| !value.is_empty());
     CallbackParams {
@@ -49,6 +57,7 @@ pub fn parse_callback(input: &str) -> CallbackParams {
         iss: take("iss"),
         error: take("error"),
         error_description: take("error_description"),
+        invalid_request,
     }
 }
 
@@ -273,6 +282,18 @@ pub fn expires_at_from(now_ms: i64, seconds: Option<i64>) -> Option<i64> {
     })
 }
 
+/// Default lifetime of a refreshable grant whose token response omits `expires_in`
+/// (1 h, D300): without it the token would never be refreshed.
+pub const DEFAULT_REFRESHABLE_EXPIRES_IN_S: i64 = 3_600;
+
+/// `expires_at` for a grant: an explicit `expires_in` (clamped), else a 1 h expiry when
+/// the grant is refreshable (D300), else `None`.
+pub fn grant_expires_at(now_ms: i64, expires_in: Option<i64>, refreshable: bool) -> Option<i64> {
+    expires_at_from(now_ms, expires_in).or_else(|| {
+        refreshable.then(|| now_ms.saturating_add(DEFAULT_REFRESHABLE_EXPIRES_IN_S * 1000))
+    })
+}
+
 /// Truncates and flattens an error string for `last_error` (≤ 512 chars, no newlines).
 pub fn sanitize_error(message: &str) -> String {
     let flat: String = message
@@ -354,7 +375,33 @@ mod tests {
             Some("The user denied access")
         );
         assert_eq!(params.state.as_deref(), Some("st"));
-        assert!(parse_callback("").code.is_none());
+        assert!(params.invalid_request.is_none());
+        let empty = parse_callback("");
+        assert!(empty.code.is_none());
+        assert!(empty.invalid_request.is_none());
+
+        // D300: duplicate code/state keys are rejected; + stays a space.
+        let dup_code = parse_callback("code=a&code=b&state=s");
+        assert_eq!(dup_code.invalid_request.as_deref(), Some("code"));
+        let dup_state = parse_callback("code=a&state=s1&state=s2");
+        assert_eq!(dup_state.invalid_request.as_deref(), Some("state"));
+        let dup_iss = parse_callback("code=a&state=s&iss=i1&iss=i2");
+        assert!(dup_iss.invalid_request.is_none());
+        assert_eq!(
+            parse_callback("error_description=a+b")
+                .error_description
+                .as_deref(),
+            Some("a b")
+        );
+    }
+
+    #[test]
+    fn grant_expires_at_defaults_to_one_hour_only_when_refreshable() {
+        let now = 1_000_000i64;
+        assert_eq!(grant_expires_at(now, None, false), None);
+        assert_eq!(grant_expires_at(now, None, true), Some(now + 3_600_000));
+        assert_eq!(grant_expires_at(now, Some(60), false), Some(now + 60_000));
+        assert_eq!(grant_expires_at(now, Some(0), true), Some(now));
     }
 
     #[test]

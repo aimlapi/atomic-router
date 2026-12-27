@@ -14,9 +14,9 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     CallResult, Invocation, ProviderError, apply_extensions, base64_decode, base64_encode,
-    header_value, http_get_json, http_post_json_accept, job_error_message, json_bytes,
-    normalize_usage, parse_envelope, parse_json_body, percent_encode, provider_error, sleep_ms,
-    upstream_http_error,
+    header_value, http_get_json, http_post_json, http_post_json_accept, http_request,
+    job_error_message, json_bytes, normalize_usage, parse_envelope, parse_json_body,
+    percent_encode, provider_error, sleep_ms, upstream_http_error,
 };
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
 
@@ -30,7 +30,7 @@ const AUDIO_POLL_BUDGET_MS: u64 = 240_000;
 const STT_POLL_START_MS: u64 = 500;
 const STT_POLL_MAX_MS: u64 = 2_000;
 
-pub(super) fn audio_tts(
+pub(super) async fn audio_tts(
     call: &Invocation,
     api_key: &str,
     base_url: &str,
@@ -48,6 +48,39 @@ pub(super) fn audio_tts(
         })
         .ok_or_else(|| provider_error(400, "invalid_request", "audio_tts invocation has no model"))?
         .to_string();
+    let format = request
+        .get("format")
+        .and_then(Value::as_str)
+        .filter(|format| !format.is_empty())
+        .unwrap_or("mp3");
+    // JSON `/v1/tts` first (returns audio URL/base64 + meta.usage.usd_spent, D294); on
+    // an unsupported endpoint/format fall back to the binary `/v1/audio/speech` path.
+    let json_body = build_tts_json_request(&request, &model)?;
+    let response = http_post_json(&format!("{base_url}/tts"), api_key, false, &json_body)?;
+    if (200..300).contains(&response.status) {
+        let value = parse_json_body(&response.body)?;
+        if let Some(error) = crate::json_error(&value) {
+            return Err(error);
+        }
+        let (bytes, mime, content_type) = tts_audio_bytes(&value, api_key, format).await?;
+        if bytes.is_empty() {
+            return Err(provider_error(
+                502,
+                "upstream_error",
+                "tts returned no audio",
+            ));
+        }
+        return Ok(CallResult::Complete(tts_response_with_usd(
+            &bytes,
+            content_type.as_deref(),
+            format,
+            Some(mime.as_str()),
+            tts_usd_spent(&value),
+        )?));
+    }
+    if !matches!(response.status, 400 | 404 | 405 | 415 | 501) {
+        return Err(upstream_http_error(response.status, &response.body));
+    }
     let body = build_tts_request(&request, &model)?;
     let response = http_post_json_accept(
         &format!("{base_url}/audio/speech"),
@@ -65,17 +98,136 @@ pub(super) fn audio_tts(
             "audio speech returned an empty body",
         ));
     }
+    let content_type = header_value(&response, "content-type");
+    Ok(CallResult::Complete(tts_response_with_usd(
+        &response.body,
+        content_type,
+        format,
+        None,
+        None,
+    )?))
+}
+
+/// Upstream-reported cost `meta.usage.usd_spent` (D294; TTS JSON and STT polls).
+fn tts_usd_spent(value: &Value) -> Option<f64> {
+    value
+        .pointer("/meta/usage/usd_spent")
+        .or_else(|| value.pointer("/usage/usd_spent"))
+        .and_then(Value::as_f64)
+        .filter(|usd| usd.is_finite() && *usd >= 0.0)
+}
+
+fn build_tts_json_request(
+    request: &Map<String, Value>,
+    model: &str,
+) -> Result<Value, ProviderError> {
+    let input = request
+        .get("input")
+        .and_then(Value::as_str)
+        .filter(|input| !input.is_empty())
+        .ok_or_else(|| provider_error(400, "invalid_request", "audio_tts payload has no input"))?;
     let format = request
         .get("format")
         .and_then(Value::as_str)
         .filter(|format| !format.is_empty())
         .unwrap_or("mp3");
-    let content_type = header_value(&response, "content-type");
-    Ok(CallResult::Complete(tts_response(
-        &response.body,
-        content_type,
-        format,
-    )?))
+    let mut body = Map::new();
+    body.insert("model".to_string(), json!(model));
+    body.insert("text".to_string(), json!(input));
+    if let Some(voice) = request
+        .get("voice")
+        .and_then(Value::as_str)
+        .filter(|voice| !voice.is_empty())
+    {
+        body.insert("voice".to_string(), json!(voice));
+    }
+    body.insert("response_format".to_string(), json!(format));
+    if let Some(speed) = request.get("speed").and_then(Value::as_f64) {
+        body.insert("speed".to_string(), json!(speed));
+    }
+    apply_extensions(&mut body, request);
+    Ok(Value::Object(body))
+}
+
+fn split_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
+    let rest = uri.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let mut parts = meta.split(';');
+    let mime = parts.next().unwrap_or("").trim();
+    if !parts.any(|part| part.eq_ignore_ascii_case("base64")) {
+        return None;
+    }
+    let bytes = base64_decode(data)?;
+    let mime = if mime.is_empty() {
+        "audio/mpeg".to_string()
+    } else {
+        mime.to_string()
+    };
+    Some((mime, bytes))
+}
+
+fn is_http_url(text: &str) -> bool {
+    text.starts_with("http://") || text.starts_with("https://")
+}
+
+/// Resolves the JSON `/v1/tts` audio field: a URL (fetched when on an allowed host), a
+/// data URI, or a base64 string; returns `(bytes, mime, content_type)`.
+async fn tts_audio_bytes(
+    value: &Value,
+    api_key: &str,
+    format: &str,
+) -> Result<(Vec<u8>, String, Option<String>), ProviderError> {
+    let audio = value.get("audio").or_else(|| value.get("audio_base64"));
+    let (source, encoded) = match audio {
+        Some(Value::String(text)) => (Some(text.as_str()), None),
+        Some(Value::Object(object)) => (
+            object.get("url").and_then(Value::as_str),
+            object
+                .get("b64_json")
+                .or_else(|| object.get("base64"))
+                .and_then(Value::as_str),
+        ),
+        _ => (None, None),
+    };
+    if let Some(uri) = source {
+        if let Some((mime, bytes)) = split_data_uri(uri) {
+            return Ok((bytes, mime.clone(), Some(mime)));
+        }
+        if is_http_url(uri) {
+            let key = if uri.starts_with("https://api.aimlapi.com/") {
+                api_key
+            } else {
+                ""
+            };
+            let response = http_request("GET", uri, key, "audio/*", None, None)?;
+            if !(200..300).contains(&response.status) {
+                return Err(upstream_http_error(response.status, &response.body));
+            }
+            let content_type = header_value(&response, "content-type").map(str::to_string);
+            let mime = tts_mime(content_type.as_deref(), format);
+            return Ok((response.body, mime, content_type));
+        }
+        if let Some(bytes) = base64_decode(uri) {
+            let mime = tts_mime(None, format);
+            return Ok((bytes, mime.clone(), Some(mime)));
+        }
+    }
+    if let Some(encoded) = encoded
+        && !encoded.is_empty()
+    {
+        if let Some((mime, bytes)) = split_data_uri(encoded) {
+            return Ok((bytes, mime.clone(), Some(mime)));
+        }
+        if let Some(bytes) = base64_decode(encoded) {
+            let mime = tts_mime(None, format);
+            return Ok((bytes, mime.clone(), Some(mime)));
+        }
+    }
+    Err(provider_error(
+        502,
+        "upstream_error",
+        "tts response has no audio",
+    ))
 }
 
 fn build_tts_request(request: &Map<String, Value>, model: &str) -> Result<Value, ProviderError> {
@@ -105,15 +257,31 @@ fn build_tts_request(request: &Map<String, Value>, model: &str) -> Result<Value,
     Ok(Value::Object(body))
 }
 
+#[cfg(test)]
 fn tts_response(
     bytes: &[u8],
     content_type: Option<&str>,
     format: &str,
 ) -> Result<Vec<u8>, ProviderError> {
-    let mime = tts_mime(content_type, format);
+    tts_response_with_usd(bytes, content_type, format, None, None)
+}
+
+fn tts_response_with_usd(
+    bytes: &[u8],
+    content_type: Option<&str>,
+    format: &str,
+    mime_override: Option<&str>,
+    usd: Option<f64>,
+) -> Result<Vec<u8>, ProviderError> {
+    let mime = mime_override
+        .map(str::to_string)
+        .unwrap_or_else(|| tts_mime(content_type, format));
     let seconds = round6(audio_seconds(bytes, &mime));
     let mut usage = normalize_usage(&Value::Null);
     usage["measures"]["seconds"] = json!(seconds);
+    if let Some(usd) = usd.filter(|usd| usd.is_finite() && *usd >= 0.0) {
+        usage["measures"]["usd"] = json!(usd);
+    }
     let out = json!({
         "schema": AUDIO_TTS_RESPONSE_SCHEMA,
         "audio_base64": base64_encode(bytes),
@@ -376,7 +544,7 @@ pub(super) async fn audio_stt(
         if host_api::now_ms().saturating_sub(started) >= AUDIO_POLL_BUDGET_MS {
             return Err(provider_error(
                 504,
-                "timeout",
+                "upstream_timeout",
                 format!("stt generation `{id}` did not finish within {AUDIO_POLL_BUDGET_MS} ms"),
             ));
         }
@@ -389,13 +557,7 @@ pub(super) async fn audio_stt(
         match stt_state(&value)? {
             SttState::Completed { text, duration } => {
                 let seconds = duration.unwrap_or_else(|| stt_input_seconds(&audio_base64, &mime));
-                let mut usage = normalize_usage(&Value::Null);
-                usage["measures"]["seconds"] = json!(round6(seconds));
-                let out = json!({
-                    "schema": AUDIO_STT_RESPONSE_SCHEMA,
-                    "text": text,
-                    "usage": usage,
-                });
+                let out = stt_response_value(text, seconds, tts_usd_spent(&value));
                 return Ok(CallResult::Complete(json_bytes(&out)?));
             }
             SttState::Error(error) => return Err(error),
@@ -404,6 +566,19 @@ pub(super) async fn audio_stt(
             }
         }
     }
+}
+
+fn stt_response_value(text: String, seconds: f64, usd: Option<f64>) -> Value {
+    let mut usage = normalize_usage(&Value::Null);
+    usage["measures"]["seconds"] = json!(round6(seconds));
+    if let Some(usd) = usd.filter(|usd| usd.is_finite() && *usd >= 0.0) {
+        usage["measures"]["usd"] = json!(usd);
+    }
+    json!({
+        "schema": AUDIO_STT_RESPONSE_SCHEMA,
+        "text": text,
+        "usage": usage,
+    })
 }
 
 fn build_stt_request(request: &Map<String, Value>, model: &str) -> Result<Value, ProviderError> {
@@ -480,18 +655,25 @@ fn stt_text(result: &Value) -> Result<String, ProviderError> {
     if let Some(text) = result.get("text").and_then(Value::as_str) {
         return Ok(text.to_string());
     }
-    if let Some(text) = result
+    if let Some(alternatives) = result
         .get("results")
         .and_then(|results| results.get("channels"))
         .and_then(Value::as_array)
         .and_then(|channels| channels.first())
         .and_then(|channel| channel.get("alternatives"))
         .and_then(Value::as_array)
-        .and_then(|alternatives| alternatives.first())
-        .and_then(|alternative| alternative.get("transcript"))
-        .and_then(Value::as_str)
     {
-        return Ok(text.to_string());
+        if let Some(text) = alternatives
+            .first()
+            .and_then(|alternative| alternative.get("transcript"))
+            .and_then(Value::as_str)
+        {
+            return Ok(text.to_string());
+        }
+        // Deepgram answers a completed silent/short clip with `alternatives: []`.
+        if alternatives.is_empty() {
+            return Ok(String::new());
+        }
     }
     Err(provider_error(
         502,
@@ -803,5 +985,69 @@ mod tests {
         assert_eq!(error.message, "bad key");
         assert!(json_error(&json!({"error": null})).is_none());
         assert!(json_error(&json!({})).is_none());
+    }
+
+    #[test]
+    fn tts_json_request_and_usd_measures() {
+        let request = json!({
+            "schema": AUDIO_TTS_REQUEST_SCHEMA,
+            "input": "Hello.",
+            "voice": "alloy",
+            "format": "wav",
+            "speed": 1.1
+        })
+        .as_object()
+        .cloned()
+        .expect("object");
+        let body = build_tts_json_request(&request, "openai/tts-1").expect("builds");
+        assert_eq!(body["model"], "openai/tts-1");
+        assert_eq!(body["text"], "Hello.");
+        assert_eq!(body["voice"], "alloy");
+        assert_eq!(body["response_format"], "wav");
+        assert_eq!(body["speed"], 1.1);
+        assert!(body.get("input").is_none());
+
+        let wav = wav_bytes(16_000, 24_000);
+        let bytes =
+            tts_response_with_usd(&wav, Some("audio/wav"), "wav", None, Some(0.06)).expect("ok");
+        let out: Value = serde_json::from_slice(&bytes).expect("JSON");
+        assert_eq!(out["usage"]["measures"]["seconds"], 1.5);
+        assert_eq!(out["usage"]["measures"]["usd"], 0.06);
+        let bytes = tts_response_with_usd(&wav, Some("audio/wav"), "wav", None, None).expect("ok");
+        let out: Value = serde_json::from_slice(&bytes).expect("JSON");
+        assert!(out["usage"]["measures"].get("usd").is_none());
+        assert_eq!(
+            tts_usd_spent(&json!({"meta": {"usage": {"usd_spent": 0.004}}})),
+            Some(0.004)
+        );
+        assert_eq!(tts_usd_spent(&json!({"meta": {"usage": {}}})), None);
+    }
+
+    #[test]
+    fn stt_response_reports_usd_from_the_final_poll() {
+        let out = stt_response_value("hello".to_string(), 1.25, Some(0.002));
+        assert_eq!(out["text"], "hello");
+        assert_eq!(out["usage"]["measures"]["seconds"], 1.25);
+        assert_eq!(out["usage"]["measures"]["usd"], 0.002);
+        let out = stt_response_value("hello".to_string(), 1.25, None);
+        assert!(out["usage"]["measures"].get("usd").is_none());
+    }
+
+    #[test]
+    fn stt_empty_alternatives_is_an_empty_transcript() {
+        let value = json!({
+            "status": "completed",
+            "result": {
+                "metadata": {"duration": 0.1},
+                "results": {"channels": [{"alternatives": []}]}
+            }
+        });
+        match stt_state(&value).expect("state") {
+            SttState::Completed { text, duration } => {
+                assert_eq!(text, "");
+                assert_eq!(duration, Some(0.1));
+            }
+            _ => panic!("completed expected"),
+        }
     }
 }

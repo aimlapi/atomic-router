@@ -29,9 +29,14 @@ import type {
   SearchItem,
   Setting,
   ToolEntry,
+  ToolListResponse,
 } from './types';
 
 const BASE = '/api/v1/admin';
+
+/** In-flight `oauth.status(id)` requests keyed by plugin id (D307): concurrent polls
+ * coalesce onto one request; the entry is dropped when it settles. */
+const oauthStatusInFlight = new Map<string, Promise<OauthStatus>>();
 
 export class ApiError extends Error {
   status: number;
@@ -235,7 +240,10 @@ export const adminApi = {
   },
   plugins: {
     list: () => request<Items<Plugin>>('/plugins'),
-    get: (id: string) => request<PluginDetail>(`/plugins/${enc(id)}`),
+    // D299/D307: `descriptor` picks `full` (default server-side) | `summary` | `none`;
+    // PluginDetail fetches `summary` and loads `full` lazily on the Descriptor tab.
+    get: (id: string, descriptor?: 'full' | 'summary' | 'none') =>
+      request<PluginDetail>(`/plugins/${enc(id)}`, { query: { descriptor } }),
     install: (source: string, settings?: Record<string, string>, replace?: string) => {
       const body: { source: string; settings?: Record<string, string>; replace?: string } = { source };
       if (settings && Object.keys(settings).length > 0) body.settings = settings;
@@ -262,7 +270,15 @@ export const adminApi = {
     plugins: (id: string) => request<RegistryPluginsResponse>(`/registries/${enc(id)}/plugins`),
   },
   oauth: {
-    status: (id: string) => request<OauthStatus>(`/plugins/${enc(id)}/oauth`),
+    status: (id: string) => {
+      const existing = oauthStatusInFlight.get(id);
+      if (existing) return existing;
+      const promise = request<OauthStatus>(`/plugins/${enc(id)}/oauth`).finally(() => {
+        if (oauthStatusInFlight.get(id) === promise) oauthStatusInFlight.delete(id);
+      });
+      oauthStatusInFlight.set(id, promise);
+      return promise;
+    },
     start: (id: string, body: OauthStartRequest) =>
       request<OauthStartResult>(`/plugins/${enc(id)}/oauth/start`, { method: 'POST', body }),
     complete: (id: string, redirectUrl: string) =>
@@ -272,6 +288,8 @@ export const adminApi = {
       }),
     disconnect: (id: string) =>
       request<{ removed: boolean }>(`/plugins/${enc(id)}/oauth`, { method: 'DELETE' }),
+    cancel: (id: string) =>
+      request<{ cancelled: boolean }>(`/plugins/${enc(id)}/oauth/cancel`, { method: 'POST', body: {} }),
   },
   settings: {
     list: (pluginId?: string, reveal?: boolean) =>
@@ -303,7 +321,31 @@ export const adminApi = {
       }),
   },
   tools: {
-    list: () => request<Items<ToolEntry>>('/tools'),
+    /** `admin_tools_list` (D299/D336): keyset-paged (offset cursor with `q`),
+     * server-side `kind`/`plugin`/`priceSource` filters, exact `name` lookup,
+     * `fields=summary` omits entry schemas. */
+    list: (args?: {
+      limit?: number;
+      cursor?: string;
+      fields?: 'summary' | 'full';
+      q?: string;
+      kind?: 'tool' | 'media';
+      plugin?: string;
+      name?: string;
+      priceSource?: 'plugin' | 'operator';
+    }) =>
+      request<ToolListResponse>('/tools', {
+        query: {
+          limit: args?.limit,
+          cursor: args?.cursor,
+          fields: args?.fields,
+          q: args?.q,
+          kind: args?.kind,
+          plugin: args?.plugin,
+          name: args?.name,
+          price_source: args?.priceSource,
+        },
+      }),
     search: (q: string, limit?: number) =>
       request<Items<SearchItem>>('/tools/search', { query: { q, limit } }),
     setPrice: (pluginId: string, kind: string, localName: string, price: Price) =>

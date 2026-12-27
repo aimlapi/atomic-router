@@ -362,3 +362,180 @@ route yet); a future standard means a new surface or route.
 
 **Tests.** provider-aimlapi unit (`mesh_generate` request translation, GLB extraction from
 each shape, usd fallback); `scan_json` mesh-field unit tests.
+
+---
+
+### D303. `provider-aimlapi` full catalog: 448 models, 371 per-model media entries, 968 per-tool entries, corrected pricing and flows
+
+*2026-12-27*
+
+**Decision.** Implements D290–D296 for `crates/provider-aimlapi` (supersedes the 12 static
+model rows and 9-entry-only catalog of D121/D158; the static table and generic entries stay
+as no-snapshot fallback, D291):
+
+- **Sync**: `GET /v1/models?include=pricing,modalities,capabilities` (3.08 MB) →
+  `GET https://tools.aimlapi.com/v1/tools` (968, 452 KB) → 371
+  `GET /v1/docs-json?model=<id>&endpoint=<type>` (sequential, warm 0.19 s / cold 0.82 s; on
+  429 retry with `Retry-After`/exponential backoff, cap 3 tries; 429 bursts only happen
+  parallel, sync is sequential) → 968 `POST /v1/tools/inspect {"tool": id}` with
+  `Authorization: Bearer <api_key>` (sequential ≈ 424 s). Total ≈ 500–730 s < `sync_ms`
+  45 min (D297). Missing key: public lists/docs still fetched, tool inspect skipped (generic
+  tool schema + tag `schema_unavailable`); a list failure keeps the previous snapshot
+  (D292). Snapshot `schema_version: 2`.
+- **Models (448)**: D290 mapping. Pricing per D294: chat adds `cache_write_tokens`,
+  `cache_write_1h_tokens`, `reasoning_tokens`, content-specific input rates
+  (`audio_input_tokens`) and server-tool `call_<tag>` rules; decision switches from the
+  fixed 50-token `requests` estimate to actual `input_tokens`/`output_tokens` rules (the
+  `requests` rule only when a request unit is priced); embedding unchanged; tts/stt/realtime
+  per D294 (fixes the 6 empty STT rows: deepgram `nova-3*` variants default 7.1667e-5/s and
+  the 3 generated-token rows via `usd` + seconds estimate; `openai/gpt-4o-mini-tts`
+  generated-audio token is documented); `normalize_usage` emits the new `measures`
+  (`cache_write_tokens`, `cache_write_1h_tokens`, `reasoning_tokens`, `audio_input_tokens`,
+  `call_<slug>`), and realtime keeps the documented 30 tokens/s blend for the 5 token-priced
+  rows. Thresholds (70 rows), batch (75) and content-specific TTS remain approximations in
+  descriptions; the 3 router ids keep empty rules.
+- **Media entries (371)**: D291 naming (`aimlapi_<flow>_<slug>`), D293 schemas from
+  `docs-json` minus `model`, D295 flows/timeouts, D294 listed+`usd` pricing:
+  image_generate 128 (3 `3d` ids use `mesh_outcome`, 600,000 ms), image_edit 11 (URL or
+  data-URI string inputs, multipart for data URIs), video_generate 198 (submit+poll,
+  1,800,000 ms), audio_generate 22 (submit+poll, 900,000 ms), audio_preprocess 3 (sync,
+  no `usd`), ocr 8 (sync, `usd`), video_mask 1 (sync, no `usd`). `opaque.rs` poll budget
+  derives from the entry `timeout_ms` − 15 s (not `MEDIA_POLL_BUDGET_MS`), backoff 2→10 s;
+  timeout 504 carries the job id; generic `video_get` resumes. Every media outcome reports
+  `calls: 1` + `usd` (where upstream has `meta.usage.usd_spent`).
+- **Tool entries (968)**: `aimlapi_tools_<slug>` (frozen) with each tool's own compacted
+  `input_schema` from `/v1/tools/inspect` + runtime controls and the 5 collision tools'
+  nested envelope (D296); price `[calls listed, usd 1/1]` (per_call amount, per_unit
+  unit price, tiered min, passthrough 0); `POST /v1/tools/run`, poll `/v1/tools/runs/{id}`
+  on 202, measures `calls: 1` + `usd = cost.actual_usd`; `max_cost_usd` default 0.25 in
+  descriptions for the 199 `requires_max_cost` tools. `tools_search`/`tools_run` stay.
+- **Static baseline**: 12 models + 9 generic entries, used only without a v2 snapshot;
+  snapshot rows win the `(surface, declared_name)` dedupe (fixes `merged_models`).
+- **Descriptor**: ~2.3–2.7 MB (limit 64 MiB), 448 models, 1,348 entries.
+
+**Why.** The aimlapi catalog is the router's default plugin; today it exposes 12 static
+chat rows (live prices shadowed by baseline), 9 generic media entries and 968 schema-less
+`calls:0` tools. Full exposure + corrected pricing is the person requirement and D290–D296.
+
+**Cost.** Sync is ~8–12 min sequential on a cold sync (was ~4 s); 1,348 entries in the
+admin UI/MCP; descriptions carry the non-expressible pricing details.
+
+**Refs.** D121, D122, D147, D158, D278; research `v06/research/aimlapi.md`;
+`crates/provider-aimlapi/src/{lib,catalog,opaque,audio,decision,realtime}.rs`,
+`crates/telemetry/src/cost.rs`, `crates/shared/src/{validate,price,media}.rs`;
+`spec/data-shapes.md`, `docs/plugins.md`, `docs/usage.md`, `docs/keys-needed.md`.
+
+**Tests + verification.** Offline unit tests (mock transport): counts 448/371/968/9,
+capability mapping from catalog fields, pricing fixtures (cache_write/reasoning/server-tool/
+decision/stt variants/empty rows/tools/media), schema compaction (no `model`, `anyOf` kept,
+image-edit string adaptation), tool runtime split + 5 collision tools, poll budget from
+timeout, snapshot v2 round-trip + v1 fallback + baseline precedence, atomic write, 429
+retry. Live (CLI prod key from `~/.aimlapi/credentials`; dev-vault key is rejected by
+authenticated endpoints — 401 Invalid JWT — note in the report): assert counts/descriptor
+bytes/describe time/sync time; spot-check schemas; free `akta/v1-filters-list` run; cheap
+paid probes ≤ $0.05: `accuweather/list-cities` (per_call), one media probe via sandbox
+(image edit + video submit/poll or sandbox header), one OCR/TTS; per-entry analytics rows;
+timeout path carries job id and `video_get` resumes. Budget ≤ $0.05.
+
+---
+
+### D310. `provider-aimlapi` snapshot v2 per-item schema cache: fingerprint reuse + bounded refresh
+
+*2026-12-27*
+
+**Decision.** The aimlapi v2 snapshot stores per-entry schema-cache metadata next to each
+entry (`cache_key`, `fingerprint`, `refreshed_ms`, `schema_unavailable`) and reuses the
+cached `input_schema`/`output_schema` on a later sync when the entry's upstream list
+fingerprint (sha256 of the models row for media; sha256 of the tools list item for tools)
+is unchanged. Cached unchanged entries refresh only in a bounded round-robin window — 24
+media docsJson and 32 tool inspects per sync, oldest `refreshed_ms` first — and the window
+is skipped when the whole unchanged set fits inside it. Entries whose schema fetch failed
+(`schema_unavailable`) are not cached and are refetched next sync. With a missing key,
+unchanged cached tool schemas are reused and missing ones get the generic schema; without
+a key no inspect is issued. Invocation metadata (`flow`, pinned `model_id`/`tool_id`,
+`nested`, `requires_max_cost`, `timeout_ms`) lives in the same snapshot entries.
+
+**Why.** D292 keeps the full sequential cold sync (~8–12 min within the 45-min budget) but
+repeat daily syncs would pay the same 371 docsJson + 968 inspect requests; the cache keeps
+steady-state syncs to the two list fetches plus at most 56 schema requests, while the
+bounded refresh still picks up upstream schema drift without a hard ETag/304 dependency
+(D292).
+
+**Refs.** D290–D293, D292, D303; `crates/provider-aimlapi/src/catalog.rs`.
+
+**Tests.** Offline mock transport: repeat sync reuses cached schemas with fingerprints
+unchanged; refresh selection picks oldest unchanged entries; `schema_unavailable` entries
+are refetched; a v1 snapshot refetches everything and writes v2; keyless sync reuses the
+cache and skips inspect.
+
+---
+
+### D311. `provider-aimlapi` hosts add `files.aimlapi.com` for the `/v1/tts` audio URL
+
+*2026-12-27*
+
+**Decision.** The descriptor hosts list is `api.aimlapi.com`, `tools.aimlapi.com` and
+`files.aimlapi.com`. `audio_tts` posts the JSON `/v1/tts` endpoint (D294) whose response
+returns the generated audio as a `files.aimlapi.com` URL (`audio.url`) plus
+`meta.usage.usd_spent`; the plugin fetches that URL (no authorization needed) to return
+`audio_base64`, `seconds` and `measures.usd`. Without the host entry the host allowlist
+rejects the fetch and TTS fails with `host "files.aimlapi.com" is not in the plugin's
+allowlist` (observed live 2026-12-27).
+
+**Why.** D294 requires reporting `usd` from JSON `/v1/tts`; the audio bytes are still
+required by `audio_tts.response/v1` (`audio_base64`), and the real endpoint serves them
+from `files.aimlapi.com` (sandbox serves `api.aimlapi.com/sandbox-assets/...`).
+
+**Refs.** D121, D294, D303; `crates/provider-aimlapi/src/{lib,audio}.rs`.
+
+**Tests.** Descriptor hosts test includes `files.aimlapi.com`; live TTS probe through
+`/v1/audio/speech` returns audio with `measures.usd` and no allowlist error.
+
+---
+
+### D312. `provider-aimlapi` keyless sync bounds the public docsJson phase (90 s)
+
+*2026-12-27*
+
+**Decision.** When `api_key` is missing/blank, `sync()` still fetches the public
+`/v1/models` and `/v1/tools` lists and public docsJson schemas, skips the Bearer
+`/v1/tools/inspect` calls (generic tool schema + `schema_unavailable`), and stops fetching
+docsJson once 90 s of wall time have elapsed — remaining media entries get the generic
+schema + `schema_unavailable` and the next sync retries them (failed/unavailable schemas
+are never cached). A keyed sync keeps the full 45-minute `sync_ms` budget without a schema
+time cap.
+
+**Why.** D303 requires keyless sync to fetch public lists/docs; the conformance kit calls
+`sync()` directly with an empty settings snapshot and a 180 s sync budget (`matrix.rs`
+`SYNC_MS`), and 371 cold docsJson requests can take ~304 s, so the keyed run budget alone
+would make the conformance check time out. The 90 s cap keeps keyless sync inside that
+budget while still populating whatever schemas the network returned in time; in production
+the host skips keyless dynamic sync anyway (D184), so the keyed path is the live one.
+
+**Refs.** D147, D184, D292, D303; `crates/provider-aimlapi/src/catalog.rs`.
+
+**Tests.** Offline mock transport: keyless sync skips docs after the 90 s clock budget and
+marks every entry `schema_unavailable`; a keyed sync with the same clock still fetches
+docs + inspects.
+
+### D337. aimlapi per-tool `usd` is forced to 0 only on failed runs; `schema_unavailable` reserves a tag slot
+
+*2026-12-27*
+
+**Decision.** `finish_tool_outcome` sets `measures.usd = 0.0` for a per-tool entry
+(`force_usd`) only when `outcome.is_error` (failed/timed_out/stopped); a successful run
+without an upstream `cost.actual_usd` / `meta.usage.usd_spent` leaves `usd` absent so the
+entry's listed `calls` rule applies. `push_unavailable_tag` reserves a slot before pushing
+`schema_unavailable` (truncating to `MAX_TAGS - 1` first when the candidate already has 16
+tags) so the marker is never the truncated tag.
+
+**Why.** Forcing `usd = 0.0` on every cost-less response made successful per-tool calls
+free despite the listed `calls` floor, contradicting D294/D296 (report `usd` when upstream
+reports it, 0 on failed runs). The tag push-then-truncate dropped `schema_unavailable`
+whenever a candidate already carried 16 tags, so a generic schema was listed as real.
+
+**Refs.** D294, D296, D303; `crates/provider-aimlapi/src/{opaque,catalog}.rs`.
+
+**Tests.** `opaque::tests::tools_run_body_and_outcome` (no-cost success leaves `usd: None`,
+failed run forces `0.0`, reported cost kept, non-forced untouched);
+`catalog::tests::unavailable_tag_keeps_its_slot_when_the_candidate_already_has_max_tags`.

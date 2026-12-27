@@ -34,6 +34,73 @@ fn timeout_ms_from(value: Option<&Value>) -> Option<i64> {
         .map(|value| value.min(validate::MAX_TIMEOUT_MS) as i64)
 }
 
+/// Row counts and clamped `timeout_ms` totals the descriptor's catalog rows should carry
+/// (`catalog_timeout_digest` shape, D298).
+fn descriptor_timeout_digest(descriptor: &Value) -> atomic_router_store::CatalogTimeoutDigest {
+    let mut digest = atomic_router_store::CatalogTimeoutDigest {
+        models: 0,
+        model_timeouts: 0,
+        model_timeout_sum: 0,
+        entries: 0,
+        entry_timeouts: 0,
+        entry_timeout_sum: 0,
+        model_timeout_hash: 0,
+        entry_timeout_hash: 0,
+    };
+    for model in descriptor
+        .get("models")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        digest.models += 1;
+        let declared_name = model
+            .get("declared_name")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let surface = model
+            .get("surface")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let timeout = timeout_ms_from(model.get("timeout_ms"));
+        if let Some(timeout) = timeout {
+            digest.model_timeouts += 1;
+            digest.model_timeout_sum += timeout;
+        }
+        let identity = format!("model|{surface}|{declared_name}");
+        digest.model_timeout_hash = digest
+            .model_timeout_hash
+            .wrapping_add(atomic_router_store::timeout_row_hash(&identity, timeout));
+    }
+    for entry in descriptor
+        .get("entries")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+    {
+        digest.entries += 1;
+        let kind = entry
+            .get("kind")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let local_name = entry
+            .get("manifest")
+            .and_then(|m| m.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let timeout = timeout_ms_from(entry.get("manifest").and_then(|m| m.get("timeout_ms")));
+        if let Some(timeout) = timeout {
+            digest.entry_timeouts += 1;
+            digest.entry_timeout_sum += timeout;
+        }
+        let identity = format!("entry|{kind}|{local_name}");
+        digest.entry_timeout_hash = digest
+            .entry_timeout_hash
+            .wrapping_add(atomic_router_store::timeout_row_hash(&identity, timeout));
+    }
+    digest
+}
+
 fn internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("catalog: {error}"))
 }
@@ -171,9 +238,18 @@ pub fn apply_descriptor(
         .and_then(Value::as_str)
         .map(str::to_string)
         .unwrap_or_else(|| plugin.contract.clone());
-    let unchanged = plugin.status == PluginStatus::Active
+    // The unchanged-snapshot fast path skips the catalog write; it must also verify the
+    // catalog rows carry the descriptor's `timeout_ms` columns (D298), so rows written by
+    // an older host (or a snapshot rebuilt without timeouts) are repaired on reinstall /
+    // sync instead of staying NULL.
+    let catalog_current = plugin.status == PluginStatus::Active
         && plugin.sha256 == sha256
         && plugin.descriptor_hash == hash
+        && db
+            .catalog_timeout_digest(&plugin.plugin_key)
+            .map(|actual| actual == descriptor_timeout_digest(descriptor))
+            .unwrap_or(false);
+    let unchanged = catalog_current
         && plugin.catalog_ttl_s == catalog_ttl_s
         && plugin.hosts == hosts
         && plugin.dependencies == dependencies
@@ -417,7 +493,8 @@ pub fn prepare(
 }
 
 /// Writes a refreshed plugin record and its prepared catalog in one transaction
-/// (setting values and operator prices are preserved by `store`).
+/// (setting values and operator prices are preserved by `store`; per-model/per-entry
+/// `timeout_ms` are inserted in the same transaction, D298).
 pub fn write_catalog(
     db: &Db,
     plugin: &atomic_router_store::rows::PluginRow,
@@ -429,16 +506,10 @@ pub fn write_catalog(
         &prepared.models,
         &prepared.entries,
         &prepared.skills,
+        &prepared.model_timeouts,
+        &prepared.entry_timeouts,
     )
     .map_err(internal)?;
-    for (surface, declared_name, timeout_ms) in &prepared.model_timeouts {
-        db.set_model_timeout_ms(&plugin.plugin_key, *surface, declared_name, *timeout_ms)
-            .map_err(internal)?;
-    }
-    for (kind, local_name, timeout_ms) in &prepared.entry_timeouts {
-        db.set_entry_timeout_ms(&plugin.plugin_key, *kind, local_name, *timeout_ms)
-            .map_err(internal)?;
-    }
     Ok(())
 }
 
@@ -638,6 +709,238 @@ mod tests {
                 .unwrap(),
             Some(604_800_000)
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn five_thousand_entry_ingest_runs_in_one_transaction_quickly() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-ingest-5k-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:scale".to_string(),
+            plugin_key: "local:scale".to_string(),
+            slug: "local_scale".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/scale.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let entries: Vec<Value> = (0..5000)
+            .map(|index| {
+                json!({
+                    "kind": "tool",
+                    "manifest": {
+                        "name": format!("scale_tool_{index:05}"),
+                        "description": format!("synthetic scale entry {index}"),
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"prompt": {"type": "string", "description": "the prompt"}}
+                        },
+                        "output_schema": null,
+                        "tags": ["scale", "synthetic"],
+                        "price": {"currency": "USD", "rules": [{"measure": "calls", "rate": 0.01, "per": 1.0}]},
+                        "timeout_ms": 60_000
+                    }
+                })
+            })
+            .collect();
+        let descriptor = json!({
+            "contract": "atomic-router:provider@0.4.0",
+            "models": [],
+            "entries": entries,
+            "skills": [],
+            "settings": [],
+            "hosts": [],
+            "dependencies": [],
+            "catalog_ttl_s": 0
+        });
+        let started = std::time::Instant::now();
+        let updated = apply_descriptor(&db, &plugin, &descriptor, "ab", 2, 0, None).unwrap();
+        let elapsed = started.elapsed();
+        eprintln!("5k-entry apply_descriptor ingest took {elapsed:?}");
+        assert_eq!(db.count_entries().unwrap(), 5000);
+        assert_eq!(updated.descriptor_hash.len(), 64);
+        // Timeout columns landed in the refresh transaction (D298).
+        assert_eq!(
+            db.entry_timeout_ms("local:scale", EntryKind::Tool, "scale_tool_00000")
+                .unwrap(),
+            Some(60_000)
+        );
+        assert_eq!(
+            db.search_entries_fts("synthetic scale", 10).unwrap().len(),
+            10
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(30),
+            "5k ingest took {elapsed:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn unchanged_fast_path_repairs_missing_timeout_columns() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-timeout-repair-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:tr".to_string(),
+            plugin_key: "local:tr".to_string(),
+            slug: "local_tr".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/tr.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let mut d = descriptor("local:tr", "echo");
+        d["models"] = json!([{
+            "declared_name": "m",
+            "surface": "chat",
+            "capabilities": [],
+            "price": {"currency": "USD", "rules": []},
+            "timeout_ms": 120_000
+        }]);
+        d["entries"][0]["manifest"]["timeout_ms"] = json!(60_000);
+        let first = apply_descriptor(&db, &plugin, &d, "ab", 2, 0, None).unwrap();
+        assert_eq!(
+            db.entry_timeout_ms("local:tr", EntryKind::Tool, "echo")
+                .unwrap(),
+            Some(60_000)
+        );
+        // Simulate rows an older host wrote without the timeout columns, with the same
+        // descriptor hash/wasm sha (idempotent reinstall / sync after upgrade).
+        db.set_model_timeout_ms("local:tr", Surface::Chat, "m", None)
+            .unwrap();
+        db.set_entry_timeout_ms("local:tr", EntryKind::Tool, "echo", None)
+            .unwrap();
+        let second = apply_descriptor(&db, &first, &d, "ab", 3, 0, None).unwrap();
+        assert_eq!(second.descriptor_hash, first.descriptor_hash);
+        assert_eq!(
+            db.chain_targets(Surface::Chat, "m").unwrap()[0].timeout_ms,
+            Some(120_000),
+            "fast path must repair a missing model timeout_ms"
+        );
+        assert_eq!(
+            db.entry_timeout_ms("local:tr", EntryKind::Tool, "echo")
+                .unwrap(),
+            Some(60_000),
+            "fast path must repair a missing entry timeout_ms"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebuilt_admin_descriptor_carries_timeout_ms() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-timeout-view-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:tv".to_string(),
+            plugin_key: "local:tv".to_string(),
+            slug: "local_tv".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/tv.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let mut d = descriptor("local:tv", "echo");
+        d["models"] = json!([{
+            "declared_name": "m",
+            "surface": "chat",
+            "capabilities": [],
+            "price": {"currency": "USD", "rules": []},
+            "timeout_ms": 300_000
+        }]);
+        d["entries"][0]["manifest"]["timeout_ms"] = json!(604_800_000);
+        let updated = apply_descriptor(&db, &plugin, &d, "ab", 2, 0, None).unwrap();
+        let view = crate::descriptor_json(&db, &updated, crate::DescriptorMode::Full)
+            .unwrap()
+            .unwrap();
+        assert_eq!(view["models"][0]["timeout_ms"], json!(300_000));
+        assert_eq!(
+            view["entries"][0]["manifest"]["timeout_ms"],
+            json!(604_800_000)
+        );
+        let summary = crate::descriptor_json(&db, &updated, crate::DescriptorMode::Summary)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            summary["entries"][0]["manifest"]["timeout_ms"],
+            json!(604_800_000)
+        );
+        // Entries without a timeout carry an explicit null (descriptor JSON shape).
+        let mut plain = descriptor("local:tv2", "plain");
+        plain["entries"][0]["manifest"]
+            .as_object_mut()
+            .unwrap()
+            .remove("timeout_ms");
+        let updated2 = apply_descriptor(&db, &updated, &plain, "ab", 3, 0, None).unwrap();
+        let view2 = crate::descriptor_json(&db, &updated2, crate::DescriptorMode::Full)
+            .unwrap()
+            .unwrap();
+        assert!(view2["entries"][0]["manifest"]["timeout_ms"].is_null());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
