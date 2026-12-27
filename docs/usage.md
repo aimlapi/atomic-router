@@ -962,8 +962,10 @@ authorization server metadata), dynamic client registration (RFC 7591), PKCE S25
 `GET /oauth/callback` on the admin listener, refreshes access tokens single-flight with
 rotation, and revokes best-effort on disconnect. The guest simply calls
 `get_setting("oauth")` and receives the current access token (the host injects it into the
-settings snapshot); with no grant or after `needs_reauth` the setting is absent and the
-guest returns `missing_setting` `oauth`.
+settings snapshot); with no grant, an expired token that cannot be refreshed, or after
+`needs_reauth` the setting is absent and the guest returns `missing_setting` `oauth`. A
+required `kind: "oauth"` setting does not block catalog sync (the guest `sync()` without a
+token is a no-op ok); connecting wakes the sync loop (D300).
 
 - **Connect**: admin UI (plugin → Settings → OAuth control → Connect) or
   `admin_plugin_oauth_start` (a successful connect wakes the catalog sync so OAuth plugins
@@ -983,11 +985,16 @@ guest returns `missing_setting` `oauth`.
   expiry repeats the grant.
 - **Status**: `admin_plugin_oauth_status` (`GET /plugins/{id}/oauth`) →
   `{configured, connected, status, scope?, token_type?, expires_at?, connected_at?, issuer?,
-  client_id?, redirect_uri?, last_error?, flow?}` — never tokens.
+  client_id?, redirect_uri?, last_error?, flow?}` — never tokens. Polls are lock-free; an
+  expired access token is refreshed single-flight on read or reported `expired` /
+  `needs_reauth` with `last_error` (never `connected`); an expired pending flow falls
+  through to a still-connected grant (D300).
 - **Refresh / reconnect**: before every guest call the host refreshes when
   `expires_at - now <= refresh_skew_s` (default 60 s) and persists the rotated refresh
-  token immediately; `invalid_grant`/`invalid_client` marks `needs_reauth` and the UI/next
-  call asks to Connect again (the stored client registration is reused). Step-up
+  token immediately; `invalid_grant`/`invalid_client`/401 marks `needs_reauth` and the
+  UI/next call asks to Connect again (the stored client registration is reused); a
+  transient refresh failure keeps the grant, persists `last_error` and reports `expired`
+  until the next refresh succeeds (D300). Step-up
   (`insufficient_scope`) passes through as a `provider_error` (403) and the UI keeps the
   Reconnect control available (no auto step-up; Q90).
 - **Disconnect**: `admin_plugin_oauth_disconnect` (`DELETE /plugins/{id}/oauth`, idempotent

@@ -1,5 +1,5 @@
 import { A, useNavigate, useParams, useSearchParams } from '@solidjs/router';
-import { For, Show, createEffect, createResource, createSignal, onCleanup } from 'solid-js';
+import { For, Show, createEffect, createMemo, createResource, createSignal, onCleanup } from 'solid-js';
 import { DependencyBadges } from '../components/DependencyBadges';
 import { DocsLink } from '../components/DocsLink';
 import { HelpHint } from '../components/HelpHint';
@@ -28,6 +28,7 @@ import {
 } from '../lib/status';
 
 const DETAIL_TABS = ['models', 'entries', 'skills', 'settings', 'descriptor'] as const;
+const ENTRIES_PAGE_SIZE = 100;
 type DetailTab = (typeof DETAIL_TABS)[number];
 
 function InfoRow(props: { label: string; children: any; mono?: boolean; title?: string }) {
@@ -62,12 +63,14 @@ export function PluginDetail() {
   const [removeError, setRemoveError] = createSignal<Error | null>(null);
   const [editing, setEditing] = createSignal<Setting | null>(null);
   const [editorOpen, setEditorOpen] = createSignal(false);
+  const [entriesPage, setEntriesPage] = createSignal(1);
 
   const [data, { refetch }] = createResource(
     () => ({ id: pluginId(), reveal: reveal() }),
     async ({ id, reveal: showSecrets }) => {
       const [detail, settings] = await Promise.all([
-        adminApi.plugins.get(id),
+        // D299: the summary descriptor omits entry schemas and skill file contents.
+        adminApi.plugins.get(id, 'summary'),
         adminApi.settings
           .list(id, showSecrets)
           .then((r) => r.items)
@@ -76,6 +79,17 @@ export function PluginDetail() {
       return { ...detail, settingRows: settings };
     },
   );
+  // D299: the full descriptor is fetched lazily on the Descriptor tab (or on demand from
+  // Skills) and cached for the rest of the visit.
+  const [fullWanted, setFullWanted] = createSignal(false);
+  const [fullDetail, { refetch: refetchFull }] = createResource(
+    () => (fullWanted() ? pluginId() : null),
+    (id) => adminApi.plugins.get(id, 'full'),
+  );
+  const loadFullDescriptor = () => {
+    if (!fullWanted()) setFullWanted(true);
+    else if (!fullDetail()) void refetchFull();
+  };
 
   // Tab state lives in `?tab=` (D275): default is `settings` when a required setting is
   // missing, otherwise `models`; clicking a tab writes it back to the URL.
@@ -86,6 +100,11 @@ export function PluginDetail() {
   const defaultTab = (): DetailTab => ((data()?.plugin.missing_settings.length ?? 0) > 0 ? 'settings' : 'models');
   const tab = () => paramTab() ?? defaultTab();
   const setTab = (value: string) => setSearchParams({ tab: value }, { replace: true });
+
+  // D299: opening the Descriptor tab requests the full descriptor once.
+  createEffect(() => {
+    if (tab() === 'descriptor') setFullWanted(true);
+  });
 
   const syncState = () => {
     const plugin = data()?.plugin;
@@ -124,6 +143,7 @@ export function PluginDetail() {
       else if (updated.sync_error) toast.error(`Sync failed: ${updated.sync_error}`);
       else toast.success('Plugin refreshed');
       await refetch();
+      if (fullWanted()) void refetchFull();
     } catch (err) {
       toast.error(errorText(err));
       await refetch();
@@ -140,6 +160,7 @@ export function PluginDetail() {
       const updated = await adminApi.plugins.update(id);
       toast.success(`Updated to ${updated.version ?? 'the new version'}`);
       await refetch();
+      if (fullWanted()) void refetchFull();
     } catch (err) {
       toast.error(errorText(err));
     } finally {
@@ -340,10 +361,22 @@ export function PluginDetail() {
           const descriptor = () => detail().descriptor;
           const models = () => descriptor()?.models ?? [];
           const entries = () => descriptor()?.entries ?? [];
-          const skills = () => descriptor()?.skills ?? [];
+          // Skill file contents live only in the full descriptor (D299).
+          const skills = () =>
+            fullDetail()?.descriptor ? (fullDetail()!.descriptor!.skills ?? []) : (descriptor()?.skills ?? []);
           const settingRows = () => detail().settingRows;
           const oauthSettings = () => settingRows().filter((setting) => setting.kind === 'oauth');
+          // D307: key the OAuth cards on the setting name (a primitive), so a refetch that
+          // returns fresh setting objects never disposes/recreates <OauthSettingControl>.
+          const oauthSettingNames = createMemo(() => oauthSettings().map((setting) => setting.name));
           const plainSettings = () => settingRows().filter((setting) => setting.kind !== 'oauth');
+          const entriesPageCount = () => Math.max(1, Math.ceil(entries().length / ENTRIES_PAGE_SIZE));
+          const entriesPageSafe = () => Math.min(Math.max(1, entriesPage()), entriesPageCount());
+          const pagedEntries = () => {
+            const page = entriesPageSafe();
+            return entries().slice((page - 1) * ENTRIES_PAGE_SIZE, page * ENTRIES_PAGE_SIZE);
+          };
+          const fullDescriptor = () => fullDetail()?.descriptor ?? null;
           const help = () => pluginHelp(plugin());
           const update = () => plugin().update;
           return (
@@ -661,15 +694,54 @@ export function PluginDetail() {
                       />
                     }
                   >
-                    <DataTable columns={entryColumns} data={entries()} rowKey={(entry) => `${entry.kind}:${entry.manifest?.name ?? ''}`} />
+                    <Show when={entries().length > ENTRIES_PAGE_SIZE}>
+                      <div class="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                        <span>
+                          Showing {(entriesPageSafe() - 1) * ENTRIES_PAGE_SIZE + 1}–
+                          {Math.min(entriesPageSafe() * ENTRIES_PAGE_SIZE, entries().length)} of {entries().length} entries
+                        </span>
+                        <div class="flex items-center gap-2">
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={entriesPageSafe() <= 1}
+                            onClick={() => setEntriesPage(entriesPageSafe() - 1)}
+                          >
+                            Previous
+                          </Button>
+                          <span>
+                            Page {entriesPageSafe()} of {entriesPageCount()}
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            disabled={entriesPageSafe() >= entriesPageCount()}
+                            onClick={() => setEntriesPage(entriesPageSafe() + 1)}
+                          >
+                            Next
+                          </Button>
+                        </div>
+                      </div>
+                    </Show>
+                    <DataTable columns={entryColumns} data={pagedEntries()} rowKey={(entry) => `${entry.kind}:${entry.manifest?.name ?? ''}`} />
                   </Show>
                 </Panel>
               </Show>
 
               <Show when={tab() === 'skills'}>
                 <Panel tab="skills">
-                  <div class="mb-3">
+                  <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
                     <DocsLink to="agents">Agent skills →</DocsLink>
+                    <Show when={!fullDetail()}>
+                      <Button
+                        variant="outline"
+                        size="xs"
+                        loading={fullDetail.loading}
+                        onClick={() => loadFullDescriptor()}
+                      >
+                        Load full skill files
+                      </Button>
+                    </Show>
                   </div>
                   <Show
                     when={skills().length > 0}
@@ -698,11 +770,21 @@ export function PluginDetail() {
                                   {(file) => (
                                     <details class="rounded-lg border border-border bg-muted/30">
                                       <summary class="cursor-pointer px-3 py-2 font-mono text-xs">
-                                        {file.path} · {file.contents.length} chars
+                                        {file.path} · {(file.contents ?? '').length} chars
                                       </summary>
-                                      <pre class="custom-scrollbar max-h-80 overflow-auto border-t border-border p-3 text-xs whitespace-pre-wrap">
-                                        {file.contents}
-                                      </pre>
+                                      <Show
+                                        when={file.contents}
+                                        fallback={
+                                          <div class="border-t border-border p-3 text-xs text-muted-foreground">
+                                            File contents load with the full descriptor — click “Load full skill
+                                            files”.
+                                          </div>
+                                        }
+                                      >
+                                        <pre class="custom-scrollbar max-h-80 overflow-auto border-t border-border p-3 text-xs whitespace-pre-wrap">
+                                          {file.contents}
+                                        </pre>
+                                      </Show>
                                     </details>
                                   )}
                                 </For>
@@ -743,26 +825,29 @@ export function PluginDetail() {
                       />
                     }
                   >
-                    <For each={oauthSettings()}>
-                      {(setting) => (
-                        <Card class="mb-4">
-                          <CardHeader>
-                            <div class="flex flex-wrap items-center gap-2">
-                              <CardTitle class="font-mono text-base">{setting.name}</CardTitle>
-                              <Badge color="amber">oauth</Badge>
-                              <Show when={setting.required}>
-                                <Badge color="blue">required</Badge>
+                    <For each={oauthSettingNames()}>
+                      {(name) => {
+                        const setting = () => oauthSettings().find((item) => item.name === name)!;
+                        return (
+                          <Card class="mb-4">
+                            <CardHeader>
+                              <div class="flex flex-wrap items-center gap-2">
+                                <CardTitle class="font-mono text-base">{setting().name}</CardTitle>
+                                <Badge color="amber">oauth</Badge>
+                                <Show when={setting().required}>
+                                  <Badge color="blue">required</Badge>
+                                </Show>
+                              </div>
+                              <Show when={setting().description}>
+                                <p class="text-sm text-muted-foreground">{setting().description}</p>
                               </Show>
-                            </div>
-                            <Show when={setting.description}>
-                              <p class="text-sm text-muted-foreground">{setting.description}</p>
-                            </Show>
-                          </CardHeader>
-                          <CardContent>
-                            <OauthSettingControl pluginId={pluginId()} onChanged={() => void refetch()} />
-                          </CardContent>
-                        </Card>
-                      )}
+                            </CardHeader>
+                            <CardContent>
+                              <OauthSettingControl pluginId={pluginId()} onChanged={() => void refetch()} />
+                            </CardContent>
+                          </Card>
+                        );
+                      }}
                     </For>
                     <Show when={plainSettings().length > 0}>
                       <DataTable
@@ -787,18 +872,25 @@ export function PluginDetail() {
                     <DocsLink to="providerContract">Provider contract →</DocsLink>
                   </div>
                   <Show
-                    when={descriptor()}
-                    fallback={
-                      <EmptyState
-                        icon="ph:package"
-                        title="No descriptor"
-                        description="Incompatible plugins store no descriptor (descriptor is null)."
-                      />
-                    }
+                    when={!fullDetail.loading}
+                    fallback={<Spinner class="size-5 text-muted-foreground" text="Loading full descriptor…" />}
                   >
-                    <pre class="custom-scrollbar max-h-[560px] overflow-auto rounded-xl border border-border bg-card p-4 font-mono text-xs">
-                      {prettyJson(descriptor())}
-                    </pre>
+                    <Show
+                      when={fullDescriptor()}
+                      fallback={
+                        <EmptyState
+                          icon="ph:package"
+                          title="No descriptor"
+                          description="Incompatible plugins store no descriptor (descriptor is null)."
+                        />
+                      }
+                    >
+                      {(full) => (
+                        <pre class="custom-scrollbar max-h-[560px] overflow-auto rounded-xl border border-border bg-card p-4 font-mono text-xs">
+                          {prettyJson(full())}
+                        </pre>
+                      )}
+                    </Show>
                   </Show>
                 </Panel>
               </Show>

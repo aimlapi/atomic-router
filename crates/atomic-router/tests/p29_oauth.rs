@@ -111,6 +111,15 @@ async fn token(
         .collect();
     let mut state = state.lock().unwrap();
     state.token_calls.push(form.clone());
+    if state.refresh_mode == "error_503"
+        && form.get("grant_type").map(String::as_str) == Some("refresh_token")
+    {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "temporarily_unavailable"})),
+        )
+            .into_response();
+    }
     match form.get("grant_type").map(String::as_str) {
         Some("authorization_code") => {
             let client_id = form.get("client_id").cloned().unwrap_or_default();
@@ -897,4 +906,147 @@ async fn p29_oauth_host_check_dcr_reuse_and_install_remembers_config() {
         registrations,
         "reconnect after disconnect must not re-register"
     );
+}
+
+/// D300: `missing_required_settings` skips the oauth kind so the sync gate lets an OAuth
+/// plugin sync; connecting (paste complete or loopback callback) resets `synced_at` and
+/// wakes the background catalog sync loop.
+#[tokio::test]
+async fn p29_oauth_connect_wakes_catalog_sync_and_oauth_is_not_a_missing_setting() {
+    let (base, state) = spawn_mock().await;
+    let h = start_harness().await;
+    install_oauth_plugin(&h, &base).await;
+    let db = harness::open_db(&h);
+    let redirect_uri = format!("http://{}/oauth/callback", h.admin_addr);
+
+    // The UI `missing_settings` list still reports the oauth setting for onboarding,
+    // while the sync gate ignores it (D300).
+    let (status, detail) = admin_get(&h, &format!("/plugins/{PID}")).await;
+    assert_eq!(status, 200, "{detail}");
+    assert_eq!(detail["plugin"]["missing_settings"], json!(["oauth"]));
+
+    // Mark the plugin dynamic and due with a stale sentinel `synced_at`.
+    let make_due = |synced_at: i64| {
+        let mut row = db.get_plugin(KEY).unwrap().expect("plugin row");
+        row.catalog_ttl_s = 3600;
+        row.synced_at = synced_at;
+        db.upsert_plugin(&row).unwrap();
+    };
+    make_due(12_345);
+
+    // Paste completion (complete) wakes the loop: the guest sync() + describe() run and
+    // `synced_at` becomes now (the oauth gate no longer blocks sync).
+    let (auth_url, _) = start_flow(&h).await;
+    let good = authorize_query(&auth_url).await;
+    let (status, completed) = admin_post(
+        &h,
+        &format!("/plugins/{PID}/oauth/complete"),
+        json!({"redirect_url": format!("{redirect_uri}?{good}")}),
+    )
+    .await;
+    assert_eq!(status, 200, "{completed}");
+    assert_eq!(completed["status"], "connected");
+    let synced = wait_synced(&h).await;
+    assert_eq!(synced["plugin"]["sync_error"], serde_json::Value::Null);
+    assert_eq!(synced["plugin"]["status"], "active", "{synced}");
+
+    // Loopback callback completion also wakes the loop.
+    let (status, body) = admin_delete(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["removed"], true);
+    make_due(12_345);
+    let (auth_url, _) = start_flow(&h).await;
+    let good = authorize_query(&auth_url).await;
+    let (status, _, html) = callback_get(&h, &good).await;
+    assert_eq!(status, 200, "{html}");
+    let synced = wait_synced(&h).await;
+    assert_eq!(synced["plugin"]["sync_error"], serde_json::Value::Null);
+    assert_eq!(state.lock().unwrap().probes.len(), 0);
+}
+
+async fn wait_synced(h: &Harness) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let (status, body) = admin_get(h, &format!("/plugins/{PID}")).await;
+        assert_eq!(status, 200, "{body}");
+        let synced_at = body["plugin"]["synced_at"].as_i64().unwrap_or(0);
+        if synced_at > 1_000_000_000_000 {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "catalog sync never ran after OAuth connect: {body}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// D300: an expired grant is never reported `connected`; status refreshes when a refresh
+/// path exists, surfaces `needs_reauth` + `last_error` when the refresh is rejected.
+#[tokio::test]
+async fn p29_oauth_status_refreshes_or_reports_needs_reauth_for_an_expired_grant() {
+    let (base, state) = spawn_mock().await;
+    let h = start_harness().await;
+    install_oauth_plugin(&h, &base).await;
+    let db = harness::open_db(&h);
+    let redirect_uri = format!("http://{}/oauth/callback", h.admin_addr);
+
+    let (auth_url, _) = start_flow(&h).await;
+    let good = authorize_query(&auth_url).await;
+    let (status, completed) = admin_post(
+        &h,
+        &format!("/plugins/{PID}/oauth/complete"),
+        json!({"redirect_url": format!("{redirect_uri}?{good}")}),
+    )
+    .await;
+    assert_eq!(status, 200, "{completed}");
+    assert_eq!(completed["status"], "connected");
+
+    // Expire the stored grant: GET /oauth refreshes single-flight and reports connected.
+    let mut grant = db.get_oauth_grant(KEY, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    let (status, refreshed) = admin_get(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(status, 200, "{refreshed}");
+    assert_eq!(refreshed["status"], "connected", "{refreshed}");
+    assert_eq!(refreshed["connected"], true);
+    let grant = db.get_oauth_grant(KEY, "oauth").unwrap().unwrap();
+    assert!(grant.expires_at.unwrap() > 1_000_000_000_000);
+    assert_eq!(grant.access_token.as_deref(), Some("access-2"));
+
+    // Expired + rejected refresh → needs_reauth with the sanitized error.
+    let mut grant = db.get_oauth_grant(KEY, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    state.lock().unwrap().refresh_mode = "invalid_grant".to_string();
+    let (status, dead) = admin_get(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(status, 200, "{dead}");
+    assert_eq!(dead["status"], "needs_reauth", "{dead}");
+    assert_eq!(dead["connected"], false);
+    assert!(
+        dead["last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("invalid_grant"),
+        "{dead}"
+    );
+
+    // Transient failure: expired, not connected, last_error persisted, grant kept.
+    state.lock().unwrap().refresh_mode = "ok".to_string();
+    let (auth_url, _) = start_flow(&h).await;
+    let good = authorize_query(&auth_url).await;
+    let (status, _, html) = callback_get(&h, &good).await;
+    assert_eq!(status, 200, "{html}");
+    let mut grant = db.get_oauth_grant(KEY, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    state.lock().unwrap().refresh_mode = "error_503".to_string();
+    let (status, down) = admin_get(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(status, 200, "{down}");
+    assert_eq!(down["status"], "expired", "{down}");
+    assert_eq!(down["connected"], false);
+    assert!(down["last_error"].is_string(), "{down}");
+    let grant = db.get_oauth_grant(KEY, "oauth").unwrap().unwrap();
+    assert_eq!(grant.status, "connected");
+    assert!(grant.last_error.is_some());
 }

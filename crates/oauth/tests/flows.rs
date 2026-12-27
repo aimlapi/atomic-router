@@ -34,6 +34,10 @@ struct MockState {
     authorize_queries: Vec<HashMap<String, String>>,
     device_polls: usize,
     refresh_mode: String,
+    /// Artificial latency before a `refresh_token` token response (D300 lock tests).
+    refresh_delay_ms: u64,
+    /// Omit `expires_in` from token responses (D300 default-expiry test).
+    omit_expires_in: bool,
     device_script: Vec<String>,
     /// Metadata issuer override (to test issuer mismatch).
     metadata_issuer: Option<String>,
@@ -159,9 +163,21 @@ async fn token(State(state): State<Shared>, headers: HeaderMap, body: String) ->
     let form: HashMap<String, String> = url::form_urlencoded::parse(body.as_bytes())
         .into_owned()
         .collect();
-    let mut state = state.lock().unwrap();
-    state.token_calls.push(form.clone());
     let grant_type = form.get("grant_type").cloned().unwrap_or_default();
+    let delay_ms = {
+        let mut state = state.lock().unwrap();
+        state.token_calls.push(form.clone());
+        if grant_type == "refresh_token" {
+            state.refresh_delay_ms
+        } else {
+            0
+        }
+    };
+    if delay_ms > 0 {
+        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+    }
+    let mut state = state.lock().unwrap();
+    let omit_expires_in = state.omit_expires_in;
     match grant_type.as_str() {
         "authorization_code" => {
             let client_id = form.get("client_id").cloned().unwrap_or_default();
@@ -186,19 +202,25 @@ async fn token(State(state): State<Shared>, headers: HeaderMap, body: String) ->
                 )
                     .into_response();
             }
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "access_token": format!("access-1-{client_id}"),
-                    "refresh_token": "refresh-1",
-                    "expires_in": 900,
-                    "token_type": "Bearer",
-                    "scope": scope,
-                })),
-            )
-                .into_response()
+            let mut body = json!({
+                "access_token": format!("access-1-{client_id}"),
+                "refresh_token": "refresh-1",
+                "token_type": "Bearer",
+                "scope": scope,
+            });
+            if !omit_expires_in {
+                body["expires_in"] = json!(900);
+            }
+            (StatusCode::OK, Json(body)).into_response()
         }
         "refresh_token" => {
+            if state.refresh_mode == "error_503" {
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error": "temporarily_unavailable"})),
+                )
+                    .into_response();
+            }
             if !state.refresh_mode.is_empty() && state.refresh_mode != "ok" {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -206,24 +228,26 @@ async fn token(State(state): State<Shared>, headers: HeaderMap, body: String) ->
                 )
                     .into_response();
             }
-            if form.get("refresh_token").map(String::as_str) != Some("refresh-1") {
+            if !form
+                .get("refresh_token")
+                .is_some_and(|token| token.starts_with("refresh-"))
+            {
                 return (
                     StatusCode::BAD_REQUEST,
                     Json(json!({"error": "invalid_grant", "error_description": "stale refresh token"})),
                 )
                     .into_response();
             }
-            (
-                StatusCode::OK,
-                Json(json!({
-                    "access_token": "access-2",
-                    "refresh_token": "refresh-2",
-                    "expires_in": 900,
-                    "token_type": "Bearer",
-                    "scope": "read write",
-                })),
-            )
-                .into_response()
+            let mut body = json!({
+                "access_token": "access-2",
+                "refresh_token": "refresh-2",
+                "token_type": "Bearer",
+                "scope": "read write",
+            });
+            if !omit_expires_in {
+                body["expires_in"] = json!(900);
+            }
+            (StatusCode::OK, Json(body)).into_response()
         }
         "client_credentials" => (
             StatusCode::OK,
@@ -476,10 +500,15 @@ async fn discovery_validates_issuer_prm_resource_and_s256() {
     );
 
     // DCR exact body and client_id parse.
-    let client_id =
-        register::register_client(&http, &format!("{base}/register"), REDIRECT, "read write")
-            .await
-            .unwrap();
+    let client_id = register::register_client(
+        &http,
+        &format!("{base}/register"),
+        REDIRECT,
+        "read write",
+        "none",
+    )
+    .await
+    .unwrap();
     assert_eq!(client_id, "client-1");
     assert_eq!(
         state.lock().unwrap().registrations[0]["client_name"],
@@ -993,4 +1022,364 @@ async fn expires_in_is_clamped_and_overflow_safe() {
     );
     assert_eq!(expires_at_from(now, Some(-5)), Some(now));
     assert_eq!(expires_at_from(i64::MAX - 10, Some(1)), Some(i64::MAX));
+}
+
+#[tokio::test]
+async fn status_is_not_blocked_by_an_in_flight_refresh_and_expired_grant_is_not_connected() {
+    let (base, state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+    let auth_url = start_auth_code(&mgr).await;
+    let good = authorize_redirect(&auth_url).await;
+    assert_eq!(mgr.complete_callback(&good).await.status, 200);
+    assert_eq!(mgr.status(PLUGIN).await.unwrap().status, "connected");
+
+    // Expire the grant; a slow refresh is started by resolve(), holding the grant lock.
+    let mut grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    state.lock().unwrap().refresh_delay_ms = 400;
+    let resolver = {
+        let mgr = mgr.clone();
+        tokio::spawn(async move { mgr.resolve(PLUGIN).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    // D300: status() reads unlocked and returns promptly (expired, not connected) while
+    // the token exchange is in flight; it does not queue behind the 15 s exchange.
+    let started = std::time::Instant::now();
+    let during = mgr.status(PLUGIN).await.unwrap();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(250),
+        "status queued behind the refresh: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(during.status, "expired", "{during:?}");
+    assert!(!during.connected);
+    let token = resolver.await.unwrap();
+    assert_eq!(token.get("oauth").map(String::as_str), Some("access-2"));
+    state.lock().unwrap().refresh_delay_ms = 0;
+
+    // After the refresh the status is connected again.
+    let after = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(after.status, "connected");
+    assert!(after.connected);
+
+    // Expired with a refresh path: status() refreshes single-flight and returns connected.
+    let mut grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    let refreshed = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(refreshed.status, "connected", "{refreshed:?}");
+    assert!(refreshed.connected);
+    let grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    assert!(grant.expires_at.unwrap() > 1_000_000_000_000i64);
+
+    // Expired with no refresh path → needs_reauth (never `connected`).
+    let mut grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    grant.refresh_token = None;
+    grant.client_secret = None;
+    db.upsert_oauth_grant(&grant).unwrap();
+    let dead = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(dead.status, "needs_reauth", "{dead:?}");
+    assert!(!dead.connected);
+    assert!(dead.last_error.is_some());
+}
+
+#[tokio::test]
+async fn transient_refresh_failure_persists_last_error_and_is_not_connected() {
+    let (base, state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+    let auth_url = start_auth_code(&mgr).await;
+    let good = authorize_redirect(&auth_url).await;
+    assert_eq!(mgr.complete_callback(&good).await.status, 200);
+
+    let mut grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    state.lock().unwrap().refresh_mode = "error_503".to_string();
+
+    let status = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(status.status, "expired", "{status:?}");
+    assert!(!status.connected);
+    let error = status.last_error.expect("last_error surfaced");
+    assert!(
+        error.contains("503") || error.contains("token endpoint error"),
+        "{error}"
+    );
+    // The sanitized error is persisted on the grant and the grant stays refreshable.
+    let grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    assert_eq!(grant.status, "connected");
+    assert!(grant.last_error.is_some());
+    assert!(!grant.last_error.as_deref().unwrap().contains("access-2"));
+    // resolve() also omits the expired token while the upstream is down.
+    assert!(mgr.resolve(PLUGIN).await.is_empty());
+
+    // Recovery: the next status refreshes and clears last_error.
+    state.lock().unwrap().refresh_mode.clear();
+    let recovered = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(recovered.status, "connected", "{recovered:?}");
+    assert!(recovered.connected);
+    assert!(recovered.last_error.is_none());
+}
+
+#[tokio::test]
+async fn expired_pending_flow_falls_through_to_the_connected_grant() {
+    let (base, _state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+    let auth_url = start_auth_code(&mgr).await;
+    let good = authorize_redirect(&auth_url).await;
+    assert_eq!(mgr.complete_callback(&good).await.status, 200);
+
+    // Start a reconnect flow, then let it expire without completing.
+    let restarted = mgr
+        .start(
+            PLUGIN,
+            StartArgs {
+                flow: None,
+                open_browser: Some(false),
+                scopes: None,
+            },
+        )
+        .await
+        .unwrap();
+    let mut flow = db.get_oauth_flow(&restarted.flow_id).unwrap().unwrap();
+    flow.expires_at = 1;
+    db.update_oauth_flow(&flow).unwrap();
+
+    // D300: the expired pending flow is marked expired and the old grant stays connected.
+    let status = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(status.status, "connected", "{status:?}");
+    assert!(status.connected);
+    assert_eq!(
+        db.get_oauth_flow(&restarted.flow_id)
+            .unwrap()
+            .unwrap()
+            .status,
+        "expired"
+    );
+
+    // Once the grant is gone the expired flow reports `expired`.
+    db.delete_oauth_grant_named(PLUGIN, "oauth").unwrap();
+    let status = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(status.status, "expired", "{status:?}");
+    assert!(!status.connected);
+}
+
+#[tokio::test]
+async fn disconnect_waits_for_an_in_flight_refresh_and_is_not_resurrected() {
+    let (base, state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+    let auth_url = start_auth_code(&mgr).await;
+    let good = authorize_redirect(&auth_url).await;
+    assert_eq!(mgr.complete_callback(&good).await.status, 200);
+
+    let mut grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    state.lock().unwrap().refresh_delay_ms = 300;
+    let resolver = {
+        let mgr = mgr.clone();
+        tokio::spawn(async move { mgr.resolve(PLUGIN).await })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    let removed = mgr.disconnect(PLUGIN).await.unwrap();
+    assert!(removed);
+    let _ = resolver.await.unwrap();
+    state.lock().unwrap().refresh_delay_ms = 0;
+    // D300: the in-flight refresh must not re-upsert the grant after disconnect.
+    assert!(db.get_oauth_grant(PLUGIN, "oauth").unwrap().is_none());
+    let status = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(status.status, "disconnected", "{status:?}");
+    assert!(!status.connected);
+    assert!(state.lock().unwrap().revocations.len() == 1);
+}
+
+#[tokio::test]
+async fn concurrent_starts_leave_a_single_pending_flow() {
+    let (base, state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+    let args = || StartArgs {
+        flow: None,
+        open_browser: Some(false),
+        scopes: None,
+    };
+    let (a, b) = tokio::join!(mgr.start(PLUGIN, args()), mgr.start(PLUGIN, args()));
+    let a = a.expect("first start");
+    let b = b.expect("second start");
+    let live = [a.flow_id.as_str(), b.flow_id.as_str()]
+        .into_iter()
+        .filter_map(|id| db.get_oauth_flow(id).unwrap())
+        .filter(|flow| flow.status == "pending")
+        .count();
+    assert_eq!(
+        live, 1,
+        "exactly one pending flow survives concurrent starts"
+    );
+    assert_eq!(
+        state.lock().unwrap().registrations.len(),
+        1,
+        "the second start reuses the client_id of the first"
+    );
+    let status = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(status.status, "pending", "{status:?}");
+}
+
+#[tokio::test]
+async fn missing_expires_in_defaults_to_one_hour_for_refreshable_grants() {
+    let (base, state) = spawn_mock().await;
+    state.lock().unwrap().omit_expires_in = true;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+    let before = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let auth_url = start_auth_code(&mgr).await;
+    let good = authorize_redirect(&auth_url).await;
+    assert_eq!(mgr.complete_callback(&good).await.status, 200);
+    let grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    let expires_at = grant.expires_at.expect("default expiry set");
+    assert!(
+        expires_at >= before + 3_500_000 && expires_at <= now_ms_flows() + 3_700_000,
+        "{expires_at}"
+    );
+    // The grant therefore refreshes: expire it and resolve.
+    let mut grant = grant;
+    grant.expires_at = Some(1);
+    db.upsert_oauth_grant(&grant).unwrap();
+    let resolved = mgr.resolve(PLUGIN).await;
+    assert_eq!(resolved.get("oauth").map(String::as_str), Some("access-2"));
+    let grant = db.get_oauth_grant(PLUGIN, "oauth").unwrap().unwrap();
+    let expires_at = grant.expires_at.expect("default expiry after refresh");
+    assert!(
+        expires_at >= now_ms_flows() + 3_500_000,
+        "refresh without expires_in also defaults to 1 h: {expires_at}"
+    );
+}
+
+fn now_ms_flows() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64
+}
+
+#[tokio::test]
+async fn dcr_rejects_non_none_client_auth_without_a_client_id() {
+    let (base, state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    db.set_setting_value(PLUGIN, "client_secret", Some("s3cr3t"), 1)
+        .unwrap();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(
+        PLUGIN,
+        &block_json(
+            &base,
+            json!({
+                "client_auth": "client_secret_post",
+                "client_secret_setting": "client_secret"
+            }),
+        ),
+    )
+    .unwrap();
+    let error = mgr
+        .start(
+            PLUGIN,
+            StartArgs {
+                flow: None,
+                open_browser: Some(false),
+                scopes: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("client_id"), "{error}");
+    assert!(
+        state.lock().unwrap().registrations.is_empty(),
+        "no DCR for a confidential client"
+    );
+
+    // With a declared client_id the same descriptor starts without DCR.
+    mgr.remember_config(
+        PLUGIN,
+        &block_json(
+            &base,
+            json!({
+                "client_id": "pre-registered",
+                "client_auth": "client_secret_post",
+                "client_secret_setting": "client_secret"
+            }),
+        ),
+    )
+    .unwrap();
+    let started = mgr
+        .start(
+            PLUGIN,
+            StartArgs {
+                flow: None,
+                open_browser: Some(false),
+                scopes: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(started.authorization_url.is_some());
+    assert!(state.lock().unwrap().registrations.is_empty());
+}
+
+#[tokio::test]
+async fn duplicate_callback_keys_are_rejected() {
+    let (base, _state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+    let auth_url = start_auth_code(&mgr).await;
+    let good = authorize_redirect(&auth_url).await;
+
+    let duplicate = format!("code=attacker&{good}");
+    let outcome = mgr.complete_callback(&duplicate).await;
+    assert_eq!(outcome.status, 400, "{outcome:?}");
+    assert!(
+        outcome.html.contains("Duplicate `code`"),
+        "{}",
+        outcome.html
+    );
+    let error = mgr
+        .complete_redirect_url(PLUGIN, &format!("{REDIRECT}?{duplicate}"))
+        .await
+        .unwrap_err();
+    assert_eq!(error.details, Some(json!({"reason": "invalid_request"})));
+
+    let duplicate_state = format!("{good}&state=other");
+    let outcome = mgr.complete_callback(&duplicate_state).await;
+    assert_eq!(outcome.status, 400, "{outcome:?}");
+    assert!(
+        outcome.html.contains("Duplicate `state`"),
+        "{}",
+        outcome.html
+    );
+
+    // The flow is still pending and completes with the clean callback.
+    assert_eq!(mgr.status(PLUGIN).await.unwrap().status, "pending");
+    let ok = mgr.complete_callback(&good).await;
+    assert_eq!(ok.status, 200, "{ok:?}");
+    assert_eq!(ok.plugin_key.as_deref(), Some(PLUGIN));
 }
