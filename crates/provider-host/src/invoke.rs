@@ -865,6 +865,13 @@ pub(crate) const STREAM_CHANNEL_CHUNKS: usize = 64;
 /// failing with `provider_error {502, stream_overflow}` (S-04/M-6).
 pub const MAX_NESTED_STREAM_BYTES: usize = 64 * 1024 * 1024;
 
+/// CPU tick budget for an operation (D297): `max(cpu_budget_ms, op_wall_ms)` for
+/// `describe`/`sync` (whose wall deadline is `describe_ms`/`sync_ms`); `cpu_budget_ms`
+/// is passed directly for `install`/`invoke`.
+pub(crate) fn op_cpu_budget_ms(cpu_budget_ms: u64, op_wall_ms: u64) -> u64 {
+    cpu_budget_ms.max(op_wall_ms)
+}
+
 /// Arms the cumulative CPU budget on `store` (D59, D82, M-7): each epoch tick yields to
 /// the async executor (so deadlines can fire on a spinning guest) and decrements the
 /// invocation's shared remaining ticks; the last one traps. The counter is never refilled
@@ -1177,6 +1184,7 @@ impl ProviderHost {
         data_dir: &Path,
         snapshot: SettingsSnapshot,
         call: CallContext,
+        cpu_budget_ms: u64,
     ) -> Result<Store<HostState>, HostError> {
         let mut builder = WasiCtxBuilder::new();
         builder
@@ -1208,12 +1216,24 @@ impl ProviderHost {
             limits,
             host: self.clone(),
             call,
-            cpu_remaining: Arc::new(AtomicU64::new(cpu_ticks(self.config.cpu_budget_ms))),
+            cpu_remaining: Arc::new(AtomicU64::new(cpu_ticks(cpu_budget_ms))),
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
-        arm_cpu_budget(&mut store, self.config.cpu_budget_ms);
+        arm_cpu_budget(&mut store, cpu_budget_ms);
         Ok(store)
+    }
+
+    /// CPU tick budget for `describe()` (D297): `max(cpu_budget_ms, describe_ms)` so a
+    /// large snapshot parse is not trapped by the shorter CPU budget; the wall deadline
+    /// (`describe_ms`) still bounds the call.
+    pub(crate) fn describe_cpu_budget_ms(&self) -> u64 {
+        op_cpu_budget_ms(self.config.cpu_budget_ms, self.config.describe_ms)
+    }
+
+    /// CPU tick budget for `sync()` (D297): `max(cpu_budget_ms, sync_ms)`.
+    pub(crate) fn sync_cpu_budget_ms(&self) -> u64 {
+        op_cpu_budget_ms(self.config.cpu_budget_ms, self.config.sync_ms)
     }
 
     /// Calls the module's `describe()` within `describe_ms` and maps the outcome:
@@ -1246,6 +1266,7 @@ impl ProviderHost {
             data_dir,
             snapshot,
             CallContext::default(),
+            self.describe_cpu_budget_ms(),
         )?;
         let deadline = self.config.describe_budget();
         let outcome = tokio::time::timeout(deadline, async {
@@ -1317,6 +1338,7 @@ impl ProviderHost {
             data_dir,
             snapshot,
             CallContext::default(),
+            self.config.cpu_budget_ms,
         )?;
         let outcome = tokio::time::timeout(budget, async {
             let bindings = pre
@@ -1361,6 +1383,7 @@ impl ProviderHost {
             data_dir,
             snapshot,
             CallContext::default(),
+            self.sync_cpu_budget_ms(),
         )?;
         let deadline = self.config.sync_budget();
         let outcome = tokio::time::timeout(deadline, async {
@@ -1451,7 +1474,14 @@ impl ProviderHost {
             (None, Some(attempt)) => Some(attempt),
             (None, None) => None,
         };
-        let mut store = self.make_store(plugin_key, hosts, data_dir, snapshot, context)?;
+        let mut store = self.make_store(
+            plugin_key,
+            hosts,
+            data_dir,
+            snapshot,
+            context,
+            self.config.cpu_budget_ms,
+        )?;
         let call = wit::Invocation {
             surface: surface_to_wit(invocation.surface),
             model: invocation.model.clone(),
@@ -1541,5 +1571,56 @@ impl ProviderHost {
                 }))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::HostConfig;
+    use std::sync::Arc;
+
+    struct NoSettings;
+    impl atomic_router_shared::settings::SettingsSource for NoSettings {
+        fn snapshot(&self, _plugin_key: &str) -> atomic_router_shared::settings::SettingsSnapshot {
+            atomic_router_shared::settings::SettingsSnapshot::default()
+        }
+    }
+
+    fn host(cpu_budget_ms: u64, describe_ms: u64, sync_ms: u64) -> ProviderHost {
+        ProviderHost::new(
+            HostConfig {
+                cpu_budget_ms,
+                memory_mib: 512,
+                max_instances: 4,
+                describe_ms,
+                install_ms: 30_000,
+                sync_ms,
+                tool_run_ms: 60_000,
+                media_ms: 300_000,
+                decision_ms: 30_000,
+                audio_ms: 300_000,
+                embedding_ms: 30_000,
+                total_ms: 0,
+            },
+            Arc::new(NoSettings),
+        )
+        .expect("host")
+    }
+
+    #[test]
+    fn describe_and_sync_arm_the_op_deadline_cpu_budget() {
+        // D297 defaults: CPU budget 120 s covers 30 s describe; a shorter CPU budget
+        // must still be raised to the 45 min sync deadline.
+        let defaults = host(120_000, 30_000, 2_700_000);
+        assert_eq!(defaults.describe_cpu_budget_ms(), 120_000);
+        assert_eq!(defaults.sync_cpu_budget_ms(), 2_700_000);
+
+        let short = host(5_000, 30_000, 180_000);
+        assert_eq!(short.describe_cpu_budget_ms(), 30_000);
+        assert_eq!(short.sync_cpu_budget_ms(), 180_000);
+
+        // install/invoke keep the plain CPU budget.
+        assert_eq!(op_cpu_budget_ms(120_000, 120_000), 120_000);
     }
 }

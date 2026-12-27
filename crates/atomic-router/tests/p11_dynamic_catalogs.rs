@@ -743,15 +743,15 @@ async fn p11_migration_0004_migrates_a_0003_database() {
         .unwrap();
     }
     let db = atomic_router_store::Db::open(&path).expect("open 0003 database");
-    assert_eq!(db.user_version().unwrap(), 10);
+    assert_eq!(db.user_version().unwrap(), 11);
     let plugin = db.get_plugin("local:old").unwrap().expect("old plugin");
     assert!(plugin.dependencies.is_empty());
     assert_eq!(plugin.catalog_ttl_s, 0);
     assert_eq!(plugin.synced_at, 0);
     assert_eq!(plugin.sync_error, None);
-    // Fresh databases also land on 10.
+    // Fresh databases also land on 11.
     let fresh = atomic_router_store::Db::open(&dir.path().join("fresh.sqlite3")).unwrap();
-    assert_eq!(fresh.user_version().unwrap(), 10);
+    assert_eq!(fresh.user_version().unwrap(), 11);
 }
 
 #[tokio::test]

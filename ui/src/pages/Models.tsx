@@ -2,7 +2,7 @@ import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
 import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { PriceEditorDialog } from '../components/PriceEditor';
-import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, Input, Select, Spinner, type Column } from '../uikit';
+import { Badge, Button, DataTable, EmptyState, ErrorState, Icon, Input, Pagination, Select, Spinner, type Column } from '../uikit';
 import { adminApi, errorText } from '../lib/api';
 import { formatPrice, formatRelative, formatSortPrice, formatUsd } from '../lib/format';
 import { surfaceColor } from '../lib/status';
@@ -16,6 +16,9 @@ export function Models() {
   const [refreshing, setRefreshing] = createSignal(false);
   const [priceTarget, setPriceTarget] = createSignal<Model | null>(null);
   const [busyKey, setBusyKey] = createSignal<string | null>(null);
+  // D299: one list call, 100-row page slice in the table state.
+  const [page, setPage] = createSignal(1);
+  const [limit, setLimit] = createSignal(100);
 
   const keyOf = (model: Model) => `${model.plugin_id}|${model.surface}|${model.declared_name}`;
 
@@ -42,6 +45,15 @@ export function Models() {
       );
     });
   });
+
+  const pageCount = createMemo(() => Math.max(1, Math.ceil(filtered().length / limit())));
+  const currentPage = createMemo(() => Math.min(page(), pageCount()));
+  const paged = createMemo(() => {
+    const start = (currentPage() - 1) * limit();
+    return filtered().slice(start, start + limit());
+  });
+  const rangeStart = () => (filtered().length === 0 ? 0 : (currentPage() - 1) * limit() + 1);
+  const rangeEnd = () => Math.min(filtered().length, currentPage() * limit());
 
   const refresh = async () => {
     setRefreshing(true);
@@ -176,13 +188,19 @@ export function Models() {
             placeholder="Filter by model, declared name, plugin or surface…"
             class="pl-9"
             value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)}
+            onInput={(event) => {
+              setQuery(event.currentTarget.value);
+              setPage(1);
+            }}
           />
         </div>
         <Select
           items={surfaceItems()}
           value={surface()}
-          onValueChange={setSurface}
+          onValueChange={(value) => {
+            setSurface(value);
+            setPage(1);
+          }}
           class="sm:w-48"
           ariaLabel="Surface"
         />
@@ -216,6 +234,7 @@ export function Models() {
                     onClick={() => {
                       setQuery('');
                       setSurface('');
+                      setPage(1);
                     }}
                   >
                     Clear filters
@@ -227,7 +246,7 @@ export function Models() {
         >
           <DataTable
             columns={columns}
-            data={filtered()}
+            data={paged()}
             rowKey={(model) => keyOf(model)}
             actions={(model) => (
               <>
@@ -254,6 +273,19 @@ export function Models() {
                 </Show>
               </>
             )}
+          />
+          <Pagination
+            total={filtered().length}
+            limit={limit()}
+            page={currentPage()}
+            totalPages={pageCount()}
+            rangeStart={rangeStart()}
+            rangeEnd={rangeEnd()}
+            onPage={setPage}
+            onLimit={(value) => {
+              setLimit(value);
+              setPage(1);
+            }}
           />
         </Show>
       </Show>

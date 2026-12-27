@@ -168,6 +168,7 @@ impl ProviderHost {
             data_dir,
             snapshot,
             crate::invoke::CallContext::default(),
+            self.config.cpu_budget_ms,
         )?;
         let (inbound_tx, inbound_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
         let reader = StreamReader::new(&mut store, InboundProducer { rx: inbound_rx })

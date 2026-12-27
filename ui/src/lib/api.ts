@@ -29,6 +29,7 @@ import type {
   SearchItem,
   Setting,
   ToolEntry,
+  ToolListResponse,
 } from './types';
 
 const BASE = '/api/v1/admin';
@@ -318,7 +319,11 @@ export const adminApi = {
       }),
   },
   tools: {
-    list: () => request<Items<ToolEntry>>('/tools'),
+    /** `admin_tools_list` (D299): keyset-paged, `fields=summary` omits entry schemas. */
+    list: (args?: { limit?: number; cursor?: string; fields?: 'summary' | 'full'; q?: string }) =>
+      request<ToolListResponse>('/tools', {
+        query: { limit: args?.limit, cursor: args?.cursor, fields: args?.fields, q: args?.q },
+      }),
     search: (q: string, limit?: number) =>
       request<Items<SearchItem>>('/tools/search', { query: { q, limit } }),
     setPrice: (pluginId: string, kind: string, localName: string, price: Price) =>
