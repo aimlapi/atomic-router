@@ -1121,9 +1121,6 @@ fn check_oauth_url(text: &str, allow_loopback_http: bool) -> Result<(), String> 
     }
 }
 
-    }
-}
-
 fn is_absolute_url(value: &str) -> bool {
     let Some((scheme, rest)) = value.split_once(':') else {
         return false;

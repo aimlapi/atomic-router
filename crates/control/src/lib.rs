@@ -869,6 +869,7 @@ impl Control {
             }
             "admin_registries_plugins" => {
                 Some(Self::__admin_op_registries_plugins_call(self, args).await)
+            }
             "admin_plugin_oauth_start" => {
                 Some(Self::__admin_op_plugin_oauth_start_call(self, args).await)
             }

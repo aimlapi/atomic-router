@@ -354,5 +354,6 @@ Rules:
 - [D258](decisions/18-release-distribution-updates.md#d258-v040-release-version-bump-contract-030-default-plugin-tag-v040-release-contents-and-verification) — v0.4.0 release: version bump, contract 0.3.0 default plugin tag v0.4.0, release contents and verification
 - [D260](decisions/18-release-distribution-updates.md#d260-v050-release-train-contract-040-routerplugins-repo-boundary-versions) — v0.5.0 release train: contract 0.4.0, router/plugins repo boundary, versions
 - [D274](decisions/18-release-distribution-updates.md#d274-ci-e2e-smoke-script--loopback-stub--empty-network-namespace) — CI e2e smoke: script + loopback stub + empty network namespace
+- [D289](decisions/18-release-distribution-updates.md#d289-v050-integration-seven-stream-union-merge-real-registry-index-seam-39-ops-release-version-050--contract-040) — v0.5.0 integration: seven-stream union merge, real registry index seam, 39 ops, release version 0.5.0 / contract 0.4.0
 
 <!-- END GENERATED -->

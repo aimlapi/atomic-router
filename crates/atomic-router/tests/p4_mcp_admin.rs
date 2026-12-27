@@ -499,7 +499,7 @@ async fn p4_admin_all_ops_parity() {
     assert!(names.contains(&"search_tool"));
     assert!(names.contains(&naming::mcp_name("local:parity", "echo").as_str()));
     assert!(names.contains(&naming::mcp_name("local:parity", "image").as_str()));
-    assert_eq!(names.len(), 40);
+    assert_eq!(names.len(), 42);
     // tools/list order (D204): search_tool first, then admin tools sorted, then catalog.
     assert_eq!(names[0], "search_tool");
     assert_eq!(

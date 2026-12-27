@@ -674,10 +674,10 @@ record_pass P14 "update offline (check idle, apply 409 update_disabled)"
 mcp_call tools/list '{}' ''
 check_status P15 "mcp tools/list" 200
 mcp_parse
-check_jq P15 "mcp tools/list" '.result.tools | length == 26 and .[0].name == "search_tool"' "$WORK/mcp.json"
+check_jq P15 "mcp tools/list" '.result.tools | length == 40 and .[0].name == "search_tool"' "$WORK/mcp.json"
 # shellcheck disable=SC2016
-check_jq P15 "mcp tools 25 admin_*" '
-  ([.result.tools[].name | select(startswith("admin_"))] | length) == 25 and
+check_jq P15 "mcp tools 39 admin_*" '
+  ([.result.tools[].name | select(startswith("admin_"))] | length) == 39 and
   (([.result.tools[].name]) as $names |
     ["admin_plugins_list","admin_plugins_get","admin_plugins_install","admin_plugins_remove",
      "admin_plugins_refresh","admin_settings_list","admin_settings_set","admin_aliases_list",
@@ -685,8 +685,13 @@ check_jq P15 "mcp tools 25 admin_*" '
      "admin_models_reset_price","admin_tools_list","admin_tools_search","admin_tools_set_price",
      "admin_tools_reset_price","admin_records_list","admin_records_get","admin_connect_info",
      "admin_update_info","admin_update_check","admin_update_apply","admin_update_ignore",
-     "admin_analytics_query"] | all(. as $want | $names | index($want) != null))' "$WORK/mcp.json"
-record_pass P15 "MCP envelope (tools/list 26 tools, search_tool first, 25 admin_*)"
+     "admin_analytics_query","admin_plugins_updates","admin_plugins_updates_check",
+     "admin_plugins_update","admin_plugins_update_all","admin_registries_list",
+     "admin_registries_get","admin_registries_add","admin_registries_remove",
+     "admin_registries_sync","admin_registries_plugins","admin_plugin_oauth_start",
+     "admin_plugin_oauth_status","admin_plugin_oauth_complete",
+     "admin_plugin_oauth_disconnect"] | all(. as $want | $names | index($want) != null))' "$WORK/mcp.json"
+record_pass P15 "MCP envelope (tools/list 40 tools, search_tool first, 39 admin_*)"
 
 # --- P16: MCP skills -------------------------------------------------------------
 mcp_call resources/list '{}' ''
@@ -732,7 +737,7 @@ if [ "$PROFILE" = "full" ]; then
     '{source: $src, settings: {upstream_url: $up, api_key: "smoke-local-key", behavior: "ok"}}')"
   admin_req POST /plugins "$INSTALL_BODY"
   check_status P18 "plugin install" 200
-  check_jq P18 "plugin install" ".status == \"active\" and .id == \"$PLUGIN_ID\" and .plugin_key == \"$PLUGIN_ID\" and .slug == \"$PLUGIN_SLUG\" and .source == \"local\" and .contract == \"atomic-router:provider@0.3.0\" and .hosts == [\"127.0.0.1\"] and .status_error == null"
+  check_jq P18 "plugin install" ".status == \"active\" and .id == \"$PLUGIN_ID\" and .plugin_key == \"$PLUGIN_ID\" and .slug == \"$PLUGIN_SLUG\" and .source == \"local\" and .contract == \"atomic-router:provider@0.4.0\" and .hosts == [\"127.0.0.1\"] and .status_error == null"
   check_stub_hits P18 "plugin install" install 1
   record_pass P18 "plugin install (200, active, stub install_hits=1)"
 
@@ -741,7 +746,7 @@ if [ "$PROFILE" = "full" ]; then
   check_status P19 "plugin describe" 200
   check_jq P19 "plugin describe" "
     .plugin.id == \"$PLUGIN_ID\" and .plugin.status == \"active\" and
-    .descriptor.contract == \"atomic-router:provider@0.3.0\" and
+    .descriptor.contract == \"atomic-router:provider@0.4.0\" and
     .descriptor.hosts == [\"127.0.0.1\"] and
     (.descriptor.models | length) == 6 and
     ([.descriptor.models[] | select(.declared_name == \"test-chat\" and .surface == \"chat\" and .capabilities == [\"streaming\",\"tools\"])] | length) == 1 and

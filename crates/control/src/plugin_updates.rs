@@ -623,7 +623,9 @@ impl PluginUpdates {
                 }
                 (org.clone(), repo.clone(), tag.clone(), asset.clone())
             }
-            crate::plugins::ParsedSource::Local { .. } => {
+            crate::plugins::ParsedSource::GithubLatest { .. }
+            | crate::plugins::ParsedSource::Registry { .. }
+            | crate::plugins::ParsedSource::Local { .. } => {
                 let _ = control.db.delete_plugin_update(&plugin.plugin_key);
                 return Err(conflict(
                     "no_update",
@@ -1343,6 +1345,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         }
     }
 
@@ -1387,13 +1391,13 @@ mod tests {
                 asset: asset.to_string(),
                 version: version.to_string(),
                 source: source.to_string(),
-                contract: Some("0.3.0".to_string()),
+                contract: Some("0.4.0".to_string()),
                 sha256: None,
                 min_router_version: None,
                 registry: "github:o/reg".to_string(),
             };
         let plugin = plugin_row("github:o/r:asset.wasm", &[]);
-        // Registry contract "0.3.0" normalizes to the running contract.
+        // Registry contract "0.4.0" normalizes to the running contract.
         let c = candidate(None, "asset.wasm", "github:o/r:v2.0.0:asset.wasm", "v2.0.0");
         let row = registry_row(&plugin, &c, 10).expect("row");
         assert!(row.compatible);

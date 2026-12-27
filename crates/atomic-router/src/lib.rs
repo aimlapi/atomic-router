@@ -189,15 +189,11 @@ pub async fn serve(
             resolved.managed_dir.clone(),
         ),
     );
-    let mut host = ProviderHost::new_with_limits(
-        host_config,
-        settings_source,
-        limits,
-        &resolved.managed_dir,
-    )
-    .map_err(|error| anyhow::anyhow!(error))?
-    .with_connect_ms(timeouts.connect_ms.max(0) as u64)
-    .with_dependencies(dependencies.clone());
+    let mut host =
+        ProviderHost::new_with_limits(host_config, settings_source, limits, &resolved.managed_dir)
+            .map_err(|error| anyhow::anyhow!(error))?
+            .with_connect_ms(timeouts.connect_ms.max(0) as u64)
+            .with_dependencies(dependencies.clone());
     host.set_oauth(oauth.clone());
     let host = Arc::new(host);
     dependencies.set_host(Arc::downgrade(&host));
@@ -385,8 +381,9 @@ pub async fn serve(
     // Install the SIGINT/SIGTERM handler before the readiness line so a supervisor stop
     // that arrives immediately after readiness is handled (graceful stop or L3 restart).
     let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let shutdown = shutdown_signal();
     tokio::spawn(async move {
-        shutdown_signal().await;
+        shutdown.await;
         let _ = shutdown_tx.send(true);
     });
 
@@ -673,24 +670,42 @@ fn restart_foreground(
 }
 
 /// Waits for SIGINT (Ctrl-C) or SIGTERM (launchd/systemd stop).
-async fn shutdown_signal() {
+///
+/// The OS handlers are registered eagerly when this function is called (before the
+/// readiness line): `tokio::signal::unix::signal` installs the handler immediately, so a
+/// stop signal that arrives right after readiness is never lost to the default action
+/// while the spawned task is still queued.
+fn shutdown_signal() -> impl std::future::Future<Output = ()> {
     #[cfg(unix)]
     {
-        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
-            Ok(mut terminate) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = terminate.recv() => {}
+        let terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate());
+        let interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt());
+        async move {
+            match (terminate, interrupt) {
+                (Ok(mut terminate), Ok(mut interrupt)) => {
+                    tokio::select! {
+                        _ = interrupt.recv() => {}
+                        _ = terminate.recv() => {}
+                    }
                 }
-            }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
+                (Ok(mut terminate), Err(_)) => {
+                    let _ = terminate.recv().await;
+                }
+                (Err(_), Ok(mut interrupt)) => {
+                    let _ = interrupt.recv().await;
+                }
+                (Err(_), Err(_)) => {
+                    let _ = tokio::signal::ctrl_c().await;
+                }
             }
         }
     }
     #[cfg(not(unix))]
     {
-        let _ = tokio::signal::ctrl_c().await;
+        let interrupt = tokio::signal::ctrl_c();
+        async move {
+            let _ = interrupt.await;
+        }
     }
 }
 

@@ -63,7 +63,9 @@ async fn p0_boot_first_run() {
     );
     assert_eq!(resolved.config_path, absent);
 
-    assert_eq!(db.user_version().unwrap(), 10);
+    // The database exists at the configured path with user_version 10 (0005 analytics,
+    // 0006 timeout_ms, 0007 registries, 0008 plugin_updates, 0009 oauth,
+    // 0010 descriptor_snapshot; D147/D148/D248/D251/D261/D265/D271/D268).
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn

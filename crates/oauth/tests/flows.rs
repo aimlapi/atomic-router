@@ -319,6 +319,8 @@ fn test_db() -> (TempDir, Arc<Db>) {
         catalog_ttl_s: 0,
         synced_at: 0,
         sync_error: None,
+        descriptor_hash: String::new(),
+        descriptor_json: None,
     })
     .unwrap();
     db.replace_setting_descriptors(

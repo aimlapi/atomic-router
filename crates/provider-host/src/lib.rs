@@ -203,6 +203,7 @@ impl ProviderHost {
             dependencies: Arc::new(NoDependencies),
             connect_ms: DEFAULT_CONNECT_MS,
             http_client: build_http_client(DEFAULT_CONNECT_MS),
+            oauth: None,
         })
     }
 

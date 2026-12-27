@@ -373,9 +373,9 @@ fn github_source(org: String, repo: String, tag: String, asset: String) -> Parse
     }
 }
 
-const SOURCE_EXAMPLE: &str = "https://github.com/aimlapi/atomic-router/releases/download/v0.4.0/atomic_router_provider_aimlapi.wasm";
+const SOURCE_EXAMPLE: &str = "https://github.com/aimlapi/atomic-router/releases/download/v0.5.0/atomic_router_provider_aimlapi.wasm";
 const SOURCE_EXAMPLE_COMPACT: &str =
-    "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm";
+    "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm";
 const SOURCE_EXAMPLE_FILE: &str = "file:/abs/atomic_router_provider_aimlapi.wasm";
 
 fn source_error(
@@ -780,7 +780,7 @@ pub async fn resolve_latest_source(
     }
 }
 
-/// The host provider contract version (`0.3.0` for `atomic-router:provider@0.3.0`).
+/// The host provider contract version (`0.3.0` for `atomic-router:provider@0.4.0`).
 pub(crate) fn host_contract_version() -> &'static str {
     atomic_router_provider_host::bindings::CONTRACT
         .rsplit_once('@')
@@ -2893,7 +2893,7 @@ impl Control {
 mod source_tests {
     use super::*;
 
-    const EXAMPLE: &str = "https://github.com/aimlapi/atomic-router/releases/download/v0.4.0/atomic_router_provider_aimlapi.wasm";
+    const EXAMPLE: &str = "https://github.com/aimlapi/atomic-router/releases/download/v0.5.0/atomic_router_provider_aimlapi.wasm";
 
     fn error(source: &str) -> RouterError {
         parse_source_with_latest(source, &mut |_, _| None).expect_err("source should fail")
@@ -3102,7 +3102,7 @@ mod source_tests {
             "is a GitHub repository URL",
         );
         assert_source_error(
-            &error("https://github.com/aimlapi/atomic-router/releases/tag/v0.4.0"),
+            &error("https://github.com/aimlapi/atomic-router/releases/tag/v0.5.0"),
             "is a GitHub release page",
         );
         assert_source_error(

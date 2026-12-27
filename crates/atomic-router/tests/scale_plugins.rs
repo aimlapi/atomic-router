@@ -15,7 +15,7 @@ use atomic_router_store::rows::PluginRow;
 use harness::Harness;
 use serde_json::{Value, json};
 
-const CONTRACT: &str = "atomic-router:provider@0.3.0";
+const CONTRACT: &str = "atomic-router:provider@0.4.0";
 
 fn now_ms() -> i64 {
     SystemTime::now()

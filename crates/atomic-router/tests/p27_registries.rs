@@ -320,7 +320,7 @@ fn test_entry(sha256: &str, size: Option<u64>) -> Value {
         "v0.1.0",
         sha256,
         size,
-        "0.3.0",
+        "0.4.0",
         Some("0.1.0"),
         vec![],
     )
@@ -541,7 +541,7 @@ async fn p27_registry_add_duplicate_and_invalid_source() {
             "v0.1.0",
             &"b".repeat(64),
             None,
-            "0.3.0",
+            "0.4.0",
             None,
             vec![],
         )]),
@@ -640,7 +640,7 @@ async fn p27_registry_sync_etag_304_failure_keeps_last_index() {
         "v0.1.0",
         &"c".repeat(64),
         None,
-        "0.3.0",
+        "0.4.0",
         None,
         vec![],
     );
@@ -791,7 +791,7 @@ async fn p27_registry_install_gates_unknown_and_offline() {
                 "v0.1.0",
                 &sha,
                 None,
-                "0.3.0",
+                "0.4.0",
                 Some("9.9.9"),
                 vec![],
             ),
@@ -844,7 +844,7 @@ async fn p27_registry_install_gates_unknown_and_offline() {
     assert_eq!(body["error"]["details"]["reason"], "contract_incompatible");
     assert_eq!(body["error"]["details"]["plugin"], "bad_contract");
     assert_eq!(body["error"]["details"]["contract"], "0.2.0");
-    assert_eq!(body["error"]["details"]["host_contract"], "0.3.0");
+    assert_eq!(body["error"]["details"]["host_contract"], "0.4.0");
 
     // min_router_version too new → 409 conflict.
     let (status, body) = install(&h, "registry:too_new", test_settings(&stub)).await;
@@ -911,7 +911,7 @@ async fn p27_registry_install_verify_sha_size_and_dependencies() {
                 "v0.1.0",
                 SHA_BAD,
                 None,
-                "0.3.0",
+                "0.4.0",
                 None,
                 vec![],
             ),
@@ -921,7 +921,7 @@ async fn p27_registry_install_verify_sha_size_and_dependencies() {
                 "v0.1.0",
                 &sha,
                 Some(1),
-                "0.3.0",
+                "0.4.0",
                 None,
                 vec![],
             ),
@@ -1038,7 +1038,7 @@ async fn p27_registry_install_verify_sha_size_and_dependencies() {
                 "v0.2.0",
                 &caller_sha,
                 Some(caller.len() as u64),
-                "0.3.0",
+                "0.4.0",
                 Some("0.1.0"),
                 vec!["dep"],
             ),
@@ -1048,7 +1048,7 @@ async fn p27_registry_install_verify_sha_size_and_dependencies() {
                 "v0.2.0",
                 &dep_sha,
                 Some(dep.len() as u64),
-                "0.3.0",
+                "0.4.0",
                 Some("0.1.0"),
                 vec![],
             ),
@@ -1236,7 +1236,7 @@ async fn p27_boot_registry_default_expands_and_installs() {
             "v0.1.0",
             &sha,
             Some(wasm.len() as u64),
-            "0.3.0",
+            "0.4.0",
             Some("0.1.0"),
             vec![],
         )]),

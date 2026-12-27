@@ -21,6 +21,7 @@ use atomic_router_provider_host::{HostConfig, ProviderHost};
 use atomic_router_shared::naming;
 use atomic_router_shared::settings::SettingsSource;
 use atomic_router_store::Db;
+use atomic_router_store::registries::RegistryRow;
 use harness::Harness;
 use serde_json::{Value, json};
 
@@ -1557,4 +1558,128 @@ async fn p28_binary_github_fallback_etag_like_reuse_and_shared_repo_request() {
     );
     assert_eq!(check["items"].as_array().unwrap().len(), 2, "{check}");
     let _ = HashMap::<String, String>::new();
+}
+
+/// The boot wiring uses the real `StoreRegistryIndex` over the `registries` table (S1
+/// seam, D265/D289): a synced registry row feeds candidates without any mock trait.
+#[tokio::test]
+async fn p28_store_registry_index_reads_real_registry_rows() {
+    init_shared();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let managed_dir = dir.path().join("managed");
+    std::fs::create_dir_all(&managed_dir).expect("managed");
+    let db = Arc::new(Db::open(&managed_dir.join("router.sqlite3")).expect("db"));
+    let settings_source: Arc<dyn SettingsSource> = db.clone();
+    let host = Arc::new(
+        ProviderHost::new(
+            HostConfig {
+                cpu_budget_ms: 5_000,
+                memory_mib: 256,
+                max_instances: 4,
+                describe_ms: 5_000,
+                install_ms: 30_000,
+                sync_ms: 30_000,
+                tool_run_ms: 10_000,
+                media_ms: 10_000,
+                decision_ms: 10_000,
+                audio_ms: 10_000,
+                embedding_ms: 10_000,
+                total_ms: 0,
+            },
+            settings_source,
+        )
+        .expect("host"),
+    );
+    let token = "p28-store-registry-token-0123456789abc".to_string();
+    let control = Arc::new_cyclic(|weak| {
+        let updates = Arc::new(PluginUpdates::new(
+            weak.clone(),
+            21_600,
+            Arc::new(atomic_router_control::registries::StoreRegistryIndex::new(
+                weak.clone(),
+            )),
+            true,
+        ));
+        Control::new(
+            db.clone(),
+            host.clone(),
+            managed_dir.clone(),
+            token.clone(),
+            64 * 1024 * 1024,
+            0,
+            1024 * 1024,
+            0.0,
+            "month".to_string(),
+            Arc::new(AtomicU64::new(0)),
+        )
+        .with_registries(vec!["github:org/repo".to_string()], 21_600, 15_000)
+        .with_plugin_updates(updates)
+    });
+    let asset = "atomic_router_provider_test.wasm";
+    let source_v1 = format!("github:org/repo:v1.0.0:{asset}");
+    control
+        .install_bytes(
+            &source_v1,
+            support::test_plugin_wasm_bytes(),
+            Duration::from_secs(30),
+        )
+        .await
+        .expect("install v1");
+    let key = format!("github:org/repo:{asset}");
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let index = json!({
+        "schema": 1,
+        "name": "org/repo",
+        "plugins": [{
+            "id": "test",
+            "name": "Test",
+            "description": "test plugin",
+            "author": "aimlapi",
+            "version": "v2.0.0",
+            "contract": "0.4.0",
+            "min_router_version": "0.0.1",
+            "asset": asset,
+            "sha256": naming::sha256_hex(&support::test_plugin_wasm_bytes()),
+            "size_bytes": support::test_plugin_wasm_bytes().len() as u64,
+            "dependencies": [],
+        }],
+    })
+    .to_string();
+    db.insert_registry(&RegistryRow {
+        id: "github:org/repo".to_string(),
+        kind: "custom".to_string(),
+        state: "active".to_string(),
+        repo: "org/repo".to_string(),
+        index_json: Some(index.clone()),
+        etag: None,
+        index_sha256: Some(naming::sha256_hex(index.as_bytes())),
+        plugin_count: 1,
+        synced_at: now,
+        last_checked_at: now,
+        sync_error: None,
+        added_at: now,
+        updated_at: now,
+    })
+    .expect("insert registry");
+    let store_index =
+        atomic_router_control::registries::StoreRegistryIndex::new(Arc::downgrade(&control));
+    let cands = RegistryIndex::candidates(&store_index, false).await;
+    assert_eq!(cands.len(), 1, "{cands:?}");
+    assert_eq!(cands[0].as_ref().expect("ok").len(), 1, "{cands:?}");
+    let check = control
+        .plugin_updates
+        .as_ref()
+        .expect("attached")
+        .check_now(false)
+        .await;
+    assert_eq!(check["available_count"], 1, "{check}");
+    let item = &check["items"][0];
+    assert_eq!(item["plugin_key"], key.as_str());
+    assert_eq!(item["version"], "v2.0.0");
+    assert_eq!(item["origin"], "registry");
+    assert_eq!(item["registry"], "github:org/repo");
+    assert_eq!(item["source"], format!("github:org/repo:v2.0.0:{asset}"));
 }

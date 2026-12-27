@@ -10,7 +10,10 @@ const ALLOWED: &[(&str, &[&str])] = &[
     ("atomic-router-shared", &[]),
     ("atomic-router-config", &["atomic-router-shared"]),
     ("atomic-router-store", &["atomic-router-shared"]),
-    ("atomic-router-provider-host", &["atomic-router-shared"]),
+    (
+        "atomic-router-provider-host",
+        &["atomic-router-shared", "atomic-router-config"],
+    ),
     (
         "atomic-router-telemetry",
         &[

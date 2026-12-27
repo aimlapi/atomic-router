@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D259). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D289). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -353,7 +353,7 @@ managed_dir = "~/.atomic-router"
 
 [plugins]
 default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub ids
-  "github:aimlapi/atomic-router:v0.4.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
+  "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
 
 [timeouts]                 # ms unless suffixed _s; 0 = disabled; max 30 days (D59, D82, D248) — scope table below

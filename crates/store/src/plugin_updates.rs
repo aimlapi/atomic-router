@@ -304,7 +304,7 @@ mod tests {
             sha256: "ab".to_string(),
             status: PluginStatus::Active,
             status_error: None,
-            contract: "atomic-router:provider@0.3.0".to_string(),
+            contract: "atomic-router:provider@0.4.0".to_string(),
             hosts: vec![],
             installed_at: 1,
             updated_at: 1,
@@ -313,6 +313,8 @@ mod tests {
             catalog_ttl_s: 0,
             synced_at: 0,
             sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
         }
     }
 
@@ -321,7 +323,7 @@ mod tests {
             plugin_key: key.to_string(),
             available_version: version.to_string(),
             source: format!("github:org/repo:{version}:asset.wasm"),
-            contract: Some("atomic-router:provider@0.3.0".to_string()),
+            contract: Some("atomic-router:provider@0.4.0".to_string()),
             sha256: None,
             compatible: true,
             incompatibility: None,
