@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createResource, createSignal } from 'solid-js';
+import { For, Show, createMemo, createResource, createSignal, onCleanup } from 'solid-js';
 import { DocsLink } from '../components/DocsLink';
 import { PageHeader } from '../components/PageHeader';
 import { PriceEditorDialog } from '../components/PriceEditor';
@@ -8,11 +8,62 @@ import { formatPrice, formatRelative, formatSortPrice, prettyJson } from '../lib
 import { toast } from '../lib/toast';
 import type { Price, SearchItem, ToolEntry } from '../lib/types';
 
+const PAGE_SIZE = 100;
+
 export function Tools() {
-  const [tools, { refetch }] = createResource(async () => (await adminApi.tools.list()).items);
+  // D299: 100-row server pages (cursor stack) of summary rows; schemas load lazily.
   const [query, setQuery] = createSignal('');
+  const [filterInput, setFilterInput] = createSignal('');
   const [kind, setKind] = createSignal('');
+  const [cursors, setCursors] = createSignal<(string | null)[]>([null]);
+  const [pageIndex, setPageIndex] = createSignal(0);
   const [refreshing, setRefreshing] = createSignal(false);
+
+  const cursor = createMemo(() => cursors()[pageIndex()] ?? undefined);
+  const [tools, { refetch }] = createResource(
+    () => ({ cursor: cursor(), q: query().trim() }),
+    async (key) =>
+      adminApi.tools.list({
+        limit: PAGE_SIZE,
+        cursor: key.cursor,
+        fields: 'summary',
+        q: key.q || undefined,
+      }),
+  );
+  const total = () => tools()?.total ?? 0;
+  const nextCursor = () => tools()?.next_cursor ?? null;
+  const pageStart = () => (total() === 0 ? 0 : pageIndex() * PAGE_SIZE + 1);
+  const pageEnd = () =>
+    total() === 0 ? 0 : pageStart() + (tools()?.items.length ?? 0) - 1;
+
+  let filterTimer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => {
+    if (filterTimer) clearTimeout(filterTimer);
+  });
+  const applyFilter = (value: string) => {
+    setQuery(value);
+    setPageIndex(0);
+    setCursors([null]);
+  };
+  const onFilterInput = (value: string) => {
+    setFilterInput(value);
+    if (filterTimer) clearTimeout(filterTimer);
+    filterTimer = setTimeout(() => applyFilter(value), 250);
+  };
+  const goNext = () => {
+    const next = nextCursor();
+    if (!next) return;
+    const stack = cursors();
+    if (stack.length > pageIndex() + 1) {
+      setPageIndex(pageIndex() + 1);
+    } else {
+      setCursors([...stack, next]);
+      setPageIndex(pageIndex() + 1);
+    }
+  };
+  const goPrev = () => {
+    if (pageIndex() > 0) setPageIndex(pageIndex() - 1);
+  };
 
   const [searchInput, setSearchInput] = createSignal('');
   const [searchQuery, setSearchQuery] = createSignal('');
@@ -27,30 +78,44 @@ export function Tools() {
 
   const [priceTarget, setPriceTarget] = createSignal<ToolEntry | null>(null);
   const [detailTarget, setDetailTarget] = createSignal<ToolEntry | null>(null);
+  const [detailFull, setDetailFull] = createSignal<ToolEntry | null>(null);
   const [busyKey, setBusyKey] = createSignal<string | null>(null);
 
   const keyOf = (tool: ToolEntry) => `${tool.plugin_id}|${tool.kind}|${tool.local_name}`;
 
   const filtered = createMemo(() => {
-    const q = query().trim().toLowerCase();
-    return (tools() ?? []).filter((tool) => {
-      if (kind() && tool.kind !== kind()) return false;
-      if (!q) return true;
-      return (
-        tool.mcp_name.toLowerCase().includes(q) ||
-        tool.local_name.toLowerCase().includes(q) ||
-        tool.description.toLowerCase().includes(q) ||
-        tool.plugin_key.toLowerCase().includes(q) ||
-        tool.tags.some((tag) => tag.toLowerCase().includes(q))
-      );
-    });
+    const list = tools()?.items ?? [];
+    const selectedKind = kind();
+    return selectedKind ? list.filter((tool) => tool.kind === selectedKind) : list;
   });
 
-  const byName = createMemo(() => {
-    const map = new Map<string, ToolEntry>();
-    for (const tool of tools() ?? []) map.set(tool.mcp_name, tool);
-    return map;
-  });
+  /** Fetches the full row (with schemas) for one entry by its `mcp_name`. */
+  const loadFullEntry = async (mcpName: string): Promise<ToolEntry | null> => {
+    try {
+      const response = await adminApi.tools.list({ q: mcpName, limit: 50, fields: 'full' });
+      return response.items.find((item) => item.mcp_name === mcpName) ?? null;
+    } catch {
+      return null;
+    }
+  };
+  const openDetail = async (tool: ToolEntry) => {
+    setDetailTarget(tool);
+    if (tool.input_schema !== undefined) {
+      setDetailFull(tool);
+      return;
+    }
+    setDetailFull(null);
+    const full = await loadFullEntry(tool.mcp_name);
+    if (full && detailTarget()?.mcp_name === tool.mcp_name) setDetailFull(full);
+  };
+  const openDetailByName = async (mcpName: string) => {
+    const full = await loadFullEntry(mcpName);
+    if (full) {
+      setDetailTarget(full);
+      setDetailFull(full);
+    }
+  };
+  const detail = () => detailFull() ?? detailTarget();
 
   const refresh = async () => {
     setRefreshing(true);
@@ -93,7 +158,7 @@ export function Tools() {
     }
   };
 
-  const operatorCount = () => (tools() ?? []).filter((t) => t.price_source === 'operator').length;
+  const operatorCount = () => (tools()?.items ?? []).filter((t) => t.price_source === 'operator').length;
 
   const columns: Column<ToolEntry>[] = [
     {
@@ -104,7 +169,7 @@ export function Tools() {
           <button
             type="button"
             class="text-left font-mono text-xs font-medium hover:text-brand hover:underline"
-            onClick={() => setDetailTarget(tool)}
+            onClick={() => void openDetail(tool)}
           >
             {tool.mcp_name}
           </button>
@@ -170,8 +235,9 @@ export function Tools() {
         description={
           <>
             Opaque tool and media entries registered by plugins (MCP tools).{' '}
-            <span class="font-medium text-foreground">{operatorCount()}</span> of {(tools() ?? []).length} entries
-            carry an operator price override. <DocsLink to="tools">Tools &amp; media →</DocsLink>{' '}
+            <span class="font-medium text-foreground">{operatorCount()}</span> of this page's rows carry an operator
+            price override ({total()} entries in the catalog).{' '}
+            <DocsLink to="tools">Tools &amp; media →</DocsLink>{' '}
             <DocsLink to="media">fal media →</DocsLink>{' '}
             <DocsLink to="records">Prices &amp; budgets →</DocsLink>
           </>
@@ -251,29 +317,22 @@ export function Tools() {
               >
                 <div class="flex flex-col divide-y divide-border">
                   <For each={search()}>
-                    {(item) => {
-                      const entry = () => byName().get(item.name);
-                      return (
-                        <div class="flex items-start justify-between gap-3 py-2.5">
-                          <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                              <span class="font-mono text-xs font-medium">{item.name}</span>
-                              <Badge color="gray">score {item.score.toFixed(3)}</Badge>
-                              <Badge color="brand">{formatSortPrice(item.sort_price)} / call</Badge>
-                              <span class="text-[11px] text-muted-foreground">{item.plugin_id}</span>
-                            </div>
-                            <p class="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.description}</p>
+                    {(item) => (
+                      <div class="flex items-start justify-between gap-3 py-2.5">
+                        <div class="min-w-0">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-mono text-xs font-medium">{item.name}</span>
+                            <Badge color="gray">score {item.score.toFixed(3)}</Badge>
+                            <Badge color="brand">{formatSortPrice(item.sort_price)} / call</Badge>
+                            <span class="text-[11px] text-muted-foreground">{item.plugin_id}</span>
                           </div>
-                          <Show when={entry()}>
-                            {(tool) => (
-                              <Button variant="outline" size="xs" onClick={() => setDetailTarget(tool())}>
-                                Details
-                              </Button>
-                            )}
-                          </Show>
+                          <p class="mt-1 line-clamp-2 text-xs text-muted-foreground">{item.description}</p>
                         </div>
-                      );
-                    }}
+                        <Button variant="outline" size="xs" onClick={() => void openDetailByName(item.name)}>
+                          Details
+                        </Button>
+                      </div>
+                    )}
                   </For>
                 </div>
               </Show>
@@ -286,10 +345,10 @@ export function Tools() {
         <div class="relative flex-1">
           <Icon name="ph:magnifying-glass" class="absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input
-            placeholder="Filter catalog rows…"
+            placeholder="Search catalog entries (FTS)…"
             class="pl-9"
-            value={query()}
-            onInput={(event) => setQuery(event.currentTarget.value)}
+            value={filterInput()}
+            onInput={(event) => onFilterInput(event.currentTarget.value)}
           />
         </div>
         <Select
@@ -318,19 +377,20 @@ export function Tools() {
           fallback={
             <EmptyState
               icon="ph:wrench"
-              title={(tools() ?? []).length === 0 ? 'No tools or media entries' : 'No entries match the filter'}
+              title={total() === 0 ? 'No tools or media entries' : 'No entries match the filter'}
               description={
-                (tools() ?? []).length === 0
+                total() === 0
                   ? 'Install a plugin that declares opaque tool/media entries (fal, monid, hirebase, aimlapi…).'
-                  : 'Clear the filter or change the kind to see all entries.'
+                  : 'Clear the search or change the kind to see all entries.'
               }
               action={
-                (tools() ?? []).length > 0 ? (
+                total() > 0 ? (
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() => {
-                      setQuery('');
+                      setFilterInput('');
+                      applyFilter('');
                       setKind('');
                     }}
                   >
@@ -366,6 +426,34 @@ export function Tools() {
               </>
             )}
           />
+          <div class="mt-3 mb-4 flex flex-wrap items-center justify-end gap-4">
+            <span class="text-sm whitespace-nowrap text-muted-foreground">
+              <span class="text-foreground">
+                {pageStart()}-{pageEnd()}
+              </span>{' '}
+              of <span class="text-foreground">{total()}</span>
+            </span>
+            <div class="flex items-center gap-1">
+              <button
+                type="button"
+                class="rounded-md border border-border p-2 text-muted-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={pageIndex() <= 0}
+                aria-label="Previous page"
+                onClick={goPrev}
+              >
+                <Icon name="ph:caret-left" class="size-4" />
+              </button>
+              <button
+                type="button"
+                class="rounded-md border border-border p-2 text-muted-foreground hover:bg-muted disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={!nextCursor()}
+                aria-label="Next page"
+                onClick={goNext}
+              >
+                <Icon name="ph:caret-right" class="size-4" />
+              </button>
+            </div>
+          </div>
         </Show>
       </Show>
 
@@ -390,7 +478,7 @@ export function Tools() {
         description={detailTarget()?.description}
         class="max-w-3xl"
       >
-        <Show when={detailTarget()}>
+        <Show when={detail()}>
           {(tool) => (
             <div class="flex flex-col gap-4 text-sm">
               <div class="grid grid-cols-1 gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs sm:grid-cols-2">
@@ -415,23 +503,28 @@ export function Tools() {
                   <span>{formatPrice(tool().price)}</span>
                 </div>
               </div>
-              <div>
-                <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                  Input schema
-                </div>
-                <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
-                  {prettyJson(tool().input_schema)}
-                </pre>
-              </div>
-              <Show when={tool().output_schema}>
+              <Show
+                when={tool().input_schema !== undefined}
+                fallback={<div class="text-xs text-muted-foreground">Loading schema…</div>}
+              >
                 <div>
                   <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-                    Output schema
+                    Input schema
                   </div>
                   <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
-                    {prettyJson(tool().output_schema)}
+                    {prettyJson(tool().input_schema)}
                   </pre>
                 </div>
+                <Show when={tool().output_schema}>
+                  <div>
+                    <div class="mb-1.5 text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                      Output schema
+                    </div>
+                    <pre class="custom-scrollbar max-h-64 overflow-auto rounded-lg border border-border bg-card p-3 font-mono text-xs">
+                      {prettyJson(tool().output_schema)}
+                    </pre>
+                  </div>
+                </Show>
               </Show>
             </div>
           )}

@@ -291,6 +291,17 @@ pub struct PluginIdArgs {
 
 #[admin_args]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
+pub struct PluginGetArgs {
+    #[arg(path)]
+    pub plugin_id: String,
+    /// Descriptor detail: `full` (default), `summary` (no entry schemas or skill file
+    /// contents) or `none` (`descriptor: null`) (D299).
+    #[arg(query)]
+    pub descriptor: Option<String>,
+}
+
+#[admin_args]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct PluginRemoveArgs {
     #[arg(path)]
     pub plugin_id: String,
@@ -1951,12 +1962,25 @@ impl Control {
         path = "/plugins/{plugin_id}"
     )]
     /// Returns one plugin with its descriptor view and setting descriptors.
-    async fn plugins_get(&self, args: PluginIdArgs) -> Result<Value, RouterError> {
+    async fn plugins_get(&self, args: PluginGetArgs) -> Result<Value, RouterError> {
         let plugin = self.resolve_plugin_ref(&args.plugin_id)?;
+        let mode = match args.descriptor.as_deref() {
+            None | Some("full") => catalog::DescriptorMode::Full,
+            Some("summary") => catalog::DescriptorMode::Summary,
+            Some("none") => catalog::DescriptorMode::None,
+            Some(other) => {
+                return Err(RouterError::invalid_field(
+                    "descriptor",
+                    format!("must be full, summary or none, got {other:?}"),
+                ));
+            }
+        };
         let descriptor = if plugin.status == PluginStatus::Incompatible {
             Value::Null
         } else {
-            catalog::descriptor_json(&self.db, &plugin).map_err(store_internal)?
+            catalog::descriptor_json(&self.db, &plugin, mode)
+                .map_err(store_internal)?
+                .unwrap_or(Value::Null)
         };
         let settings: Vec<Value> = self
             .db
@@ -2677,11 +2701,10 @@ impl Control {
         let Some(json) = plugin.descriptor_json.as_deref() else {
             return false;
         };
-        let Ok(descriptor) = serde_json::from_str::<Value>(json) else {
-            return false;
-        };
-        let (hash, _) = catalog::descriptor_snapshot(&descriptor);
-        if hash != plugin.descriptor_hash {
+        // D298: hash-only check — `descriptor_hash` is the sha256 of the canonical JSON
+        // bytes stored in `descriptor_json`, so a matching hash proves the snapshot
+        // without re-parsing the (up to 64 MiB) JSON on every 300 s sweep.
+        if naming::sha256_hex(json.as_bytes()) != plugin.descriptor_hash {
             return false;
         }
         let module_path = self
@@ -3180,5 +3203,208 @@ mod source_tests {
         assert_source_error(&error("registry:"), "is not a valid registry source");
         assert_source_error(&error("registry:Bad"), "is not a valid registry source");
         assert_source_error(&error("registry:a/b"), "is not a valid registry source");
+    }
+}
+
+#[cfg(test)]
+mod tools_descriptor_tests {
+    use super::*;
+    use atomic_router_provider_host::{HostConfig, ProviderHost};
+    use atomic_router_shared::settings::SettingsSource;
+    use atomic_router_shared::surface::{
+        EntryKind, PluginSource, PluginStatus, PriceSource, Surface,
+    };
+    use atomic_router_store::Db;
+    use atomic_router_store::rows::{EntryRow, ModelRow, SkillFile, SkillRow};
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
+
+    fn seed(dir: &tempfile::TempDir) -> (Control, PluginRow) {
+        let db = Arc::new(Db::open(&dir.path().join("router.sqlite3")).expect("open"));
+        let plugin = PluginRow {
+            id: "local:modes".to_string(),
+            plugin_key: "local:modes".to_string(),
+            slug: "local_modes".to_string(),
+            source: PluginSource::Local,
+            source_ref: "/tmp/modes.wasm".to_string(),
+            version: None,
+            sha256: "00".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        };
+        let price = atomic_router_shared::price::Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let model = ModelRow {
+            plugin_key: "local:modes".to_string(),
+            surface: Surface::Chat,
+            declared_name: "modes-chat".to_string(),
+            name: "modes-chat".to_string(),
+            capabilities: vec![],
+            plugin_price: price.clone(),
+            price: price.clone(),
+            price_source: PriceSource::Plugin,
+            sort_price: 0.0,
+            refreshed_at: 1,
+        };
+        let entry = EntryRow {
+            plugin_key: "local:modes".to_string(),
+            kind: EntryKind::Tool,
+            local_name: "echo".to_string(),
+            mcp_name: atomic_router_shared::naming::mcp_name("local:modes", "echo"),
+            description: "echo".to_string(),
+            input_schema: serde_json::json!({"type": "object", "title": "echo schema"}),
+            output_schema: Some(serde_json::json!({"type": "object", "title": "out schema"})),
+            tags: vec!["echo".to_string()],
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            sort_price: 0.0,
+            refreshed_at: 1,
+        };
+        let skill = SkillRow {
+            plugin_key: "local:modes".to_string(),
+            name: "modes-skill".to_string(),
+            description: "skill".to_string(),
+            files: vec![SkillFile {
+                path: "SKILL.md".to_string(),
+                contents: "---\nname: modes-skill\ndescription: skill\n---\n# Modes\n".to_string(),
+            }],
+        };
+        db.apply_plugin_refresh(&plugin, &[], &[model], &[entry], &[skill], &[], &[])
+            .unwrap();
+        let settings_source: Arc<dyn SettingsSource> = db.clone();
+        let host = Arc::new(
+            ProviderHost::new(
+                HostConfig {
+                    cpu_budget_ms: 5_000,
+                    memory_mib: 256,
+                    max_instances: 4,
+                    describe_ms: 5_000,
+                    install_ms: 30_000,
+                    sync_ms: 30_000,
+                    tool_run_ms: 60_000,
+                    media_ms: 300_000,
+                    decision_ms: 30_000,
+                    audio_ms: 300_000,
+                    embedding_ms: 30_000,
+                    total_ms: 0,
+                },
+                settings_source,
+            )
+            .expect("host"),
+        );
+        let control = Control::new(
+            db,
+            host,
+            dir.path().to_path_buf(),
+            "token".to_string(),
+            64 * 1024 * 1024,
+            10_000,
+            1024 * 1024,
+            0.0,
+            "month".to_string(),
+            Arc::new(AtomicU64::new(0)),
+        );
+        (control, plugin)
+    }
+
+    async fn get(control: &Control, args: Value) -> Result<Value, RouterError> {
+        control
+            .call_admin_op("admin_plugins_get", args)
+            .await
+            .expect("arm")
+    }
+
+    #[tokio::test]
+    async fn plugins_get_descriptor_full_summary_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (control, _plugin) = seed(&dir);
+
+        let full = get(&control, json!({"plugin_id": "local:modes"}))
+            .await
+            .expect("full");
+        let manifest = &full["descriptor"]["entries"][0]["manifest"];
+        assert_eq!(manifest["input_schema"]["title"], "echo schema");
+        assert_eq!(manifest["output_schema"]["title"], "out schema");
+        assert!(
+            full["descriptor"]["skills"][0]["files"][0]["contents"]
+                .as_str()
+                .unwrap()
+                .contains("# Modes")
+        );
+
+        let summary = get(
+            &control,
+            json!({"plugin_id": "local:modes", "descriptor": "summary"}),
+        )
+        .await
+        .expect("summary");
+        let manifest = &summary["descriptor"]["entries"][0]["manifest"];
+        assert!(manifest.get("input_schema").is_none(), "{manifest}");
+        assert!(manifest.get("output_schema").is_none(), "{manifest}");
+        assert_eq!(manifest["name"], "echo");
+        assert_eq!(manifest["tags"], json!(["echo"]));
+        assert_eq!(summary["descriptor"]["models"].as_array().unwrap().len(), 1);
+        assert_eq!(summary["descriptor"]["skills"][0]["name"], "modes-skill");
+        let file = &summary["descriptor"]["skills"][0]["files"][0];
+        assert_eq!(file["path"], "SKILL.md");
+        assert!(file.get("contents").is_none(), "{file}");
+
+        let none = get(
+            &control,
+            json!({"plugin_id": "local:modes", "descriptor": "none"}),
+        )
+        .await
+        .expect("none");
+        assert!(none["descriptor"].is_null(), "{none}");
+        assert!(none["plugin"]["id"].is_string());
+
+        let error = get(
+            &control,
+            json!({"plugin_id": "local:modes", "descriptor": "bogus"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, "invalid_request");
+        assert_eq!(error.details.unwrap()["field"], "descriptor");
+    }
+
+    #[test]
+    fn snapshot_valid_is_hash_only_without_parsing_descriptor_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let (control, mut plugin) = seed(&dir);
+        let module_dir = control.managed_dir.join("plugins").join(&plugin.slug);
+        std::fs::create_dir_all(&module_dir).unwrap();
+        let wasm = b"not-a-real-wasm-but-bytes";
+        std::fs::write(module_dir.join("module.wasm"), wasm).unwrap();
+        plugin.sha256 = naming::sha256_hex(wasm);
+        plugin.contract = atomic_router_provider_host::bindings::CONTRACT.to_string();
+        // Deliberately invalid JSON whose sha256 equals descriptor_hash: the hash-only
+        // check accepts it without parsing (D298).
+        plugin.descriptor_json = Some("not json at all".to_string());
+        plugin.descriptor_hash = naming::sha256_hex(b"not json at all");
+        assert!(control.snapshot_valid(&plugin));
+
+        // Hash mismatch → invalid.
+        plugin.descriptor_hash = naming::sha256_hex(b"different bytes");
+        assert!(!control.snapshot_valid(&plugin));
+
+        // Hash matches the stored JSON but the module wasm changed → invalid.
+        plugin.descriptor_hash = naming::sha256_hex(b"not json at all");
+        std::fs::write(module_dir.join("module.wasm"), b"changed").unwrap();
+        assert!(!control.snapshot_valid(&plugin));
     }
 }

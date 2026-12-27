@@ -9,6 +9,20 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::aliases::recompute_model_names_conn;
 use crate::rows::{EntryRow, ModelRow, SearchRow, SkillRow, TargetRow};
+
+/// Version of the `entries_fts` index/tokenization schema (D298): bump together with any
+/// change to the FTS columns/tokenizer so boot rebuilds once; `meta.fts_schema_version`
+/// stores the version last written.
+pub const FTS_SCHEMA_VERSION: i64 = 1;
+
+fn set_fts_schema_version_tx(conn: &Connection) -> Result<()> {
+    conn.execute(
+        "INSERT INTO meta (key, value) VALUES ('fts_schema_version', ?1)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![FTS_SCHEMA_VERSION.to_string()],
+    )?;
+    Ok(())
+}
 use crate::{Db, Result, StoreError};
 
 /// Lightweight catalog-entry metadata for tool selection without parsing `input_schema`
@@ -83,6 +97,44 @@ impl Db {
         tx.commit()?;
         self.bump_catalog_generation();
         Ok(())
+    }
+
+    /// Ensures `entries_fts` is current at boot (D298): rebuilds only when the stored
+    /// `meta.fts_schema_version` differs from [`FTS_SCHEMA_VERSION`] or the `entries_fts`
+    /// row count differs from `entries`. Returns true when a rebuild ran; an up-to-date
+    /// index is skipped without re-tokenizing any schema.
+    pub fn ensure_entries_fts(&self) -> Result<bool> {
+        let mut conn = self.lock();
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'fts_schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let current = stored
+            .as_deref()
+            .and_then(|value| value.parse::<i64>().ok())
+            == Some(FTS_SCHEMA_VERSION);
+        let entries_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))?;
+        let fts_count: i64 =
+            conn.query_row("SELECT COUNT(*) FROM entries_fts", [], |row| row.get(0))?;
+        if current && entries_count == fts_count {
+            return Ok(false);
+        }
+        let tx = conn.transaction()?;
+        rebuild_fts_tx(&tx)?;
+        tx.commit()?;
+        self.bump_catalog_generation();
+        Ok(true)
+    }
+
+    /// Total number of catalog entries, across all plugins.
+    pub fn count_entries(&self) -> Result<usize> {
+        let conn = self.lock();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM entries", [], |row| row.get(0))?;
+        Ok(count as usize)
     }
 
     /// Sets the operator price of a model row: `price`, `price_source = 'operator'` and
@@ -371,6 +423,53 @@ impl Db {
             None => {
                 let sql = format!(
                     "SELECT {} FROM entries ORDER BY mcp_name ASC LIMIT ?1",
+                    EntryRow::COLUMNS
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(params![limit as i64], EntryRow::from_row)?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+        };
+        self.count_entry_rows_read(rows.len());
+        Ok(rows)
+    }
+
+    /// One keyset page of entries ordered by `sort_price` ascending, ties `mcp_name`
+    /// ascending (D105), for `admin_tools_list` (D299): the rows strictly after the cursor
+    /// entry `after` (the last `mcp_name` of the previous page), at most `limit` rows. An
+    /// unknown cursor yields an empty page; only the page's schemas are parsed.
+    pub fn list_entries_page_after_price(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<EntryRow>> {
+        let conn = self.lock();
+        let rows = match after {
+            Some(after) => {
+                let anchor: Option<(f64, String)> = conn
+                    .query_row(
+                        "SELECT sort_price, mcp_name FROM entries WHERE mcp_name = ?1",
+                        params![after],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
+                let Some((sort_price, mcp_name)) = anchor else {
+                    return Ok(Vec::new());
+                };
+                let sql = format!(
+                    "SELECT {} FROM entries WHERE sort_price > ?1 OR (sort_price = ?1 AND mcp_name > ?2) ORDER BY sort_price ASC, mcp_name ASC LIMIT ?3",
+                    EntryRow::COLUMNS
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let mapped = stmt.query_map(
+                    params![sort_price, mcp_name, limit as i64],
+                    EntryRow::from_row,
+                )?;
+                mapped.collect::<rusqlite::Result<Vec<_>>>()?
+            }
+            None => {
+                let sql = format!(
+                    "SELECT {} FROM entries ORDER BY sort_price ASC, mcp_name ASC LIMIT ?1",
                     EntryRow::COLUMNS
                 );
                 let mut stmt = conn.prepare(&sql)?;
@@ -797,6 +896,7 @@ pub(crate) fn refresh_plugin_fts_tx(
 ) -> Result<()> {
     delete_fts_names(conn, old_mcp_names)?;
     insert_fts_for_plugin(conn, plugin_key)?;
+    set_fts_schema_version_tx(conn)?;
     Ok(())
 }
 
@@ -830,6 +930,7 @@ pub(crate) fn rebuild_fts_tx(conn: &Connection) -> Result<()> {
             params![mcp_name, local_name, description, tags.join(" "), schema_text],
         )?;
     }
+    set_fts_schema_version_tx(conn)?;
     Ok(())
 }
 
@@ -1014,5 +1115,182 @@ mod tests {
         let models = db.list_models().unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].name, "new-name");
+    }
+
+    #[test]
+    fn list_entries_page_after_price_orders_by_sort_price_then_mcp_name() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:ord")).unwrap();
+        let mut entries: Vec<EntryRow> = (0..6).map(|i| entry("local:ord", i)).collect();
+        // Deliberate tie on sort_price 0.1 between indices 1 and 2.
+        let prices = [0.5, 0.1, 0.1, 1e30, 0.2, 0.1];
+        for (row, price) in entries.iter_mut().zip(prices) {
+            row.sort_price = price;
+        }
+        entries.sort_by(|a, b| a.mcp_name.cmp(&b.mcp_name));
+        db.replace_entries("local:ord", &entries).unwrap();
+
+        let first = db.list_entries_page_after_price(None, 2).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].sort_price, 0.1);
+        assert_eq!(first[1].sort_price, 0.1);
+        assert!(first[0].mcp_name < first[1].mcp_name);
+
+        let mut seen: Vec<String> = first.iter().map(|row| row.mcp_name.clone()).collect();
+        let mut cursor = seen.last().cloned();
+        db.reset_entry_rows_read();
+        while let Some(after) = cursor {
+            let page = db.list_entries_page_after_price(Some(&after), 2).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            assert!(page.len() <= 2);
+            for row in &page {
+                assert!(seen.last().is_none_or(|last| row.mcp_name != *last));
+                seen.push(row.mcp_name.clone());
+            }
+            cursor = page.last().map(|row| row.mcp_name.clone());
+        }
+        assert_eq!(seen.len(), entries.len());
+        let unique: std::collections::HashSet<&String> = seen.iter().collect();
+        assert_eq!(unique.len(), entries.len(), "no duplicates across pages");
+        let mut expected: Vec<String> = entries.iter().map(|row| row.mcp_name.clone()).collect();
+        expected.sort_by(|a, b| {
+            let left = entries.iter().find(|row| &row.mcp_name == a).unwrap();
+            let right = entries.iter().find(|row| &row.mcp_name == b).unwrap();
+            left.sort_price
+                .partial_cmp(&right.sort_price)
+                .unwrap()
+                .then_with(|| left.mcp_name.cmp(&right.mcp_name))
+        });
+        assert_eq!(seen, expected);
+        // Keyset pages parse only their own rows (plus the cursor lookup reads no schema).
+        assert!(db.entry_rows_read() <= 6);
+
+        // An unknown cursor yields an empty page.
+        assert!(
+            db.list_entries_page_after_price(Some("missing__entry"), 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(db.count_entries().unwrap(), entries.len());
+    }
+
+    #[test]
+    fn ensure_entries_fts_skips_up_to_date_index_and_rebuilds_when_stale() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:fts")).unwrap();
+        let entries: Vec<EntryRow> = (0..3).map(|i| entry("local:fts", i)).collect();
+        db.replace_entries("local:fts", &entries).unwrap();
+        // Writer stamped the schema version; version + counts match → skip.
+        assert!(!db.ensure_entries_fts().unwrap());
+        assert_eq!(db.search_entries_fts("synthetic", 10).unwrap().len(), 3);
+
+        // Row count mismatch (stale/incomplete index) → rebuild.
+        db.lock()
+            .execute(
+                "DELETE FROM entries_fts WHERE mcp_name = ?1",
+                params![&entries[0].mcp_name],
+            )
+            .unwrap();
+        assert_eq!(db.search_entries_fts("synthetic", 10).unwrap().len(), 2);
+        assert!(db.ensure_entries_fts().unwrap());
+        assert_eq!(db.search_entries_fts("synthetic", 10).unwrap().len(), 3);
+        assert!(!db.ensure_entries_fts().unwrap());
+
+        // Schema version mismatch → rebuild even when counts match.
+        db.lock()
+            .execute(
+                "UPDATE meta SET value = '0' WHERE key = 'fts_schema_version'",
+                [],
+            )
+            .unwrap();
+        assert!(db.ensure_entries_fts().unwrap());
+        let stored: String = db
+            .lock()
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'fts_schema_version'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, FTS_SCHEMA_VERSION.to_string());
+        assert!(!db.ensure_entries_fts().unwrap());
+    }
+
+    #[test]
+    fn journal_size_limit_is_set_on_open_and_wal_truncate_runs() {
+        let (_dir, db) = temp_db();
+        let limit: i64 = db
+            .lock()
+            .query_row("PRAGMA journal_size_limit", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(limit, 67_108_864);
+        assert_eq!(limit, crate::db::JOURNAL_SIZE_LIMIT_BYTES);
+        db.truncate_wal();
+    }
+
+    #[test]
+    fn search_ranks_usd_only_prices_by_the_sort_price_fallback() {
+        let (_dir, db) = temp_db();
+        db.insert_plugin(&plugin("local:usd")).unwrap();
+        let tool = |local: &str, price: Price| EntryRow {
+            plugin_key: "local:usd".to_string(),
+            kind: EntryKind::Tool,
+            local_name: local.to_string(),
+            mcp_name: atomic_router_shared::naming::mcp_name("local:usd", local),
+            description: "synthetic usd rank".to_string(),
+            input_schema: json!({"type": "object"}),
+            output_schema: None,
+            tags: vec!["synthetic".to_string()],
+            sort_price: atomic_router_shared::price::sort_price(Surface::Tool, &price),
+            plugin_price: price.clone(),
+            price,
+            price_source: PriceSource::Plugin,
+            refreshed_at: 1,
+        };
+        let usd_only = Price {
+            currency: "USD".to_string(),
+            rules: vec![atomic_router_shared::price::PriceRule {
+                measure: "usd".to_string(),
+                rate: 1.0,
+                per: 1.0,
+            }],
+        };
+        let cheap = Price {
+            currency: "USD".to_string(),
+            rules: vec![atomic_router_shared::price::PriceRule {
+                measure: "calls".to_string(),
+                rate: 0.01,
+                per: 1.0,
+            }],
+        };
+        let unknown = Price {
+            currency: "USD".to_string(),
+            rules: vec![],
+        };
+        let entries = vec![
+            tool("unknown", unknown),
+            tool("usd_only", usd_only),
+            tool("cheap", cheap),
+        ];
+        // The usd-only row is priced by the D294 fallback (1/1), not the sentinel.
+        assert_eq!(
+            entries[0].sort_price,
+            atomic_router_shared::price::SORT_PRICE_NONE
+        );
+        assert_eq!(entries[1].sort_price, 1.0);
+        assert_eq!(entries[2].sort_price, 0.01);
+        db.replace_entries("local:usd", &entries).unwrap();
+        let hits = db.search_entries_fts("synthetic", 10).unwrap();
+        let names: Vec<&str> = hits.iter().map(|row| row.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                entries[2].mcp_name.as_str(),
+                entries[1].mcp_name.as_str(),
+                entries[0].mcp_name.as_str(),
+            ]
+        );
     }
 }

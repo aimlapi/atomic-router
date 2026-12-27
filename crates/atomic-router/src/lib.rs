@@ -82,7 +82,8 @@ pub async fn serve(
     atomic_router_update::boot_guard(&resolved.managed_dir, env!("CARGO_PKG_VERSION"));
     let db =
         Arc::new(atomic_router_store::Db::open(&resolved.database_path).context("open database")?);
-    db.rebuild_entries_fts().context("rebuild entries FTS")?;
+    // D298: skip the full FTS re-tokenization when the schema version and row counts match.
+    db.ensure_entries_fts().context("ensure entries FTS")?;
     db.tighten_state_permissions()
         .context("tighten database permissions")?;
 

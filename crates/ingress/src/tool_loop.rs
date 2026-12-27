@@ -2168,3 +2168,40 @@ mod timeout_header_tests {
         assert_eq!(t.idle, Some(Duration::from_millis(10)));
     }
 }
+
+#[cfg(test)]
+mod merge_cap_tests {
+    use super::*;
+
+    #[test]
+    fn chat_merge_cap_is_32_with_5000_entries() {
+        let mcp_names: Vec<String> = (0..5000)
+            .map(|index| format!("local_big_tool{index:05}"))
+            .collect();
+        let local_names: Vec<String> = (0..5000).map(|index| format!("tool{index:05}")).collect();
+        let refs: Vec<atomic_router_translation::CatalogToolRef<'_>> = (0..5000)
+            .map(|index| atomic_router_translation::CatalogToolRef {
+                mcp_name: &mcp_names[index],
+                local_name: &local_names[index],
+                description: "synthetic entry",
+                tags: &[],
+            })
+            .collect();
+        let request = serde_json::json!({
+            "messages": [{"role": "user", "content": "synthetic entry"}]
+        });
+        // The default `merge_max` is 32: `all` and `matching` both select at most 32.
+        for mode in [
+            atomic_router_translation::CatalogToolMode::All,
+            atomic_router_translation::CatalogToolMode::Matching,
+        ] {
+            let selected =
+                select_catalog_tool_indices(&request, &refs, mode, "synthetic entry", 32);
+            assert_eq!(selected.len(), 32, "mode {mode:?}");
+            assert_eq!(selected[0], 0);
+            let mut sorted = selected.clone();
+            sorted.sort_unstable();
+            assert_eq!(sorted, selected, "selected indices stay in mcp_name order");
+        }
+    }
+}

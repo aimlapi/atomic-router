@@ -29,6 +29,7 @@ import type {
   SearchItem,
   Setting,
   ToolEntry,
+  ToolListResponse,
 } from './types';
 
 const BASE = '/api/v1/admin';
@@ -235,7 +236,8 @@ export const adminApi = {
   },
   plugins: {
     list: () => request<Items<Plugin>>('/plugins'),
-    get: (id: string) => request<PluginDetail>(`/plugins/${enc(id)}`),
+    get: (id: string, descriptor?: 'full' | 'summary' | 'none') =>
+      request<PluginDetail>(`/plugins/${enc(id)}`, { query: { descriptor } }),
     install: (source: string, settings?: Record<string, string>, replace?: string) => {
       const body: { source: string; settings?: Record<string, string>; replace?: string } = { source };
       if (settings && Object.keys(settings).length > 0) body.settings = settings;
@@ -303,7 +305,11 @@ export const adminApi = {
       }),
   },
   tools: {
-    list: () => request<Items<ToolEntry>>('/tools'),
+    /** `admin_tools_list` (D299): keyset-paged, `fields=summary` omits entry schemas. */
+    list: (args?: { limit?: number; cursor?: string; fields?: 'summary' | 'full'; q?: string }) =>
+      request<ToolListResponse>('/tools', {
+        query: { limit: args?.limit, cursor: args?.cursor, fields: args?.fields, q: args?.q },
+      }),
     search: (q: string, limit?: number) =>
       request<Items<SearchItem>>('/tools/search', { query: { q, limit } }),
     setPrice: (pluginId: string, kind: string, localName: string, price: Price) =>

@@ -698,10 +698,10 @@ export function PluginDetail() {
                                   {(file) => (
                                     <details class="rounded-lg border border-border bg-muted/30">
                                       <summary class="cursor-pointer px-3 py-2 font-mono text-xs">
-                                        {file.path} · {file.contents.length} chars
+                                        {file.path} · {file.contents?.length ?? 0} chars
                                       </summary>
                                       <pre class="custom-scrollbar max-h-80 overflow-auto border-t border-border p-3 text-xs whitespace-pre-wrap">
-                                        {file.contents}
+                                        {file.contents ?? ''}
                                       </pre>
                                     </details>
                                   )}

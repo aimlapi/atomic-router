@@ -417,7 +417,8 @@ pub fn prepare(
 }
 
 /// Writes a refreshed plugin record and its prepared catalog in one transaction
-/// (setting values and operator prices are preserved by `store`).
+/// (setting values and operator prices are preserved by `store`; per-model/per-entry
+/// `timeout_ms` are inserted in the same transaction, D298).
 pub fn write_catalog(
     db: &Db,
     plugin: &atomic_router_store::rows::PluginRow,
@@ -429,16 +430,10 @@ pub fn write_catalog(
         &prepared.models,
         &prepared.entries,
         &prepared.skills,
+        &prepared.model_timeouts,
+        &prepared.entry_timeouts,
     )
     .map_err(internal)?;
-    for (surface, declared_name, timeout_ms) in &prepared.model_timeouts {
-        db.set_model_timeout_ms(&plugin.plugin_key, *surface, declared_name, *timeout_ms)
-            .map_err(internal)?;
-    }
-    for (kind, local_name, timeout_ms) in &prepared.entry_timeouts {
-        db.set_entry_timeout_ms(&plugin.plugin_key, *kind, local_name, *timeout_ms)
-            .map_err(internal)?;
-    }
     Ok(())
 }
 
@@ -637,6 +632,93 @@ mod tests {
             db.entry_timeout_ms("local:t", EntryKind::Tool, "echo")
                 .unwrap(),
             Some(604_800_000)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn five_thousand_entry_ingest_runs_in_one_transaction_quickly() {
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-catalog-ingest-5k-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("router.sqlite3")).unwrap();
+        let plugin = PluginRow {
+            id: "local:scale".to_string(),
+            plugin_key: "local:scale".to_string(),
+            slug: "local_scale".to_string(),
+            source: atomic_router_shared::surface::PluginSource::Local,
+            source_ref: "/tmp/scale.wasm".to_string(),
+            version: None,
+            sha256: "ab".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        };
+        db.insert_plugin(&plugin).unwrap();
+        let entries: Vec<Value> = (0..5000)
+            .map(|index| {
+                json!({
+                    "kind": "tool",
+                    "manifest": {
+                        "name": format!("scale_tool_{index:05}"),
+                        "description": format!("synthetic scale entry {index}"),
+                        "input_schema": {
+                            "type": "object",
+                            "properties": {"prompt": {"type": "string", "description": "the prompt"}}
+                        },
+                        "output_schema": null,
+                        "tags": ["scale", "synthetic"],
+                        "price": {"currency": "USD", "rules": [{"measure": "calls", "rate": 0.01, "per": 1.0}]},
+                        "timeout_ms": 60_000
+                    }
+                })
+            })
+            .collect();
+        let descriptor = json!({
+            "contract": "atomic-router:provider@0.4.0",
+            "models": [],
+            "entries": entries,
+            "skills": [],
+            "settings": [],
+            "hosts": [],
+            "dependencies": [],
+            "catalog_ttl_s": 0
+        });
+        let started = std::time::Instant::now();
+        let updated = apply_descriptor(&db, &plugin, &descriptor, "ab", 2, 0, None).unwrap();
+        let elapsed = started.elapsed();
+        eprintln!("5k-entry apply_descriptor ingest took {elapsed:?}");
+        assert_eq!(db.count_entries().unwrap(), 5000);
+        assert_eq!(updated.descriptor_hash.len(), 64);
+        // Timeout columns landed in the refresh transaction (D298).
+        assert_eq!(
+            db.entry_timeout_ms("local:scale", EntryKind::Tool, "scale_tool_00000")
+                .unwrap(),
+            Some(60_000)
+        );
+        assert_eq!(
+            db.search_entries_fts("synthetic scale", 10).unwrap().len(),
+            10
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(30),
+            "5k ingest took {elapsed:?}"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -657,4 +657,63 @@ mod large_catalog_tests {
         assert!(tool_by_name(&catalog, "search_tool").is_some());
         assert!(tool_by_name(&catalog, "nope").is_none());
     }
+
+    #[test]
+    fn search_tool_ranks_by_the_usd_fallback_sort_price() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = std::sync::Arc::new(Db::open(&dir.path().join("router.sqlite3")).expect("open"));
+        db.insert_plugin(&plugin("local:rank")).unwrap();
+        let row = |local: &str, rules: Vec<atomic_router_shared::price::PriceRule>| {
+            let price = Price {
+                currency: "USD".to_string(),
+                rules,
+            };
+            EntryRow {
+                plugin_key: "local:rank".to_string(),
+                kind: EntryKind::Tool,
+                local_name: local.to_string(),
+                mcp_name: atomic_router_shared::naming::mcp_name("local:rank", local),
+                description: "synthetic ranking entry".to_string(),
+                input_schema: json!({"type": "object"}),
+                output_schema: None,
+                tags: vec!["synthetic".to_string()],
+                sort_price: atomic_router_shared::price::sort_price(
+                    atomic_router_shared::surface::Surface::Tool,
+                    &price,
+                ),
+                plugin_price: price.clone(),
+                price,
+                price_source: PriceSource::Plugin,
+                refreshed_at: 1,
+            }
+        };
+        let rule = |measure: &str, rate: f64, per: f64| atomic_router_shared::price::PriceRule {
+            measure: measure.to_string(),
+            rate,
+            per,
+        };
+        let entries = vec![
+            row("unknown", vec![]),
+            row("usd_only", vec![rule("usd", 1.0, 1.0)]),
+            row("cheap", vec![rule("calls", 0.01, 1.0)]),
+        ];
+        db.replace_entries("local:rank", &entries).unwrap();
+        let catalog = Catalog::new(db.clone());
+        let hits = catalog.search_tool("synthetic", 10).unwrap();
+        let names: Vec<&str> = hits.iter().map(|hit| hit.name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                entries[2].mcp_name.as_str(),
+                entries[1].mcp_name.as_str(),
+                entries[0].mcp_name.as_str(),
+            ]
+        );
+        assert_eq!(hits[0].sort_price, 0.01);
+        assert_eq!(hits[1].sort_price, 1.0);
+        assert_eq!(
+            hits[2].sort_price,
+            atomic_router_shared::price::SORT_PRICE_NONE
+        );
+    }
 }
