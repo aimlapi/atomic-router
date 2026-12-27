@@ -12,20 +12,28 @@
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
 use serde_json::{Map, Value, json};
 
+use crate::catalog::{EntryMeta, MediaFlow, entry_meta, is_3d_model};
 use crate::{
-    CallResult, Invocation, ProviderError, header_value, http_get_json, http_post_json_accept,
-    job_error_message, json_bytes, json_error, parse_envelope, parse_json_body, percent_encode,
-    provider_error, sleep_ms, upstream_http_error,
+    CallResult, Invocation, ProviderError, base64_decode, header_value, http_get_json,
+    http_post_json_accept, job_error_message, json_bytes, json_error, parse_envelope,
+    parse_json_body, percent_encode, provider_error, sleep_ms, upstream_http_error,
 };
 
 const OPAQUE_REQUEST_SCHEMA: &str = "atomic-router.opaque.request/v1";
 const OPAQUE_RESPONSE_SCHEMA: &str = "atomic-router.opaque.response/v1";
 
-/// Poll budgets stay inside the host deadlines (`media_ms` 300 s, `tool_run_ms` 60 s).
-const MEDIA_POLL_BUDGET_MS: u64 = 240_000;
+/// The host surface default media deadline ([timeouts] media_ms 300 s) and the safety
+/// margin subtracted from an entry's effective deadline for the poll budget (D295).
+const DEFAULT_MEDIA_DEADLINE_MS: u64 = 300_000;
+const POLL_MARGIN_MS: u64 = 15_000;
+const MEDIA_POLL_START_MS: u64 = 2_000;
+const MEDIA_POLL_MAX_MS: u64 = 10_000;
+/// Tool runs keep the `tools_run` 55 s poll window inside `tool_run_ms` 60 s (D296).
 const TOOL_POLL_BUDGET_MS: u64 = 55_000;
-const POLL_START_MS: u64 = 1_000;
-const POLL_MAX_MS: u64 = 2_000;
+const TOOL_POLL_START_MS: u64 = 1_000;
+const TOOL_POLL_MAX_MS: u64 = 10_000;
+/// Multipart boundary for data-URI image-editing inputs (D295).
+const MULTIPART_BOUNDARY: &str = "----atomicrouteraimlapiBoundary7f3c9a2d";
 
 const ENTRY_NAMES: &[&str] = &[
     "image_generate",
@@ -61,24 +69,55 @@ pub(super) async fn opaque(
 ) -> Result<CallResult, ProviderError> {
     let (args, entry) = opaque_call(call)?;
     let outcome = match entry.as_str() {
-        "image_generate" => image_generate(&args, api_key, base_url)?,
-        "image_edit" => image_edit(&args, api_key, base_url)?,
-        "video_generate" => video_generate(&args, api_key, base_url).await?,
+        "image_generate" => image_generate(&args, None, api_key, base_url)?,
+        "image_edit" => image_edit(&args, None, api_key, base_url)?,
+        "video_generate" => video_generate(&args, None, None, api_key, base_url).await?,
         "video_get" => video_get(&args, api_key, base_url)?,
-        "audio_generate" => audio_generate(&args, api_key, base_url).await?,
-        "ocr" => ocr(&args, api_key, base_url)?,
-        "mesh_generate" => mesh_generate(&args, api_key, base_url)?,
+        "audio_generate" => audio_generate(&args, None, None, api_key, base_url).await?,
+        "ocr" => ocr(&args, None, api_key, base_url)?,
+        "mesh_generate" => mesh_generate(&args, None, api_key, base_url)?,
         "tools_search" => tools_search(&args, api_key, tools_base_url)?,
-        "tools_run" => tools_run(&args, api_key, tools_base_url, None).await?,
+        "tools_run" => tools_run(&args, api_key, tools_base_url, None, None).await?,
         other if other.starts_with(crate::catalog::TOOL_ENTRY_PREFIX) => {
-            let tool_id = crate::catalog::tool_id_for_entry(other).ok_or_else(|| {
+            let meta = entry_meta(other).ok_or_else(|| {
                 provider_error(
                     400,
                     "invalid_request",
                     format!("unknown aimlapi_tools entry `{other}`"),
                 )
             })?;
-            tools_run(&args, api_key, tools_base_url, Some(&tool_id)).await?
+            let tool_id = meta.tool_id.as_deref().ok_or_else(|| {
+                provider_error(
+                    400,
+                    "invalid_request",
+                    format!("aimlapi_tools entry `{other}` has no tool id"),
+                )
+            })?;
+            tools_run(&args, api_key, tools_base_url, Some(tool_id), Some(&meta)).await?
+        }
+        other if other.starts_with("aimlapi_") => {
+            let meta = entry_meta(other).ok_or_else(|| {
+                provider_error(
+                    400,
+                    "invalid_request",
+                    format!("unknown aimlapi media entry `{other}`"),
+                )
+            })?;
+            let flow = meta.flow.ok_or_else(|| {
+                provider_error(
+                    400,
+                    "invalid_request",
+                    format!("aimlapi entry `{other}` has no media flow"),
+                )
+            })?;
+            let model_id = meta.model_id.as_deref().ok_or_else(|| {
+                provider_error(
+                    400,
+                    "invalid_request",
+                    format!("aimlapi entry `{other}` has no pinned model id"),
+                )
+            })?;
+            media_flow_outcome(flow, model_id, meta.timeout_ms, &args, api_key, base_url).await?
         }
         other => {
             return Err(provider_error(
@@ -89,6 +128,32 @@ pub(super) async fn opaque(
         }
     };
     Ok(CallResult::Complete(opaque_bytes(&outcome)?))
+}
+
+async fn media_flow_outcome(
+    flow: MediaFlow,
+    model_id: &str,
+    timeout_ms: Option<u64>,
+    args: &Map<String, Value>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    match flow {
+        MediaFlow::ImageGenerate if is_3d_model(model_id) => {
+            mesh_generate(args, Some(model_id), api_key, base_url)
+        }
+        MediaFlow::ImageGenerate => image_generate(args, Some(model_id), api_key, base_url),
+        MediaFlow::ImageEdit => image_edit(args, Some(model_id), api_key, base_url),
+        MediaFlow::VideoGenerate => {
+            video_generate(args, Some(model_id), timeout_ms, api_key, base_url).await
+        }
+        MediaFlow::AudioGenerate => {
+            audio_generate(args, Some(model_id), timeout_ms, api_key, base_url).await
+        }
+        MediaFlow::AudioPreprocess => audio_preprocess(args, model_id, api_key, base_url),
+        MediaFlow::Ocr => ocr(args, Some(model_id), api_key, base_url),
+        MediaFlow::VideoMask => video_mask(args, model_id, api_key, base_url),
+    }
 }
 
 fn opaque_call(call: &Invocation) -> Result<(Map<String, Value>, String), ProviderError> {
@@ -109,7 +174,7 @@ fn opaque_call(call: &Invocation) -> Result<(Map<String, Value>, String), Provid
         .as_deref()
         .filter(|entry| !entry.is_empty())
         .ok_or_else(|| provider_error(400, "invalid_request", "opaque invocation has no entry"))?;
-    if !ENTRY_NAMES.contains(&entry) && !entry.starts_with(crate::catalog::TOOL_ENTRY_PREFIX) {
+    if !ENTRY_NAMES.contains(&entry) && !entry.starts_with("aimlapi_") {
         return Err(provider_error(
             400,
             "invalid_request",
@@ -225,18 +290,32 @@ fn check_status(response: &host_api::HttpResponse) -> Result<(), ProviderError> 
 // Images
 // ---------------------------------------------------------------------------------------
 
-fn image_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
-    required_string(args, "prompt", "image_generate")?;
-    let model = default_model(args, "flux/schnell")?;
+fn image_generate_request_with(
+    args: &Map<String, Value>,
+    model_override: Option<&str>,
+) -> Result<Value, ProviderError> {
+    let model = match model_override {
+        Some(model) => model.to_string(),
+        None => {
+            required_string(args, "prompt", "image_generate")?;
+            default_model(args, "flux/schnell")?
+        }
+    };
     Ok(args_with_model(args, &model))
+}
+
+#[cfg(test)]
+fn image_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    image_generate_request_with(args, None)
 }
 
 fn image_generate(
     args: &Map<String, Value>,
+    model_override: Option<&str>,
     api_key: &str,
     base_url: &str,
 ) -> Result<Outcome, ProviderError> {
-    let body = image_generate_request(args)?;
+    let body = image_generate_request_with(args, model_override)?;
     let response = http_post_json_accept(
         &format!("{base_url}/images/generations"),
         api_key,
@@ -247,43 +326,235 @@ fn image_generate(
     image_outcome(&response.body)
 }
 
-fn image_edit_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
-    required_string(args, "prompt", "image_edit")?;
-    let model = default_model(args, "x-ai/grok-imagine-image")?;
-    let image = match args.get("image") {
-        Some(Value::String(url)) if !url.is_empty() => json!([url]),
-        Some(Value::Array(items)) if !items.is_empty() && items.iter().all(Value::is_string) => {
-            Value::Array(items.clone())
+fn normalize_image_field(value: Option<&Value>) -> Result<Vec<String>, ProviderError> {
+    match value {
+        Some(Value::String(url)) if !url.is_empty() => Ok(vec![url.clone()]),
+        Some(Value::Array(items))
+            if !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item.as_str().is_some_and(|text| !text.is_empty())) =>
+        {
+            Ok(items
+                .iter()
+                .map(|item| item.as_str().unwrap_or_default().to_string())
+                .collect())
         }
-        _ => {
-            return Err(provider_error(
-                400,
-                "invalid_request",
-                "image_edit requires `image` as a URL string or non-empty array of URL strings",
-            ));
-        }
+        _ => Err(provider_error(
+            400,
+            "invalid_request",
+            "image_edit requires `image` as a URL/data-URI string or non-empty array of strings",
+        )),
+    }
+}
+
+fn image_edit_request_with(
+    args: &Map<String, Value>,
+    model_override: Option<&str>,
+) -> Result<Value, ProviderError> {
+    if model_override.is_none() {
+        required_string(args, "prompt", "image_edit")?;
+    }
+    let model = match model_override {
+        Some(model) => model.to_string(),
+        None => default_model(args, "x-ai/grok-imagine-image")?,
     };
+    let image = normalize_image_field(args.get("image"))?;
     let mut body = args.clone();
     body.retain(|_, value| !value.is_null());
     body.insert("model".to_string(), json!(model));
-    body.insert("image".to_string(), image);
+    body.insert("image".to_string(), json!(image));
     Ok(Value::Object(body))
+}
+
+#[cfg(test)]
+fn image_edit_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    image_edit_request_with(args, None)
+}
+
+fn file_fields(
+    args: &Map<String, Value>,
+) -> Result<Vec<(&'static str, Vec<String>)>, ProviderError> {
+    let mut fields = Vec::new();
+    for key in ["image", "mask", "markup"] {
+        match args.get(key).filter(|value| !value.is_null()) {
+            None => {}
+            Some(value) if key == "image" => {
+                fields.push(("image", normalize_image_field(Some(value))?))
+            }
+            Some(Value::String(text)) if !text.is_empty() => fields.push((key, vec![text.clone()])),
+            Some(_) => {
+                return Err(provider_error(
+                    400,
+                    "invalid_request",
+                    format!("image_edit `{key}` must be a URL/data-URI string"),
+                ));
+            }
+        }
+    }
+    Ok(fields)
+}
+
+fn decode_data_uri(uri: &str) -> Option<(String, Vec<u8>)> {
+    let rest = uri.strip_prefix("data:")?;
+    let (meta, data) = rest.split_once(',')?;
+    let mut parts = meta.split(';');
+    let mime = parts.next().unwrap_or("").trim();
+    if !parts.any(|part| part.eq_ignore_ascii_case("base64")) {
+        return None;
+    }
+    let bytes = base64_decode(data)?;
+    let mime = if mime.is_empty() {
+        "application/octet-stream".to_string()
+    } else {
+        mime.to_string()
+    };
+    Some((mime, bytes))
+}
+
+fn extension_for_mime(mime: &str) -> &'static str {
+    match mime.to_ascii_lowercase().as_str() {
+        "image/png" => "png",
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        _ => "bin",
+    }
+}
+
+fn push_text_part(body: &mut Vec<u8>, name: &str, value: &Value) {
+    let text = match value {
+        Value::String(text) => text.clone(),
+        Value::Number(number) => number.to_string(),
+        Value::Bool(flag) => flag.to_string(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    };
+    body.extend_from_slice(format!("--{MULTIPART_BOUNDARY}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("Content-Disposition: form-data; name=\"{name}\"\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(text.as_bytes());
+    body.extend_from_slice(b"\r\n");
+}
+
+fn push_file_part(body: &mut Vec<u8>, name: &str, index: usize, mime: &str, bytes: &[u8]) {
+    let filename = format!("{name}-{index}.{}", extension_for_mime(mime));
+    body.extend_from_slice(format!("--{MULTIPART_BOUNDARY}\r\n").as_bytes());
+    body.extend_from_slice(
+        format!("Content-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\n")
+            .as_bytes(),
+    );
+    body.extend_from_slice(format!("Content-Type: {mime}\r\n\r\n").as_bytes());
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(b"\r\n");
+}
+
+/// Builds the multipart `/v1/images/edits` body for data-URI inputs (D295): data URIs
+/// become file parts (`image`/`mask`/`markup`), other fields are text parts.
+fn image_edit_multipart_body(
+    args: &Map<String, Value>,
+    model: &str,
+    fields: &[(&str, Vec<String>)],
+) -> Result<Vec<u8>, ProviderError> {
+    let mut body: Vec<u8> = Vec::new();
+    let mut inserted_model = false;
+    for (key, value) in args {
+        if value.is_null() || matches!(key.as_str(), "image" | "mask" | "markup") {
+            continue;
+        }
+        if key == "model" {
+            inserted_model = true;
+        }
+        push_text_part(&mut body, key, value);
+    }
+    if !inserted_model {
+        push_text_part(&mut body, "model", &json!(model));
+    }
+    for (name, values) in fields {
+        for (index, uri) in values.iter().enumerate() {
+            let (mime, bytes) = decode_data_uri(uri).ok_or_else(|| {
+                provider_error(
+                    400,
+                    "invalid_request",
+                    format!(
+                        "image_edit `{name}` data URI must be base64 encoded (`data:<mime>;base64,...`)"
+                    ),
+                )
+            })?;
+            push_file_part(&mut body, name, index, &mime, &bytes);
+        }
+    }
+    body.extend_from_slice(format!("--{MULTIPART_BOUNDARY}--\r\n").as_bytes());
+    Ok(body)
 }
 
 fn image_edit(
     args: &Map<String, Value>,
+    model_override: Option<&str>,
     api_key: &str,
     base_url: &str,
 ) -> Result<Outcome, ProviderError> {
-    let body = image_edit_request(args)?;
+    let model = match model_override {
+        Some(model) => model.to_string(),
+        None => default_model(args, "x-ai/grok-imagine-image")?,
+    };
+    let fields = file_fields(args)?;
+    let has_data = fields
+        .iter()
+        .any(|(_, values)| values.iter().any(|value| value.starts_with("data:")));
+    if has_data {
+        let all_data = fields
+            .iter()
+            .all(|(_, values)| values.iter().all(|value| decode_data_uri(value).is_some()));
+        if !all_data {
+            return Err(provider_error(
+                400,
+                "invalid_request",
+                "image_edit cannot mix data-URI and http(s) URL image inputs in one call; use the generic `image_edit` entry",
+            ));
+        }
+        let body = image_edit_multipart_body(args, &model, &fields)?;
+        let content_type = format!("multipart/form-data; boundary={MULTIPART_BOUNDARY}");
+        let response = crate::http_request(
+            "POST",
+            &format!("{base_url}/images/edits"),
+            api_key,
+            "application/json",
+            Some(&content_type),
+            Some(&body),
+        )?;
+        check_status(&response)?;
+        return image_outcome(&response.body);
+    }
+    let body = image_edit_request_with(args, Some(&model))?;
     let response = http_post_json_accept(
         &format!("{base_url}/images/edits"),
         api_key,
         "application/json",
         &body,
     )?;
-    check_status(&response)?;
+    if !(200..300).contains(&response.status) {
+        let error = upstream_http_error(response.status, &response.body);
+        return Err(map_image_edit_json_error(response.status, error, &model));
+    }
     image_outcome(&response.body)
+}
+
+/// A 4xx JSON-passthrough refusal from an editing model points the caller at the generic
+/// `image_edit` entry (D295).
+fn map_image_edit_json_error(status: u16, error: ProviderError, model: &str) -> ProviderError {
+    if (400..500).contains(&status) && !matches!(status, 401 | 402 | 404 | 429) {
+        provider_error(
+            400,
+            "invalid_request",
+            format!(
+                "image_edit model `{model}` rejected the JSON URL image inputs (HTTP {status}: {}); use the generic `image_edit` entry or data-URI inputs",
+                error.message
+            ),
+        )
+    } else {
+        error
+    }
 }
 
 fn image_outcome(body: &[u8]) -> Result<Outcome, ProviderError> {
@@ -324,8 +595,14 @@ fn has_text(args: &Map<String, Value>, key: &str) -> bool {
         .is_some_and(|value| !value.is_empty())
 }
 
-fn mesh_generate_request(args: &Map<String, Value>) -> Result<(String, Value), ProviderError> {
-    let model = default_model(args, MESH_DEFAULT_MODEL)?;
+fn mesh_generate_request_with(
+    args: &Map<String, Value>,
+    model_override: Option<&str>,
+) -> Result<(String, Value), ProviderError> {
+    let model = match model_override {
+        Some(model) => model.to_string(),
+        None => default_model(args, MESH_DEFAULT_MODEL)?,
+    };
     if !(has_text(args, "prompt")
         || has_text(args, "image_url")
         || has_text(args, "front_image_url"))
@@ -360,6 +637,11 @@ fn mesh_generate_request(args: &Map<String, Value>) -> Result<(String, Value), P
         body.insert("front_image_url".to_string(), image_url);
     }
     Ok((model, Value::Object(body)))
+}
+
+#[cfg(test)]
+fn mesh_generate_request(args: &Map<String, Value>) -> Result<(String, Value), ProviderError> {
+    mesh_generate_request_with(args, None)
 }
 
 /// The GLB URL of a mesh response: `model_glb.url` → `model_urls.glb.url` →
@@ -407,10 +689,11 @@ fn mesh_outcome(body: &[u8], model: &str) -> Result<Outcome, ProviderError> {
 
 fn mesh_generate(
     args: &Map<String, Value>,
+    model_override: Option<&str>,
     api_key: &str,
     base_url: &str,
 ) -> Result<Outcome, ProviderError> {
-    let (model, body) = mesh_generate_request(args)?;
+    let (model, body) = mesh_generate_request_with(args, model_override)?;
     let response = http_post_json_accept(
         &format!("{base_url}/images/generations"),
         api_key,
@@ -425,16 +708,52 @@ fn mesh_generate(
 // Video and audio generation (submit + poll)
 // ---------------------------------------------------------------------------------------
 
-fn video_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
-    required_string(args, "prompt", "video_generate")?;
-    let model = default_model(args, "minimax/h3-lite")?;
+fn video_generate_request_with(
+    args: &Map<String, Value>,
+    model_override: Option<&str>,
+) -> Result<Value, ProviderError> {
+    let model = match model_override {
+        Some(model) => model.to_string(),
+        None => {
+            required_string(args, "prompt", "video_generate")?;
+            default_model(args, "minimax/h3-lite")?
+        }
+    };
     Ok(args_with_model(args, &model))
 }
 
-fn audio_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
-    required_string(args, "prompt", "audio_generate")?;
-    let model = default_model(args, "stable-audio")?;
+#[cfg(test)]
+fn video_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    video_generate_request_with(args, None)
+}
+
+fn audio_generate_request_with(
+    args: &Map<String, Value>,
+    model_override: Option<&str>,
+) -> Result<Value, ProviderError> {
+    let model = match model_override {
+        Some(model) => model.to_string(),
+        None => {
+            required_string(args, "prompt", "audio_generate")?;
+            default_model(args, "stable-audio")?
+        }
+    };
     Ok(args_with_model(args, &model))
+}
+
+#[cfg(test)]
+fn audio_generate_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    audio_generate_request_with(args, None)
+}
+
+/// Poll budget from the entry's effective deadline minus the 15 s safety margin (D295);
+/// an explicit `timeout_ms: 0` means no deadline.
+fn poll_budget_ms(timeout_ms: Option<u64>) -> u64 {
+    match timeout_ms {
+        Some(0) => u64::MAX,
+        Some(ms) => ms.saturating_sub(POLL_MARGIN_MS),
+        None => DEFAULT_MEDIA_DEADLINE_MS.saturating_sub(POLL_MARGIN_MS),
+    }
 }
 
 /// Classifies a video/audio job body: `completed`, `error`/`failed` (→ 502
@@ -487,22 +806,36 @@ fn read_outcome(value: &Value) -> Outcome {
     }
 }
 
+/// The 504 message carries the job id (and the resume entry) so a timed-out video/audio
+/// job can be read back without paying again (D295).
+fn poll_timeout_error(
+    label: &str,
+    id: &str,
+    budget_ms: u64,
+    resume: Option<&str>,
+) -> ProviderError {
+    let message = match resume {
+        Some(resume) => format!(
+            "{label} `{id}` did not finish within {budget_ms} ms (job id `{id}`); resume with {resume} id={id}"
+        ),
+        None => format!("{label} `{id}` did not finish within {budget_ms} ms (job id `{id}`)"),
+    };
+    provider_error(504, "timeout", message)
+}
+
 async fn poll_job(
     api_key: &str,
     started: u64,
     budget_ms: u64,
     id: &str,
     label: &str,
+    resume: Option<&str>,
     url_for: impl Fn(&str) -> String,
 ) -> Result<Value, ProviderError> {
-    let mut delay = POLL_START_MS;
+    let mut delay = MEDIA_POLL_START_MS;
     loop {
         if host_api::now_ms().saturating_sub(started) >= budget_ms {
-            return Err(provider_error(
-                504,
-                "timeout",
-                format!("{label} `{id}` did not finish within {budget_ms} ms"),
-            ));
+            return Err(poll_timeout_error(label, id, budget_ms, resume));
         }
         sleep_ms(delay).await;
         let response = http_get_json(&url_for(id), api_key)?;
@@ -511,7 +844,7 @@ async fn poll_job(
         match job_step(&value)? {
             JobStep::Done => return Ok(value),
             JobStep::Pending(_) => {
-                delay = (delay * 3 / 2).min(POLL_MAX_MS);
+                delay = (delay * 3 / 2).min(MEDIA_POLL_MAX_MS);
             }
             JobStep::Failed(error) => return Err(error),
         }
@@ -520,10 +853,12 @@ async fn poll_job(
 
 async fn video_generate(
     args: &Map<String, Value>,
+    model_override: Option<&str>,
+    timeout_ms: Option<u64>,
     api_key: &str,
     base_url: &str,
 ) -> Result<Outcome, ProviderError> {
-    let body = video_generate_request(args)?;
+    let body = video_generate_request_with(args, model_override)?;
     let root = api_root(base_url);
     let started = host_api::now_ms();
     let response = http_post_json_accept(
@@ -541,9 +876,10 @@ async fn video_generate(
             let done = poll_job(
                 api_key,
                 started,
-                MEDIA_POLL_BUDGET_MS,
+                poll_budget_ms(timeout_ms),
                 &id,
                 "video generation",
+                Some("video_get"),
                 |id| format!("{root}/v2/video/generations?id={}", percent_encode(id)),
             )
             .await?;
@@ -576,10 +912,12 @@ fn video_get(
 
 async fn audio_generate(
     args: &Map<String, Value>,
+    model_override: Option<&str>,
+    timeout_ms: Option<u64>,
     api_key: &str,
     base_url: &str,
 ) -> Result<Outcome, ProviderError> {
-    let body = audio_generate_request(args)?;
+    let body = audio_generate_request_with(args, model_override)?;
     let root = api_root(base_url);
     let started = host_api::now_ms();
     let response = http_post_json_accept(
@@ -597,9 +935,10 @@ async fn audio_generate(
             let done = poll_job(
                 api_key,
                 started,
-                MEDIA_POLL_BUDGET_MS,
+                poll_budget_ms(timeout_ms),
                 &id,
                 "audio generation",
+                None,
                 |id| format!("{root}/v2/generate/audio?id={}", percent_encode(id)),
             )
             .await?;
@@ -608,11 +947,60 @@ async fn audio_generate(
     }
 }
 
+fn sync_json_outcome(body: &[u8], allow_usd: bool) -> Result<Outcome, ProviderError> {
+    let value = parse_json_body(body)?;
+    if let Some(error) = json_error(&value) {
+        return Err(error);
+    }
+    Ok(Outcome {
+        content: vec![text_block(&value)],
+        is_error: false,
+        usd: if allow_usd { usd_of(&value) } else { None },
+    })
+}
+
+fn audio_preprocess(
+    args: &Map<String, Value>,
+    model: &str,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = args_with_model(args, model);
+    let response = http_post_json_accept(
+        &format!("{}/v2/generate/audio/preprocess", api_root(base_url)),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    sync_json_outcome(&response.body, false)
+}
+
+fn video_mask(
+    args: &Map<String, Value>,
+    model: &str,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = args_with_model(args, model);
+    let response = http_post_json_accept(
+        &format!("{}/v2/video/masks", api_root(base_url)),
+        api_key,
+        "application/json",
+        &body,
+    )?;
+    check_status(&response)?;
+    sync_json_outcome(&response.body, false)
+}
+
 // ---------------------------------------------------------------------------------------
 // OCR
 // ---------------------------------------------------------------------------------------
 
-fn ocr_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+fn ocr_request_with(
+    args: &Map<String, Value>,
+    model_override: Option<&str>,
+) -> Result<Value, ProviderError> {
     let document = match args.get("document") {
         Some(Value::String(url)) if !url.is_empty() => {
             json!({"type": "document_url", "document_url": url})
@@ -641,12 +1029,20 @@ fn ocr_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
             ));
         }
     };
-    let model = default_model(args, "mistral/mistral-ocr-2512")?;
+    let model = match model_override {
+        Some(model) => model.to_string(),
+        None => default_model(args, "mistral/mistral-ocr-2512")?,
+    };
     let mut body = args.clone();
     body.retain(|_, value| !value.is_null());
     body.insert("model".to_string(), json!(model));
     body.insert("document".to_string(), document);
     Ok(Value::Object(body))
+}
+
+#[cfg(test)]
+fn ocr_request(args: &Map<String, Value>) -> Result<Value, ProviderError> {
+    ocr_request_with(args, None)
 }
 
 fn ocr_outcome(body: &[u8]) -> Result<Outcome, ProviderError> {
@@ -682,8 +1078,13 @@ fn ocr_outcome(body: &[u8]) -> Result<Outcome, ProviderError> {
     })
 }
 
-fn ocr(args: &Map<String, Value>, api_key: &str, base_url: &str) -> Result<Outcome, ProviderError> {
-    let body = ocr_request(args)?;
+fn ocr(
+    args: &Map<String, Value>,
+    model_override: Option<&str>,
+    api_key: &str,
+    base_url: &str,
+) -> Result<Outcome, ProviderError> {
+    let body = ocr_request_with(args, model_override)?;
     let response = http_post_json_accept(
         &format!("{base_url}/ocr"),
         api_key,
@@ -823,7 +1224,66 @@ fn retry_after_ms(header: Option<&str>) -> u64 {
     header
         .and_then(|value| value.trim().parse::<u64>().ok())
         .map(|seconds| seconds.clamp(1, 5) * 1000)
-        .unwrap_or(POLL_START_MS)
+        .unwrap_or(TOOL_POLL_START_MS)
+}
+
+fn is_runtime_control(key: &str) -> bool {
+    matches!(
+        key,
+        "max_cost_usd" | "idempotency_key" | "wait_ms" | "store_output" | "prefer"
+    )
+}
+
+/// Splits per-tool entry arguments into the Agent Tools request body `{tool, input, …}`
+/// (D296): flattened entries move the tool's own properties into `input` and keep the
+/// runtime controls top-level; collision entries use the nested `{input: {...}}` envelope.
+/// Tools that `require_max_cost` default `max_cost_usd` to 0.25 when omitted.
+fn tool_entry_body(
+    args: &Map<String, Value>,
+    tool_id: &str,
+    meta: &EntryMeta,
+) -> Result<Value, ProviderError> {
+    let mut body = Map::new();
+    body.insert("tool".to_string(), json!(tool_id));
+    if meta.nested {
+        let input = match args.get("input") {
+            None | Some(Value::Null) => json!({}),
+            Some(Value::Object(object)) => Value::Object(object.clone()),
+            Some(_) => {
+                return Err(provider_error(
+                    400,
+                    "invalid_request",
+                    "nested tool entry `input` must be a JSON object",
+                ));
+            }
+        };
+        body.insert("input".to_string(), input);
+        for (key, value) in args {
+            if value.is_null() || key == "input" {
+                continue;
+            }
+            if is_runtime_control(key) {
+                body.insert(key.clone(), value.clone());
+            }
+        }
+    } else {
+        let mut input = Map::new();
+        for (key, value) in args {
+            if value.is_null() {
+                continue;
+            }
+            if is_runtime_control(key) {
+                body.insert(key.clone(), value.clone());
+            } else {
+                input.insert(key.clone(), value.clone());
+            }
+        }
+        body.insert("input".to_string(), Value::Object(input));
+    }
+    if meta.requires_max_cost && !body.contains_key("max_cost_usd") {
+        body.insert("max_cost_usd".to_string(), json!(0.25));
+    }
+    Ok(Value::Object(body))
 }
 
 async fn tools_run(
@@ -831,8 +1291,17 @@ async fn tools_run(
     api_key: &str,
     tools_base_url: &str,
     tool_override: Option<&str>,
+    meta: Option<&EntryMeta>,
 ) -> Result<Outcome, ProviderError> {
-    let body = tools_run_body(args, tool_override)?;
+    let (body, force_usd) = match meta {
+        Some(meta) => {
+            let tool_id = meta.tool_id.as_deref().or(tool_override).ok_or_else(|| {
+                provider_error(400, "invalid_request", "tool entry has no tool id")
+            })?;
+            (tool_entry_body(args, tool_id, meta)?, true)
+        }
+        None => (tools_run_body(args, tool_override)?, false),
+    };
     let started = host_api::now_ms();
     let response = http_post_json_accept(
         &format!("{tools_base_url}/v1/tools/run"),
@@ -859,7 +1328,9 @@ async fn tools_run(
                 return Err(provider_error(
                     504,
                     "timeout",
-                    format!("tool run `{id}` still pending after {TOOL_POLL_BUDGET_MS} ms"),
+                    format!(
+                        "tool run `{id}` still pending after {TOOL_POLL_BUDGET_MS} ms (run id `{id}`); resume with tools_run id={id}"
+                    ),
                 ));
             }
             sleep_ms(delay).await;
@@ -873,9 +1344,9 @@ async fn tools_run(
                 return Err(error);
             }
             if is_run_terminal(&value) {
-                return Ok(run_outcome(&value));
+                return Ok(finish_tool_outcome(&value, force_usd));
             }
-            delay = (delay * 3 / 2).min(POLL_MAX_MS);
+            delay = (delay * 3 / 2).min(TOOL_POLL_MAX_MS);
         }
     }
     check_status(&response)?;
@@ -883,7 +1354,15 @@ async fn tools_run(
     if let Some(error) = json_error(&value) {
         return Err(error);
     }
-    Ok(run_outcome(&value))
+    Ok(finish_tool_outcome(&value, force_usd))
+}
+
+fn finish_tool_outcome(value: &Value, force_usd: bool) -> Outcome {
+    let mut outcome = run_outcome(value);
+    if force_usd && outcome.usd.is_none() {
+        outcome.usd = Some(0.0);
+    }
+    outcome
 }
 
 #[cfg(test)]
@@ -1387,5 +1866,158 @@ mod tests {
             outcome.content[1]["resource"]["uri"],
             "https://cdn/data.glb"
         );
+    }
+
+    #[test]
+    fn per_model_requests_pin_the_model_and_skip_generic_required_checks() {
+        let body = image_generate_request_with(
+            &args(json!({"image_url": "https://x/a.png"})),
+            Some("meshy/v6/image-to-3d"),
+        )
+        .expect("pinned image");
+        assert_eq!(body["model"], "meshy/v6/image-to-3d");
+        let body = video_generate_request_with(
+            &args(json!({"image_url": "https://x/a.png"})),
+            Some("minimax/h3-lite"),
+        )
+        .expect("pinned video");
+        assert_eq!(body["model"], "minimax/h3-lite");
+        let body =
+            audio_generate_request_with(&args(json!({"prompt": "loop"})), Some("stable-audio"))
+                .expect("pinned audio");
+        assert_eq!(body["model"], "stable-audio");
+        let body = ocr_request_with(
+            &args(json!({"document": "https://x/doc.pdf"})),
+            Some("mistral/mistral-ocr-4"),
+        )
+        .expect("pinned ocr");
+        assert_eq!(body["model"], "mistral/mistral-ocr-4");
+        let body = image_edit_request_with(
+            &args(json!({"image": ["https://x/a.png"]})),
+            Some("x-ai/grok-imagine-image"),
+        )
+        .expect("pinned edit");
+        assert_eq!(body["model"], "x-ai/grok-imagine-image");
+        assert_eq!(body["image"], json!(["https://x/a.png"]));
+    }
+
+    #[test]
+    fn poll_budget_derives_from_entry_timeout_and_timeout_error_carries_the_job_id() {
+        assert_eq!(poll_budget_ms(Some(1_800_000)), 1_785_000);
+        assert_eq!(poll_budget_ms(Some(900_000)), 885_000);
+        assert_eq!(poll_budget_ms(Some(600_000)), 585_000);
+        assert_eq!(poll_budget_ms(Some(300_000)), 285_000);
+        assert_eq!(poll_budget_ms(None), 285_000);
+        assert_eq!(poll_budget_ms(Some(0)), u64::MAX);
+        let error = poll_timeout_error("video generation", "job-123", 1_785_000, Some("video_get"));
+        assert_eq!(error.status, 504);
+        assert_eq!(error.code, "timeout");
+        assert!(error.message.contains("job-123"));
+        assert!(error.message.contains("video_get"));
+        let error = poll_timeout_error("audio generation", "a-9", 885_000, None);
+        assert_eq!(error.status, 504);
+        assert!(error.message.contains("a-9"));
+    }
+
+    #[test]
+    fn image_edit_data_uris_map_to_multipart_and_json_refusals_point_at_generic() {
+        let (mime, bytes) = decode_data_uri("data:image/png;base64,QUJD").expect("data uri");
+        assert_eq!(mime, "image/png");
+        assert_eq!(bytes, b"ABC");
+        assert!(decode_data_uri("data:image/png,raw").is_none());
+        let fields = file_fields(&args(json!({
+            "prompt": "make it blue",
+            "image": ["data:image/png;base64,QUJD", "data:image/jpeg;base64,REVG"],
+            "mask": "data:image/png;base64,TUFTSw=="
+        })))
+        .expect("fields");
+        let body = image_edit_multipart_body(
+            &args(
+                json!({"prompt": "make it blue", "n": 2, "image": ["data:image/png;base64,QUJD"]}),
+            ),
+            "x-ai/grok-imagine-image",
+            &fields,
+        )
+        .expect("multipart");
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains(&format!("--{MULTIPART_BOUNDARY}")));
+        assert!(text.contains("name=\"image\"; filename=\"image-0.png\""));
+        assert!(text.contains("name=\"image\"; filename=\"image-1.jpg\""));
+        assert!(text.contains("name=\"mask\"; filename=\"mask-0.png\""));
+        assert!(text.contains("name=\"prompt\""));
+        assert!(text.starts_with(&format!("--{MULTIPART_BOUNDARY}")));
+        assert!(text.contains(&format!("--{MULTIPART_BOUNDARY}--\r\n")));
+        assert!(text.contains("name=\"model\""));
+        assert!(text.contains("x-ai/grok-imagine-image"));
+
+        let refusal = map_image_edit_json_error(
+            422,
+            provider_error(422, "unprocessable", "image must be a file"),
+            "x-ai/grok-imagine-image",
+        );
+        assert_eq!(refusal.status, 400);
+        assert_eq!(refusal.code, "invalid_request");
+        assert!(refusal.message.contains("generic `image_edit`"));
+        let auth =
+            map_image_edit_json_error(401, provider_error(401, "unauthorized", "bad key"), "m");
+        assert_eq!(auth.status, 401);
+    }
+
+    #[test]
+    fn tool_entry_body_flattens_nested_collisions_and_defaults_max_cost() {
+        let flat = EntryMeta {
+            tool_id: Some("accuweather/list-cities".to_string()),
+            requires_max_cost: true,
+            ..EntryMeta::default()
+        };
+        let body = tool_entry_body(
+            &args(json!({"country_code": "us", "wait_ms": 1500, "max_cost_usd": 0.02})),
+            "accuweather/list-cities",
+            &flat,
+        )
+        .expect("flat");
+        assert_eq!(body["tool"], "accuweather/list-cities");
+        assert_eq!(body["input"], json!({"country_code": "us"}));
+        assert_eq!(body["wait_ms"], 1500);
+        assert_eq!(body["max_cost_usd"], 0.02);
+        let defaulted = tool_entry_body(
+            &args(json!({"country_code": "us"})),
+            "accuweather/list-cities",
+            &flat,
+        )
+        .expect("default max cost");
+        assert_eq!(defaulted["max_cost_usd"], 0.25);
+        assert_eq!(defaulted["input"], json!({"country_code": "us"}));
+
+        let nested = EntryMeta {
+            tool_id: Some("apify/x".to_string()),
+            nested: true,
+            requires_max_cost: false,
+            ..EntryMeta::default()
+        };
+        let body = tool_entry_body(
+            &args(json!({"input": {"input": ["a"]}, "wait_ms": 5})),
+            "apify/x",
+            &nested,
+        )
+        .expect("nested");
+        assert_eq!(body["input"], json!({"input": ["a"]}));
+        assert_eq!(body["wait_ms"], 5);
+        assert!(body.get("max_cost_usd").is_none());
+        assert_eq!(
+            tool_entry_body(&args(json!({"input": "nope"})), "apify/x", &nested)
+                .expect_err("nested input must be object")
+                .code,
+            "invalid_request"
+        );
+        let flat_no_cost = EntryMeta {
+            tool_id: Some("akta/v1-filters-list".to_string()),
+            requires_max_cost: false,
+            ..EntryMeta::default()
+        };
+        let body = tool_entry_body(&args(json!({})), "akta/v1-filters-list", &flat_no_cost)
+            .expect("empty input");
+        assert_eq!(body["input"], json!({}));
+        assert!(body.get("max_cost_usd").is_none());
     }
 }
