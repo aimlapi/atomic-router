@@ -1,8 +1,8 @@
 # Keys needed
 
 API keys and credentials you need to add for atomic-router plugins and workflows. Set
-them as plugin settings (`admin_settings_set`, the admin UI Settings page, or the install
-`settings` map) — never commit keys to the repo. Setting a plugin's `api_key` on a
+them as plugin settings (`admin_settings_set`, the admin UI **Plugins → <plugin> →
+Settings** page, or the install `settings` map) — never commit keys to the repo. Setting a plugin's `api_key` on a
 dynamic plugin starts its catalog sync immediately (no `admin_plugins_refresh` needed);
 `admin_settings_set` then the admin UI's **Sync now** / `admin_plugins_refresh` forces a
 sync at any time.

@@ -6,7 +6,8 @@ description: Use the local atomic-router for LLM chat, realtime, decisions, audi
 # atomic-router
 
 A local router on `127.0.0.1` with three listeners (defaults): data plane `:8787`, MCP
-Streamable HTTP `:8788/mcp`, admin REST `:8789/api/v1/admin` + admin UI `:8789/`. The
+Streamable HTTP `:8788/mcp`, admin REST `:8789/api/v1/admin` + admin UI `:8789/`
+(v0.5.0, provider contract `atomic-router:provider@0.4.0`; 39 admin ops). The
 data and MCP planes accept any client key or none unless `[auth] data_tokens` is set
 (then a data-plane request must send `Authorization: Bearer <token>` or
 `x-api-key: <token>` matching one configured token; paste `atomic-router-local`
@@ -33,7 +34,9 @@ service that never answers exits 1). Env vars: `ATOMIC_ROUTER_VERSION`,
 `ATOMIC_ROUTER_INSTALL_DIR`, `ATOMIC_ROUTER_GITHUB_TOKEN` (private forks; sent only to
 the GitHub base origin). First boot writes
 `~/.atomic-router/{config.toml,admin.token,router.sqlite3}` and installs the aimlapi
-provider plugin (the only default plugin, D249).
+provider plugin (the only default plugin, D249) and boot-seeds the default plugin
+registry `github:aimlapi/atomic-router-plugins` (8 more providers, contract 0.4.0,
+installed on demand with `registry:<id>`).
 
 - **Service (D197):** `atomic-router service install|status|start|stop|restart|uninstall`
   (macOS LaunchAgent, Linux systemd user unit; `--config` is respected; `uninstall` stops,
@@ -86,7 +89,8 @@ provider plugin (the only default plugin, D249).
 ## Provider keys and catalog sync
 
 Set a provider plugin's key with `admin_settings_set` (REST
-`PUT /api/v1/admin/settings/{plugin_id}/{name}` or MCP) or the admin UI Settings page;
+`PUT /api/v1/admin/settings/{plugin_id}/{name}` or MCP) or the admin UI Plugins →
+<plugin> → Settings;
 `admin_settings_list` shows masked values (`reveal=true` needs the admin bearer over REST
 or, over MCP, the admin bearer / `[mcp] reveal_secrets = true`). **Setting a required key
 on a dynamic plugin wakes the catalog sync immediately** (D185) — no
@@ -168,7 +172,7 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   `.wasm` and `atomic_router_provider_`), then a unique declared name; ambiguity lists
   priced-first candidates and a resolvable example; unknown names suggest closest and
   point at `search_tool`/`/v1/models` (D201).
-- `tools/list` order: `search_tool`, then the 25 `admin_*` tools sorted by name, then
+- `tools/list` order: `search_tool`, then the 39 `admin_*` tools sorted by name, then
   catalog entries by `mcp_name`, 100 per page (cursor = last name). Catalogs are dynamic
   (D147): a new model/tool appears without a new plugin version.
 - **MCP Streamable HTTP.** `POST /mcp` only (`GET /mcp`, `GET /mcp/` → 405 `Allow: POST`);
@@ -191,10 +195,9 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   $0.000575); the dynamic catalog appears as `fal_<endpoint>` entries with unknown price
   (`rules: []`); call `fal_schema` for an endpoint's input schema. Unknown price costs 0
   from rules (`sort_price` sentinel 1e30) unless the plugin reports `measures.usd`.
-- **Media output on records.** Media invocations (`tools/call` on a media entry,
-  `/v1/images/generations`, media calls in the chat tool loop) store the returned URLs and
-  metadata (≤ 8 items, URL ≤ 2,048 chars) as `media_output` on the request record;
-  `admin_records_get` returns it and the admin UI record detail previews images/video/audio.
+- **Media output on records.** Media invocations (`tools/call`, `/v1/images/generations`,
+  chat tool loop) store the returned URLs/metadata (≤ 8 items, URL ≤ 2,048 chars) as
+  `media_output`; `admin_records_get` returns it and the UI previews images/video/audio.
   Prompts are not stored.
 
 **Tool names.** A plugin entry's declared `manifest.name` (for example `hirebase_estimate`)
@@ -212,10 +215,8 @@ an unknown name suggests the closest registered names. `search_tool` with a part
 is the reliable way to discover tools.
 
 **Plugin skills.** Provider plugins bring their own skills at
-`skill://<plugin-slug>/<skill>/SKILL.md`; the owner slug is `local_<wasm file stem>` for
-a local install (for example `skill://local_atomic_router_provider_hirebase/hirebase/SKILL.md`)
-and `github_<org>_<repo>__<asset>` for a GitHub install. `skills/list` shows the exact
-canonical URI.
+`skill://<plugin-slug>/<skill>/SKILL.md` (`local_<wasm stem>` or
+`github_<org>_<repo>__<asset>`); `skills/list` shows the canonical URI.
 
 ## Skills
 
@@ -227,17 +228,18 @@ has that skill; an ambiguous short URI lists the candidate canonical URIs, and a
 URI suggests available ones. `skills/get` returns the manifest and `resources/read`
 returns the file text.
 
-Bundled router skills: `atomic-router` (this guide), `atomic-router-plugins` (GitHub ids,
-default plugins, dynamic catalogs, dependencies/combo plugins, local dev),
-`atomic-router-security` (caveats, risks, secrets, what leaves the machine) and
-`add-a-plugin` (build and install a provider module: contract 0.3.0, dynamic catalogs,
-`call-plugin`, conformance kit). Read `atomic-router-security` before sending email or
-uploading a resume; read `atomic-router-plugins` before installing/removing plugins; read
-`add-a-plugin` to write one.
+Bundled router skills: `atomic-router` (this guide), `atomic-router-plugins` (sources,
+registries, plugin updates, dynamic catalogs, dependencies/combo plugins, OAuth
+settings, local dev), `atomic-router-security` (caveats, risks, secrets, registry trust,
+OAuth tokens, what leaves the machine) and `add-a-plugin` (build and install a provider
+module: contract 0.4.0, `oauth-config`, dynamic catalogs, `call-plugin`, conformance
+kit). Read `atomic-router-security` before sending email or uploading a resume; read
+`atomic-router-plugins` before installing/removing plugins; read `add-a-plugin` to write
+one.
 
 ## Admin, records and costs
 
-Twenty-five admin operations, available as REST under `/api/v1/admin` (bearer token) and as MCP
+Thirty-nine admin operations, available as REST under `/api/v1/admin` (bearer token) and as MCP
 `admin_*` tools (no admin token; any key unless `[mcp] require_token = true`, then a
 configured data token) with the same JSON bodies and responses: `admin_plugins_list`,
 `admin_plugins_get`, `admin_plugins_install`, `admin_plugins_remove`,
@@ -246,11 +248,20 @@ configured data token) with the same JSON bodies and responses: `admin_plugins_l
 `admin_models_reset_price`; `admin_tools_list`, `admin_tools_search`,
 `admin_tools_set_price`, `admin_tools_reset_price`; `admin_records_list`,
 `admin_records_get`, `admin_connect_info`; `admin_update_info`, `admin_update_check`,
-`admin_update_apply`, `admin_update_ignore`; `admin_analytics_query`. Anonymous usage
-telemetry is design-only in v0.4.0 (no `admin_telemetry_*` ops). Lists are
+`admin_update_apply`, `admin_update_ignore`; `admin_analytics_query`; plugin updates
+`admin_plugins_updates`, `admin_plugins_updates_check`, `admin_plugins_update`,
+`admin_plugins_update_all`; registries `admin_registries_list|get|add|remove|sync|plugins`;
+OAuth `admin_plugin_oauth_start|status|complete|disconnect`. Anonymous usage
+telemetry is design-only in v0.5.0 (no `admin_telemetry_*` ops). Lists are
 `{"items": [...]}`; `SearchItem`
-carries `price` and `sort_price`; `Record` carries `media_output` and `entry`; errors are
-`{"error": {"code", "message", "details"?}}`.
+carries `price` and `sort_price`; `Record` carries `media_output` and `entry`; `Plugin`
+carries `update` (`PluginUpdate | null`); errors are
+`{"error": {"code", "message", "details"?}}` with `details.hint`/`example`/`docs` on
+fixable admin/MCP errors (D264). Install sources: GitHub release URL, `file:/abs/path.wasm`, aliases
+`github:<o>/<r>:<tag>:<asset>` and `/abs/path.wasm`, `registry:<id>` /
+`registry:<o>/<r>:<id>`, `…/releases/latest/download/<asset>` (pinned); tags exact;
+`replace` migrates an installed plugin (see the plugins skill). `oauth` settings are
+connected, never set by value.
 
 **Anything that can reach `/mcp` can call all `admin_*` tools** — treat `/mcp` as admin
 access (a LAN bind exposes it; `[mcp] require_token = true` gates it with a data token);
@@ -273,18 +284,16 @@ unset). `reveal=true` returns the plaintext value only:
   over MCP is ignored and the value stays `"••••"`.
 
 **Records, costs and budgets.** Every model/tool invocation is recorded: one `requests`
-row plus `request_attempts` rows per failover attempt, model round, tool run and nested
-`call-plugin` call (dependency plugin id and cost). `admin_records_list` filters by model,
+row plus `request_attempts` per failover attempt, model round, tool run and nested
+`call-plugin` (dependency plugin id and cost). `admin_records_list` filters by model,
 alias, plugin, kind and status, returns counts by model/alias/plugin plus remaining
-budget, and REST `?format=csv` (or `Accept: text/csv`) exports them; record detail shows
-`media_output` and the estimated `prompt_breakdown` (router instruction / merged tools /
-client). Prices are editable per model/tool (`admin_*_set_price`, reset to plugin default);
-`[limits] budget_usd`/`budget_period` rejects billable requests with 429 `budget_exceeded`
-before upstream (after validating the model) and caps MCP catalog `tools/call` entries
-(tool error `budget_exceeded`, D215); stored error text is sanitized and capped at 200
-chars (D227). `[tools] merge = "matching"` (default:
-whole request words ≥ 3 chars, stopwords dropped) with `merge_max = 32` bounds the catalog
-tools merged into chat requests; the count added is `X-Atomic-Router-Merged-Tools`.
+budget, and REST `?format=csv` exports them; record detail shows `media_output` and the
+estimated `prompt_breakdown`. Prices are editable per model/tool (`admin_*_set_price`);
+`[limits] budget_usd`/`budget_period` rejects billable requests with 429
+`budget_exceeded` before upstream (after validating the model) and caps MCP catalog
+`tools/call` entries (tool error `budget_exceeded`, D215); stored error text is sanitized
+and capped at 200 chars (D227). `[tools] merge = "matching"` with `merge_max = 32` bounds
+the catalog tools merged into chat requests; the count is `X-Atomic-Router-Merged-Tools`.
 
 **Health, metrics, exposure.** `GET /healthz` and `GET /readyz` work without a key on
 every listener; `GET /metrics` (Prometheus text, aggregate counters, no secrets) is on
@@ -312,6 +321,21 @@ unchanged; `0` disables, max 30 days. A descriptor model/manifest may set `timeo
 (`0` = none); with `allow_request_override = true` the `x-atomic-router-{timeout,
 first-event,idle,keepalive}-ms` headers apply. `details.deadline` names the key.
 
+**Plugin updates, scale, OAuth (D265–D272).** `admin_plugins_updates` lists offered
+updates (registry index = source; `github:` → `/releases/latest`; `local:` never);
+`admin_plugins_updates_check` checks now; `admin_plugins_update` /
+`admin_plugins_update_all` apply manually (settings, prices, `/data` survive).
+`[update] plugin_check_interval_s` = 21600 (0 = manual; `enabled = false` disables).
+`[registries] default` = `github:aimlapi/atomic-router-plugins` (add more with
+`admin_registries_add`). `[limits]` bounds the wasm/component LRUs and the Wasmtime
+precompiled cache (`<managed_dir>/cache/wasmtime`); boot is lazy from descriptor
+snapshots; `/metrics` has cache/pool gauges. An `oauth` setting is always `null`; connect
+with `admin_plugin_oauth_start`, the UI OAuth control, or `atomic-router auth <plugin>`
+(discovery, DCR, PKCE S256, state/`iss`, `GET /oauth/callback` on the admin listener,
+refresh with rotation, revocation). `ATOMIC_ROUTER_NO_BROWSER=1` never opens a browser —
+paste the redirect URL into `admin_plugin_oauth_complete`; `admin_plugin_oauth_status`
+never returns tokens.
+
 **Updates and analytics (D247, D251); telemetry is planned (D250, D255).** `admin_update_info` reports the
 update state (`status`, `latest`, `staged`, `ignored_version`); `admin_update_check`
 checks now, `admin_update_apply` restarts into a staged update (202; exit 75 under the
@@ -319,9 +343,9 @@ service, `execv` in the foreground), `admin_update_ignore {version}` skips a ver
 While an update is known, `search_tool` and `admin_connect_info` JSON carry `update
 {available, current_version, version, staged, release_url, admin_url}` and successful
 `tools/call` results carry `_meta["io.atomic-router/update"]`. **No telemetry is sent in
-v0.4.0** (design-only, D255): the planned one-per-day anonymous snapshot
+v0.5.0** (design-only, D255): the planned one-per-day anonymous snapshot
 (`atomic_router.usage/1`) will go to a first-party collector with a public write-only
-token (`atomic-router telemetry …` CLI is planned — no such subcommand exists in v0.4.0),
+token (`atomic-router telemetry …` CLI is planned — no such subcommand exists in v0.5.0),
 opt out with `DO_NOT_TRACK=1` / `[telemetry] enabled = false`; `docs/privacy.md` is the
 plan. `admin_analytics_query` (REST `GET /api/v1/admin/analytics`,
 `?format=csv`) aggregates tokens, cost, latency and errors over a UTC range: `source`

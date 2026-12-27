@@ -30,8 +30,8 @@ The JSON Schema 2020-12 contract is `registry.schema.json` in the registry repo.
       "contract": "0.4.0",
       "min_router_version": "0.5.0",
       "asset": "atomic_router_provider_openrouter.wasm",
-      "sha256": "3f0c1e9b2a7d4c8e5f60112233445566778899aabbccddeeff00112233445566",
-      "size_bytes": 512345,
+      "sha256": "279ee44a580a8bf60d2b8c48c8c2be395abf91a7353d746e054cda5551e8900c",
+      "size_bytes": 503891,
       "dependencies": []
     }
   ]
@@ -57,18 +57,37 @@ The JSON Schema 2020-12 contract is `registry.schema.json` in the registry repo.
 | `dependencies` | optional ≤ 16 plugin ids, each present in the same index |
 
 Install gates: the entry's `contract` must equal the host provider contract
-version (`0.3.0` for router v0.4.x) and `min_router_version` must be ≤ the
-running router version; otherwise the install is a 409 `conflict`.
+version (`0.4.0` for router v0.5.x) and `min_router_version` must be ≤ the
+running router version; otherwise the install is a 409 `conflict`
+(`contract_incompatible` / `router_version_too_old`). The same gates apply to
+update offers (`Plugin.update` carries `compatible` and `incompatibility`).
 
 ## Publishing a registry
 
-1. Build the provider `.wasm` assets and publish them as GitHub release assets
-   under an exact tag (`vX.Y.Z`).
-2. Generate `registry.json` with `registry-gen` (in the plugins repo): every
-   entry carries the asset's `sha256` and optional `size_bytes`.
-3. Commit `registry.json` to the default branch after the release assets exist.
-   Tags are immutable; an older index stays readable at `raw/<tag>/registry.json`
-   and the router always reads `raw/HEAD/registry.json`.
+The default `aimlapi/atomic-router-plugins` repository is the reference implementation
+(its `AGENTS.md` and `RELEASING.md` document the full checklist):
+
+1. Build the provider `.wasm` assets
+   (`atomic_router_provider_<id>.wasm`, one per crate) and publish them as GitHub
+   release assets under an exact immutable tag (`vX.Y.Z`), together with a
+   `SHA256SUMS`. Give each crate `[package.metadata.atomic-router]` (`display_name`,
+   `description`, `category`, `tags`, optional `dependencies` ids) and the workspace
+   `[workspace.metadata.atomic-router] contract = "0.4.0"`, `min_router_version = "0.5.0"`.
+2. Generate `registry.json` with `registry-gen --tag vX.Y.Z --wasm-dir <dir> --out
+   registry.json` (in the plugins repo): it reads `cargo metadata`, requires the
+   matching `atomic_router_provider_<id>.wasm`, derives `id`, and records the asset's
+   `sha256` and `size_bytes`. `registry-gen --validate registry.json` and
+   `registry.schema.json` (JSON Schema 2020-12) check the same schema-1 rules the router
+   enforces.
+3. Release-workflow order: upload the `.wasm` assets first (optional minisign
+   `SHA256SUMS.minisig`), then regenerate `registry.json` against the uploaded files,
+   assert every entry's `version`/`sha256`/`size_bytes`, and commit `registry.json` to
+   the default branch (`registry: vX.Y.Z`). Tags are immutable: an index committed earlier
+   keeps listing its tag, and the router reads `raw/HEAD/registry.json` (or a pinned
+   `raw/<tag>/registry.json` via `ATOMIC_ROUTER_GITHUB_BASE_URL` in tests).
+4. CI in the registry repo: fmt, clippy, tests, wasm builds, `registry-gen --check`,
+   schema validation, a WIT drift diff against the router `wit/provider.wit` at the
+   pinned router tag, conformance on every wasm.
 
 ## Install sources
 
@@ -130,7 +149,9 @@ registry becomes `state: "removed"` and boot never re-seeds it. Adding a
   keep working offline from the cache until a first successful sync).
 - `[registries] sync_interval_s` (default `21600`, `0` = manual) drives the
   background sync loop (checked every 60 s); `[timeouts] registry_sync_ms`
-  (default `15000`, `1000..=120000`) bounds one index fetch.
+  (default `15000`, `1000..=120000`) bounds one index fetch. `admin_registries_sync`
+  forces a sync now; a never-synced registry installed from cache-less offline state
+  answers 502 `install_failed` `stage = "registry"`.
 - Trust is the GitHub owner plus the per-entry `sha256` verified before install;
   registry indexes are not minisign-signed in v1 (see Q89 in
   `spec/open-questions.md`).

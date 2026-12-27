@@ -13,7 +13,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `[mcp] require_token = true` (it requires non-empty `[auth] data_tokens`, else boot
   config error `mcp.require_token`) also requires one of those tokens on **every** `/mcp`
   request, `initialize` included (401 `unauthorized` otherwise); a matching token still
-  grants all 25 `admin_*` tools and the same token list is the data-plane scope. Only the
+  grants all 39 `admin_*` tools and the same token list is the data-plane scope. Only the
   admin REST plane (`:8789/api/v1/admin`) requires the bearer token from
   `<managed_dir>/admin.token` (0600, rotate live with `atomic-router rotate-admin-token`;
   re-read per request, missing/unreadable/malformed fails closed with 401 + WARN, D222).
@@ -32,7 +32,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   allowed_hosts` and `[system_prompt] mcp_url` (the URL agents use on a wildcard bind; the
   derived URL maps `0.0.0.0`/`::` to loopback). `[limits] rate_limit_rpm` and `[cors]
   allowed_origins` apply to both the data plane and `/mcp` (D226). **A LAN MCP bind (`0.0.0.0:8788`)
-  without `require_token` exposes all 25 admin tools to the network.** `connect` and the Connect
+  without `require_token` exposes all 39 admin tools to the network.** `connect` and the Connect
   page fall back to configured URLs when the router is down; that is display only.
 - **Private state and backups.** Secrets live in `~/.atomic-router/router.sqlite3` (+
   `-wal`/`-shm`) — no encryption at rest. The router sets `umask(0o077)`; dirs
@@ -49,8 +49,16 @@ description: atomic-router caveats and risks — client key rule (any key unless
   and writes stdout/stderr to `~/.atomic-router/logs/` (0700 dir, 0600 files; admin op
   audit lines, no secret values). `curl … | sh` runs a remote script: pin
   `ATOMIC_ROUTER_VERSION` or read `install.sh` first (it verifies `SHA256SUMS`).
-- **Plugins are unsigned.** The trust anchor is the GitHub tag you install; sha256 is
-  recorded and shown by `admin_plugins_get`. A plugin runs sandboxed: default-deny WASI
+- **Plugins are unsigned; registry installs verify sha256 (D261, D263).** The trust anchor
+  is the GitHub tag (direct install) or the registry's GitHub owner; registry entries pin
+  the asset's `sha256` (and optional `size_bytes`), verified before install; the index
+  is not minisign-signed in v1 (Q89), is fetched only from the `github.com` /
+  `raw.githubusercontent.com` origins (≤ 1 MiB, schema 1, ≤ 256 entries), and
+  `ATOMIC_ROUTER_GITHUB_TOKEN` is sent to those origins only (private registries). Direct
+  installs record the sha256, shown by `admin_plugins_get`. Plugin updates (ops 26–29,
+  `[update] plugin_check_interval_s` 6 h, `enabled = false` disables) are manual-apply,
+  contract-gated (`0.4.0` exact + `min_router_version`), verify the same sha256 and keep
+  the previous plugin on a mismatch. A plugin runs sandboxed: default-deny WASI
   with one preopen `/data` (its own directory), no env/stdio/sockets, outbound HTTP/WS only
   to the descriptor's `hosts` (a bare `host[:port]` matches any scheme and any port unless
   one is given; `http://`/`https://`/`ws://`/`wss://host[:port]` requires that scheme,
@@ -67,8 +75,11 @@ description: atomic-router caveats and risks — client key rule (any key unless
     `consent_upload: true`) to `api.hirebase.org`. On a Free plan (0 resume embeds) a text
     resume parses locally (`parsed_locally: true`), a file returns `embed_failed` with the
     top-up portal.
-  - `atomic-mail`: email content and attachments (≤ 1 MB, ≤ 50 recipients) to
-    `mcp.atomicmail.ai`. **Sending is an external side effect:** never call `send_email`,
+  - `atomic-mail` / `atomic-mail-agentic`: email content and attachments (≤ 1 MB, ≤ 50
+    recipients) to `mcp.atomicmail.ai` (agentic uses OAuth: the host injects the access
+    token as `get_setting("oauth")`, sends it as `Authorization: Bearer` to that host
+    only; tokens live in `router.sqlite3` 0600, never in settings/responses/records/logs;
+    missing or `needs_reauth` → reconnect). **Sending is an external side effect:** never call `send_email`,
     `reply_to_message` or `send_invite` without showing the user the exact recipient,
     subject, body and attachment and getting explicit confirmation. The `jobs` combo
     enforces this with `confirm: true` plus the preview's `preview_hash` (content-bound,
@@ -100,9 +111,19 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `X-Atomic-Router-Merged-Tools` reports the count added; `all` without `merge_max` can
   flood chat prompts.
 - **Local scale.** One developer's machine, one SQLite file, instance pool 64
-  (16 GiB memory ceiling), `max_realtime_sessions` 16, 30-day record retention.
+  (16 GiB memory ceiling), `max_realtime_sessions` 16, 30-day record retention; bounded
+  wasm/component LRU caches (`[limits]`), Wasmtime precompiled cache under
+  `<managed_dir>/cache/wasmtime` (inside the 0700 tree, built from verified module
+  sha256; backups may omit), lazy boot from descriptor snapshots (D267–D269).
 - Full threat model: `spec/security.md` in the repository; keys: `docs/keys-needed.md`.
 
+- **OAuth (D271, D272).** PKCE S256 only, single-use `state`, `iss` validation (RFC
+  9207), loopback callback `GET /oauth/callback` on the admin listener (no bearer,
+  state-bound, HTML only, never token material), `https` endpoints (loopback `http`
+  allowed for tests), no redirects, 15 s timeout, 256 KiB body cap, single-flight refresh
+  with rotation persisted, best-effort revocation on disconnect. MCP
+  `admin_plugin_oauth_start` with `open_browser` may open a browser on the operator's
+  machine; step-up `insufficient_scope` surfaces as a reconnect (Q90).
 - **Self-update trust (D247).** The binary updater verifies an Ed25519 minisign
   signature over `SHA256SUMS` with the built-in public key and the trusted comment
   `atomic-router <tag>`, then the asset SHA-256, the GitHub asset digest when present and
@@ -110,7 +131,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `ATOMIC_ROUTER_GITHUB_TOKEN` goes only to GitHub origins and is never logged or
   returned; update state lives in `updates/` (0700/0600, binaries 0755). Do not apply an
   update from an agent without the user's consent; the Admin UI banner is the primary path.
-- **Telemetry (planned, D250/D255).** **v0.4.0 sends nothing** — design-only. The plan:
+- **Telemetry (planned, D250/D255).** **v0.5.0 sends nothing** — design-only. The plan:
   one opt-out anonymous `atomic_router.daily` snapshot per install per 24 h (version,
   OS/arch, counters; no prompts, keys, model names or file paths; random install id),
   <= 2 KiB to a first-party collector (`https://api.aimlapi.com/v1/oss/telemetry`) with

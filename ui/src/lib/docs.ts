@@ -1,8 +1,7 @@
 // One map of every documentation link the admin UI renders (D277).
 // Targets are `https://github.com/aimlapi/atomic-router/blob/main/<path>#<anchor>`;
 // `docs.test.ts` checks every anchor against the local docs headings (GitHub slug rules)
-// and fails on a mismatch. Entries marked `pending` are anchors the v0.5 docs truth pass
-// adds during integration (see the S7 report for the full list).
+// and fails on a mismatch.
 
 export const REPO_BLOB = 'https://github.com/aimlapi/atomic-router/blob/main/';
 export const DOCS_BASE = `${REPO_BLOB}docs/`;
@@ -24,9 +23,9 @@ export interface DocLinkDef {
   file: DocFile | RepoDoc;
   anchor?: string;
   label: string;
-  /** Anchor (or whole file) is added by the integration docs pass; either state passes. */
-  pending?: true;
 }
+
+/** Anchor guard: every non-anchor entry (whole file) is checked for existence by path only. */
 
 export const DOCS_LINKS = {
   // docs/usage.md — existing sections
@@ -46,36 +45,35 @@ export const DOCS_LINKS = {
   analytics: { file: 'usage', anchor: '15-usage-analytics', label: 'Analytics' },
   telemetry: { file: 'usage', anchor: '16-telemetry-planned-d255', label: 'Telemetry' },
   // docs/usage.md — v0.5 additions (integration)
-  pluginUpdates: { file: 'usage', anchor: 'plugin-updates', label: 'Plugin updates', pending: true },
-  oauth: { file: 'usage', anchor: '17-oauth-connections', label: 'OAuth connections', pending: true },
-  claudeCode: { file: 'usage', anchor: 'claude-code', label: 'Claude Code guide', pending: true },
-  codex: { file: 'usage', anchor: 'codex', label: 'Codex guide', pending: true },
-  cursor: { file: 'usage', anchor: 'cursor', label: 'Cursor guide', pending: true },
-  opencode: { file: 'usage', anchor: 'opencode', label: 'OpenCode guide', pending: true },
-  hermes: { file: 'usage', anchor: 'hermes', label: 'Hermes guide', pending: true },
-  pi: { file: 'usage', anchor: 'pi', label: 'Pi guide', pending: true },
-  freehand: { file: 'usage', anchor: 'freehand', label: 'Freehand guide', pending: true },
-  openaiSdk: { file: 'usage', anchor: 'openai-sdk', label: 'OpenAI SDK guide', pending: true },
-  genericMcp: { file: 'usage', anchor: 'generic-mcp', label: 'MCP guide', pending: true },
+  pluginUpdates: { file: 'usage', anchor: 'plugin-updates', label: 'Plugin updates' },
+  oauth: { file: 'usage', anchor: '17-oauth-connections', label: 'OAuth connections' },
+  claudeCode: { file: 'usage', anchor: 'claude-code', label: 'Claude Code guide' },
+  codex: { file: 'usage', anchor: 'codex', label: 'Codex guide' },
+  cursor: { file: 'usage', anchor: 'cursor', label: 'Cursor guide' },
+  opencode: { file: 'usage', anchor: 'opencode', label: 'OpenCode guide' },
+  hermes: { file: 'usage', anchor: 'hermes', label: 'Hermes guide' },
+  pi: { file: 'usage', anchor: 'pi', label: 'Pi guide' },
+  freehand: { file: 'usage', anchor: 'freehand', label: 'Freehand guide' },
+  openaiSdk: { file: 'usage', anchor: 'openai-sdk', label: 'OpenAI SDK guide' },
+  genericMcp: { file: 'usage', anchor: 'generic-mcp', label: 'MCP guide' },
 
   // docs/plugins.md
-  plugins: { file: 'plugins', anchor: 'the-plugins', label: 'What is a plugin?', pending: true },
-  pluginsShipped: { file: 'plugins', anchor: 'the-eight-shipped-plugins', label: 'Shipped plugins' },
+  plugins: { file: 'plugins', anchor: 'the-plugins', label: 'What is a plugin?' },
   installUpdateRemove: { file: 'plugins', anchor: 'install-update-remove', label: 'Install & sources' },
   settingsKeys: { file: 'plugins', anchor: 'settings-and-keys', label: 'Settings & keys' },
   catalogs: { file: 'plugins', anchor: 'dynamic-catalogs-and-sync', label: 'Dynamic catalogs & sync' },
   dependencies: { file: 'plugins', anchor: 'dependencies-and-combo-plugins', label: 'Dependencies' },
   writePlugin: { file: 'plugins', anchor: 'write-your-own-plugin', label: 'Write a plugin' },
-  registries: { file: 'plugins', anchor: 'registries', label: 'Registries', pending: true },
-  oauthSettings: { file: 'plugins', anchor: 'oauth-settings', label: 'OAuth settings', pending: true },
+  registries: { file: 'plugins', anchor: 'registries', label: 'Registries' },
+  oauthSettings: { file: 'plugins', anchor: 'oauth-settings', label: 'OAuth settings' },
   pluginsCaveats: { file: 'plugins', anchor: 'caveats', label: 'Trust & sandbox' },
 
   // docs/registry.md (new in v0.5)
-  registryIndexSchema: { file: 'registry', anchor: 'registry-index-schema', label: 'Index schema', pending: true },
-  publishingRegistry: { file: 'registry', anchor: 'publishing-a-registry', label: 'Publishing a registry', pending: true },
-  installSources: { file: 'registry', anchor: 'install-sources', label: 'Install sources', pending: true },
-  registryAdminOps: { file: 'registry', anchor: 'admin-ops', label: 'Registry admin ops', pending: true },
-  registryTrust: { file: 'registry', anchor: 'caching-offline-and-trust', label: 'Trust & offline', pending: true },
+  registryIndexSchema: { file: 'registry', anchor: 'registry-index-schema', label: 'Index schema' },
+  publishingRegistry: { file: 'registry', anchor: 'publishing-a-registry', label: 'Publishing a registry' },
+  installSources: { file: 'registry', anchor: 'install-sources', label: 'Install sources' },
+  registryAdminOps: { file: 'registry', anchor: 'admin-ops', label: 'Registry admin ops' },
+  registryTrust: { file: 'registry', anchor: 'caching-offline-and-trust', label: 'Trust & offline' },
 
   // docs/self-hosting.md
   ports: { file: 'self-hosting', anchor: 'ports-fallback-and-the-readiness-line', label: 'Ports & readiness' },

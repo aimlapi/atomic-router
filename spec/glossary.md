@@ -29,15 +29,15 @@ early ADRs (which are append-only).
 | **Request record** | One `requests` row per client operation that reaches a provider or runs a catalog tool, with `request_attempts` rows per attempt (D68) — including one row per nested `call-plugin` invocation (D148); chat rows carry the prompt breakdown, budget rejections are 0-attempt 429 `budget_exceeded` rows, media invocations carry `media_output` (D140, D141, D143). |
 | **Media output** | `requests.media_output`: the JSON array of media URLs/metadata returned by a media invocation (MCP `tools/call` on a media entry, `POST /v1/images/generations`, media entries in the chat tool loop; up to 8 items, URL ≤ 2,048 chars), shown in the admin UI record detail (D143). |
 | **Request id** | `requests.id`, UUIDv7, also the `X-Request-Id` response header (D54, D68). |
-| **Setting** | A value a module declares (`string`, `secret`, `bool`, `number`, `url`) and reads with the host `get-setting` call; secret settings are API keys (D73). |
-| **Managed directory** | `~/.atomic-router` — config, database, admin token, `run.json`, `updates/` (update state and staged binary), plugin modules, plugin data dirs, `logs/`, reserved `models/` (empty in v1); the planned usage telemetry `telemetry.json` is not in v0.4.0 (D255); dirs 0700, files 0600 (D71, D199, D247). |
+| **Setting** | A value a module declares (`string`, `secret`, `bool`, `number`, `url`, `oauth`) and reads with the host `get-setting` call; secret settings are API keys (D73); an `oauth` setting's operator value is always `null` and the host injects the current access token (D270). |
+| **Managed directory** | `~/.atomic-router` — config, database, admin token, `run.json`, `updates/` (update state and staged binary), `cache/wasmtime` (Wasmtime precompiled cache, D267), plugin modules, plugin data dirs, `logs/`, reserved `models/` (empty in v1); the planned usage telemetry `telemetry.json` is not in v0.5.0 (D255); dirs 0700, files 0600 (D71, D199, D247). |
 | **Plugin data directory** | `plugins/<slug>/data/`, the single WASI preopen (`/data`) a module sees (D48, D57); holds a plugin's private state, including its catalog snapshot when it syncs (D147). |
 | **Slug** | Directory-safe plugin key: `github_<org>_<repo>__<asset>` or `local_<stem>` (D77). |
 | **Entry** (opaque) | A tool or media model row in `entries`, addressed by its registered MCP name; invoked with `entry = manifest.name` (D90). |
-| **Admin operation** | One of the 25 annotated Rust functions that generate an `/api/v1/admin` route and an `admin_*` MCP tool (D37, D63): 20 configuration/records ops, 4 update ops and 1 analytics op (D247, D251); three telemetry ops are planned (D255). |
-| **Admin UI** | The embedded SolidJS + Tailwind SPA (`ui/dist`, crate `atomic-router-admin-ui`) served on the admin listener outside `/api/v1/admin`; covers all 25 admin operations (D131, D132, D190), a Connect page with copy-paste Freehand commands, the MCP-is-admin warning and the required-mode `<your data_token>` placeholder (D191, D209), a static help map for the eight shipped plugins, records entry names, a first-run checklist and login token guidance (D210), and shows plugin dependencies/missing state and sync status (D147, D148). |
+| **Admin operation** | One of the 39 annotated Rust functions that generate an `/api/v1/admin` route and an `admin_*` MCP tool (D37, D63): 20 configuration/records ops, 4 update ops, 1 analytics op, 4 plugin-update ops (D265, D266), 6 registry ops (D261) and 4 OAuth ops (D271, D272); three telemetry ops are planned (D255). |
+| **Admin UI** | The embedded SolidJS + Tailwind SPA (`ui/dist`, crate `atomic-router-admin-ui`) served on the admin listener outside `/api/v1/admin`; covers all 39 admin operations (D131, D132, D190), a Connect page with one tab per client (`?client=` deep links) and the MCP-is-admin warning (D191, D209, D275), instance-only Settings with the update card, plugin settings per plugin (`/plugins/:id?tab=settings`), a static help map, records entry names, a first-run checklist and login token guidance (D210), plugin dependencies/missing state and sync status (D147, D148), registry discovery/updates/OAuth controls (D261, D266, D272), root-portaled popovers (D276) and a docs-link map guarded by `docs.test.ts` (D277). |
 | **Router error** | The closed `RouterError` kinds (`code` = kind, provider errors excepted) and per-listener envelopes (D67, D81). |
-| **WIT** | WebAssembly Interface Types — the component-model interface definition language the provider contract is written in (D57); package `atomic-router:provider@0.4.0` since D257 (0.2.0 in D147–D256). |
+| **WIT** | WebAssembly Interface Types — the component-model interface definition language the provider contract is written in (D57); package `atomic-router:provider@0.4.0` since D270 (0.3.0 in D257–D269, 0.2.0 in D147–D256). |
 | **WASI** | WebAssembly System Interface — capability-based host APIs; default-deny, one filesystem preopen (`/data`), outbound HTTP only via the host `http-fetch` call (D31, D57, D85). |
 | **FTS5 / BM25** | SQLite's full-text virtual table and its ranking function; the whole of v1 `search_tool` (D70). |
 | **SEP-2640** | The MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read` on `skill://…` URIs (D41). |
@@ -63,27 +63,24 @@ early ADRs (which are append-only).
 | **Update task** | The background self-update loop (`crates/update`): GitHub release check (stable web redirect / prerelease REST + ETag), signed staged binary, apply/restart (exit 75 under a service supervisor, `execv` in the foreground), crash-loop guard, default-plugin refresh (D247). |
 | **Staged update** | A verified release binary in `<managed_dir>/updates/<version>/` (minisign-verified `SHA256SUMS`, SHA-256, `--version` check) waiting for an explicit `admin_update_apply` / UI **Restart & update** (D247). |
 | **`UpdateInfo`** | The admin op response of `admin_update_info` / `admin_update_check` / `admin_update_ignore`: `current_version`, `status`, `latest`, `staged`, `download`, `ignored_version`, `last_error`, ... (D247; `spec/data-shapes.md` section 6). |
-| **Telemetry snapshot** | Planned anonymous `atomic_router.daily` event (schema `atomic_router.usage/1`): allowlist payload <= 2 KiB, one per install per 24 h, first-party collector with `json` default; design-only in v0.4.0 (nothing is sent; D250, D255; `docs/privacy.md`). |
+| **Telemetry snapshot** | Planned anonymous `atomic_router.daily` event (schema `atomic_router.usage/1`): allowlist payload <= 2 KiB, one per install per 24 h, first-party collector with `json` default; design-only in v0.5.0 (nothing is sent; D250, D255; `docs/privacy.md`). |
 | **Usage rollup** | One of the two hourly aggregate tables (`analytics_requests_hourly`, `analytics_attempts_hourly`, migration 0005) upserted in the request-insert transaction and read by the analytics op (D251). |
 | **Analytics op** | `admin_analytics_query` / `GET /api/v1/admin/analytics`: the structured (whitelisted dimensions/metrics/filters, no raw SQL) usage query over the rollups, with CSV export and opt-in percentiles (D251). |
 | **Descriptor snapshot** | The canonical `descriptor_json` + `descriptor_hash` persisted in `plugins` (migration 0010); trusted on boot when the hash, the module sha256 and the contract match, so readiness skips `describe()` and restores the catalog without compiling wasm (D268). |
 | **Component cache** | Bounded count + byte LRU of compiled components (`Arc<Compiled>`, eviction-safe because `InstancePre` keeps the component alive) in `provider-host/src/pool.rs` (D267). |
 | **Precompiled cache** | Wasmtime's on-disk compiled-artifact cache under `<managed_dir>/cache/wasmtime` (`precompiled_cache`, soft limit `precompiled_cache_mib`) (D267, D269). |
 | **Descriptor sweep** | Background pass (`descriptor_sweep_interval_s`, bounded by `catalog_sync_concurrency`) describing active plugins whose descriptor snapshot is missing/stale (D268). |
+| **Registry** | A GitHub repository whose default branch holds a `registry.json` index (schema 1) and whose releases hold the `.wasm` assets it lists (D261); identity `github:<owner>/<repo>`; the default is `github:aimlapi/atomic-router-plugins`. |
+| **Registry index** | The `registry.json` file (schema 1, ≤ 1 MiB, ≤ 256 entries) fetched with `If-None-Match` from `{github base}/<owner>/<repo>/raw/HEAD/registry.json`, cached in `registries.index_json` with its ETag and `index_sha256` (D261). |
+| **Registry plugin id** | The index entry's `id` (`^[a-z0-9][a-z0-9_]{0,31}$`, equal to the asset's short name); the target of `registry:<id>` / `registry:<owner>/<repo>:<id>` and the `dependencies` ids inside an index (D261, D263). |
+| **`replace`** | The optional field on `admin_plugins_install` that migrates an existing install (a different key, same short name): after success the old row is removed and its operator setting values, operator prices and `/data` directory move to the new key (D261). |
+| **Plugin update** | A newer version of an installed registry/`github:` plugin offered from the registry index or the GitHub `/releases/latest` fallback, when it is newer, contract-compatible (exact `0.4.0`) and `min_router_version <= current`; manual apply via ops 26–29, settings/prices/`/data` preserved (D265, D266). |
+| **Update-all** | `admin_plugins_update_all`: applies every compatible plugin update dependency-first, returns `PluginUpdateAllResult` with per-plugin outcomes; incompatible plugins are skipped, a failure continues (D266). |
+| **Contract 0.4.0** | Provider contract `atomic-router:provider@0.4.0` (D270): `setting-kind oauth`, `oauth-flow`, `oauth-client-auth`, `oauth-config`, `descriptor.oauth`; 0.3.0 wasms are `incompatible`; the WIT text is identical to `wit/provider.wit` and to the plugins repo's vendored `wit/` at v0.1.0. |
+| **OAuth setting** | A plugin setting of kind `oauth`; its operator value is always `null`, and the host injects the current access token into the settings snapshot (`get_setting("oauth")`). D270, D272. |
+| **oauth-config** | The descriptor `oauth` record (contract 0.4.0): setting name, flow, scopes, resource, endpoints, client id/auth, redirect override, extra authorize params. D270. |
+| **OAuth flow** | One pending authorization (authorization-code, device-code or client-credentials) recorded in `oauth_flows` with its `state`, PKCE verifier, endpoints and expiry. D271. |
+| **Grant** | One stored connection in `oauth_grants`: client registration, tokens, expiry, scope, status (`connected` | `needs_reauth`). D271. |
+| **Device code** | RFC 8628 flow: `user_code` + verification URI, lazy token-endpoint polling from `status`. D271. |
+| **Paste redirect** | Completing an authorization-code flow by pasting the full redirect URL into `admin_plugin_oauth_complete` (SSH / another machine). D271, D272. |
 
-
-- **OAuth setting** — a plugin setting of kind `oauth`; its operator value is always
-  `null`, and the host injects the current access token into the settings snapshot
-  (`get_setting("oauth")`). D270, D272.
-- **oauth-config** — the descriptor `oauth` record (contract 0.4.0): setting name, flow,
-  scopes, resource, endpoints, client id/auth, redirect override, extra authorize params.
-  D270.
-- **OAuth flow** — one pending authorization (authorization-code, device-code or
-  client-credentials) recorded in `oauth_flows` with its `state`, PKCE verifier, endpoints
-  and expiry. D271.
-- **Grant** — one stored connection in `oauth_grants`: client registration, tokens,
-  expiry, scope, status (`connected` | `needs_reauth`). D271.
-- **Device code** — RFC 8628 flow: `user_code` + verification URI, lazy token-endpoint
-  polling from `status`. D271.
-- **Paste redirect** — completing an authorization-code flow by pasting the full redirect
-  URL into `admin_plugin_oauth_complete` (SSH / another machine). D271, D272.

@@ -40,8 +40,8 @@ flowchart TB
 ## Annotations
 
 - **Two faces to agents.** The standardized API listeners and the MCP server (D26, D27). The
-  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 25
-  router-admin tools with feature parity with the admin HTTP API (D63, D247, D251; anonymous usage telemetry is design-only in v0.4.0, D255),
+  MCP server exposes everything non-standard (media, tools), `search_tool` (FTS5, D70), the 39
+  router-admin tools with feature parity with the admin HTTP API (D63, D247, D251, D261, D266, D272; anonymous usage telemetry is design-only in v0.5.0, D255),
   Agent Skills over the MCP Skills extension (D41), and the `instructions` field pointing at
   them (D47). An available update is surfaced in `_meta["io.atomic-router/update"]` and the
   `search_tool` / `admin_connect_info` JSON only when it exists (D247).
@@ -73,18 +73,23 @@ flowchart TB
   CPU budget and a memory limit (D31, D57, D59). A plugin may declare dependencies on other
   plugins and call their entries/models through `call-plugin` (D148); catalogs are dynamic by
   default — a plugin's `sync()` writes a JSON snapshot under `/data` and `describe()` returns
-  it (D147). Eight providers ship as release assets; only the aimlapi plugin installs at boot
-  from `[plugins] default` (D152, D249).
+  it (D147). The `aimlapi` plugin ships in this repository and installs at boot from `[plugins]
+  default` (D152, D249); the other eight providers live in the default plugin registry
+  `github:aimlapi/atomic-router-plugins` (D260–D263, D273) and install from it. Plugin
+  updates come from the registry index or the GitHub `/releases/latest` fallback (D265,
+  D266); OAuth settings are host-managed by `crates/oauth` (D270–D272).
 - **The provider host is the only code that runs wasm.** Everything else talks to the host,
   not to modules.
 - **One SQLite database is the state and the settings** (D20, D24, D55): plugins, settings,
   models, entries, skills, aliases, requests, request_attempts, the FTS index and the two
-  hourly analytics rollups (D251). `store` is the only module that touches it; `control`,
+  hourly analytics rollups (D251), registries and plugin update state (D261, D265), OAuth
+  grants/flows/configs (D271) and the persisted descriptor snapshot (D268). `store` is the
+  only module that touches it; `control`,
   `telemetry` (append-only, incl. the rollup upserts) and `catalog` (derived) write through
   the single writer connection, and analytics reads use a dedicated read-only WAL reader.
   Self-update state (`updates/`) is a directory in the managed directory, written by the
   `update` task (D247); the planned usage telemetry state `telemetry.json` and task are
-  not in v0.4.0 (D255). All configuration is dynamic — changing a value hot-swaps it (D73); the
+  not in v0.5.0 (D255). All configuration is dynamic — changing a value hot-swaps it (D73); the
   boot settings file is the only configuration file and is read once at start (D33, D45,
   D71).
 - **Managed directory** `~/.atomic-router/` (D71, D196, D199, D247): `config.toml`,

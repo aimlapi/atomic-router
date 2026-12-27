@@ -4,7 +4,7 @@
 > 2026-12-27 to D1–D289. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) (generated index; entries in [`decisions/`](./decisions/)) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
-> closed (Q1–Q87).
+> closed (Q1–Q87; Q88–Q91 are open v0.5 follow-ups).
 
 ## 1. The one idea
 
@@ -42,7 +42,7 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
 - **Rust, one binary, local, one developer (D1, D10, D46).** Three loopback listeners — data
   plane, MCP plane, admin API — one SQLite database, one Wasmtime host; binding off
   loopback is allowed and warned, with opt-in data-plane tokens/CORS, MCP token auth
-  (`[mcp] require_token`, since a LAN MCP bind otherwise exposes all 25 admin tools), an
+  (`[mcp] require_token`, since a LAN MCP bind otherwise exposes all 39 admin tools), an
   MCP Host allowlist and live admin-token rotation for self-hosting (D135, D136, D211);
   the managed directory is private (0700 dirs, 0600 files, D199) with a documented backup
   set (D198). A busy port falls back to an OS-assigned port with the readiness line and
@@ -59,15 +59,33 @@ The normative detail lives in [`architecture.md`](./architecture.md); this is th
   in → single response out; the module owns the multi-step exchange; the manifest becomes
   the MCP tool definition under its composite name (D64).
 - **Provider modules are wasm components (D3, D23, D31, D40, D147, D148).** Installed from
-  a GitHub release asset (`github:org/repo:tag:asset`) or a local `.wasm` file; one
-  installed version per plugin; an install hook, a `sync()` that keeps the plugin's exposed
-  resource list current (snapshot in its private `/data`; dynamic by default, D147), and a
-  private data directory; strongly isolated in Wasmtime (default-deny WASI, host allowlist,
-  CPU budget, memory limit). Plugins compose: a plugin declares dependencies and calls
-  their entries/models through the host (`call-plugin`), so combo plugins sit above single
-  providers (D148, D151). The aimlapi plugin installs at boot from `[plugins] default`; the
-other shipped providers install by GitHub id on demand (D249)
-  and a one-liner `install.sh` (D152).
+  a GitHub release asset (`github:org/repo:tag:asset`, a release URL or `file:/abs/path.wasm`),
+  from a plugin registry (`registry:<id>`, D263) or a local `.wasm` file; one installed
+  version per plugin; an install hook, a `sync()` that keeps the plugin's exposed resource
+  list current (snapshot in its private `/data`; dynamic by default, D147), and a private
+  data directory; strongly isolated in Wasmtime (default-deny WASI, host allowlist, CPU
+  budget, memory limit). Plugins compose: a plugin declares dependencies and calls their
+  entries/models through the host (`call-plugin`), so combo plugins sit above single
+  providers (D148, D151). The aimlapi plugin ships in this repository and installs at boot
+  from `[plugins] default`; the other eight providers (openrouter, fal, monid, hirebase,
+  atomic-mail, atomic-mail-agentic, jev, jobs) live in the default registry repo
+  `aimlapi/atomic-router-plugins` (D260–D262, D273) and install on demand through the
+  registry, the Admin UI Discover tab or `[plugins] default`, plus a one-liner
+  `install.sh` (D152).
+- **A plugin ecosystem with a registry and auto-updates (D261, D265, D266).** A registry
+  is a GitHub repo with a `registry.json` index (schema 1) and release assets; entries
+  pin the asset's `sha256` and `size_bytes`, verified before install, and trust is the
+  GitHub owner (no minisign on the index in v1, Q89). Community registries can be added
+  with `admin_registries_*`; the default is `github:aimlapi/atomic-router-plugins`. The
+  router checks the index (one ETag conditional GET) and offers newer compatible
+  versions; updates are manual-apply, dependency-first and keep settings, operator prices
+  and `/data` (D265, D266).
+- **Host-managed OAuth (D270–D272).** A plugin can declare an `oauth` setting; the host —
+  not the plugin — runs discovery (RFC 9728/8414), dynamic client registration, PKCE S256
+  with `state`/`iss` checks, opens the browser, receives the loopback callback on the
+  admin listener, refreshes single-flight with rotation and injects the access token into
+  the plugin's settings snapshot (`get_setting("oauth")`). Tokens live in SQLite (0600)
+  and are never shown. `atomic-mail-agentic` is the first OAuth plugin (D273).
 - **Same-name models form a price-sorted fallback chain (D14, D18, D62).** Bare names; the
   catalog maps a (surface, name) to every plugin that serves it, cheapest `sort_price`
   first (plugin rate rules, operator-editable); fail over before the response starts;
@@ -89,7 +107,7 @@ other shipped providers install by GitHub id on demand (D249)
   boot settings file (D33, D45) holds only what start needs.
 - **The router edits itself (D27, D37, D63).** Each admin operation is one annotated Rust
   function generating both the REST route (`/api/v1/admin`, bearer token) and the MCP admin
-  tool — parity by construction; 25 operations in v1 (the 20th, `admin_connect_info` / `GET /api/v1/admin/connect`, prints client connection details, D190; ops 21–24 are the update surface and op 25 the usage analytics query, D247, D251; anonymous telemetry is design-only, D255). The router also keeps itself up to date from signed GitHub releases (D247) and can export its usage as a structured analytics query (D251). The same binary serves an embedded
+  tool — parity by construction; 39 operations (the 20th, `admin_connect_info` / `GET /api/v1/admin/connect`, prints client connection details, D190; ops 21–24 are the update surface, 25 the usage analytics query, D247, D251; 26–29 plugin updates, 30–35 registries, 36–39 OAuth, D261, D266, D272; anonymous telemetry is design-only, D255). The router also keeps itself up to date from signed GitHub releases (D247) and can export its usage as a structured analytics query (D251). The same binary serves an embedded
   SolidJS + Tailwind admin UI on the admin listener (D131, D132) — every admin operation
   is a page, and static assets need no token.
 - **Skills and pricing travel with plugins (D41, D47, D53, D62, D65, D153).** Agent Skills
@@ -97,6 +115,11 @@ other shipped providers install by GitHub id on demand (D249)
   (≤ 64 KiB, bundled and offline; D212, D238) and plugin-bundled workflow skills — with `instructions`
   pointing at them; a plugin declares its prices as rate rules over usage measures and the
   router computes cost from them.
+- **Scale to thousands of plugins (D267–D269).** Bounded in-memory LRU caches (wasm bytes,
+  compiled components), single-flight off-thread compilation, a Wasmtime on-disk
+  precompiled cache, lazy boot from persisted descriptor snapshots and due-time catalog
+  sync keep boot under two seconds and memory bounded at N = 1000 local plugins — a
+  3D-render-class media entry (`mesh_generate`, D278) rides the same media surface.
 - **Any agent, any supported protocol, any model (D52).** Translation is the point: Claude
   Code on Anthropic Messages can talk to DeepSeek through Switchyard.
 - **Docs live with the code (D51).** ADRs, a closed ledger, dated research, and layered

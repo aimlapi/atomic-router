@@ -2,9 +2,9 @@
 
 ## The promise
 
-**v0.4.0 sends nothing.** Anonymous usage telemetry is design-only in this release (D255):
+**v0.5.0 sends nothing.** Anonymous usage telemetry is design-only in this release (D255):
 there is no telemetry client, no default endpoint, no token, no state file and no admin
-op, so running v0.4.0 makes no outbound telemetry request of any kind. The planned
+op, so running v0.5.0 makes no outbound telemetry request of any kind. The planned
 design, its exact payload and its opt-out are documented here so the release that turns
 it on can be judged in advance.
 
@@ -15,7 +15,7 @@ plugin names or any user identifier, and it never sends anything during a reques
 
 What is planned with no client code and no personal data is the GitHub-native
 baseline described below — **planned, not yet shipped**: no snapshot file, workflow,
-discussion template or installer ping exists in the v0.4.0 repository or installer.
+discussion template or installer ping exists in the v0.5.0 repository or installer.
 
 ## Planned endpoint and token (D255)
 
@@ -32,7 +32,7 @@ discussion template or installer ping exists in the v0.4.0 repository or install
 - **Public write token** (`arw_…`): a public, write-only token, **not a secret** — it
   lives in the source/binary, can only write, is rotatable server-side and can be
   overridden with `[telemetry] key` or an env var. No token exists today and none is
-  baked in v0.4.0.
+  baked in v0.5.0.
 - **Server limits**: 8 KiB body cap, closed-schema allowlist parse, Event-Id dedupe for
   24 h, Cloudflare rate limit on the path, 202 empty body, 400-day retention. The source
   IP is seen by Cloudflare and the collector (as on any HTTPS request); it is discarded
@@ -117,8 +117,8 @@ last window only.
 ## Opt-out once shipped
 
 Any one of these stops collection and sending completely. The `atomic-router telemetry`
-CLI subcommands below are planned — no `telemetry` subcommand exists in v0.4.0 (the CLI
-has `rotate-admin-token`, `connect` and `service`):
+CLI subcommands below are planned — no `telemetry` subcommand exists in v0.5.0 (the CLI
+has `rotate-admin-token`, `connect`, `auth` and `service`):
 
 - `atomic-router telemetry off` (writes `[telemetry] enabled = false` in `config.toml`,
   preserving the rest of the file), or edit `[telemetry] enabled = false`;
@@ -164,7 +164,7 @@ read (none of this exists in the repository or installer yet):
 - a planned optional best-effort `install.sh` ping (a cursor request to the third-party
   Abacus counter, `abacus.jasoncameron.dev`, key `install-<version>-<os>-<arch>`),
   skipped with `DO_NOT_TRACK=1`, carrying no identifier; the counter operator sees the
-  request IP/User-Agent and has no DPA. `install.sh` makes no ping in v0.4.0; when
+  request IP/User-Agent and has no DPA. `install.sh` makes no ping in v0.5.0; when
   shipped it is removable with one env var and is not required by the binary.
 
 Download counts are requests, not unique installs or people (CI, mirrors and re-downloads
@@ -173,7 +173,7 @@ inflate them); they tell us version and platform adoption, not usage or errors.
 ## Retention and erasure (once shipped)
 
 The `atomic-router telemetry …` commands below are planned (no subcommand exists in
-v0.4.0).
+v0.5.0).
 
 - The collector keeps snapshots for **400 days**, then deletes them.
 - `atomic-router telemetry status` prints the current `install_id`; `telemetry rotate-id`

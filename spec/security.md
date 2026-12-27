@@ -1,4 +1,4 @@
-# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242, D245, D247, D248, D250, D251, D255, D256, D257)
+# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242, D245, D247, D248, D250, D251, D255, D256, D257, D261, D263–D274, D278, D288, D289)
 
 Local, single-developer machine (D10). Trust boundary: the loopback interface by default;
 a deliberate off-loopback bind is allowed and warned about (D136). Everything below is the
@@ -20,8 +20,10 @@ v1 posture, with what is accepted explicitly.
 | Dynamic catalog content | A compromised/changed provider list injects entries or prices | Catalogs go through the same descriptor validation (`shared::validate`: caps 8192 models/entries, 16 MiB descriptor, reserved names, `mcp_name` uniqueness); operator price edits survive refresh; a sync failure keeps the previous snapshot; `describe()`/`sync()` run in the plugin sandbox with its hosts allowlist (D147). |
 | Private repository token | `ATOMIC_ROUTER_GITHUB_TOKEN` sent to GitHub on install/fetch | Sent only to the configured GitHub base origin (`Authorization: Bearer`), dropped by reqwest on the cross-host redirect to the signed asset URL; never logged; error messages name the env var, not its value (D152). |
 | Supply chain | Wrong or swapped release asset | GitHub id pins `<org>/<repo>:<tag>:<asset>`; the wasm's sha256 is recorded at install and shown by `admin_plugins_get`; **no signature in v1** — trust anchor is the tag and the operator's choice (D31). Updating is naming a new tag. |
+| Supply chain: plugin registries and plugin updates | A malicious or tampered registry index/asset offers code; a registry owner turns hostile | Index fetched only over HTTPS from `{github base}/<owner>/<repo>/raw/HEAD/registry.json` (the `github.com` origin, or `raw.githubusercontent.com`; `ATOMIC_ROUTER_GITHUB_TOKEN` sent only to those origins, never to a foreign redirect host), body capped at 1 MiB and validated strictly (schema 1, ≤ 256 plugins, id/asset/sha256/dependency rules); every install/update verifies the index entry's `sha256` (and `size_bytes` when present) over the downloaded bytes before `describe`/install, and the exact provider contract `0.4.0` plus `min_router_version <= current` gate every install and update offer; the installed key is derived from the registry repo (`github:<owner>/<repo>:<asset>`) so `replace` can only migrate a different short name; trust is the GitHub owner + the sha256 in the index (no minisign on the index in v1, Q89); a registry sync failure keeps the last good cached index; `[update] enabled = false` disables plugin update checks and applies; updates are manual-apply only (ops 28–29) and preserve settings/prices/`/data` only after success (D261, D263, D265, D266). |
+| Supply chain: plugin registry publishing | A registry repo's own release | `registry-gen` derives the index from the built wasms (sha256 + size); the release workflow uploads the `.wasm` assets first, regenerates `registry.json` from the uploaded files and commits it to the default branch; tags are immutable; the plugins repo pins the router WIT with a CI drift diff (D262). |
 | Supply chain: the router binary update | Tampered release asset, replayed old release, swapped `SHA256SUMS` | The self-updater verifies an Ed25519 minisign signature over `SHA256SUMS` with the built-in public key and requires the trusted comment `atomic-router <tag>` (binds the tag — no downgrade/replay), then the asset SHA-256 from `SHA256SUMS`, the GitHub asset `digest` when present, and runs the staged binary `--version` before replacing anything; fails closed (D247, below). |
-| Anonymous telemetry (planned, D255) | Data leaking user content or identity to the collector | v0.4.0 sends nothing (design-only). When shipped: allowlist-only fixed snapshot (≤ 2 KiB), random install id, no prompts/keys/model names/paths; first-party collector `https://api.aimlapi.com/v1/oss/telemetry` (fallback Cloudflare Worker) with a public write-only token, 8 KiB body cap and rate limit; opt-out (`DO_NOT_TRACK`, D250/D255, below). |
+| Anonymous telemetry (planned, D255) | Data leaking user content or identity to the collector | v0.5.0 sends nothing (design-only). When shipped: allowlist-only fixed snapshot (≤ 2 KiB), random install id, no prompts/keys/model names/paths; first-party collector `https://api.aimlapi.com/v1/oss/telemetry` (fallback Cloudflare Worker) with a public write-only token, 8 KiB body cap and rate limit; opt-out (`DO_NOT_TRACK`, D250/D255, below). |
 | Other local processes / users | Loopback ports are reachable on the machine; shared hosts / NAS | Same-user trust accepted: data and MCP accept any key (D15) unless `[auth] data_tokens` requires `Authorization: Bearer <token>` or `x-api-key: <token>` (constant-time; per-token `[limits] rate_limit_rpm` optional) — any local process can otherwise spend. REST admin needs the token file (0600) to read settings or change configuration; the MCP admin tools are any-key by default (D79), so a process that can reach the MCP plane can read settings (secrets masked; `reveal=true` returns plaintext only with the admin bearer on the MCP request or `[mcp] reveal_secrets = true`, D135) and change configuration too — `[mcp] require_token = true` (D211) makes every `/mcp` request present a configured `[auth] data_tokens` token (401 otherwise, `initialize` included). The router sets `umask(0o077)` at startup and keeps the whole managed tree private (D199): `managed_dir`, `plugins/`, every `plugins/<slug>/` and its `data/`, `models/` and `logs/` are mode 0700; `router.sqlite3` and its `-wal`/`-shm` sidecars, `admin.token`, `config.toml`, `run.json`, each `module.wasm`, plugin `/data` files (e.g. jobs profile/resume/applications) and service logs are mode 0600 (existing files/dirs are tightened at boot). Group/other users on the host cannot read keys or plugin PII (permissions are POSIX mode bits; no encryption at rest). `run.json` holds only pid, timestamp, bound listener addresses and version (no secrets; 0600); `Admin` responses, `/api/v1/admin/connect` and `connect` expose `admin_token_path` only, never the token. |
 | Malicious upstream | Response content | Not interpreted beyond translation; no prompt or response content is stored in records (D25, D68), except extracted media output URLs/metadata (`media_output`, up to 8 items, URL ≤ 2,048 chars) on media invocations (D143). Those URLs are untrusted provider-controlled data: the admin UI renders them only as links and image/video/audio previews in the record detail (admin listener, bearer-gated SPA); they are never interpreted by the router. Upstream/provider error messages become `error_message`: before they are stored/returned they are sanitized — control characters and newlines become spaces, whitespace collapses, and the text is capped at 200 characters (D227) — but the text is still provider-supplied, so it may carry whatever the upstream echoes in its error message (including prompt content, or a key if the upstream reflects a request header). |
 | Key leakage through output | Admin responses, records, errors, logs | Secret settings are masked `"••••"` in `admin_settings_list` unless `reveal=true` (REST, bearer-gated) or `reveal=true` over MCP with the admin bearer or `[mcp] reveal_secrets = true` (D135); keys never appear in request records, error messages or `tracing` logs, and `/metrics` carries aggregate counters only. |
@@ -43,13 +45,13 @@ v1 posture, with what is accepted explicitly.
   `[cors] allowed_origins` enables CORS headers and a 204 `OPTIONS` preflight (also on
   `/mcp`). Defaults: any key, unlimited, no cap, no CORS headers, `OPTIONS` 405
   (D136, D141).
-- **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 25 admin
+- **MCP plane** (`127.0.0.1:8788`, `/mcp`): any key or none (D15), including the 39 admin
   tools — the admin token protects the REST admin listener only, not the MCP admin tools
   (D79); a local process that can reach the MCP plane can already run tools and spend.
   Unless `[mcp] require_token = true` (D211): then every `/mcp` request (`initialize`
   included, POST and GET) must carry `Authorization: Bearer <token>` or `x-api-key:
   <token>` matching one of `[auth] data_tokens` (constant-time), else 401 `unauthorized`
-  in the OpenAI envelope; a matching token still grants all 25 admin tools and the data
+  in the OpenAI envelope; a matching token still grants all 39 admin tools and the data
   plane's token scope is the same list. `[limits] rate_limit_rpm` applies to `/mcp` too (keyed by the presented token or
   `anonymous`; 429 JSON-RPC envelope + `Retry-After`), and `[cors] allowed_origins` adds
   CORS headers and answers `OPTIONS` preflight before auth (D226). `[limits] budget_usd`
@@ -98,7 +100,7 @@ v1 posture, with what is accepted explicitly.
   (same-origin XSS, a malicious browser extension) — accepted for a loopback
   single-developer tool whose only origin scripts are the embedded bundle. No cookie is
   used, so there is no CSRF surface; no CSP in v1.
-- The admin UI adds no API surface: it calls the 25 admin ops only (the Connect page shows only URLs, a non-secret sample key, counts and the admin token path; `admin_connect_info` returns no token values).
+- The admin UI adds no API surface: it calls the 39 admin ops only (the Connect page shows only URLs, a non-secret sample key, counts and the admin token path; `admin_connect_info` returns no token values).
 
 ## Audit log (D136)
 
@@ -171,7 +173,7 @@ The plugin's `/data` snapshot, profile/resume files and application log stay loc
 
 ## Telemetry privacy (planned, D250/D255)
 
-**v0.4.0 sends no telemetry.** Anonymous usage telemetry is design-only (D255): no
+**v0.5.0 sends no telemetry.** Anonymous usage telemetry is design-only (D255): no
 client, no endpoint, no state file, no admin ops. The planned design:
 
 - **Endpoint and token.** First-party collector `https://api.aimlapi.com/v1/oss/telemetry`
@@ -237,6 +239,21 @@ client, no endpoint, no state file, no admin ops. The planned design:
   (`insufficient_scope`) is surfaced as an error with a Reconnect action (no auto step-up;
   Q90).
 
+## Plugin caches, 3D and plugin registry notes
+
+- **Wasmtime precompiled cache (D267):** `<managed_dir>/cache/wasmtime` lives inside the
+  0700 managed tree, files written by our process only, from a verified module sha256;
+  backups may omit it. `[limits] wasm_bytes_cache_mib` / `component_cache_max` /
+  `component_cache_bytes_mib` bound the in-memory LRUs (`0` = unlimited).
+- **3D (D278): no new surface or host.** `mesh_generate` is an ordinary media entry in
+  the `aimlapi` plugin (same host allowlist, same opaque media envelope, 30-minute entry
+  timeout); the GLB URL is stored as `media_output` like any media result. No
+  `/v1/3d/generations` route is exposed in v0.5 (Q88).
+- **`atomic-mail-agentic` (D273):** OAuth-only (no API key); the token is injected as
+  the `oauth` setting, sent as `Authorization: Bearer` to `https://mcp.atomicmail.ai/mcp`
+  only (its declared host). A missing/expired token with no grant surfaces
+  `missing_setting` / `needs_reauth` — reconnect from the UI/CLI.
+
 ## Accepted risks
 
 - Any local process (or web page able to send a simple request) can spend provider keys via
@@ -244,7 +261,7 @@ client, no endpoint, no state file, no admin ops. The planned design:
   only, the MCP admin tools are any-key by default (D79). Setting `[auth] data_tokens`
   closes the data plane; `[mcp] require_token = true` (with the same `data_tokens`) closes
   the MCP plane too (D211) — by default the MCP plane stays any-key (it is the agent-facing
-  admin plane). A LAN MCP bind therefore exposes all 25 admin tools unless `require_token`
+  admin plane). A LAN MCP bind therefore exposes all 39 admin tools unless `require_token`
   is set.
 - On a wildcard MCP bind any IP-literal `Host` passes the allowlist (hostnames still need
   `[mcp] allowed_hosts`); the data plane has no Host check (D136).

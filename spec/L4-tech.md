@@ -36,7 +36,7 @@ D95).
 | Models listing | OpenAI `/v1/models`; Anthropic shape iff the request carries the `anthropic-version` or `x-api-key` header (presence, any value) | `GET /v1/models` | standardized API (D36, D76, D120) |
 | Tool search | `search_tool(query, limit?)` — SQLite FTS5 OR/prefix tokens, stopwords dropped, known-price entries first then `bm25` (D70, D204) | MCP tool | MCP |
 | Skills | Agent Skills (`SKILL.md`) over `io.modelcontextprotocol/skills` (SEP-2640): `skills/list`, `skills/get`, `resources/read` (`skill://<owner>/<skill>/<path>`) | — | MCP surface (D41, D47, D65) |
-| Router administration | 25 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63, D190; update D247, analytics D251; telemetry ops are planned, D255) | — | admin API + MCP |
+| Router administration | 39 operations: REST `/api/v1/admin/*` + `admin_*` MCP tools (D63, D190; update D247, analytics D251, plugin updates D266, registries D261, OAuth D272; telemetry ops are planned, D255) | — | admin API + MCP |
 | Admin UI | embedded SolidJS + Tailwind v4 SPA (`ui/dist`, D131) | `GET /` + non-API `GET` client routes (SPA fallback), `GET /assets/*`, `GET /favicon.svg`, any other committed `ui/dist` file (e.g. `/fonts/*`) by path before `index.html` | admin listener, no auth (D256) |
 | Ops endpoints | status, readiness, Prometheus metrics (D136) | `GET /healthz`, `GET /readyz` (all listeners); `GET /metrics` (admin listener) | no auth; aggregate counters only |
 | MCP transport | Streamable HTTP, revision 2026-07-28 (stateless headers; `initialize` negotiates 2025-11-25; `GET /mcp` 405 `Allow: POST`), `rmcp` 3.17.0, `http://127.0.0.1:8788/mcp` (`/mcp/` alias), any key or none unless `[mcp] require_token = true` (D211) | — | MCP (D32, D75, D204, D211) |
@@ -47,36 +47,42 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 `instructions` field.
 
 Shipped provider modules: `provider-aimlapi` (D117, D121, D147 — all surfaces plus opaque
-entries; dynamic models + Agent Tools), `provider-openrouter` (D125, D147 — chat,
-embedding; dynamic ~530 chat + ~40 embedding models, D156), `provider-fal` (D126, D147, D157 —
-the full ~1,500-endpoint catalog as dynamic `media` entries plus the 8 curated ones and
-`fal_schema` on the fal Queue API; hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 — eight static `tool`
-entries plus the ~5,300-endpoint dynamic catalog and a bundled `monid` skill on
-`https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
-sixteen static `tool` entries (`hirebase_contacts`, D172) and the bundled `hirebase` skill on
-`https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail` (D149 — the
-hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
-`https://mcp.atomicmail.ai/mcp`), `provider-jev` (D150 — TypeSafe System One decision
-models on `https://api.typesafe.ai`) and the `provider-jobs` combo (D151 — six `jobs_*`
-tools and the `jobs` skill over the `hirebase`, `atomic-mail` and `jev` dependencies;
+entries incl. the `mesh_generate` 3D media entry, D278; dynamic models + Agent Tools) is
+the only provider crate in this repository. The other eight live in the default registry
+repo `aimlapi/atomic-router-plugins` v0.1.0 (contract 0.4.0, vendored `sdk/` + `wit/`,
+`registry-gen`, `registry.json`, `registry.schema.json`, CI/release; D260–D262, D273):
+`provider-openrouter` (D125, D147 — chat, embedding; dynamic ~530 chat + ~40 embedding
+models, D156), `provider-fal` (D126, D147, D157 — the full ~1,500-endpoint catalog as
+dynamic `media` entries plus the 8 curated ones and `fal_schema` on the fal Queue API;
+hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 — eight
+static `tool` entries plus the ~5,300-endpoint dynamic catalog and a bundled `monid` skill
+on `https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
+sixteen static `tool` entries (`hirebase_contacts`, D172) and the bundled `hirebase` skill
+on `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail` (D149 —
+the hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on
+`https://mcp.atomicmail.ai/mcp`), `provider-atomic-mail-agentic` (D273 — the same hosted
+MCP with host-managed OAuth, `descriptor.oauth`, setting kind `oauth`; no API key),
+`provider-jev` (D150 — TypeSafe System One decision models on `https://api.typesafe.ai`)
+and the `provider-jobs` combo (D151 — six `jobs_*` tools and the `jobs` skill over the
+`hirebase`, `atomic-mail` and `jev` dependencies, now the plugins-repo ids;
 supersedes the removed D128 plugin and D130's `jobs` skill).
 
 ## Shapes (index)
 
 | Shape | Where | Status |
 | --- | --- | --- |
-| Provider contract (WIT world, descriptor, payload envelopes, install hook, settings, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124, D147, D148, D211, D248, D257) |
-| SQLite schema (DDL) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105, D248, D251, D256) |
-| Boot config schema, timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136, D141, D147, D211, D247, D248, D249, D251, D255, D256, D257) |
+| Provider contract (WIT world 0.4.0, descriptor `oauth`, payload envelopes, install hook, settings incl. `oauth`, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124, D147, D148, D211, D248, D257, D270, D288) |
+| SQLite schema (DDL, migrations 0001–0010) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105, D248, D251, D256, D261, D265, D268, D271, D288) |
+| Boot config schema (`[registries]`, `[oauth]`, cache keys), timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136, D141, D147, D211, D247, D248, D249, D251, D255, D256, D257, D261, D265, D267–D269, D271) |
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
 | Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115, D248, D251, D257) |
 | Data-plane route table + decisions wire | [data-shapes.md](./data-shapes.md) §5 | decided (D76, D92, D95, D100, D141, D143, D202) |
-| Admin operations (25), shapes and path keys | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105, D148, D184, D190, D203, D231, D247, D251, D255, D256, D257) |
+| Admin operations (39), shapes and path keys (`Plugin.update`, `PluginsUpdates`, `Registry`, registry index schema 1, OAuth shapes) | [data-shapes.md](./data-shapes.md) §6 | decided (D37, D63, D93, D102, D104, D105, D148, D184, D190, D203, D231, D247, D251, D255, D256, D257, D261, D263, D264, D266, D272) |
 | Admin UI serving, routes and auth model | [data-shapes.md](./data-shapes.md) §6, [security.md](./security.md), [L3 admin-ui flow](./L3-flows/admin-ui.md) | decided (D131, D132, D252, D256, D257) |
 | MCP specifics (revision, tools, search, skills) | [data-shapes.md](./data-shapes.md) §7 | decided (D32, D64, D70, D75, D86, D104, D113, D120, D137, D201, D204, D211, D247, D256, D257) |
 | Request records | [data-shapes.md](./data-shapes.md) §8 | decided (D68, D85, D89, D100, D105) |
-| Defaults (ports, timeouts, limits, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101, D136, D141, D147, D205, D211, D238, D247, D248, D251, D255, D256, D257) |
-| Threat model | [security.md](./security.md) | decided (D69, D79, D135, D136, D148, D199, D211, D247, D248, D251, D255, D256, D257) |
+| Defaults (ports, timeouts, limits, caches, registries, retention) | [data-shapes.md](./data-shapes.md) §9 | decided (D59, D71, D82, D101, D136, D141, D147, D205, D211, D238, D247, D248, D251, D255, D256, D257, D261, D265, D267–D269) |
+| Threat model | [security.md](./security.md) | decided (D69, D79, D135, D136, D148, D199, D211, D247, D248, D251, D255, D256, D257, D261, D263–D274, D278) |
 
 ## Storage
 
@@ -106,10 +112,11 @@ D45, D71, D82).
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 | decided (D75, D106) |
+| OAuth / URL helpers | `open` 5.4.5 (default browser launch; `ATOMIC_ROUTER_NO_BROWSER=1`), `url` 2.5.9, `semver` (version gates, already used by `update`) | decided (D265, D271) |
 | Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10, `schemars` 1.2.3 | decided (D75, D106) |
 | Dev dependencies | `tempfile` 3.27.0; `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 / `bm25`, in-database | decided (D70, D104) |
-| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.16.3, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5 (`@tailwindcss/vite`), class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3, aimlapi kit deps `@kobalte/core` 0.13.15, `@floating-ui/dom` 1.7.4, `tailwind-variants` 3.1.1, `unplugin-icons` 24.0.1, `@iconify-json/ph` 1.2.2, `@iconify-json/lucide` 1.2.169, dev tooling `dependency-cruiser` 17.4.3, `knip` 6.58.0, `jscpd` 5.4.4; Vitest 4.1.12 helper tests; `ui/dist` committed and embedded with `include_dir` 0.7.4; `tower` 0.5.3 (`util`) for the API/SPA dispatch; npm lockfile `ui/package-lock.json` | decided (D131, D132, D144, D237, D252, D254) |
+| Admin UI | SolidJS 1.9.21, `@solidjs/router` 0.16.3, Vite 8.4.4, TypeScript 7.1.2, Tailwind CSS 4.3.5 (`@tailwindcss/vite`), class-variance-authority 0.7.1, clsx 2.1.1, tailwind-merge 3.7.3, aimlapi kit deps `@kobalte/core` 0.13.15, `@floating-ui/dom` 1.7.4, `tailwind-variants` 3.1.1, `unplugin-icons` 24.0.1, `@iconify-json/ph` 1.2.2, `@iconify-json/lucide` 1.2.169, dev tooling `dependency-cruiser` 17.4.3, `knip` 6.58.0, `jscpd` 5.4.4; Vitest 4.1.12 + jsdom 27.4.0 component/helper tests; `ui/dist` committed and embedded with `include_dir` 0.7.4; `tower` 0.5.3 (`util`) for the API/SPA dispatch; npm lockfile `ui/package-lock.json` | decided (D131, D132, D144, D237, D252, D254) |
 | Anti-slop gates | Rust `cargo machete --skip-target-dir` + `cargo deny check bans`; UI `dependency-cruiser` 17.4.3, `knip` 6.58.0, `jscpd` 5.4.4 | decided (D254) |
 
 Version policy: exact `=x.y.z` pins in the workspace `Cargo.toml` and `Cargo.lock`; bump
@@ -130,3 +137,34 @@ deliberately. Sources: research [spec-closeout-references](../docs/research/2026
 - **3D**: no new surface — `provider-aimlapi` `mesh_generate` media entry + `shared::media::scan_json`
   mesh fields (model_glb/model_mesh/model_urls/pbr_model/thumbnail); `/v1/3d/generations`
   deferred (Q88).
+
+## Registries, plugin updates, scale and e2e smoke (D261–D269, D274)
+
+- **Registries (D261)**: `registry.json` schema 1 (≤ 1 MiB, ≤ 256 plugins) in a GitHub
+  repo's default branch, fetched with `If-None-Match` from
+  `{github base}/<repo>/raw/HEAD/registry.json`; `[registries] default` boot-seeded with
+  `github:aimlapi/atomic-router-plugins`; tables `registries` + `plugins.registry_id`
+  (0007); ops 30–35; sha256 (+ optional size) verified before install, trust = GitHub
+  owner (no minisign on the index, Q89); `ATOMIC_ROUTER_GITHUB_TOKEN` for private
+  registries (sent to `github.com` and `raw.githubusercontent.com` only).
+- **Install source grammar (D263)** and **actionable errors (D264)**: primary
+  `https://github.com/<o>/<r>/releases/download/<tag>/<asset>` and `file:/abs/path.wasm`;
+  aliases `github:<o>/<r>:<tag>:<asset>`, `/abs/path.wasm`; `…/releases/latest/download/<asset>`
+  pinned at install; `registry:<id>` / `registry:<o>/<r>:<id>`; `replace` migrates an
+  installed plugin; `details.hint`/`example`/`docs` on admin REST and MCP errors.
+- **Plugin updates (D265, D266)**: `plugin_updates`/`plugin_update_meta`/`plugin_source_tags`
+  (0008), `[update] plugin_check_interval_s = 21600`, registry index or GitHub
+  `/releases/latest` fallback, exact-contract + `min_router_version` gate, manual apply
+  ops 26–29, `Plugin.update`, `PluginsUpdates`/`PluginUpdateOutcome`/`PluginUpdateAllResult`.
+- **Runtime scale (D267–D269)**: `provider-host/src/pool.rs` count+byte LRUs
+  (`wasm_bytes_cache_mib` 128, `component_cache_max` 128, `component_cache_bytes_mib` 256),
+  single-flight off-thread `compile_async`, Wasmtime precompiled cache under
+  `<managed_dir>/cache/wasmtime` (`precompiled_cache` true, `precompiled_cache_mib` 512),
+  `wasm_pooling` false; lazy boot via `descriptor_json`/`descriptor_hash` (0010), descriptor
+  sweep (`descriptor_sweep_interval_s` 300), due-time sync (`plugins_due_sync` index,
+  `catalog_sync_concurrency` 4), `/metrics` cache/pool gauges; N=1000 target boot ≤ 2 s,
+  RSS ≤ 350 MiB (`scripts/bench-plugins.sh`).
+- **E2E smoke (D274)**: `scripts/e2e-smoke.sh` + stdlib loopback stub
+  `scripts/e2e_smoke_stub.py` (40 probes incl. realtime; `--profile boot`; zero provider
+  traffic); CI `smoke` job (Linux `unshare -n`) and `release.yml` smoke matrix (Linux
+  full tarball, macOS boot).

@@ -4,7 +4,7 @@ The boundary between the router and a provider module (plugin). Decided in D57; 
 versioning in D57/D84, realtime in D58, amendments in D85, D95, D99, D100, D103, D104,
 D105, D108, D109, D118, D119, D123, D124, D127, D128, D129, D130, D137, D138, D139; provider module notes: aimlapi D117/D121,
 OpenRouter D125, fal D126, Monid D127, Jobs D128, Hirebase D130; WIT text fixed verbatim in D111, amended in D124 (`ws-handle.recv` is `async func`); contract 0.2.0 in D147 (dynamic catalogs: `sync`, `catalog_ttl_s`, `dependencies`) and D148 (`call-plugin`); provider module notes: atomic-mail D149, jev D150, jobs combo D151; `timeout_ms` optional on `model` and `manifest` in D248; contract **0.3.0** in D257 (the `timeout-ms` fields change the positional component-model record ABI — 0.2.0 wasms are `incompatible`; shipped v0.3.1 plugins are refreshed via `[update] update_plugins`);
-contract **0.4.0** in D270 (host-owned OAuth: `setting-kind oauth`, `oauth-flow`/`oauth-client-auth` enums, `oauth-config` and `descriptor.oauth` appended last — 0.3.0 wasms are `incompatible` with the actionable reinstall message; WIT keyword `resource` is written `%resource`). The normative file is
+contract **0.4.0** in D270 (host-owned OAuth: `setting-kind oauth`, `oauth-flow`/`oauth-client-auth` enums, `oauth-config` and `descriptor.oauth` appended last — 0.3.0 wasms are `incompatible` with the actionable reinstall message; WIT keyword `resource` is written `%resource`), amendment range through **D289** (D260–D279 v0.5.0 decisions; D288 the additive `oauth_configs` table, D289 integration; install source grammar D263–D264, plugin updates D265–D266, runtime scale D267–D269, OAuth D270–D273, 3D D278). The normative file is
 `wit/provider.wit` (the block below is that file verbatim).
 
 ## The WIT world
@@ -202,10 +202,13 @@ world provider-world {
   the breaking bump from 0.2.0: `record model` and `record manifest` gained
   `timeout-ms: option<u64>` (D248); component-model records are positional, so a 0.2.0
   wasm does not type-check against the 0.4.0 host and is recorded `incompatible`. The
-  v0.4.0 release rebuilds all eight shipped providers from the new WIT and `[update]
-  update_plugins` refreshes installed plugins pinned to this repo's old tag (v0.3.1
-  plugins must be refreshed; D247, D257). Third-party providers rebuild against the 0.4.0
-  `wit/provider.wit`.
+  v0.5.0 release rebuilds the in-repo `aimlapi` provider from the new WIT; the other eight
+  providers were rebuilt against contract 0.4.0 in the plugins repo
+  `aimlapi/atomic-router-plugins` v0.1.0 (D260–D262, D273). `[update] update_plugins`
+  refreshes the default `aimlapi` plugin pinned to this repo's old tag, and plugin
+  updates / reinstall from the registry refresh the rest (0.3.0-contract plugins must be
+  reinstalled or refreshed; D247, D257, D265, D266). Third-party providers rebuild against
+  the 0.4.0 `wit/provider.wit`.
 - **Per-entry `timeout_ms` (D248; contract 0.3.0 since D257).** A
   descriptor may set an optional `timeout-ms: option<u64>` on a `model` and on an entry
   `manifest` (so both tool and media entries). Absent (`none`) → the surface's global
@@ -220,12 +223,14 @@ world provider-world {
   `timeout-ms: option<u64>`, which changed the positional component-model record ABI, so
   the contract string and the `describe().contract` predicate are
   `atomic-router:provider@0.4.0`; the host's `wit/provider.wit` is the authoritative
-  component type. A module built against the 0.2.0 WIT (pre-D248 record shape, e.g.
-  v0.3.1 providers) no longer type-checks against the 0.4.0 host and is recorded
-  `status = 'incompatible'` with an actionable `status_error` (rebuild/refresh the
-  plugin); the v0.4.0 release rebuilds every shipped provider from the new WIT and
-  `[update] update_plugins` refreshes installed plugins from this repo's old tag (v0.3.1
-  plugins must be refreshed; D247, D257).
+  component type. A module built against the 0.3.0 WIT (pre-D270 record shape: no
+  `oauth` field on `descriptor`, no `oauth` setting kind) no longer type-checks against
+  the 0.4.0 host and is recorded `status = 'incompatible'` with an actionable
+  `status_error` (rebuild/refresh the plugin); the v0.5.0 release rebuilt the in-repo
+  `aimlapi` provider and the plugins repo rebuilt the other eight at v0.1.0, and
+  `[update] update_plugins` refreshes the default plugin from this repo's old tag while
+  registry plugin updates / reinstall refresh the rest (0.3.0 plugins must be refreshed;
+  D247, D257, D265, D266, D273).
 - **Capabilities** (closed set, per model): `streaming`, `tools` (function calling),
   `vision` (image input), `reasoning` (reasoning deltas), `audio_in`, `audio_out`. Exposed
   in `admin_models_list` and the descriptor view (D86).
@@ -279,7 +284,15 @@ world provider-world {
   `github:<org>/<repo>:<tag>:<asset>` (pinned plugin id), `github:<org>/<repo>:<asset>`
   (plugin key; resolved at install time — same repo as the dependent → the dependent's
   tag, else the repository's latest release tag via the `/releases/latest` redirect), or
-  `local:<stem>` (must already be installed). A dependency on the plugin's own key and
+  `local:<stem>` (must already be installed). The moved providers declare their
+  dependencies on the plugins repo, e.g. `jobs` →
+  `github:aimlapi/atomic-router-plugins:atomic_router_provider_hirebase.wasm`,
+  `…atomic_mail.wasm`, `…jev.wasm` (D260, D273). A registry entry's `dependencies` list
+  uses registry plugin ids (`hirebase`, `atomic_mail`, `jev`, D261); registry installs
+  apply the same grammar and verification (`registry:<id>` /
+  `registry:<owner>/<repo>:<id>` resolve to a derived `github:<registry repo>:<asset>`
+  key with the index's `sha256`/`size_bytes` expected map, D263; the full source grammar
+  is in `data-shapes.md` §6 and `docs/registry.md#install-sources`). A dependency on the plugin's own key and
   cycles across the installed graph are rejected (`invalid_descriptor`); a missing
   `local:<stem>` dependency at install is `invalid_request` `details.field =
   "dependencies"`. Already-installed keys satisfy any dependency on the key (one installed

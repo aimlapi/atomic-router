@@ -270,29 +270,157 @@ column to `models` and `entries` (`ALTER TABLE … ADD COLUMN timeout_ms INTEGER
 uses the surface's global timeout key, `> 0` is the entry's attempt deadline (capped by
 `total_ms` and 30 days), `0` = no deadline (D248). No backfill.
 
-**Migration 0010 (D268).** `0010_descriptor_snapshot.sql` adds `plugins.descriptor_hash
-TEXT NOT NULL DEFAULT ''` and `plugins.descriptor_json TEXT` (the persisted canonical
-descriptor snapshot, trusted on boot when its hash, the module sha256 and the contract
-match) and `CREATE INDEX plugins_due_sync ON plugins(status, catalog_ttl_s, synced_at)`
-for the due-time catalog sync query. The schema version (`PRAGMA user_version`) is **10**
-after all v0.5 migrations (0007–0010).
+**Migration 0007 (D261).** `0007_registries.sql` adds the plugin registries table and
+links an installed plugin to the registry it came from:
 
-**Migration 0009 (D271).** `0009_oauth.sql` adds the host-managed OAuth tables:
-`oauth_grants` (one row per `(plugin_key, name)`; `issuer`, `token_endpoint`,
-`revocation_endpoint`, `registration_endpoint`, `client_id`, `client_secret`,
-`redirect_uri`, `resource`, `scope`, `token_type` default `'Bearer'`, `access_token`,
-`refresh_token`, `expires_at` unix ms, `status` `connected|needs_reauth`, `connected_at`,
-`updated_at`, `last_error`), `oauth_flows` (`flow_id`; `plugin_key`, `name`, `flow`,
-`state` unique partial index `oauth_flows_state`, `code_verifier`, `redirect_uri`,
-`authorization_url` (device flows store `verification_uri_complete` there), `issuer`,
-`token_endpoint`, `revocation_endpoint`, `client_id`, `client_secret`, `resource`,
-`scope`, `device_code`, `user_code`, `verification_uri`, `interval_s`, `created_at`,
-`expires_at`, `status` `pending|connected|failed|expired`, `next_poll_at`, `error`), and
-`oauth_configs` (the plugin's descriptor `oauth` JSON remembered from `describe()`,
-`plugin_key` PK, `oauth_json`, `updated_at`). Grants and flows cascade on plugin removal;
-flows older than 1 h are pruned at boot and on start; a new start deletes prior pending
-flows for `(plugin_key, name)`. Schema version (`PRAGMA user_version`) becomes **7** on
-this branch (v0.5 final: **10** after 0007/0008/0010).
+```sql
+CREATE TABLE registries (
+  id              TEXT PRIMARY KEY,
+  kind            TEXT NOT NULL,            -- 'default' | 'custom'
+  state           TEXT NOT NULL,            -- 'active' | 'removed'
+  repo            TEXT NOT NULL,            -- owner/repo
+  index_json      TEXT,
+  etag            TEXT,
+  index_sha256    TEXT,
+  plugin_count    INTEGER NOT NULL DEFAULT 0,
+  synced_at       INTEGER NOT NULL DEFAULT 0,
+  last_checked_at INTEGER NOT NULL DEFAULT 0,
+  sync_error      TEXT,
+  added_at        INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+);
+ALTER TABLE plugins ADD COLUMN registry_id TEXT;
+```
+
+The default registry `github:aimlapi/atomic-router-plugins` is seeded at boot (a removed
+default row stays removed and is not re-seeded); `[registries] default[0]` is the default
+for `registry:<id>`.
+
+**Migration 0008 (D265, D266).** `0008_plugin_updates.sql` caches update candidates, the
+check schedule and the GitHub fallback tag table:
+
+```sql
+CREATE TABLE plugin_updates (
+  plugin_key         TEXT PRIMARY KEY REFERENCES plugins(plugin_key) ON DELETE CASCADE,
+  available_version  TEXT NOT NULL,
+  source             TEXT NOT NULL,
+  contract           TEXT,
+  sha256             TEXT,
+  compatible         INTEGER NOT NULL,
+  incompatibility    TEXT,
+  requires_router    TEXT,
+  origin             TEXT NOT NULL,
+  registry           TEXT,
+  checked_at         INTEGER NOT NULL,
+  last_error         TEXT
+);
+CREATE TABLE plugin_update_meta (
+  id              INTEGER PRIMARY KEY CHECK (id = 1),
+  checked_at      INTEGER,
+  last_success_at INTEGER,
+  failures        INTEGER NOT NULL DEFAULT 0,
+  next_check_at   INTEGER,
+  last_error      TEXT
+);
+CREATE TABLE plugin_source_tags (
+  org        TEXT NOT NULL,
+  repo       TEXT NOT NULL,
+  tag        TEXT NOT NULL,
+  checked_at INTEGER NOT NULL,
+  PRIMARY KEY (org, repo)
+);
+```
+
+`plugin_updates` holds one row per plugin with an offered newer version
+(`compatible` = contract equal to the host contract and `min_router_version <= current`;
+`incompatibility` names the reason); `plugin_update_meta` is the singleton check schedule
+and offline backoff (`failures`, `next_check_at`); `plugin_source_tags` caches the last
+seen `/releases/latest` tag per `github:<org>/<repo>` so one check makes at most one
+request per repo.
+
+**Migration 0009 (D271, D288).** `0009_oauth.sql` adds the host-managed OAuth tables:
+
+```sql
+CREATE TABLE oauth_grants (
+  plugin_key             TEXT NOT NULL REFERENCES plugins(plugin_key) ON DELETE CASCADE,
+  name                   TEXT NOT NULL,
+  issuer                 TEXT,
+  token_endpoint         TEXT NOT NULL,
+  revocation_endpoint    TEXT,
+  registration_endpoint  TEXT,
+  client_id              TEXT NOT NULL,
+  client_secret          TEXT,
+  redirect_uri           TEXT NOT NULL,
+  resource               TEXT,
+  scope                  TEXT,
+  token_type             TEXT NOT NULL DEFAULT 'Bearer',
+  access_token           TEXT,
+  refresh_token          TEXT,
+  expires_at             INTEGER,
+  status                 TEXT NOT NULL,
+  connected_at           INTEGER NOT NULL,
+  updated_at             INTEGER NOT NULL,
+  last_error             TEXT,
+  PRIMARY KEY (plugin_key, name)
+);
+CREATE TABLE oauth_flows (
+  flow_id             TEXT PRIMARY KEY,
+  plugin_key          TEXT NOT NULL REFERENCES plugins(plugin_key) ON DELETE CASCADE,
+  name                TEXT NOT NULL,
+  flow                TEXT NOT NULL,
+  state               TEXT,
+  code_verifier       TEXT,
+  redirect_uri        TEXT,
+  authorization_url   TEXT,
+  issuer              TEXT,
+  token_endpoint      TEXT NOT NULL,
+  revocation_endpoint TEXT,
+  client_id           TEXT NOT NULL,
+  client_secret       TEXT,
+  resource            TEXT,
+  scope               TEXT,
+  device_code         TEXT,
+  user_code           TEXT,
+  verification_uri    TEXT,
+  interval_s          INTEGER,
+  created_at          INTEGER NOT NULL,
+  expires_at          INTEGER NOT NULL,
+  status              TEXT NOT NULL,
+  next_poll_at        INTEGER,
+  error               TEXT
+);
+CREATE UNIQUE INDEX oauth_flows_state ON oauth_flows(state) WHERE state IS NOT NULL;
+CREATE TABLE oauth_configs (
+  plugin_key TEXT PRIMARY KEY REFERENCES plugins(plugin_key) ON DELETE CASCADE,
+  oauth_json TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+```
+
+`oauth_grants`: one row per `(plugin_key, name)` with the client registration, tokens,
+expiry, scope and status (`connected` | `needs_reauth`). `oauth_flows`: one pending
+authorization (`authorization_code` | `device_code` | `client_credentials`) with its
+`state` (unique partial index `oauth_flows_state`), PKCE `code_verifier`, endpoints,
+`authorization_url` (device flows store `verification_uri_complete` there), device code
+fields and expiry; status `pending|connected|failed|expired`. `oauth_configs` remembers
+the plugin's descriptor `oauth` JSON from `describe()` so the manager can start flows
+without re-describing the wasm (D288). Grants and flows cascade on plugin removal; flows
+older than 1 h are pruned at boot and on start; a new start deletes prior pending flows
+for `(plugin_key, name)`.
+
+**Migration 0010 (D268).** `0010_descriptor_snapshot.sql` adds the persisted descriptor
+snapshot and the due-sync index:
+
+```sql
+ALTER TABLE plugins ADD COLUMN descriptor_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE plugins ADD COLUMN descriptor_json TEXT;
+CREATE INDEX IF NOT EXISTS plugins_due_sync ON plugins(status, catalog_ttl_s, synced_at);
+```
+
+The snapshot is trusted on boot when its canonical hash equals `descriptor_hash`, the
+module file sha256 equals `plugins.sha256` and the contract equals the host contract; boot
+then restores the catalog without compiling wasm. `PRAGMA user_version` is **10** after
+all v0.5 migrations (0007–0010).
 
 ## 2. Boot config (`config.toml`)
 
@@ -332,7 +460,12 @@ absolute nor `~`-rooted; `[plugins] default` is not an array of plugin-id string
 `budget_period` outside `"day"`/`"month"`/`"total"` (D141); `[limits] catalog_check_interval_s` < 0
 (D147); `[limits] wasm_bytes_cache_mib`/`component_cache_max`/`component_cache_bytes_mib`/
 `precompiled_cache_mib` < 0, `descriptor_sweep_interval_s` neither `0` nor `30..=86400`,
-or `catalog_sync_concurrency` outside `1..=64` (D268, D269); `[tools] merge` outside `"all"`/`"matching"`/`"off"` (D140) or `[tools] merge_max`
+or `catalog_sync_concurrency` outside `1..=64` (D268, D269); `[registries] default` is not
+an array of valid registry ids (`owner/repo`, `github:owner/repo` or a GitHub URL) or
+`sync_interval_s` is neither `0` nor `3600..=604800` (D261); `[timeouts] registry_sync_ms`
+outside `1000..=120000` (D261); `[update] plugin_check_interval_s` is neither `0` nor
+`3600..=604800` (D265); `[oauth] flow_timeout_s` outside `60..=3600`, `refresh_skew_s`
+outside `0..=600`, or `redirect_uri` set but not `https://` or loopback `http://` (D271); `[tools] merge` outside `"all"`/`"matching"`/`"off"` (D140) or `[tools] merge_max`
 outside `0..=1024` (D147); an `[mcp] allowed_hosts` entry is not `host`/`host:port`
 (IPv6 bracketed, no scheme/path); an `[auth] data_tokens` entry is shorter than 8 ASCII
 graphic characters or contains whitespace; `[mcp] require_token = true` with an empty
@@ -352,9 +485,13 @@ path = "~/.atomic-router/router.sqlite3"
 managed_dir = "~/.atomic-router"
 
 [plugins]
-default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub ids
+default = [                # plugin ids installed at boot when missing (D43, D77, D152, D249); GitHub or registry ids
   "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm",   # the only default plugin (D249)
 ]
+
+[registries]               # plugin registries (D261)
+default = ["github:aimlapi/atomic-router-plugins"]  # boot-seeded; [0] is the default for registry:<id>
+sync_interval_s = 21600    # index re-check period; 0 = manual only; 3600..=604800
 
 [timeouts]                 # ms unless suffixed _s; 0 = disabled; max 30 days (D59, D82, D248) — scope table below
 keepalive_ms    = 15000    # streaming keepalive cadence, 0 = off; 0 or 1000..=300000
@@ -372,6 +509,7 @@ realtime_max_s  = 3600
 describe_ms     = 5000
 install_ms      = 30000
 sync_ms         = 180000   # one sync() call of a dynamic catalog (D147)
+registry_sync_ms = 15000   # one plugin registry index fetch; 1000..=120000 (D261)
 connect_ms      = 10000    # host http-fetch connect timeout, 0 = off
 allow_request_override = false  # true = honour x-atomic-router-{timeout,first-event,idle,keepalive}-ms headers
 
@@ -409,6 +547,7 @@ analytics_retention_days = 400    # hourly usage rollups for the Analytics op; 0
 [update]                   # self-update from GitHub releases (D247)
 enabled          = true               # false = no background checks, no manual check, no downloads
 check_interval_s = 86400              # background check period, 0 = manual only; 3600..=604800
+plugin_check_interval_s = 21600       # plugin update check period, 0 = manual only; 3600..=604800 (D265)
 channel          = "stable"           # "stable" | "prerelease"
 repo             = "aimlapi/atomic-router"  # owner/name; private forks use this + ATOMIC_ROUTER_GITHUB_TOKEN
 update_plugins   = true               # refresh installed plugins pinned to this repo's old release tag (e.g. pre-0.3.0-contract wasms) from the new tag after a binary update (D247, D257)
@@ -547,14 +686,14 @@ accounted by their recorded cost (`price`/`sort_price`); an entry with no positi
 is zero-priced and always runs, even over the cap (D245); an entry with no matching price
 rule costs 0.
 
-**Planned — anonymous usage telemetry (not implemented in v0.4.0, D255).** v0.4.0 sends
+**Planned — anonymous usage telemetry (not implemented in v0.5.0, D255).** v0.5.0 sends
 **nothing**: no telemetry crate, no state file, no background task, no admin ops, no CLI
 `telemetry …` subcommand and none of the usage keys below exist in `config/default.toml`
 or `TelemetryConfig` (a config with them fails boot as unknown keys today). This
 subsection is the reserved contract for a later release (D255; D250's neutral envelope,
 allowlist and ethics; `docs/privacy.md`).
 
-*Reserved `[telemetry]` keys* (absent in v0.4.0; added when the client lands):
+*Reserved `[telemetry]` keys* (absent in v0.5.0; added when the client lands):
 `enabled = true` (kill switches `DO_NOT_TRACK=1`, `ATOMIC_ROUTER_NO_TELEMETRY=1`,
 `enabled = false`), `endpoint = "https://api.aimlapi.com/v1/oss/telemetry"` (first-party
 collector; fallback Worker `https://telemetry.aimlapi.com/v1/ping`), `key = ""` (public
@@ -583,7 +722,7 @@ neutral document per install per 24 h (the source of truth for every serializer)
   "event": "atomic_router.daily",
   "snapshot_at": "2026-12-27T09:15:00Z",
   "install_id": "<uuid v4>",
-  "app_version": "0.4.0",
+  "app_version": "0.5.0",
   "os": "macos", "os_major": "26", "arch": "aarch64",
   "run_mode": "service",
   "ci": false,
@@ -777,7 +916,7 @@ There is no `[embeddings]` section in v1 (semantic search deferred, D70).
   readiness line, D105) → start the four background tasks: the `catalog_sync_loop` (first
   pass immediately, D147), the update loop (first check 90 s + jitter 0–90 s when
   `[update] enabled`, D247), the daily raw retention prune (D68) and the analytics rollup
-  prune (boot + daily, D251); a telemetry task is planned, not in v0.4.0 (D255). The update boot guard runs before the
+  prune (boot + daily, D251); a telemetry task is planned, not in v0.5.0 (D255). The update boot guard runs before the
   database: a pending update increments `boots` and more than 2 failed boots restore the
   previous binary and exit 75 (D247). On clean shutdown (SIGINT/SIGTERM, e.g. service stop) the listeners
   stop gracefully and `run.json` is removed (D196). Logs go to **stderr** (D105). The
@@ -875,6 +1014,8 @@ commands and log path.
 `<slug>`: `github_<org>_<repo>__<asset>` or `local_<stem>`, lowercased, chars outside
 `[a-z0-9._-]` → `_` (D77).
 
+`[oauth]` is part of `config.toml` (D271, D272):
+
 ```toml
 [oauth]                    # host-managed OAuth for plugins (D271, D272)
 open_browser   = true      # false or env ATOMIC_ROUTER_NO_BROWSER=1: never launch a browser
@@ -940,18 +1081,18 @@ message names the deadline, setting or limit where relevant), and the request re
 
 | kind | HTTP | when |
 | --- | --- | --- |
-| `invalid_request` | 400 | body is not JSON / no `model` / undecodable body / bad admin arguments / bad alias target / bad setting value / bad query parameter |
+| `invalid_request` | 400 | body is not JSON / no `model` / undecodable body / bad admin arguments / bad alias target / bad setting value / bad query parameter / bad install `source` (`details.field = "source"`, with `hint`/`example`/`docs`, D263–D264) |
 | `payload_too_large` | 413 | body > `body_limit_bytes` |
 | `unsupported_media_type` | 415 | wrong content type |
 | `unauthorized` | 401 | missing/wrong admin bearer token (REST admin, D79), missing/wrong `[auth] data_tokens` token on the data plane (D136), or missing/wrong data token on `/mcp` when `[mcp] require_token = true` (D211) |
 | `unknown_model` | 404 | no canonical model or alias by that name for the requested surface (after lazy refresh); the message points at `/v1/models` or `search_tool` (D200) |
-| `not_found` | 404 | unknown route, record, plugin, alias, model row, tool row (admin price ops) or undeclared setting |
+| `not_found` | 404 | unknown route, record, plugin, alias, model row, tool row (admin price ops), registry (`details.resource = "registry"`), registry plugin entry or undeclared setting |
 | `method_not_allowed` | 405 | wrong method on a known route |
 | `configuration_error` | 400 | final failure is a missing required setting (module `provider-error` status 400, code `missing_setting`, message `<setting>`) |
-| `conflict` | 409 | a registered `mcp_name` or a plugin `slug` already belongs to another plugin, two entries of one descriptor normalize to the same `mcp_name`, an `mcp_name` normalizes to a reserved router name (`search_tool`, `admin_*`) (D64, D86, D105), or an admin plugin short reference is ambiguous (`details.candidates`, D203); alias shadowing is legal (D72) |
+| `conflict` | 409 | a registered `mcp_name` or a plugin `slug` already belongs to another plugin, two entries of one descriptor normalize to the same `mcp_name`, an `mcp_name` normalizes to a reserved router name (`search_tool`, `admin_*`) (D64, D86, D105), an admin plugin short reference is ambiguous (`details.candidates`, D203), a registry install/update fails the contract or router-version gate (`details.reason = "contract_incompatible" | "router_version_too_old"`), or a plugin-update op has nothing to do (`details.reason = "no_update" | "incompatible" | "update_in_progress" | "update_all_in_progress" | "update_disabled"`, D265, D266); alias shadowing is legal (D72) |
 | `invalid_descriptor` | 400 | install/refresh descriptor validation failed (D84, D99) |
 | `invalid_skill` | 400 | install/refresh skill validation failed (D84, D99) |
-| `install_failed` | 502 | install-time fetch, describe or install-hook failure (admin op only; `details.stage`); a bad local `/abs/file.wasm` source is 400 `invalid_request` (`details.field = "source"`), not 502 (D136) |
+| `install_failed` | 502 | install-time fetch, verify (sha256/size), describe or install-hook failure (admin op only; `details.stage` ∈ `fetch | verify | describe | install | dependency | registry`); a bad local `file:/abs/path.wasm` source is 400 `invalid_request` (`details.field = "source"`), not 502 (D136, D261, D263, D266) |
 | `overloaded` | 503 | `max_realtime_sessions` reached (`details.limit` = `"max_realtime_sessions"`, D105) |
 | `rate_limited` | 429 | `[limits] rate_limit_rpm` exceeded on the data plane or `/mcp` (`details.limit` = `"rate_limit_rpm"`, `Retry-After` header = seconds until the next fixed window, D203, D226) |
 | `budget_exceeded` | 429 | `[limits] budget_usd` spend cap reached for the current `budget_period` on a billable data-plane route (D141; the model is validated first, D203) or on a priced MCP catalog `tools/call` entry (tool error `code = budget_exceeded`, D215, D245) |
@@ -984,14 +1125,26 @@ upstream status, code and message (e.g. 403 `realtime_not_eligible`), otherwise 
 status/code/message and the OpenAI Realtime server `error` event carries the code and
 message.
 
+**Actionable details (D264).** Every admin REST and MCP tool-error `details` object may
+carry three guidance keys merged into it: `hint` (the one-line fix), `example` (a
+corrected value or command, when one can be computed, e.g. a good install source or
+alias target) and `docs` (a documentation URL, `docs/install` / `docs/usage`). They are
+added by `RouterError::with_hint/with_example/with_docs`; they appear only in the admin
+REST envelope and MCP tool-error text (never in data-plane envelopes — there the fix is
+inline in `message`, e.g. a missing setting names the setting, an unknown model points
+at `/v1/models` and `search_tool`).
+
 **`details` shapes** (object on `RouterError`; omitted when none; emitted only in the admin
-REST envelope and MCP tool-error text, D114): `configuration_error {plugin_id,
-setting}`; `invalid_request {field?, candidates?, example?}` (the candidates/example on an
-ambiguous media model, D201); `unknown_model {model, surface?}`; `not_found
+REST envelope and MCP tool-error text, D114; plus the optional `hint`/`example`/`docs`
+keys above): `configuration_error {plugin_id,
+setting}`; `invalid_request {field?, candidates?, example?, hint?, docs?}` (the
+candidates/example on an ambiguous media model, D201; `field = "source"` on install errors,
+D263); `unknown_model {model, surface?}`; `not_found
 {resource, id, candidates?}` (plugin short-reference miss lists candidate short names,
-D203); `conflict {mcp_name?|slug?|dependents?|candidates?}`; `provider_error {provider}`
-(D203); `invalid_descriptor` / `invalid_skill
-{errors: [string]}`; `install_failed {stage: "fetch"|"describe"|"install"|"dependency", dependency?}` (D148);
+D203; registry misses name `resource = "registry"`); `conflict {mcp_name?|slug?|dependents?|
+candidates?|reason?}`; `provider_error {provider}` (D203); `invalid_descriptor` /
+`invalid_skill {errors: [string]}`; `install_failed {stage: "fetch"|"verify"|"describe"|"install"|"dependency"|"registry", dependency?}`
+(D148, D261, D263);
 `overloaded {limit: "max_realtime_sessions"}`; `rate_limited {limit: "rate_limit_rpm"}` (D203); `budget_exceeded {limit: "budget_usd", budget_usd, spent_usd, remaining_usd, period}` (D141); `timeout {deadline}` (the closed vocabulary: `first_event_ms`, `nonstream_ms`, `idle_ms`, `total_ms`, `tool_run_ms`, `media_ms`, `decision_ms`, `audio_ms`, `embedding_ms`, `realtime_idle_s`, `realtime_max_s`, `analytics_query_ms` (the 3 s reader deadline of `admin_analytics_query`, D251); an entry `timeout_ms` or per-request header override is reported under its config key, D248; `describe_ms` and `install_ms` are not `timeout` deadlines, D105, D109).
 
 Per-listener envelopes:
@@ -1287,7 +1440,7 @@ answers the resulting `UpdateInfo` (`status: "idle"`); `{"version": null}` clear
 400 `invalid_request` (`details.field = "version"`). Update
 responses never contain a token or secret.
 
-**Planned telemetry ops (not implemented in v0.4.0, D255; not among the 25 ops).**
+**Planned telemetry ops (not implemented in v0.5.0, D255; not among the 39 ops).**
 `admin_telemetry_info` (`GET /telemetry` → `TelemetryInfo`), `admin_telemetry_send`
 (`POST /telemetry/send`, body `{dry_run?: bool}` → `TelemetrySendResult`) and
 `admin_telemetry_rotate_id` (`POST /telemetry/rotate_id` → `TelemetryInfo`); shapes
@@ -1375,9 +1528,10 @@ alias key` (D200). `admin_plugins_get`, `admin_settings_list?plugin_id=` and
 the unique `slug`, or the unique short provider name / asset stem (`fal`,
 `atomic_router_provider_fal`) — in place of the id; an ambiguous short reference is 409
 `conflict` with `details.candidates`, an unknown one 404 `not_found` with
-`details.candidates` (D203). A local `/abs/file.wasm` install source that cannot be
+`details.candidates` (D203). A local `file:/abs/path.wasm` install source that cannot be
 read, exceeds `max_plugin_bytes` or fails describe is 400 `invalid_request` (`details.field
-= "source"`); a failed fresh install removes `plugins/<slug>/` and its rows (D136). `admin_settings_set` with `{"value": null}` clears the operator
+= "source"`, with `hint`/`example`/`docs`, D264); a failed fresh install removes
+`plugins/<slug>/` and its rows (D136). `admin_settings_set` with `{"value": null}` clears the operator
 value back to unset (kind validation skipped, D102); on a plugin with `catalog_ttl_s > 0`
 it sets `synced_at = 0` and wakes the background `catalog_sync_loop` immediately so the
 plugin re-syncs in the background without waiting for the tick (D155, D185); the response
@@ -1393,7 +1547,7 @@ the previous page), exclusive under that order (D105).
 | --- | --- | --- | --- |
 | 1 | `admin_plugins_list` | GET `/plugins` | — → `{"items":[Plugin]}`; each `Plugin.status`/`status_error` is the effective state (an active plugin whose `plugins/<slug>/module.wasm` is missing is `error` with the read error, same as `admin_plugins_get`, D199) |
 | 2 | `admin_plugins_get` | GET `/plugins/{plugin_id}` | — → `{"plugin":Plugin,"descriptor":Descriptor\|null,"settings":[SettingDesc]}` (descriptor null for `incompatible`; same effective `status`/`status_error` as the list, D199) |
-| 3 | `admin_plugins_install` | POST `/plugins` | body `{"source":"github:org/repo:tag:asset" \| "/abs/file.wasm", "settings"?: {<name>: <string>}}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107; missing dependencies install first, D148) |
+| 3 | `admin_plugins_install` | POST `/plugins` | body `{"source": <source>, "settings"?: {<name>: <string>}, "replace"?: "<installed plugin id or ref>"}` → `Plugin` (status may be `incompatible`; `settings` written pre-hook, D107; missing dependencies install first, D148; `source` grammar in "Install source grammar" below, D263; `replace` migrates the named installed plugin's setting values, operator prices and `/data` after success, D261) |
 | 4 | `admin_plugins_remove` | DELETE `/plugins/{plugin_id}?force=true?` | → `{"removed":true}` (data dir removed too); 409 `conflict` `details.dependents` when installed dependents exist and `force` is not true (D148) |
 | 5 | `admin_plugins_refresh` | POST `/plugins/{plugin_id}/refresh` | — → `Plugin` (200; describe trap/timeout or a missing/unreadable `module.wasm` → `status = error` + `status_error`; for `catalog_ttl_s > 0`: describe → `sync()` → describe, sync failure keeps the catalog, sets `sync_error`, returns `status = active`; missing required setting is a 200 no-op with `synced_at` unchanged, D147, D184, D199) |
 | 6 | `admin_settings_list` | GET `/settings` | query `plugin_id?`, `reveal?` (bool, default false) → `{"items":[Setting]}` |
@@ -1416,10 +1570,121 @@ the previous page), exclusive under that order (D105).
 | 23 | `admin_update_apply` | POST `/update/apply` | empty body → 202 `{status: "applying", from_version, to_version, restart: "service"|"foreground", restart_in_ms: 300}`; idempotent while applying; 409 `conflict` (`details.reason = "update_disabled" | "update_not_staged" | "install_dir_not_writable" | "managed_externally" | "staged_verification_failed"`, D247, D257) |
 | 24 | `admin_update_ignore` | POST `/update/ignore` | body `{"version": "0.4.0"}` → `UpdateInfo` (`ignored_version` set, stage removed, `status: "idle"`; `{"version": null}` clears `ignored_version`; a newer version is offered again; bad/empty version → 400 `invalid_request` `details.field = "version"`, D247, D257) |
 | 25 | `admin_analytics_query` | GET `/analytics` | query args = `AnalyticsArgs` below → `AnalyticsResponse`; REST `format=csv` or `Accept: text/csv` → CSV (`Content-Type: text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="analytics.csv"`, RFC 4180 CRLF, capped 50,000 rows); MCP always JSON (D251) |
+| 26 | `admin_plugins_updates` | GET `/plugins/updates` | — → `PluginsUpdates` (cached DB rows only, no network; `enabled` reflects `[update] enabled`; D265, D266) |
+| 27 | `admin_plugins_updates_check` | POST `/plugins/updates/check` | body `{}` → `PluginsUpdates` (single-flight immediate check; one ETag conditional GET per stale registry + `/releases/latest` fallback per GitHub repo; `enabled = false` returns cached rows with `enabled: false` and makes zero network requests; D265) |
+| 28 | `admin_plugins_update` | POST `/plugins/{plugin_id}/update` | body `{}` → updated `Plugin`; 404 `not_found`; 409 `conflict` `details.reason` ∈ `no_update | incompatible | update_in_progress | update_disabled`; 502 `install_failed` `details.stage` ∈ `fetch | verify | describe | install`; keeps settings/operator prices/`/data`, refuses on checksum/contract failure keeping the previous plugin (D266) |
+| 29 | `admin_plugins_update_all` | POST `/plugins/update-all` | body `{}` → `PluginUpdateAllResult` (dependency-first order, per-plugin outcomes, incompatible skipped, a failure continues; 409 `conflict` `details.reason` ∈ `update_all_in_progress | update_disabled`; D266) |
+| 30 | `admin_registries_list` | GET `/registries` | — → `{"items":[Registry]}` (default registry first; D261) |
+| 31 | `admin_registries_get` | GET `/registries/{registry_id}` | — → `Registry` (404 `not_found` `details.resource = "registry"`) |
+| 32 | `admin_registries_add` | POST `/registries` | body `{"source":"owner/repo" \| "github:owner/repo" \| "https://github.com/owner/repo"}` → `Registry` after a first sync; 400 `invalid_request` `details.field = "source"`; a removed registry re-activates (D261) |
+| 33 | `admin_registries_remove` | DELETE `/registries/{registry_id}` | — → `{"id", "state":"removed"}` (a custom registry row is deleted, a default one becomes `state: "removed"` and boot never re-seeds it) |
+| 34 | `admin_registries_sync` | POST `/registries/{registry_id}/sync` | body `{}` → `Registry` (an immediate conditional GET; failure keeps the last cached index and reports `sync_error`; 404 gives the push `registry.json` hint) |
+| 35 | `admin_registries_plugins` | GET `/registries/{registry_id}/plugins` | — → `{"registry": Registry, "items": [RegistryPlugin]}` (`items` from the cached index; `[]` before a first sync) |
 | 36 | `admin_plugin_oauth_start` | POST `/plugins/{plugin_id}/oauth/start` | `OauthStartRequest` → `OauthStartResult`; 400 `invalid_request` (no `oauth` block, unsupported flow/client-auth/scopes), 502 `provider_error` (discovery/DCR/token) |
 | 37 | `admin_plugin_oauth_status` | GET `/plugins/{plugin_id}/oauth` | — → `OauthStatus` (lazy device poll when pending) |
 | 38 | `admin_plugin_oauth_complete` | POST `/plugins/{plugin_id}/oauth/complete` | `{redirect_url: string}` → `OauthStatus`; 400 `invalid_request` `details.reason ∈ state\|iss\|expired\|denied\|exchange_failed`, 502 `provider_error` |
 | 39 | `admin_plugin_oauth_disconnect` | DELETE `/plugins/{plugin_id}/oauth` | — → `{removed: bool}` idempotent |
+
+**Install source grammar (D263).** In the `source` field of op 3 and in `[plugins] default`
+(which accepts `github:`, `registry:` and local paths):
+
+| form | resolves to |
+| --- | --- |
+| `https://github.com/<o>/<r>/releases/download/<tag>/<asset>` | key `github:<o>/<r>:<asset>`, version `<tag>` (primary) |
+| `https://github.com/<o>/<r>/releases/latest/download/<asset>` | latest tag resolved at install and pinned in `source_ref` |
+| `github:<o>/<r>:<tag>:<asset>` | the alias of the release URL above (what `[plugins] default` names) |
+| `file:/abs/path.wasm` (`file:///…`, `file://localhost/…`) | key `local:<stem>` (path is literal: no `~`, no percent-decoding); primary |
+| `/abs/path.wasm` | alias of `file:/abs/path.wasm` |
+| `registry:<id>` | default registry `[registries] default[0]`'s entry `<id>` → derived `github:<registry repo>:<asset>` |
+| `registry:<owner>/<repo>:<id>` | that registry's entry `<id>` → derived `github:<owner>/<repo>:<asset>` |
+
+Tags are exact (never rewritten; a 404 adds a `hint`/`example` with the latest tag).
+Relative `file:` paths, `http://` GitHub URLs, bad GitHub shapes, missing `.wasm` and wrong
+schemes are rejected with `details.field = "source"`, `hint`, `example` and `docs`
+(D264). Registry installs verify the entry's `sha256` (and `size_bytes` when present) and
+apply the same expected `sha256` map to same-version dependencies in the closure
+(`502 install_failed stage = "verify"` on mismatch); the contract gate is 409 `conflict`
+`contract_incompatible` / `router_version_too_old`.
+
+**Registry index schema 1 (D261).** `registry.json` at the default branch root of a
+registry repo — max 1 MiB, max 256 plugins, unknown fields ignored, `schema` must be `1`
+(a newer schema → `invalid registry index: schema N is newer than this router supports
+(schema 1) — update atomic-router`):
+
+```json
+{
+  "schema": 1,
+  "name": "atomic-router-plugins",
+  "description": "Official atomic-router provider plugins",
+  "homepage": "https://github.com/aimlapi/atomic-router-plugins",
+  "generated_at": "2026-12-27T00:00:00Z",
+  "plugins": [
+    {
+      "id": "openrouter",
+      "name": "OpenRouter",
+      "description": "Chat and embedding models via OpenRouter with live pricing.",
+      "author": "aimlapi",
+      "homepage": "https://openrouter.ai",
+      "category": "llm",
+      "tags": ["chat", "embedding"],
+      "version": "v0.1.0",
+      "contract": "0.4.0",
+      "min_router_version": "0.5.0",
+      "asset": "atomic_router_provider_openrouter.wasm",
+      "sha256": "279ee44a580a8bf60d2b8c48c8c2be395abf91a7353d746e054cda5551e8900c",
+      "size_bytes": 503891,
+      "dependencies": []
+    }
+  ]
+}
+```
+
+Field rules: `id` `^[a-z0-9][a-z0-9_]{0,31}$`, unique and equal to the entry's short
+plugin name; `name`/`description`/`author` required ≤ 64/≤ 200/≤ 64 chars; optional
+`homepage` `https://` ≤ 256, `category` `^[a-z0-9-]{1,32}$`, `tags` ≤ 8 ×
+`^[a-z0-9-]{1,24}$`; `version` `^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`; `contract`
+`^\d+\.\d+\.\d+$`; optional `min_router_version` SemVer 2.0.0; `asset`
+`^atomic_router_provider_[a-z0-9_]+\.wasm$`; `sha256` 64 lowercase hex; optional
+`size_bytes`; `dependencies` ≤ 16 ids that must all exist in the same index. The JSON
+Schema is `registry.schema.json` in the plugins repo (`registry-gen --validate` mirrors
+the same rules).
+
+**Plugin-update shapes (D266).** `Plugin.update` is `PluginUpdate | null` (present on
+every `Plugin`: list, get, install, refresh, update):
+
+```
+PluginUpdate {
+  plugin_key, plugin_id, current_version, version, source,
+  contract, compatible: bool, incompatibility?: string,
+  requires_contract?, requires_router?, sha256, origin,
+  registry?, checked_at, last_error?: {kind, message}
+}
+PluginsUpdates {
+  enabled: bool, checked_at?: int, last_success_at?: int,
+  next_check_at?: int, last_error?: object,
+  available_count: int, incompatible_count: int,
+  items: [PluginUpdate]
+}
+PluginUpdateOutcome {
+  plugin_key, plugin_id, status: "updated" | "skipped" | "failed",
+  from_version, to_version, reason?: string | null,
+  error?: {code, message, details?} | null
+}
+PluginUpdateAllResult {
+  results: [PluginUpdateOutcome], updated_count: int, failed_count: int
+}
+```
+
+`origin` is `registry` (with `registry` = registry id) or `github`; `compatible` is
+contract equality plus `min_router_version <= current`; `incompatibility` names the failing
+gate. `PluginUpdateOutcome.reason` carries `incompatible`, `update_in_progress` or `null`.
+
+**Registry shapes (D261).** `Registry` is `{id, kind: "default"|"custom", state:
+"active"|"removed", repo, synced_at, last_checked_at, plugin_count, index_sha256,
+sync_error, added_at, updated_at}` (never the raw index or ETag; timestamps unix ms).
+`RegistryPlugin` is the index entry plus computed fields `installed`, `installed_plugin_id`,
+`installed_version`, `update_available`, `compatible`, `router_version_ok`,
+`installed_elsewhere`, `installed_elsewhere_plugin_id`.
 
 `Record.entry` (D208) is the first non-null `request_attempts.entry` (the plugin-local tool
 entry name, e.g. `jobs_send_resume`, never the hashed `mcp_name`) for `kind = "mcp_tool"`
@@ -1466,9 +1731,18 @@ instances whose same-name models join the price-sorted fallback chain; each atte
 bad query or body values → 400 `invalid_request`; descriptor/skill validation failures on
 install or refresh → 400 `invalid_descriptor` / `invalid_skill`; duplicate `mcp_name`/`slug`,
 same-descriptor `mcp_name` collision or a reserved router name → 409 `conflict`;
-`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `describe`, `install`,
-`dependency`) and applies to GitHub sources; for a local `/abs/file.wasm` source a fetch/describe failure is
-400 `invalid_request` (`details.field = "source"`, D136).
+`install_failed` 502 is install-only (`details.stage` ∈ `fetch`, `verify`, `describe`,
+`install`, `dependency`, `registry`) and applies to GitHub/registry sources; for a local
+`file:/abs/path.wasm` source a fetch/describe failure is 400 `invalid_request`
+(`details.field = "source"`, D136, D263). A registry install of an unknown plugin id is
+404 `not_found`, a never-synced offline registry 502 `install_failed` `stage = "registry"`, a
+contract mismatch 409 `conflict` `details.reason = "contract_incompatible"`, an
+unsupported router 409 `conflict` `details.reason = "router_version_too_old"`, and a
+sha256/size mismatch 502 `install_failed` `stage = "verify"`. Plugin-update ops: 409
+`conflict` `details.reason` ∈ `no_update | incompatible | update_in_progress |
+update_all_in_progress | update_disabled`; a failed download/verify/describe/install is
+502 `install_failed` and leaves the previous plugin intact. Every install-source failure
+carries `details.hint`, `details.example` (when derivable) and `details.docs` (D264).
 On refresh, a describe trap/timeout returns 200 `Plugin` with `status = error` (last good
 catalog and `described_at` kept, D109); validation failures set `status = error` and return
 400/409. Refresh on an `incompatible` plugin returns the record unchanged (200); refresh on
@@ -1590,19 +1864,28 @@ name when no other installed entry has it (D137, D201).
   same `instructions` (both `server/discover` and legacy `initialize`, D247): "Call
   `admin_update_info` to check for a newer router release. If a tool result includes
   `update.available=true`, offer the user to apply it from the Admin UI (or
-  `admin_update_apply`)." No volatile update state lives in `instructions` (it is
+  `admin_update_apply`)." It also carries the plugin-update sentence (D266): "Call
+  `admin_plugins_updates` to list newer contract-compatible plugin versions;
+  `admin_plugins_update` / `admin_plugins_update_all` installs them (Admin UI Plugins
+  page has the buttons)." No volatile update state lives in `instructions` (it is
   cacheable); the live state travels in the fields below.
 - **Update surfacing (D247).** While a newer release or a staged update is known:
   every successful `tools/call` result carries
-  `_meta["io.atomic-router/update"] = {"available": true, "version": "0.4.0", "staged":
+  `_meta["io.atomic-router/update"] = {"available": true, "version": "0.5.0", "staged":
   true}` (omitted when up to date, never on error results); the JSON text of
   `search_tool` and of `admin_connect_info` gains a top-level `"update"` object
   `{"available": true, "current_version", "version", "staged", "release_url",
   "admin_url"}` (omitted when up to date — zero prompt cost in the common case); no
-  other tool output is mutated, and no update footer is appended to tool content.
+  other tool output is mutated, and no update footer is appended to tool content. Plugin
+  updates surface on every `Plugin` JSON as the `update` field (`PluginUpdate | null`,
+  D266) and through the MCP admin tools `admin_plugins_updates`, `_updates_check`,
+  `_update` and `_update_all`; `admin_plugins_updates` is optional in the sense that the
+  control holds a plugin-updates service only when wired (tests may omit it: the op then
+  answers with `enabled: false` and `items: []`).
 - **Tools**: `tools/list` is paginated (page size 100; cursor is the last tool name of the
-  page; order is preserved across pages, D204) and lists `search_tool` first, then the 25
-  `admin_*` tools sorted by name, then every catalog entry sorted by `mcp_name` with its
+  page; order is preserved across pages, D204) and lists `search_tool` first, then the 39
+  `admin_*` tools sorted by name (the op count is dynamic: `1 + admin_ops().len()` plus
+  catalog entries), then every catalog entry sorted by `mcp_name` with its
   manifest's `description` and `inputSchema` (object, parsed from the stored JSON text).
   Only the requested page's entry rows are loaded (SQL keyset page `mcp_name > cursor
   LIMIT page+1`, D218); `get_tool(name)` resolves `search_tool`/admin tools in memory and
@@ -1697,19 +1980,21 @@ start; D55, D89, D109).
 | data / MCP / admin ports | 8787 / 8788 / 8789 on 127.0.0.1 (port 0 = OS-assigned; busy port → same host OS-assigned + WARN, D180) | D71, D82 |
 | managed directory | `~/.atomic-router` | D71 |
 | database | `~/.atomic-router/router.sqlite3` | D71 |
-| timeouts | `keepalive_ms` 15000 (0 or 1000..=300000), `first_event_ms` 2700000, `idle_ms` 2700000, `nonstream_ms` 1200000, `total_ms` 0 (unlimited; was 600000 before D248), `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000, `sync_ms` 180000, `connect_ms` 10000, `allow_request_override` false; 0 disables, max 30 days (scopes, keepalive frames and overrides in §2) | D59, D82, D147, D248 |
+| timeouts | `keepalive_ms` 15000 (0 or 1000..=300000), `first_event_ms` 2700000, `idle_ms` 2700000, `nonstream_ms` 1200000, `total_ms` 0 (unlimited; was 600000 before D248), `tool_run_ms` 60000, `media_ms` 300000, `decision_ms` 30000, `audio_ms` 300000, `embedding_ms` 30000, `realtime_idle_s` 300, `realtime_max_s` 3600, `describe_ms` 5000, `install_ms` 30000, `sync_ms` 180000, `registry_sync_ms` 15000 (1000..=120000), `connect_ms` 10000, `allow_request_override` false; 0 disables, max 30 days (scopes, keepalive frames and overrides in §2) | D59, D82, D147, D248, D261 |
 | limits | `max_instances` 64, `max_realtime_sessions` 16, `body_limit_bytes` 10485760, `max_plugin_bytes` 67108864, `telemetry_queue` 1024, `tool_rounds` 5, `cpu_budget_ms` 5000, `memory_mib` 256, `refresh_min_interval_ms` 10000, `catalog_check_interval_s` 60 (0 = background sync loop off), `rate_limit_rpm` 0, `budget_usd` 0.0 (unlimited), `budget_period` `"month"`, `wasm_bytes_cache_mib` 128, `component_cache_max` 128, `component_cache_bytes_mib` 256, `precompiled_cache` true, `precompiled_cache_mib` 512, `descriptor_sweep_interval_s` 300, `catalog_sync_concurrency` 4, `wasm_pooling` false | D59, D61, D77, D82, D136, D141, D147, D267–D269 |
 | catalog tool merge | `[tools] merge = "matching"`, `merge_max = 32` (`all` / `matching` / `off`; at most `merge_max` entries after filtering, 0 = uncapped; `X-Atomic-Router-Merged-Tools` header) | D88, D140, D147, D205 |
 | descriptor caps | ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 16 MiB descriptor JSON | D84, D147, D148 |
 | dynamic catalog | `catalog_ttl_s = 0` (static; plugins that sync set 86400), background check every 60 s, `sync_ms` 180000 | D147 |
 | retention | raw records 30 days (`budget_period = "total"` sums retained records only, so retention bounds the total window); analytics rollups 400 days (`[telemetry] analytics_retention_days`, 0 = forever) | D68, D141, D251 |
-| default plugins | `[plugins] default` = the aimlapi plugin only (`github:aimlapi/atomic-router:<tag>:atomic_router_provider_aimlapi.wasm`); the other seven shipped providers are installed by the user | D249 |
-| update | `[update] enabled = true`, `check_interval_s = 86400` (0 = manual, else 3600..=604800), `channel = "stable"`, `repo = "aimlapi/atomic-router"`, `update_plugins = true` (refreshes installed plugins from this repo's old tag; e.g. pre-0.3.0-contract wasms), `drain_timeout_s = 10`, `minisign_pubkey = ""` (built-in Ed25519 key); state under `<managed_dir>/updates/` | D247, D257 |
-| usage telemetry | **planned, v0.4.0 sends nothing** (D255): reserved `[telemetry]` keys `enabled = true`, `endpoint = "https://api.aimlapi.com/v1/oss/telemetry"`, `key = ""` (public write token, empty = inactive), `format = "json"`, `interval_s = 86400`, `timeout_s = 10`; `DO_NOT_TRACK=1` / `ATOMIC_ROUTER_NO_TELEMETRY=1` disable; `telemetry.json` 0600; §2 planned subsection | D250, D255 |
+| default plugins | `[plugins] default` = the aimlapi plugin only (`github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm`); the other eight providers (`openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail`, `atomic-mail-agentic`, `jev`, `jobs`) live in the default registry `github:aimlapi/atomic-router-plugins` (v0.1.0, contract 0.4.0, `min_router_version 0.5.0`) and are installed by the user | D249, D260, D261, D273 |
+| registries | `[registries] default = ["github:aimlapi/atomic-router-plugins"]` (boot-seeded; `[0]` is the default for `registry:<id>`), `sync_interval_s = 21600` (0 = manual, else 3600..=604800); background loop checks every 60 s; `registry_sync_ms = 15000`; index max 1 MiB, ≤ 256 plugins | D261 |
+| update | `[update] enabled = true`, `check_interval_s = 86400` (0 = manual, else 3600..=604800), `plugin_check_interval_s = 21600` (0 = manual, else 3600..=604800), `channel = "stable"`, `repo = "aimlapi/atomic-router"`, `update_plugins = true` (refreshes installed plugins pinned to this repo's old tag; e.g. pre-0.3.0-contract wasms), `drain_timeout_s = 10`, `minisign_pubkey = ""` (built-in Ed25519 key); state under `<managed_dir>/updates/`; `enabled = false` also disables plugin update checks/applies (D265) | D247, D257, D265 |
+| plugin updates | registry index is the version source (ETag conditional GET; `github:` falls back to `/releases/latest` per repo), `local:` never; offered when newer + exact contract + `min_router_version <= current`; manual apply only (ops 26–29); settings, operator prices and `/data` preserved; offline backoff 1 h → 24 h ±10 % | D265, D266 |
+| usage telemetry | **planned, v0.5.0 sends nothing** (D255): reserved `[telemetry]` keys `enabled = true`, `endpoint = "https://api.aimlapi.com/v1/oss/telemetry"`, `key = ""` (public write token, empty = inactive), `format = "json"`, `interval_s = 86400`, `timeout_s = 10`; `DO_NOT_TRACK=1` / `ATOMIC_ROUTER_NO_TELEMETRY=1` disable; `telemetry.json` 0600; §2 planned subsection | D250, D255 |
 | MCP tool name limit | 64 chars, `[a-z0-9_-]` | D64 |
 | tool/skill name resolution | registered `mcp_name`; provider-qualified `<short>:<local_name>`; unique declared name; unique `skill://<skill>/SKILL.md` | D137, D201 |
 | skills | ≤ 16 per plugin; ≤ 32 files, ≤ 128 KiB per skill; 4 router-bundled skills ≤ 64 KiB total | D65, D153, D212, D238 |
-| admin ops | 29 (20 + 4 update + 1 analytics + 4 oauth); telemetry ops are planned (D255) | D63, D190, D247, D251, D255, D272 |
+| admin ops | 39 (20 + 4 update + 1 analytics + 4 oauth + 4 plugin updates + 6 registries); telemetry ops are planned (D255) | D63, D190, D247, D251, D255, D261, D266, D272 |
 | MCP reveal over MCP | masked unless admin bearer or `[mcp] reveal_secrets = true` | D135 |
 | MCP Host allowlist | loopback + bound IP + `[mcp] allowed_hosts`; any IP literal on a wildcard bind | D135 |
 | MCP spend budget | `[limits] budget_usd`/`budget_period` applies to priced catalog `tools/call` entries too; zero-price entries bypass the cap | D215, D245 |
@@ -1718,7 +2003,8 @@ start; D55, D89, D109).
 | admin token | 32 random bytes hex, mode 0600, min 32 chars, constant-time, live rotation; re-read fails closed on missing/empty/invalid file (401 + WARN) | D69, D136, D222 |
 | descriptor `hosts` | `host[:port]` (any scheme) or `http://`/`https://`/`ws://`/`wss://` + `host[:port]` (that scheme required) | D225 |
 | oauth | `[oauth] open_browser = true`, `flow_timeout_s = 600` (60..=3600), `refresh_skew_s = 60` (0..=600), `redirect_uri = ""` (bound admin port `/oauth/callback`); callback route `GET /oauth/callback` on the admin listener (no bearer) | D271, D272 |
-| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `updates/state.json` + update downloads + `oauth_grants`/`oauth_flows`/`oauth_configs` rows + `module.wasm` + `/data` files + logs mode 0600 (staged/previous update binaries 0755); `telemetry.json` is planned (D255); state/plugin/data/log/updates directories mode 0700; process `umask(0o077)` | D135, D199, D247 |
+| install sources | primary `https://github.com/<o>/<r>/releases/download/<tag>/<asset>` and `file:/abs/path.wasm`; aliases `github:<o>/<r>:<tag>:<asset>`, `/abs/path.wasm`; `…/releases/latest/download/<asset>` pinned at install; `registry:<id>` / `registry:<o>/<r>:<id>`; tags exact | D263 |
+| state files | `router.sqlite3` + `-wal`/`-shm` + `admin.token` + `config.toml` + `run.json` + `updates/state.json` + update downloads + `registries` + `plugin_updates`/`plugin_update_meta`/`plugin_source_tags` + `oauth_grants`/`oauth_flows`/`oauth_configs` + `plugins.descriptor_hash`/`descriptor_json` rows + `module.wasm` + `/data` files + logs mode 0600 (staged/previous update binaries 0755); the Wasmtime precompiled cache lives under `<managed_dir>/cache/wasmtime` (0700 tree); `telemetry.json` is planned (D255); state/plugin/data/log/updates directories mode 0700; process `umask(0o077)` | D135, D199, D247, D261, D265, D267, D268, D271 |
 | runtime address file | `<managed_dir>/run.json` `{pid, started_at, data, mcp, admin, version}` (actual bound addresses), removed on clean shutdown | D196 |
 | service unit | launchd label `com.aimlapi.atomic-router.<8 hex of canonical config path>`; `EnvironmentVariables` HOME/PATH; `Umask 0077`; status from `run.json` + `/healthz` | D182, D197 |
 | ops endpoints | `/healthz`, `/readyz` all listeners; `/metrics` admin listener; no auth | D136 |

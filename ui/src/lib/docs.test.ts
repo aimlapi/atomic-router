@@ -55,7 +55,7 @@ describe('docs link map', () => {
     }
   });
 
-  it('every non-pending anchor exists in the local docs (pending anchors are listed)', () => {
+  it('every anchor exists in the local docs', () => {
     const slugsCache = new Map<string, Set<string> | null>();
     const slugsFor = (path: string) => {
       if (!slugsCache.has(path)) {
@@ -64,20 +64,11 @@ describe('docs link map', () => {
       return slugsCache.get(path)!;
     };
     const failures: string[] = [];
-    const pendingMissing: string[] = [];
     for (const [key, def] of Object.entries(DOCS_LINKS) as [string, DocLinkDef][]) {
-      const slugs = slugsFor(localPath(def));
       if (!def.anchor) continue;
+      const slugs = slugsFor(localPath(def));
       const present = slugs ? slugs.has(def.anchor) : false;
-      if (!present) {
-        if (def.pending) pendingMissing.push(`${key}: ${def.file}#${def.anchor}`);
-        else if (slugs === null) pendingMissing.push(`${key}: ${def.file}#${def.anchor} (file not present)`);
-        else failures.push(`${key}: ${def.file}#${def.anchor}`);
-      }
-    }
-    if (pendingMissing.length > 0) {
-      // Listed in the S7 report so integration adds exactly these headings.
-      console.info(`docs anchors awaiting integration (${pendingMissing.length}):\n  ${pendingMissing.join('\n  ')}`);
+      if (!present) failures.push(`${key}: ${def.file}#${def.anchor}${slugs === null ? ' (file not present)' : ''}`);
     }
     expect(failures).toEqual([]);
   });

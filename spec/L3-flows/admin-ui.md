@@ -21,7 +21,7 @@ sequenceDiagram
         Ctl->>S: read
         S-->>Ctl: data
         Ctl-->>B: 200 {"items":[...]}
-        B->>Ctl: the 25 admin ops (Bearer token, same-origin fetch); Connect page calls GET /api/v1/admin/connect
+        B->>Ctl: the 39 admin ops (Bearer token, same-origin fetch); Connect page calls GET /api/v1/admin/connect
         Ctl-->>B: JSON, or {"error":{code,message,details?}}
     else missing/wrong token
         Ctl-->>B: 401 {"error":{"code":"unauthorized",...}}
@@ -37,7 +37,7 @@ sequenceDiagram
 - `GET /healthz`, `GET /readyz` and `GET /metrics` on the admin listener are explicit
   unauthenticated routes before the SPA fallback (JSON status; Prometheus text, aggregate
   counters only) — never `index.html` (D136).
-- `/api/v1/admin/*` stays exactly as before (bearer auth, 25 ops, admin JSON 404/405
+- `/api/v1/admin/*` stays exactly as before (bearer auth, 39 ops, admin JSON 404/405
   envelopes); unknown `/api/...` paths stay JSON 404 and are never swallowed by the SPA
   fallback. Static assets and `index.html` need no auth.
 - The SPA keeps the token in `localStorage` (`atomic-router.admin-token`) and sends
@@ -70,3 +70,23 @@ sequenceDiagram
 - The SPA source is `ui/` (SolidJS + Vite + TypeScript + Tailwind v4, tokens/kit ported
   from aimlapi-front); `npm run build` writes the committed `ui/dist`, embedded into the
   binary by `crates/admin-ui` with `include_dir!` (D131).
+- **v0.5.0 IA and pages (D275–D277).** Sidebar groups: Overview · SET UP (Connect,
+  Plugins, Models, Tools & media, Aliases) · OBSERVE (Records, Analytics) · ROUTER
+  (Settings, Docs ↗). `/settings` is instance-only: the update card (router update, a
+  compact plugin-updates line with Check plugins / Update all / Open Plugins), read-only
+  access & auth from `admin_connect_info`, and docs links. Plugin settings live only on
+  `/plugins/:id?tab=settings` (default tab `settings` when `missing_settings` is non-empty,
+  else `models`); an `oauth` setting renders `OauthSettingControl` (status badge, scopes,
+  expiry, Connect, authorization URL + waiting, device code + verification link, Paste
+  redirect URL → complete, Disconnect, 1.5 s poll while pending). Connect has one tab per
+  client — Claude Code, Codex, Cursor, OpenCode, Hermes, Pi, Freehand, OpenAI SDK, MCP
+  client — with `?client=<slug>` deep links (`lib/connect.ts` builders). Plugins adds the
+  Discover tab (`DiscoverPlugins.tsx`: registry selector, Add repository, search, cards
+  with version/contract badges, Install / Update to vX / Reinstall / Replace <slug> (keeps
+  settings), per-registry Sync now/Remove), version column with `→ vX` + Update button,
+  incompatible badge with reason, Update all (N) + Check for updates. Errors render
+  `details.hint`/`details.example`/`details.docs` (`ErrorState.tsx`); toasts use
+  `errorText`. Every popover/select/tooltip portals to `document.body` with fixed
+  positioning — layer scale tooltip 9000 < dialog 10000 < popover/select 10100 < toast
+  11000 (D276). Docs links come from `ui/src/lib/docs.ts` (`DOCS_LINKS`, GitHub blob URLs)
+  and are guarded by `ui/src/lib/docs.test.ts` (D277).
