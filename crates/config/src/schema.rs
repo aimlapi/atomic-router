@@ -118,8 +118,12 @@ impl Default for PluginsConfig {
     fn default() -> Self {
         Self {
             default: vec![
-                "github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm"
-                    .to_string(),
+                concat!(
+                    "github:aimlapi/atomic-router:v",
+                    env!("CARGO_PKG_VERSION"),
+                    ":atomic_router_provider_aimlapi.wasm"
+                )
+                .to_string(),
             ],
         }
     }
@@ -1607,7 +1611,11 @@ mod tests {
     #[test]
     fn default_plugin_list_is_only_the_aimlapi_plugin() {
         let config = parse_toml(DEFAULT_CONFIG).unwrap();
-        let expected = ["github:aimlapi/atomic-router:v0.5.0:atomic_router_provider_aimlapi.wasm"];
+        let expected = [concat!(
+            "github:aimlapi/atomic-router:v",
+            env!("CARGO_PKG_VERSION"),
+            ":atomic_router_provider_aimlapi.wasm"
+        )];
         assert_eq!(config.plugins.default, expected);
         assert_eq!(config.plugins.default, PluginsConfig::default().default);
     }

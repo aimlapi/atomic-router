@@ -677,7 +677,7 @@ record_pass P14 "update offline (check idle, apply 409 update_disabled)"
 mcp_call tools/list '{}' ''
 check_status P15 "mcp tools/list" 200
 mcp_parse
-check_jq P15 "mcp tools/list" '.result.tools | length == 40 and .[0].name == "search_tool"' "$WORK/mcp.json"
+check_jq P15 "mcp tools/list" '.result.tools | length == 41 and .[0].name == "search_tool"' "$WORK/mcp.json"
 # shellcheck disable=SC2016
 check_jq P15 "mcp tools 39 admin_*" '
   ([.result.tools[].name | select(startswith("admin_"))] | length) == 39 and
@@ -694,7 +694,7 @@ check_jq P15 "mcp tools 39 admin_*" '
      "admin_registries_sync","admin_registries_plugins","admin_plugin_oauth_start",
      "admin_plugin_oauth_status","admin_plugin_oauth_complete",
      "admin_plugin_oauth_disconnect"] | all(. as $want | $names | index($want) != null))' "$WORK/mcp.json"
-record_pass P15 "MCP envelope (tools/list 40 tools, search_tool first, 39 admin_*)"
+record_pass P15 "MCP envelope (tools/list 41 tools, search_tool first, 40 admin_*)"
 
 # --- P16: MCP skills -------------------------------------------------------------
 mcp_call resources/list '{}' ''

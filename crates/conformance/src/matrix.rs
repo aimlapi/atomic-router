@@ -1942,6 +1942,23 @@ async fn path_stub(
         // monid simple reads (`/v1/discover/endpoints`, `/v1/wallet/balance`, ...).
         return axum::Json(json!({})).into_response();
     }
+    if let Some(rest) = path.strip_prefix("videos/") {
+        // openrouter video lookup (`or_video_get`) and media video poll.
+        if rest.ends_with("/content") {
+            return (
+                [(CONTENT_TYPE, "video/mp4")],
+                b"\x00\x00\x00\x18ftypmp42".to_vec(),
+            )
+                .into_response();
+        }
+        return axum::Json(json!({
+            "id": "conformance",
+            "status": "completed",
+            "unsigned_urls": [format!("{base}/videos/conformance/content")],
+            "usage": {"cost": 0}
+        }))
+        .into_response();
+    }
     if path.starts_with("v2/video/generations") || path.starts_with("v2/generate/audio") {
         // aimlapi video/audio jobs: a terminal job object.
         return axum::Json(json!({
