@@ -2,8 +2,8 @@
 # Measure coverage for the host workspace.
 #
 # The integration tests spawn the real `atomic-router` binary and stop it with SIGTERM
-# (graceful exit flushes the LLVM profile); the eleven excluded crates
-# (`atomic-router-provider-sdk` plus the ten wasm guest crates) stay out of the host
+# (graceful exit flushes the LLVM profile); the four excluded crates
+# (`atomic-router-provider-sdk` plus the three wasm guest crates) stay out of the host
 # workspace run, matching the AGENTS.md verification command. Ready/boot waits get a
 # generous default
 # (ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS=300000) because coverage-instrumented router
@@ -23,13 +23,6 @@ EXCLUDES=(
   --exclude atomic-router-test-plugin
   --exclude atomic-router-test-dep-plugin
   --exclude atomic-router-provider-aimlapi
-  --exclude atomic-router-provider-openrouter
-  --exclude atomic-router-provider-fal
-  --exclude atomic-router-provider-monid
-  --exclude atomic-router-provider-hirebase
-  --exclude atomic-router-provider-atomic-mail
-  --exclude atomic-router-provider-jev
-  --exclude atomic-router-provider-jobs
 )
 
 export ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS="${ATOMIC_ROUTER_TEST_READY_TIMEOUT_MS:-300000}"

@@ -26,4 +26,5 @@ One sequence diagram per flow, one file per trigger. A flow file has:
 
 v0.4.0 adds no new flow files: update (D247) and analytics (D251) are folded into
 `provider-load.md` / `mcp-admin.md` / `admin-ui.md`, and streaming keepalive with the
-wire/content commit points (D248) into `llm-chat-request.md`.
+wire/content commit points (D248) into `llm-chat-request.md`; v0.5 adds no new flow files
+(registry, update, lazy boot and OAuth are folded into `provider-load.md`/`admin-ui.md`).

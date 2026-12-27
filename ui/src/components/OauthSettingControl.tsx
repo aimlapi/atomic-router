@@ -49,13 +49,32 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
   });
 
   // Poll while pending; stop on connected/failed/expired, on expires_at, and on unmount.
+  // F1: when the flow reaches its expires_at, do a final refetch so the server moves the
+  // status to `expired` and Connect unlocks (and schedule that refetch exactly at expiry).
   createEffect(() => {
     const current = status();
-    if (!shouldPollOauth(current)) return;
-    const timer = window.setInterval(() => {
-      if (shouldPollOauth(status())) void refetch();
-    }, OAUTH_POLL_MS);
-    onCleanup(() => window.clearInterval(timer));
+    if (!current || current.status !== 'pending') return;
+    let intervalTimer: number | undefined;
+    let expiryTimer: number | undefined;
+    if (shouldPollOauth(current)) {
+      intervalTimer = window.setInterval(() => {
+        if (shouldPollOauth(status())) {
+          void refetch();
+        } else {
+          if (intervalTimer !== undefined) window.clearInterval(intervalTimer);
+          void refetch();
+        }
+      }, OAUTH_POLL_MS);
+    }
+    const expires = oauthTimeMs(current.flow?.expires_at ?? current.expires_at);
+    if (expires !== null) {
+      const delay = Math.max(0, expires - Date.now()) + 50;
+      expiryTimer = window.setTimeout(() => void refetch(), delay);
+    }
+    onCleanup(() => {
+      if (intervalTimer !== undefined) window.clearInterval(intervalTimer);
+      if (expiryTimer !== undefined) window.clearTimeout(expiryTimer);
+    });
   });
 
   const start = async () => {
@@ -127,7 +146,19 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
   };
 
   const current = () => status();
-  const pending = () => current()?.status === 'pending' || flow()?.status === 'pending';
+  const statusExpired = () =>
+    current()?.status === 'pending' &&
+    current()?.flow !== undefined &&
+    oauthExpired(current()!.flow?.expires_at);
+  const pending = () =>
+    !statusExpired() &&
+    !flowExpired() &&
+    (current()?.status === 'pending' || flow()?.status === 'pending');
+  const pendingExpired = () => statusExpired() || flowExpired();
+  const startOver = () => {
+    setFlow(null);
+    void refetch();
+  };
   const authUrl = () =>
     safeHttpsUrl(flow()?.authorization_url ?? current()?.flow?.authorization_url ?? null);
   const userCode = () => flow()?.user_code ?? current()?.flow?.user_code ?? null;
@@ -190,7 +221,7 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
       <div class="flex flex-wrap items-center gap-2">
         <Button size="sm" loading={starting()} disabled={pending()} onClick={() => void start()}>
           <Icon name="ph:plug" />
-          {current()?.connected ? 'Reconnect' : 'Connect'}
+          {current()?.connected ? 'Reconnect' : pendingExpired() ? 'Start over' : 'Connect'}
         </Button>
         <Show when={current()?.connected && current()?.status !== 'disconnected'}>
           <Button variant="outline" size="sm" loading={disconnecting()} onClick={() => void disconnect()}>
@@ -221,8 +252,13 @@ export function OauthSettingControl(props: { pluginId: string; onChanged?: () =>
         )}
       </Show>
 
-      <Show when={flowExpired()}>
-        <div class="text-xs text-muted-foreground">This authorization request expired — click Connect again.</div>
+      <Show when={pendingExpired()}>
+        <div class="flex items-center gap-2 text-xs text-muted-foreground">
+          This authorization request expired — start over to get a new link.
+          <Button variant="outline" size="sm" onClick={startOver}>
+            Start over
+          </Button>
+        </div>
       </Show>
 
       <Show when={userCode()}>

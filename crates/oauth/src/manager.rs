@@ -20,7 +20,7 @@ use crate::config::{
 use crate::discovery::{self, Resolved};
 use crate::flow::{
     CallbackParams, DeviceAuthorization, FLOW_PRUNE_MS, TokenResponse, apply_client_auth,
-    authorization_url, parse_callback, sanitize_error,
+    authorization_url, expires_at_from, parse_callback, sanitize_error,
 };
 use crate::opener::{BrowserOpener, disabled_by_env};
 use crate::pkce::{challenge_s256, flow_id, generate_state, generate_verifier};
@@ -184,6 +184,7 @@ pub struct OauthManager {
     cfg: OauthConfig,
     opener: Arc<dyn BrowserOpener>,
     locks: GrantLocks,
+    setting_names_cache: Mutex<HashMap<String, (u64, Vec<String>)>>,
 }
 
 impl OauthManager {
@@ -199,6 +200,7 @@ impl OauthManager {
             cfg,
             opener,
             locks: Mutex::new(HashMap::new()),
+            setting_names_cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -215,6 +217,8 @@ impl OauthManager {
             .locks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Prune idle entries (only the map holds the Arc) so the map stays bounded (S11).
+        locks.retain(|_, lock| Arc::strong_count(lock) > 1);
         locks
             .entry((plugin_key.to_string(), name.to_string()))
             .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
@@ -228,6 +232,39 @@ impl OauthManager {
             .map_err(internal)
     }
 
+    /// Clears the remembered descriptor `oauth` block (descriptor no longer declares one).
+    pub fn clear_config(&self, plugin_key: &str) -> Result<(), RouterError> {
+        self.db.clear_oauth_config(plugin_key).map_err(internal)
+    }
+
+    /// Host allowlist for `GET /oauth/callback` (S6): loopback hosts plus the configured
+    /// `[oauth] redirect_uri` host.
+    pub fn callback_host_allowed(&self, host: &str) -> bool {
+        let hostname = host
+            .trim()
+            .rsplit_once(':')
+            .map(|(name, port)| {
+                if port.chars().all(|c| c.is_ascii_digit()) {
+                    name
+                } else {
+                    host.trim()
+                }
+            })
+            .unwrap_or(host.trim())
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        if matches!(hostname, "localhost" | "127.0.0.1" | "::1") {
+            return true;
+        }
+        if self.cfg.redirect_uri.is_empty() {
+            return false;
+        }
+        url::Url::parse(&self.cfg.redirect_uri)
+            .ok()
+            .and_then(|url| url.host_str().map(str::to_string))
+            .is_some_and(|allowed| allowed == hostname)
+    }
+
     fn load_block(&self, plugin_key: &str) -> Result<Option<OauthBlock>, RouterError> {
         let stored = self.db.oauth_config(plugin_key).map_err(internal)?;
         match stored {
@@ -239,7 +276,23 @@ impl OauthManager {
     }
 
     fn setting_names(&self, plugin_key: &str) -> Result<Vec<String>, RouterError> {
-        self.db.oauth_setting_names(plugin_key).map_err(internal)
+        let generation = self.db.catalog_generation();
+        if let Some((cached_generation, names)) = self
+            .setting_names_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(plugin_key)
+            .cloned()
+            && cached_generation == generation
+        {
+            return Ok(names);
+        }
+        let names = self.db.oauth_setting_names(plugin_key).map_err(internal)?;
+        self.setting_names_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(plugin_key.to_string(), (generation, names.clone()));
+        Ok(names)
     }
 
     /// The oauth setting name for the plugin (`oauth.name` when remembered, else the
@@ -267,16 +320,20 @@ impl OauthManager {
                 ..OauthStatus::default()
             });
         };
-        // Lazy device-code poll when due.
-        if let Some(mut flow) = self
-            .db
-            .latest_oauth_flow(plugin_key, &name)
-            .map_err(internal)?
-            && flow.status == "pending"
-            && flow.flow == FLOW_DEVICE_CODE
-            && flow.next_poll_at.is_some_and(|next| next <= now_ms())
+        // Lazy device-code poll when due, single-flighted per (plugin, name) (S7).
         {
-            self.poll_device(&mut flow, block.as_ref()).await;
+            let lock = self.lock_for(plugin_key, &name);
+            let _guard = lock.lock().await;
+            if let Some(mut flow) = self
+                .db
+                .latest_oauth_flow(plugin_key, &name)
+                .map_err(internal)?
+                && flow.status == "pending"
+                && flow.flow == FLOW_DEVICE_CODE
+                && flow.next_poll_at.is_some_and(|next| next <= now_ms())
+            {
+                self.poll_device(&mut flow, block.as_ref()).await;
+            }
         }
         let grant = self
             .db
@@ -508,10 +565,16 @@ impl OauthManager {
         let client_secret = self.client_secret_for(plugin_key, &block)?;
         let now = now_ms();
         let _ = self.db.prune_oauth_flows(now - FLOW_PRUNE_MS);
+        // Keep the newest flow row as a durable registered-client cache (S9): remember
+        // its client_id before a new start supersedes pending rows.
+        let cached_flow = self
+            .db
+            .latest_oauth_flow(plugin_key, &block.name)
+            .map_err(internal)?;
         let _ = self.db.delete_pending_oauth_flows(plugin_key, &block.name);
 
         // Client id: descriptor client_id → stored grant client_id (same issuer + redirect)
-        // → DCR.
+        // → latest flow client_id (same issuer + redirect) → DCR.
         let existing_grant = self
             .db
             .get_oauth_grant(plugin_key, &block.name)
@@ -524,6 +587,14 @@ impl OauthManager {
             .filter(|grant| grant.issuer == resolved.issuer && grant.redirect_uri == redirect_uri)
         {
             grant.client_id.clone()
+        } else if let Some(flow) = cached_flow.as_ref().filter(|flow| {
+            existing_grant.as_ref().is_none_or(|grant| {
+                grant.issuer == resolved.issuer && grant.redirect_uri == redirect_uri
+            }) && flow.issuer == resolved.issuer
+                && flow.redirect_uri.as_deref() == Some(redirect_uri.as_str())
+                && !flow.client_id.is_empty()
+        }) {
+            flow.client_id.clone()
         } else {
             if flow == FLOW_CLIENT_CREDENTIALS {
                 return Err(RouterError::new(
@@ -638,7 +709,7 @@ impl OauthManager {
         }
         let opened = self.opener.open(url);
         if !opened {
-            tracing::info!(
+            tracing::debug!(
                 url,
                 "oauth browser launch failed; open the authorization URL manually"
             );
@@ -684,7 +755,7 @@ impl OauthManager {
         if !(200..300).contains(&status) || response.access_token.is_none() {
             return Err(upstream("token", token_error_message(status, &response)));
         }
-        let expires_at = response.expires_in.map(|seconds| now + seconds * 1000);
+        let expires_at = expires_at_from(now, response.expires_in);
         let grant = OauthGrantRow {
             plugin_key: plugin_key.to_string(),
             name: block.name.clone(),
@@ -766,8 +837,9 @@ impl OauthManager {
                 ),
             ));
         }
-        let device: DeviceAuthorization = serde_json::from_slice(&outcome.body)
+        let mut device: DeviceAuthorization = serde_json::from_slice(&outcome.body)
             .map_err(|error| upstream("device_authorization", format!("invalid JSON: {error}")))?;
+        device.bound();
         if let Some(error) = &device.error {
             return Err(upstream(
                 "device_authorization",
@@ -783,8 +855,10 @@ impl OauthManager {
                 "device authorization response has no device_code/user_code",
             ));
         }
-        let interval_s = device.interval.unwrap_or(5).max(1);
-        let expires_at = now + device.expires_in.unwrap_or(900).max(1) * 1000;
+        let interval_s = device.interval.unwrap_or(5).clamp(1, 300);
+        let expires_at =
+            expires_at_from(now, Some(device.expires_in.unwrap_or(900).clamp(1, 3600)))
+                .unwrap_or(now);
         let id = flow_id();
         let row = OauthFlowRow {
             flow_id: id.clone(),
@@ -853,7 +927,7 @@ impl OauthManager {
             client_auth,
         );
         let outcome = crate::http::post_form(&self.http, token_endpoint, &form, &headers).await?;
-        let response =
+        let mut response =
             serde_json::from_slice::<TokenResponse>(&outcome.body).unwrap_or_else(|_| {
                 TokenResponse {
                     error: Some("invalid_response".to_string()),
@@ -861,6 +935,7 @@ impl OauthManager {
                     ..TokenResponse::default()
                 }
             });
+        response.bound();
         Ok((outcome.status, response))
     }
 
@@ -897,20 +972,24 @@ impl OauthManager {
         let Ok(outcome) =
             crate::http::post_form(&self.http, &flow.token_endpoint, &form, &headers).await
         else {
-            flow.next_poll_at = Some(now + flow.interval_s.unwrap_or(5).max(1) * 1000);
+            flow.next_poll_at =
+                Some(now.saturating_add(flow.interval_s.unwrap_or(5).clamp(1, 300) * 1000));
             let _ = self.db.update_oauth_flow(flow);
             return;
         };
-        let response = serde_json::from_slice::<TokenResponse>(&outcome.body).unwrap_or_default();
+        let mut response =
+            serde_json::from_slice::<TokenResponse>(&outcome.body).unwrap_or_default();
+        response.bound();
         if let Some(error) = response.error.as_deref() {
             match error {
                 "authorization_pending" => {
-                    flow.next_poll_at = Some(now + flow.interval_s.unwrap_or(5).max(1) * 1000);
+                    flow.next_poll_at =
+                        Some(now.saturating_add(flow.interval_s.unwrap_or(5).clamp(1, 300) * 1000));
                 }
                 "slow_down" => {
-                    let interval = flow.interval_s.unwrap_or(5).max(1) + 5;
+                    let interval = (flow.interval_s.unwrap_or(5).clamp(1, 300) + 5).min(300);
                     flow.interval_s = Some(interval);
-                    flow.next_poll_at = Some(now + interval * 1000);
+                    flow.next_poll_at = Some(now.saturating_add(interval * 1000));
                 }
                 other => {
                     flow.status = "failed".to_string();
@@ -923,11 +1002,12 @@ impl OauthManager {
             return;
         }
         if !(200..300).contains(&outcome.status) || response.access_token.is_none() {
-            flow.next_poll_at = Some(now + flow.interval_s.unwrap_or(5).max(1) * 1000);
+            flow.next_poll_at =
+                Some(now.saturating_add(flow.interval_s.unwrap_or(5).clamp(1, 300) * 1000));
             let _ = self.db.update_oauth_flow(flow);
             return;
         }
-        let expires_at = response.expires_in.map(|seconds| now + seconds * 1000);
+        let expires_at = expires_at_from(now, response.expires_in);
         let grant = OauthGrantRow {
             plugin_key: flow.plugin_key.clone(),
             name: flow.name.clone(),
@@ -969,6 +1049,16 @@ impl OauthManager {
         params: &CallbackParams,
     ) -> Result<(), FlowFailure> {
         let Some(expected) = flow.issuer.as_deref() else {
+            // Static endpoints with no declared issuer: a present `iss` cannot be checked,
+            // so reject it rather than silently ignoring it (S12).
+            if let Some(iss) = params.iss.as_deref() {
+                return Err(FlowFailure::invalid(
+                    "iss",
+                    format!(
+                        "authorization response includes iss {iss}, but the plugin declares no issuer"
+                    ),
+                ));
+            }
             return Ok(());
         };
         if let Some(iss) = params.iss.as_deref() {
@@ -1069,7 +1159,9 @@ impl OauthManager {
                 let _ = self.db.update_oauth_flow(flow);
                 FlowFailure::provider(error)
             })?;
-        let response = serde_json::from_slice::<TokenResponse>(&outcome.body).unwrap_or_default();
+        let mut response =
+            serde_json::from_slice::<TokenResponse>(&outcome.body).unwrap_or_default();
+        response.bound();
         if !(200..300).contains(&outcome.status)
             || response.error.is_some()
             || response.access_token.is_none()
@@ -1080,7 +1172,7 @@ impl OauthManager {
             let _ = self.db.update_oauth_flow(flow);
             return Err(FlowFailure::provider(message));
         }
-        let expires_at = response.expires_in.map(|seconds| now + seconds * 1000);
+        let expires_at = expires_at_from(now, response.expires_in);
         let grant = OauthGrantRow {
             plugin_key: flow.plugin_key.clone(),
             name: flow.name.clone(),
@@ -1141,7 +1233,20 @@ impl OauthManager {
                 };
             }
         };
-        let mut flow = flow;
+        let lock = self.lock_for(&flow.plugin_key, &flow.name);
+        let _guard = lock.lock().await;
+        let mut flow = match self.db.get_oauth_flow_by_state(&state) {
+            Ok(Some(flow)) => flow,
+            _ => {
+                return CallbackOutcome {
+                    status: 404,
+                    html: html_page(
+                        "Sign-in not in progress",
+                        "This authorization state is unknown or was already used.",
+                    ),
+                };
+            }
+        };
         if flow.status != "pending" {
             let message = if flow.status == "expired" {
                 "This authorization request expired."
@@ -1187,6 +1292,17 @@ impl OauthManager {
         let Some(state) = params.state.clone() else {
             return Err(invalid("state", "redirect URL has no state parameter"));
         };
+        let Some(initial) = self.db.get_oauth_flow_by_state(&state).map_err(internal)? else {
+            return Err(invalid("state", "unknown authorization state"));
+        };
+        if initial.plugin_key != plugin_key {
+            return Err(invalid(
+                "state",
+                "authorization state belongs to another plugin",
+            ));
+        }
+        let lock = self.lock_for(&initial.plugin_key, &initial.name);
+        let _guard = lock.lock().await;
         let Some(mut flow) = self.db.get_oauth_flow_by_state(&state).map_err(internal)? else {
             return Err(invalid("state", "unknown authorization state"));
         };
@@ -1210,7 +1326,9 @@ impl OauthManager {
             let _ = self.db.update_oauth_flow(&flow);
             return Err(invalid("expired", "authorization flow expired"));
         }
-        match self.finish_flow(&mut flow, &params).await {
+        let result = self.finish_flow(&mut flow, &params).await;
+        drop(_guard);
+        match result {
             Ok(()) => self.status(plugin_key).await,
             Err(failure) if failure.provider => Err(upstream(
                 "exchange_failed",
@@ -1269,9 +1387,21 @@ impl OauthManager {
                     tracing::info!(error = %error, "oauth revocation request failed (best effort)");
                 }
             }
-            self.db.delete_oauth_grant(plugin_key).map_err(internal)?;
+            self.db
+                .delete_oauth_grant_named(plugin_key, &name)
+                .map_err(internal)?;
+            if let Some(mut flow) = self
+                .db
+                .latest_oauth_flow(plugin_key, &name)
+                .map_err(internal)?
+                && flow.status == "pending"
+            {
+                flow.status = "disconnected".to_string();
+                flow.error = None;
+                let _ = self.db.update_oauth_flow(&flow);
+            }
+            let _ = self.db.delete_oauth_flows_except_latest(plugin_key, &name);
         }
-        let _ = self.db.delete_oauth_flows(plugin_key);
         Ok(removed)
     }
 
@@ -1291,7 +1421,7 @@ impl OauthManager {
         if let Some(token) = grant.access_token.as_deref()
             && grant
                 .expires_at
-                .is_none_or(|expires_at| expires_at - now > self.refresh_skew_ms())
+                .is_none_or(|expires_at| expires_at.saturating_sub(now) > self.refresh_skew_ms())
         {
             return Some(token.to_string());
         }
@@ -1358,7 +1488,7 @@ impl OauthManager {
             if let Some(refresh_token) = response.refresh_token.clone() {
                 updated.refresh_token = Some(refresh_token);
             }
-            updated.expires_at = response.expires_in.map(|seconds| now + seconds * 1000);
+            updated.expires_at = expires_at_from(now, response.expires_in);
             if let Some(scope) = response.scope.clone() {
                 updated.scope = Some(scope);
             }
@@ -1454,9 +1584,9 @@ impl OauthTokens for OauthManager {
                 }
                 let now = now_ms();
                 if let Some(token) = grant.access_token.as_deref()
-                    && grant
-                        .expires_at
-                        .is_none_or(|expires_at| expires_at - now > self.refresh_skew_ms())
+                    && grant.expires_at.is_none_or(|expires_at| {
+                        expires_at.saturating_sub(now) > self.refresh_skew_ms()
+                    })
                 {
                     tokens.insert(name, token.to_string());
                     continue;

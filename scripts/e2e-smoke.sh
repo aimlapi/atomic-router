@@ -460,6 +460,9 @@ managed_dir = "$MANAGED"
 [plugins]
 default = []
 
+[registries]
+default = []
+
 [limits]
 catalog_check_interval_s = 0
 

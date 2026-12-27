@@ -63,7 +63,7 @@ impl AttemptFailure {
                 ),
             )
             .with_details(json!({ "plugin_id": plugin_id, "setting": setting }))
-            .with_hint("set the key on the Settings page or call admin_settings_set")
+            .with_hint("set the key on Plugins → the plugin → Settings, or call admin_settings_set")
             .with_example(format!(
                 "PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
                 percent_encode(plugin_id),
@@ -188,7 +188,7 @@ mod tests {
             Some(json!({
                 "plugin_id": "local:x",
                 "setting": "api_key",
-                "hint": "set the key on the Settings page or call admin_settings_set",
+                "hint": "set the key on Plugins → the plugin → Settings, or call admin_settings_set",
                 "example": "PUT /api/v1/admin/settings/local%3Ax/api_key with {\"value\":\"<your key>\"}",
             }))
         );

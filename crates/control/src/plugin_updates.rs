@@ -191,6 +191,7 @@ fn candidate_key(candidate: &RegistryCandidate) -> Option<String> {
 /// The wire `PluginUpdate` (data-shapes §6).
 pub fn plugin_update_json(row: &PluginUpdateRow, plugin: &PluginRow) -> Value {
     json!({
+        "verified": row.sha256.is_some(),
         "plugin_key": row.plugin_key,
         "plugin_id": plugin.id,
         "current_version": plugin.version,
@@ -346,8 +347,10 @@ impl PluginUpdates {
         if self.checking.swap(true, AtomicOrdering::AcqRel) {
             return cached_view(&control, true);
         }
+        // C2: the RAII guard clears the single-flight flag even when the admin handler
+        // future is dropped (client disconnect) while `run_check` is awaiting.
+        let _flag = FlagGuard(&self.checking);
         self.run_check(&control, manual).await;
-        self.checking.store(false, AtomicOrdering::Release);
         cached_view(&control, true)
     }
 
@@ -450,7 +453,37 @@ impl PluginUpdates {
         for (plugin, org, repo, asset) in &fallback {
             match repo_results.get(&(org.clone(), repo.clone())) {
                 Some(Ok(tag)) => {
-                    if let Some(row) = github_row(plugin, org, repo, asset, tag, now) {
+                    if let Some(mut row) = github_row(plugin, org, repo, asset, tag, now) {
+                        // S4: pin the candidate bytes: hash the downloaded asset at check
+                        // time so apply verifies exactly the checked bytes.
+                        if is_newer(plugin.version.as_deref(), tag) {
+                            let url = format!(
+                                "{}/{org}/{repo}/releases/download/{tag}/{asset}",
+                                github_base_url()
+                            );
+                            let deadline =
+                                Instant::now() + Duration::from_millis(install_ms.max(1));
+                            match github_fetch(
+                                &url,
+                                deadline.saturating_duration_since(Instant::now()),
+                                control.max_plugin_bytes as usize,
+                            )
+                            .await
+                            {
+                                Ok(response) if (200..300).contains(&response.status) => {
+                                    row.sha256 = Some(naming::sha256_hex(&response.body));
+                                }
+                                Ok(response) => {
+                                    errors.push((
+                                        check_error_kind("", &format!("HTTP {}", response.status)),
+                                        format!("GET {url} returned {}", response.status),
+                                    ));
+                                }
+                                Err(message) => {
+                                    errors.push((check_error_kind("", &message), message));
+                                }
+                            }
+                        }
                         new_rows.insert(plugin.plugin_key.clone(), row);
                     }
                 }
@@ -481,7 +514,11 @@ impl PluginUpdates {
             meta.checked_at = Some(now);
             meta.last_success_at = Some(now);
             meta.failures = 0;
-            meta.next_check_at = None;
+            let jitter_permille = (atomic_router_update::random_unit() * 200.0) as f64 - 100.0;
+            let delay =
+                ((self.interval_s.max(0) as f64) * 1000.0 * (1.0 + jitter_permille / 1000.0))
+                    .max(0.0) as i64;
+            meta.next_check_at = (self.interval_s > 0).then_some(now.saturating_add(delay));
             meta.last_error = None;
         } else {
             meta.failures += 1;
@@ -657,10 +694,12 @@ impl PluginUpdates {
                     apply_error_kind("fetch", None),
                     &message,
                 );
-                return Err(RouterError::install_failed(
+                return Err(RouterError::install_failed_hint(
                     "fetch",
                     format!("could not download {url}: {message}"),
-                ));
+                    "check network access and the release URL, then retry the update",
+                )
+                .with_docs(RouterError::DOCS_INSTALL));
             }
         };
         if !(200..300).contains(&response.status) {
@@ -671,8 +710,26 @@ impl PluginUpdates {
                 apply_error_kind("fetch", Some(response.status)),
                 &message,
             );
-            return Err(RouterError::install_failed("fetch", message)
-                .with_details(json!({ "stage": "fetch", "status": response.status, "url": url })));
+            let hint = if response.status == 404 {
+                "no release asset at that tag — the release may be unpublished or private; set ATOMIC_ROUTER_GITHUB_TOKEN for private repositories"
+            } else if matches!(response.status, 401 | 403) {
+                "set ATOMIC_ROUTER_GITHUB_TOKEN for private repositories or retry when the rate limit resets"
+            } else {
+                "GitHub may be unavailable — retry in a moment"
+            };
+            return Err(RouterError::install_failed_hint("fetch", message, hint)
+                .with_details(json!({ "stage": "fetch", "status": response.status, "url": url }))
+                .with_docs(RouterError::DOCS_INSTALL));
+        }
+        if row.origin == "github" && row.sha256.is_none() {
+            let message = "GitHub update candidate has no pinned sha256; run a fresh update check";
+            record_apply_error(control, &plugin.plugin_key, "checksum", message);
+            return Err(RouterError::install_failed_hint(
+                "verify",
+                message,
+                "run admin_plugins_updates_check and retry the update",
+            )
+            .with_docs(RouterError::DOCS_INSTALL));
         }
         if let Some(expected) = &row.sha256 {
             let actual = naming::sha256_hex(&response.body);
@@ -732,7 +789,12 @@ impl PluginUpdates {
                     apply_error_kind(stage, None),
                     &message,
                 );
-                return Err(RouterError::install_failed(stage, message));
+                return Err(RouterError::install_failed_hint(
+                    stage,
+                    message,
+                    "the downloaded asset may not be a wasm32-wasip2 component for the current provider contract",
+                )
+                .with_docs(RouterError::DOCS_INSTALL));
             }
         }
         let before = control.db.list_plugins().map_err(store_internal)?;
@@ -803,10 +865,8 @@ impl PluginUpdates {
                 "a plugin update-all is already in progress",
             ));
         }
-        let result = self.run_update_all(&control).await;
-        self.update_all_in_flight
-            .store(false, AtomicOrdering::Release);
-        result
+        let _flag = FlagGuard(&self.update_all_in_flight);
+        self.run_update_all(&control).await
     }
 
     async fn run_update_all(&self, control: &Arc<Control>) -> Result<Value, RouterError> {
@@ -978,6 +1038,15 @@ fn cached_view_empty() -> Value {
         "incompatible_count": 0,
         "items": [],
     })
+}
+
+/// RAII single-flight flag guard: a dropped request future still resets the flag (C2).
+struct FlagGuard<'a>(&'a AtomicBool);
+
+impl Drop for FlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, AtomicOrdering::Release);
+    }
 }
 
 struct UpdatingGuard<'a> {
@@ -1381,6 +1450,16 @@ mod tests {
             &[plugin_row(&x, &["local:missing"])],
         );
         assert_eq!(order, vec![x]);
+    }
+
+    #[test]
+    fn flag_guard_resets_the_single_flight_flag_on_drop() {
+        let flag = AtomicBool::new(true);
+        {
+            let _guard = FlagGuard(&flag);
+            assert!(flag.load(AtomicOrdering::Acquire));
+        }
+        assert!(!flag.load(AtomicOrdering::Acquire));
     }
 
     #[test]

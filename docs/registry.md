@@ -158,3 +158,7 @@ registry becomes `state: "removed"` and boot never re-seeds it. Adding a
 - `ATOMIC_ROUTER_GITHUB_TOKEN` is sent to the `github.com` origin and to
   `raw.githubusercontent.com` (private registries); it is never attached to a
   foreign redirect host.
+
+> REST note: the canonical registry id contains `:` and `/` — percent-encode both
+> (`github%3Aowner%2Frepo`) in `/api/v1/admin/registries/{registry_id}` paths, or use the
+> UI/`admin_registries_list` (which encode automatically).

@@ -187,7 +187,7 @@ catalog; it runs the nested invoke in the dependency's own sandbox (its settings
 Dependencies keep their own settings — a combo declares none of their keys. Installing
 resolves missing dependencies recursively (same repo → your tag, else latest release; a
 missing `local:<stem>` fails); removing a plugin with dependents is 409 `conflict` unless
-`force=true`. See `crates/provider-jobs` for a combo plugin.
+`force=true`. See `crates/provider-jobs` in `aimlapi/atomic-router-plugins` for a combo plugin.
 
 ## Install and configure
 

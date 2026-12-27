@@ -706,6 +706,13 @@ zoom and the measure-Select-above-dialog check.
 
 ---
 
+
+**Implementation note (2026-12-27, review-wave).** Kobalte `Select.Portal` renders its
+popper positioner with `position: absolute` (no fixed strategy prop), so the `Select`
+dropdown is portaled to `document.body` but positioned `absolute`; `DropdownMenu`,
+`Tooltip`, `Dialog` and `Toast` are `fixed`+portaled. The clipping bug (S7) is fixed by the
+root portal; the "every menu/select/tooltip ... position: fixed" wording above is read as
+"portaled to the root" for `Select`.
 ### D277. UI docs links: `DocsLink`/`HelpHint`, one anchor map in `ui/src/lib/docs.ts`, anchor guard test
 
 *2026-12-27*

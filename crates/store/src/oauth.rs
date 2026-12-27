@@ -190,6 +190,16 @@ impl Db {
         Ok(removed > 0)
     }
 
+    /// Deletes one named grant (`(plugin_key, name)`); returns whether a row was removed.
+    pub fn delete_oauth_grant_named(&self, plugin_key: &str, name: &str) -> Result<bool> {
+        let conn = self.lock();
+        let removed = conn.execute(
+            "DELETE FROM oauth_grants WHERE plugin_key = ?1 AND name = ?2",
+            params![plugin_key, name],
+        )?;
+        Ok(removed > 0)
+    }
+
     pub fn insert_oauth_flow(&self, flow: &OauthFlowRow) -> Result<()> {
         let conn = self.lock();
         conn.execute(
@@ -313,11 +323,22 @@ impl Db {
         )?)
     }
 
-    /// Prunes flow rows created before `cutoff_ms` (1 h retention, D271).
+    /// Deletes every flow row for `(plugin_key, name)` except the newest one, kept as a
+    /// durable cache of the registered `client_id` across disconnect/reconnect.
+    pub fn delete_oauth_flows_except_latest(&self, plugin_key: &str, name: &str) -> Result<usize> {
+        let conn = self.lock();
+        Ok(conn.execute(
+            "DELETE FROM oauth_flows WHERE plugin_key = ?1 AND name = ?2 AND flow_id NOT IN (SELECT flow_id FROM oauth_flows WHERE plugin_key = ?1 AND name = ?2 ORDER BY created_at DESC, flow_id DESC LIMIT 1)",
+            params![plugin_key, name],
+        )?)
+    }
+
+    /// Prunes flow rows created before `cutoff_ms` (1 h retention, D271), keeping the newest
+    /// row per `(plugin_key, name)` as the registered-client cache.
     pub fn prune_oauth_flows(&self, cutoff_ms: i64) -> Result<usize> {
         let conn = self.lock();
         Ok(conn.execute(
-            "DELETE FROM oauth_flows WHERE created_at < ?1",
+            "DELETE FROM oauth_flows WHERE created_at < ?1 AND EXISTS (SELECT 1 FROM oauth_flows newer WHERE newer.plugin_key = oauth_flows.plugin_key AND newer.name = oauth_flows.name AND (newer.created_at > oauth_flows.created_at OR (newer.created_at = oauth_flows.created_at AND newer.flow_id > oauth_flows.flow_id)))",
             params![cutoff_ms],
         )?)
     }
@@ -358,5 +379,123 @@ impl Db {
                 |row| row.get(0),
             )
             .optional()?)
+    }
+
+    /// Clears the remembered descriptor `oauth` block (install/update without oauth).
+    pub fn clear_oauth_config(&self, plugin_key: &str) -> Result<()> {
+        let conn = self.lock();
+        conn.execute(
+            "DELETE FROM oauth_configs WHERE plugin_key = ?1",
+            params![plugin_key],
+        )?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rows::PluginRow;
+    use atomic_router_shared::surface::{PluginSource, PluginStatus};
+
+    fn db_with_plugin() -> (tempfile::TempDir, Db) {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("router.sqlite3")).unwrap();
+        db.insert_plugin(&PluginRow {
+            id: "local:a".to_string(),
+            plugin_key: "local:a".to_string(),
+            slug: "local_a".to_string(),
+            source: PluginSource::Local,
+            source_ref: "/tmp/a.wasm".to_string(),
+            version: None,
+            sha256: "00".to_string(),
+            status: PluginStatus::Active,
+            status_error: None,
+            contract: "atomic-router:provider@0.4.0".to_string(),
+            hosts: vec![],
+            installed_at: 1,
+            updated_at: 1,
+            described_at: 1,
+            dependencies: vec![],
+            catalog_ttl_s: 0,
+            synced_at: 0,
+            sync_error: None,
+            descriptor_hash: String::new(),
+            descriptor_json: None,
+        })
+        .unwrap();
+        (dir, db)
+    }
+
+    fn grant(name: &str) -> OauthGrantRow {
+        OauthGrantRow {
+            plugin_key: "local:a".to_string(),
+            name: name.to_string(),
+            issuer: None,
+            token_endpoint: "https://auth.test/token".to_string(),
+            revocation_endpoint: None,
+            registration_endpoint: None,
+            client_id: "c".to_string(),
+            client_secret: None,
+            redirect_uri: "http://127.0.0.1/cb".to_string(),
+            resource: None,
+            scope: None,
+            token_type: "Bearer".to_string(),
+            access_token: Some("a".to_string()),
+            refresh_token: None,
+            expires_at: None,
+            status: "connected".to_string(),
+            connected_at: 1,
+            updated_at: 1,
+            last_error: None,
+        }
+    }
+
+    fn flow(id: &str, name: &str, created_at: i64) -> OauthFlowRow {
+        OauthFlowRow {
+            flow_id: id.to_string(),
+            plugin_key: "local:a".to_string(),
+            name: name.to_string(),
+            flow: "authorization_code".to_string(),
+            state: None,
+            code_verifier: None,
+            redirect_uri: None,
+            authorization_url: None,
+            issuer: None,
+            token_endpoint: "https://auth.test/token".to_string(),
+            revocation_endpoint: None,
+            client_id: "c".to_string(),
+            client_secret: None,
+            resource: None,
+            scope: None,
+            device_code: None,
+            user_code: None,
+            verification_uri: None,
+            interval_s: None,
+            created_at,
+            expires_at: created_at + 1,
+            status: "connected".to_string(),
+            next_poll_at: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn delete_named_keeps_other_grant_and_prune_keeps_newest_flow() {
+        let (_dir, db) = db_with_plugin();
+        db.upsert_oauth_grant(&grant("one")).unwrap();
+        db.upsert_oauth_grant(&grant("two")).unwrap();
+        assert!(db.delete_oauth_grant_named("local:a", "one").unwrap());
+        assert!(db.get_oauth_grant("local:a", "one").unwrap().is_none());
+        assert!(db.get_oauth_grant("local:a", "two").unwrap().is_some());
+
+        db.insert_oauth_flow(&flow("f1", "two", 1)).unwrap();
+        db.insert_oauth_flow(&flow("f2", "two", 2)).unwrap();
+        db.prune_oauth_flows(100).unwrap();
+        assert!(db.get_oauth_flow("f1").unwrap().is_none());
+        assert!(db.get_oauth_flow("f2").unwrap().is_some());
+        db.delete_oauth_flows_except_latest("local:a", "two")
+            .unwrap();
+        assert!(db.get_oauth_flow("f2").unwrap().is_some());
     }
 }

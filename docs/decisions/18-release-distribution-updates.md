@@ -655,7 +655,7 @@ CI `smoke` job; `--profile boot` on macOS.
 
 ---
 
-### D289. v0.5.0 integration: seven-stream union merge, real registry index seam, 39 ops, release version 0.5.0 / contract 0.4.0
+### D281. v0.5.0 integration: seven-stream union merge, real registry index seam, 39 ops, release version 0.5.0 / contract 0.4.0
 
 *2026-12-27*
 
@@ -695,7 +695,7 @@ now v0.5.0; `EmptyRegistryIndex` remains only as a test seam.
 `crates/control/src/plugin_updates.rs`, `crates/control/src/lib.rs`,
 `crates/atomic-router/src/lib.rs`, `crates/store/src/db.rs`, `crates/provider-host/src/lib.rs`,
 `config/default.toml`, `Cargo.toml`, `docs/decisions/18-release-distribution-updates.md`,
-D260–D279, D288.
+D260–D279, D280.
 
 **Tests.** `p13_release_version_consistency`, `p25_defaults_and_ops`, `p4_mcp_admin`,
 `p27_registries`, `p28_plugin_updates`, `p29_oauth`, `p30_plugin_scale`, `p23_update`,

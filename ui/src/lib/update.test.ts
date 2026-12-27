@@ -138,6 +138,7 @@ describe('plugin update helpers', () => {
     requires_contract: null,
     requires_router: null,
     sha256: null,
+    verified: false,
     origin: 'registry' as const,
     registry: 'github:o/r',
     checked_at: '2026-12-27T00:00:00Z',

@@ -32,6 +32,11 @@ impl BrowserOpener for NoBrowser {
 /// `ATOMIC_ROUTER_NO_BROWSER=1` disables browser launches (D271).
 pub fn disabled_by_env() -> bool {
     std::env::var("ATOMIC_ROUTER_NO_BROWSER")
-        .map(|value| value == "1")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
         .unwrap_or(false)
 }

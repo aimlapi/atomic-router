@@ -431,7 +431,7 @@ curl -sS http://127.0.0.1:8787/v1/images/generations \
   -d '{"model":"fal:image_generate","prompt":"a red bicycle on a white background","size":"1024x1024"}'
 ```
 
-The fal plugin (`crates/provider-fal`) is media-only: the eight curated `media` entries
+The fal plugin (`aimlapi/atomic-router-plugins` `crates/provider-fal`) is media-only: the eight curated `media` entries
 below with static per-call price estimates, plus the full endpoint catalog synced from
 `api.fal.ai/v1/models` (about 1,500 endpoints) as `fal_<endpoint>` media entries with
 unknown price (`rules: []`), fal.ai pricing prose in the description when available, and
@@ -984,7 +984,8 @@ guest returns `missing_setting` `oauth`.
   `expires_at - now <= refresh_skew_s` (default 60 s) and persists the rotated refresh
   token immediately; `invalid_grant`/`invalid_client` marks `needs_reauth` and the UI/next
   call asks to Connect again (the stored client registration is reused). Step-up
-  (`insufficient_scope`) surfaces as an error with a Reconnect action.
+  (`insufficient_scope`) passes through as a `provider_error` (403) and the UI keeps the
+  Reconnect control available (no auto step-up; Q90).
 - **Disconnect**: `admin_plugin_oauth_disconnect` (`DELETE /plugins/{id}/oauth`, idempotent
   `{removed: bool}`) revokes at `revocation_endpoint` (best effort) and deletes the grant
   and pending flows.

@@ -308,3 +308,6 @@ through `POST /api/v1/admin/plugins` as above. The complete walkthrough is the a
 - What data leaves the machine per plugin and the confirmation rules for email sending:
   [`self-hosting.md`](./self-hosting.md) and
   `skill://router/atomic-router-security/SKILL.md`.
+
+> REST path note: registry ids contain `:` and `/`; percent-encode both
+> (`github%3Aowner%2Frepo`) in `/api/v1/admin/registries/{registry_id}` paths.

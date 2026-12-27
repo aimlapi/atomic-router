@@ -1,4 +1,4 @@
-# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242, D245, D247, D248, D250, D251, D255, D256, D257, D261, D263–D274, D278, D288, D289)
+# Security — threat model and posture (D69, D135, D136, D199, D211, D215–D230, D242, D245, D247, D248, D250, D251, D255, D256, D257, D261, D263–D274, D278, D280, D281)
 
 Local, single-developer machine (D10). Trust boundary: the loopback interface by default;
 a deliberate off-loopback bind is allowed and warned about (D136). Everything below is the
@@ -236,7 +236,8 @@ client, no endpoint, no state file, no admin ops. The planned design:
   `admin_plugin_oauth_start` may open a browser on the operator's machine (`open_browser`).
 - **Revocation**: best-effort RFC 7009 `POST revocation_endpoint` (`token`, `client_id`,
   `token_type_hint=refresh_token`) on disconnect, then grant + flow deletion. Step-up
-  (`insufficient_scope`) is surfaced as an error with a Reconnect action (no auto step-up;
+  (`insufficient_scope`) is passed through as a `provider_error` from the guest and the UI
+  keeps Reconnect available (no auto step-up;
   Q90).
 
 ## Plugin caches, 3D and plugin registry notes

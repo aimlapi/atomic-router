@@ -53,7 +53,7 @@ pub fn search_tool_definition() -> Tool {
     tool
 }
 
-/// The 25 `admin_*` tools generated from the annotated admin functions (D63, D93, D190, D247, D251).
+/// The 39 `admin_*` tools generated from the annotated admin functions (D63, D93, D190, D247, D251).
 pub fn admin_tool_definitions() -> Vec<Tool> {
     Control::admin_ops()
         .into_iter()
@@ -79,7 +79,7 @@ pub fn catalog_tool_definition(mcp_name: &str, description: &str, input_schema: 
 }
 
 /// Every MCP tool in `tools/list` order (data-shapes §7, D204): `search_tool` first, then
-/// the 25 admin tools sorted by name, then the catalog entries sorted by `mcp_name`.
+/// the 39 admin tools sorted by name, then the catalog entries sorted by `mcp_name`.
 pub fn all_tools(catalog: &Catalog) -> Result<Vec<Tool>, RouterError> {
     let mut tools: Vec<Tool> = vec![search_tool_definition()];
     let mut admin = admin_tool_definitions();
@@ -313,7 +313,7 @@ pub fn host_error(
                         ),
                     )
                     .with_details(json!({ "plugin_id": plugin_id, "setting": message }))
-                    .with_hint("set the key on the Settings page or call admin_settings_set")
+                    .with_hint("set the key on Plugins → the plugin → Settings, or call admin_settings_set")
                     .with_example(format!(
                         "PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
                         percent_encode(plugin_id),
@@ -531,7 +531,7 @@ mod tests {
             Some(json!({
                 "plugin_id": "local:x",
                 "setting": "api_key",
-                "hint": "set the key on the Settings page or call admin_settings_set",
+                "hint": "set the key on Plugins → the plugin → Settings, or call admin_settings_set",
                 "example": "PUT /api/v1/admin/settings/local%3Ax/api_key with {\"value\":\"<your key>\"}",
             }))
         );

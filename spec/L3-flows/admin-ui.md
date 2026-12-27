@@ -49,7 +49,7 @@ sequenceDiagram
   MCP plane (`[mcp] require_token`, D231), per-client snippets
   (Freehand as copy-paste `freehand --provider openai-chat …` and `freehand mcp add …
   commands plus a `~/.freehand/config.json` snippet, Claude Code, Cursor, OpenAI SDK,
-  generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 25
+  generic MCP), a prominent “MCP is admin” warning that the MCP endpoint exposes all 39
   `admin_*` tools without the admin token (linking the `atomic-router-security` skill),
   the admin token path with a `cat` copy command (never the token value) and the bundled
   skill URIs. In `required` mode the snippets and key field render `<your data_token>` and

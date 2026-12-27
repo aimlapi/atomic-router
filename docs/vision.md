@@ -1,7 +1,7 @@
 # atomic-router — Vision
 
 > The target picture, first consolidated 2026-12-21 from decisions D1–D50 and updated
-> 2026-12-27 to D1–D289. The record is [`architecture.md`](./architecture.md),
+> 2026-12-27 to D1–D281. The record is [`architecture.md`](./architecture.md),
 > [`decisions.md`](./decisions.md) (generated index; entries in [`decisions/`](./decisions/)) and the shapes in [`spec/`](../spec/README.md); the
 > Mermaid diagrams are a best-effort reading aid kept up to date (D51); the gap ledger is
 > closed (Q1–Q87; Q88–Q91 are open v0.5 follow-ups).
@@ -187,7 +187,7 @@ The same picture, as the best-effort system-context layer:
   fal/aimlapi), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
   the output URL/metadata on the record (`media_output`) for the admin UI preview (D143).
 - **An agent edits the router.** `admin_plugins_install`, `admin_settings_set`,
-  `admin_aliases_set` … are MCP admin tools — the same 25 operations as `/api/v1/admin` (D37,
+  `admin_aliases_set` … are MCP admin tools — the same 39 operations as `/api/v1/admin` (D37,
   D63).
 - **An agent reads a skill.** The MCP `instructions` told it the router's own skills exist;
   it loads one with `skills/get` and `resources/read` (D41, D47).
@@ -245,6 +245,5 @@ The same picture, as the best-effort system-context layer:
 
 ## 8. Open questions
 
-None. The gap ledger [`spec/open-questions.md`](../spec/open-questions.md) closed on
-2026-12-23 (Q1–Q80) and its 2026-12-24 design pass answered Q81–Q87, each pointing at the
-ADR or spec section that carries the answer. New gaps become new numbered rows there.
+Q88–Q91 are open v0.5 follow-ups in [`spec/open-questions.md`](../spec/open-questions.md);
+the ledger closed on 2026-12-23 (Q1–Q80) and its 2026-12-24 design pass answered Q81–Q87. New gaps become new numbered rows there.

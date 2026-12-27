@@ -565,7 +565,7 @@ redirect_uri  = ""                         # "" = http://127.0.0.1:<bound admin 
 ## Release smoke test
 
 Every release ships a smoke-tested artifact (D274): the release workflow extracts each
-published tarball, runs `--version`, and runs `scripts/e2e-smoke.sh` — the full 39-probe
+published tarball, runs `--version`, and runs `scripts/e2e-smoke.sh` — the full 40-probe
 data/MCP/admin matrix plus realtime against the Linux tarball (under `unshare -n` with a
 loopback stub, zero provider traffic), and a boot profile against both macOS tarballs.
 Run the same check locally from the repository root:

@@ -54,9 +54,11 @@ pub fn valid_registry_owner(owner: &str) -> bool {
     owner.len() <= 39 && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// A valid registry repo name: `[A-Za-z0-9._-]{1,100}` (D261).
+/// A valid registry repo name: `[A-Za-z0-9._-]{1,100}`, excluding `.` / `..` (D261).
 pub fn valid_registry_repo(repo: &str) -> bool {
-    !repo.is_empty()
+    repo != "."
+        && repo != ".."
+        && !repo.is_empty()
         && repo.len() <= 100
         && repo
             .bytes()

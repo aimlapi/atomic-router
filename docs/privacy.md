@@ -51,7 +51,7 @@ at 2 KiB, drop order `errors_by_code` extras → `requests_by_kind` extras → `
   "event": "atomic_router.daily",
   "snapshot_at": "2026-12-27T09:15:00Z",
   "install_id": "3f9a2c1d-7b4e-4a6f-9c2d-5e8f1a3b7c4d",
-  "app_version": "0.4.0",
+  "app_version": "0.5.0",
   "os": "macos",
   "os_major": "26",
   "arch": "aarch64",

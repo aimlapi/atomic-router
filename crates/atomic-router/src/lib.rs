@@ -498,15 +498,23 @@ pub async fn serve(
             let _ = tokio::task::spawn_blocking(move || update.mark_ready()).await;
         });
     }
-    let cause = tokio::select! {
+    let pending_update_wins = || {
+        atomic_router_update::boot_guard_pre_restart(
+            &resolved.managed_dir,
+            env!("CARGO_PKG_VERSION"),
+        )
+    };
+    let mut cause = tokio::select! {
         cause = wait_shutdown_cause(shutdown_rx.clone(), restart_rx.clone()) => cause,
         result = &mut servers => {
             drop(run_guard);
             result?;
             // The servers can finish in the same poll as the watch flip (the graceful
             // shutdown future sees the restart watch); the restart flag still decides
-            // whether this is a clean stop or an update restart (D247).
-            if *restart_rx.borrow() {
+            // whether this is a clean stop or an update restart (D247). A stop signal that
+            // raced ahead of the update watch (a SIGTERM right after readiness) must also
+            // take the restart path when a pending update targets another version (L3).
+            if *restart_rx.borrow() || pending_update_wins() {
                 return finish_restart(&original_args, update.install_path());
             }
             return Ok(ExitOutcome::Clean);
@@ -515,19 +523,18 @@ pub async fn serve(
     // L3: a stop signal that arrives during the ~300 ms apply-to-restart window must
     // still complete the update restart (systemd `Restart=on-failure` ignores exit 0): a
     // pending update whose target differs from the running version wins over the signal.
-    let cause = match cause {
-        ShutdownCause::Signal
-            if atomic_router_update::boot_guard_pre_restart(
-                &resolved.managed_dir,
-                env!("CARGO_PKG_VERSION"),
-            ) =>
-        {
-            ShutdownCause::Restart
-        }
-        other => other,
-    };
+    if cause == ShutdownCause::Signal && pending_update_wins() {
+        cause = ShutdownCause::Restart;
+    }
     let serve_result = match cause {
-        ShutdownCause::Signal => (&mut servers).await,
+        ShutdownCause::Signal => {
+            let result = (&mut servers).await;
+            // The pending update may have been recorded while the servers drained.
+            if pending_update_wins() {
+                cause = ShutdownCause::Restart;
+            }
+            result
+        }
         ShutdownCause::Restart => {
             // D247: stop accepting, drain up to `[update] drain_timeout_s` (race the three
             // servers against the deadline), then drop RunGuard (removes run.json) and

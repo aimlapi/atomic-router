@@ -119,6 +119,27 @@ async fn metrics(State(listener): State<Listener>) -> Response {
 /// admin listener. Renders a small HTML page (200 success, 400 failure, 404 unknown state);
 /// never token material and never the SPA.
 async fn oauth_callback(State(listener): State<Listener>, request: Request) -> Response {
+    // S6: accept only loopback hosts or the configured `[oauth] redirect_uri` host.
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("127.0.0.1");
+    let allowed = match &listener.control.oauth {
+        Some(manager) => manager.callback_host_allowed(host),
+        None => {
+            let hostname = host.split(':').next().unwrap_or(host);
+            matches!(hostname, "localhost" | "127.0.0.1" | "[::1]" | "::1")
+        }
+    };
+    if !allowed {
+        return (
+            StatusCode::BAD_REQUEST,
+            [(header::CONTENT_TYPE, "text/html; charset=utf-8")],
+            "<!doctype html><html><body><h1>Sign-in failed</h1><p>Unexpected Host header.</p></body></html>",
+        )
+            .into_response();
+    }
     let query = request.uri().query().unwrap_or("").to_string();
     let outcome = listener.control.oauth_callback(&query).await;
     let status = StatusCode::from_u16(outcome.status).unwrap_or(StatusCode::BAD_REQUEST);

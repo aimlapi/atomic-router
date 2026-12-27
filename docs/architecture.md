@@ -1,6 +1,6 @@
 # atomic-router — Architecture
 
-*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-27 to D1–D289. The record is
+*Consolidated 2026-12-21 from decisions D1–D53; updated 2026-12-27 to D1–D281. The record is
 this document, [`decisions.md`](./decisions.md) (a generated index of the cluster files in
 [`decisions/`](./decisions/)) and the shapes in
 [`spec/`](../spec/README.md); the Mermaid diagrams are a best-effort reading aid kept up to
@@ -554,7 +554,8 @@ and the removed D128 plugin).
   D211); `admin_connect_info` adds `mcp_requires_token` (D211). The admin listener also serves unauthenticated
   `GET /healthz`, `/readyz`, `/metrics` (Prometheus text, aggregate counters, D136), as
   does every listener for `/healthz`/`/readyz`. Every admin op logs one INFO `admin op`
-  line (REST and MCP, D136). The CLI is process management only — `rotate-admin-token`,
+  line (REST and MCP, D136). The CLI is process management plus `auth <plugin>` (`--flow`, `--no-browser`,
+  `--complete <url>`, `--status`, `--disconnect`, `--timeout`) — `rotate-admin-token`,
   `service install|uninstall|status|start|stop|restart`, `connect`, and the
   `--data-addr`/`--mcp-addr`/`--admin-addr` listener overrides (D19, D136, D180, D182,
   D192) — all admin operations stay on REST/MCP; the same listener serves the embedded
@@ -701,7 +702,7 @@ Exact pins from crates.io on 2026-12-23 (D75, D106; research
 | API formats | `switchyard-protocol` 0.5.0, `switchyard-translation` 0.5.0 (no `-libsy`) | decided (D2, D75) |
 | Serialization | `serde` 1.0.230, `serde_json` 1.0.157 | decided (D75) |
 | IDs / hashing / RNG | `uuid` 1.29.3 (v7), `sha2` 0.11.3, `base64` 0.23.1, `getrandom` 0.4.4 (admin token) | decided (D75, D106) |
-| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config`, listener overrides and `service`/`connect`/`rotate-admin-token` subcommands), `schemars` 1.2.3 | decided (D75, D106, D180, D182, D192) |
+| Errors / logs / args / schemas | `thiserror` 2.0.21, `anyhow` 1.0.105, `tracing` 0.1.45, `tracing-subscriber` 0.3.24, `clap` 4.6.10 (`--config`, listener overrides and `service`/`connect`/`rotate-admin-token`/`auth` subcommands), `schemars` 1.2.3 | decided (D75, D106, D180, D182, D192) |
 | Dev dependencies | `tempfile` 3.27.0 (temp managed dirs); `reqwest`, `tokio-tungstenite` as test clients | decided (D94, D106) |
 | Tool search | SQLite FTS5 (`bm25`), in-database | decided (D70, D104) |
 | Realtime | OpenAI Realtime face, module-side adaptation | decided (D42, D44, D58) |
@@ -721,6 +722,6 @@ fixes, D118–D120; Phase D2 aimlapi all surfaces, D121; Phase D4 findings fix, 
 
 ## 16. Open questions
 
-None: the ledger in [`spec/open-questions.md`](../spec/open-questions.md) closed on
-2026-12-23 — every row (Q1–Q87) is answered, each pointing at the ADR or spec section that
-carries the answer. New gaps are added there as new numbered rows. v0.5.0 — plugin registries and the plugins repo, source grammar, actionable errors, plugin updates, host-managed OAuth + contract 0.4.0, 3D `mesh_generate` media entry, runtime scale (LRU caches, precompiled cache, lazy boot, due-time sync), e2e smoke in CI, admin UI IA/Connect tabs/popovers/docs links, design assets, D260–D279, review notes D288 and integration D289.
+The ledger in [`spec/open-questions.md`](../spec/open-questions.md) closed on
+2026-12-23 for Q1–Q87; **Q88–Q91 are open v0.5 follow-ups** (3D route, minisign
+signing, OAuth step-up, default plugin set). New gaps are added there as new numbered rows. v0.5.0 — plugin registries and the plugins repo, source grammar, actionable errors, plugin updates, host-managed OAuth + contract 0.4.0, 3D `mesh_generate` media entry, runtime scale (LRU caches, precompiled cache, lazy boot, due-time sync), e2e smoke in CI, admin UI IA/Connect tabs/popovers/docs links, design assets, D260–D279, review notes D280 and integration D281.

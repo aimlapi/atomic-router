@@ -72,7 +72,7 @@ sequenceDiagram
 
 The admin listener also serves the embedded SolidJS SPA (`ui/dist`, crate
 `atomic-router-admin-ui`) on every non-API `GET`/`HEAD` path (`/`, client routes,
-`/assets/*`); the SPA calls the same 25 REST routes with the same bearer token from
+`/assets/*`); the SPA calls the same 39 REST routes with the same bearer token from
 `<managed_dir>/admin.token`, stored in the browser's `localStorage`. `/api/v1/admin/*`
 behavior is unchanged and unknown `/api/...` paths stay JSON 404. Flow:
 [`admin-ui.md`](./admin-ui.md).

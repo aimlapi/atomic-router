@@ -147,10 +147,23 @@ impl<K: Eq + Hash + Clone, V> Lru<K, V> {
     }
 }
 
+/// Identity of the module file the bytes were read from (S2): a cached module is only
+/// reused while the path still names the same file (atomic replace changes the inode).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WasmFileId {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+}
+
 /// One plugin's wasm module bytes plus their sha256, cached in memory (M-3).
 pub struct WasmModule {
     pub bytes: Vec<u8>,
     pub sha256: String,
+    pub file_id: WasmFileId,
 }
 
 /// In-memory wasm module cache keyed by `plugin_key`, bounded by a byte LRU (D267);
@@ -453,12 +466,24 @@ mod tests {
         assert_eq!(lru.len(), 999);
     }
 
+    fn test_id() -> WasmFileId {
+        WasmFileId {
+            len: 0,
+            modified: None,
+            #[cfg(unix)]
+            dev: 0,
+            #[cfg(unix)]
+            ino: 0,
+        }
+    }
+
     #[test]
     fn wasm_cache_returns_cached_sha_for_its_own_bytes_and_invalidates() {
         let cache = WasmCache::new(0);
         let module = Arc::new(WasmModule {
             bytes: vec![1, 2, 3, 4],
             sha256: "abcd".to_string(),
+            file_id: test_id(),
         });
         cache.insert("local:a".to_string(), module.clone());
         let loaded = cache.get("local:a").expect("cached");
@@ -480,6 +505,7 @@ mod tests {
             Arc::new(WasmModule {
                 bytes: vec![0; 3],
                 sha256: "a".into(),
+                file_id: test_id(),
             }),
         );
         let evicted = cache.insert(
@@ -487,6 +513,7 @@ mod tests {
             Arc::new(WasmModule {
                 bytes: vec![0; 3],
                 sha256: "b".into(),
+                file_id: test_id(),
             }),
         );
         assert_eq!(evicted, vec!["a".to_string()]);

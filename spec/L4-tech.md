@@ -71,8 +71,8 @@ supersedes the removed D128 plugin and D130's `jobs` skill).
 
 | Shape | Where | Status |
 | --- | --- | --- |
-| Provider contract (WIT world 0.4.0, descriptor `oauth`, payload envelopes, install hook, settings incl. `oauth`, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124, D147, D148, D211, D248, D257, D270, D288) |
-| SQLite schema (DDL, migrations 0001–0010) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105, D248, D251, D256, D261, D265, D268, D271, D288) |
+| Provider contract (WIT world 0.4.0, descriptor `oauth`, payload envelopes, install hook, settings incl. `oauth`, host API) | [provider-contract.md](./provider-contract.md) | decided (D57, D58, D84, D85, D87, D90, D95, D99, D100, D103–D105, D111, D118, D119, D123, D124, D147, D148, D211, D248, D257, D270, D280) |
+| SQLite schema (DDL, migrations 0001–0010) | [data-shapes.md](./data-shapes.md) §1 | decided (D55, D68, D80, D83, D86, D100, D104, D105, D248, D251, D256, D261, D265, D268, D271, D280) |
 | Boot config schema (`[registries]`, `[oauth]`, cache keys), timeout scopes + managed directory layout | [data-shapes.md](./data-shapes.md) §2 | decided (D45, D71, D82, D100, D101, D129, D135, D136, D141, D147, D211, D247, D248, D249, D251, D255, D256, D257, D261, D265, D267–D269, D271) |
 | Pricing descriptor, cost, `sort_price` | [data-shapes.md](./data-shapes.md) §3 | decided (D53, D62, D85, D86, D105) |
 | Error envelope and codes | [data-shapes.md](./data-shapes.md) §4 | decided (D67, D81, D105, D114, D115, D248, D251, D257) |

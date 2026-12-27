@@ -32,7 +32,7 @@ Always-on rules for any agent working in this repo. Depth lives behind the links
 | `docs/vision.md` | Target picture — why this exists. |
 | `docs/architecture.md` | The architecture — the consolidated design. |
 | `docs/decisions.md` | Generated ADR index (`D1`, `D2`, …): pointers and status only; never hand-edit. |
-| `docs/decisions/` | ADR cluster files (`NN-<topic>.md`), append-only — the reasoning lives here (D1–D289). |
+| `docs/decisions/` | ADR cluster files (`NN-<topic>.md`), append-only — the reasoning lives here (D1–D281). |
 | `docs/research/` | Dated research notes; `README.md` is the index. |
 | `spec/` | Layered notes + Mermaid diagrams (L0–L4, flows) — best-effort, kept up to date (D51). Start at `spec/README.md`. |
 | `spec/open-questions.md` | Gap ledger — every undecided point, numbered `Q<n>` (Q1–Q87 answered; Q88–Q91 open v0.5 follow-ups; new gaps get the next number). |

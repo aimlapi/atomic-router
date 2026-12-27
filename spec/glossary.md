@@ -43,7 +43,7 @@ early ADRs (which are append-only).
 | **SEP-2640** | The MCP Skills extension (`io.modelcontextprotocol/skills`): `skills/list`, `skills/get`, `resources/read` on `skill://…` URIs (D41). |
 | **Hook (`install`)** | The module export called once after install, before the plugin is active (D48, D57, D77). |
 | **GPT-Live** | The realtime family (formerly *Grok Live* in D26/D38) adapted by a module into OpenAI Realtime (D42, D44, D54). |
-| **Hirebase plugin** | The `hirebase` tool provider module (`crates/provider-hirebase`, D130): sixteen `hirebase_*` opaque tools over Hirebase (`https://api.hirebase.org`, including `hirebase_contacts` for the Hiring Manager API, D172) plus the bundled `hirebase` skill (renamed from `jobs` in D151). |
+| **Hirebase plugin** | The `hirebase` tool provider module (`aimlapi/atomic-router-plugins` `crates/provider-hirebase`, D130): sixteen `hirebase_*` opaque tools over Hirebase (`https://api.hirebase.org`, including `hirebase_contacts` for the Hiring Manager API, D172) plus the bundled `hirebase` skill (renamed from `jobs` in D151). |
 | **Jobs API** | The job-hunt workflow: the bundled `jobs` skill shipped by the `jobs` combo plugin (D151) chaining `jobs_*` tools — interview → profile → resume → estimate → search → match → contacts → send. Supersedes the `jobs` provider module of D128 and the Hirebase workflow skill of D130. Not a standard surface, not a provider name. |
 | **Dynamic catalog** | A plugin's exposed models/entries/pricing taken from the provider's live list: `sync()` writes a JSON snapshot under `/data`, `describe()` returns it, `catalog_ttl_s > 0` declares the TTL (D147). The default for new plugins. |
 | **Catalog snapshot** | The plugin-owned `/data` file a `sync()` writes atomically and `describe()` reads; never read by the host (D147). |
@@ -52,9 +52,9 @@ early ADRs (which are append-only).
 | **Dependency** | A plugin id in `descriptor.dependencies` — `github:<org>/<repo>:<tag>:<asset>`, `github:<org>/<repo>:<asset>` or `local:<stem>` (D148). |
 | **`call-plugin`** | The host import a plugin uses to invoke a declared dependency's catalog entry or model with the same normalized envelopes as `invoke` (D148). |
 | **Nested call** | One `call-plugin` invocation; recorded as a `request_attempts` row on the caller's request, with the dependency's plugin id and cost (D148). |
-| **Atomic Mail plugin** | The `atomic-mail` tool provider module (`crates/provider-atomic-mail`, D149): the hosted Atomic Mail MCP server's 14 tools as dynamic `mail_*` entries plus the bundled `atomic-mail` skill. |
-| **Jev plugin** | The `jev` decision provider module (`crates/provider-jev`, D150): TypeSafe System One (`/v1/systemone`, `/v1/models`) on the decision surface with `noul`/`choice`/`score`/`box` questions. |
-| **Jobs plugin** | The `jobs` combo plugin (`crates/provider-jobs`, D151): six `jobs_*` tools and the bundled `jobs` skill over the `hirebase`, `atomic-mail` and `jev` dependencies. |
+| **Atomic Mail plugin** | The `atomic-mail` tool provider module (`aimlapi/atomic-router-plugins` `crates/provider-atomic-mail`, D149): the hosted Atomic Mail MCP server's 14 tools as dynamic `mail_*` entries plus the bundled `atomic-mail` skill. |
+| **Jev plugin** | The `jev` decision provider module (`aimlapi/atomic-router-plugins` `crates/provider-jev`, D150): TypeSafe System One (`/v1/systemone`, `/v1/models`) on the decision surface with `noul`/`choice`/`score`/`box` questions. |
+| **Jobs plugin** | The `jobs` combo plugin (`aimlapi/atomic-router-plugins` `crates/provider-jobs`, D151): six `jobs_*` tools and the bundled `jobs` skill over the `hirebase`, `atomic-mail` and `jev` dependencies. |
 | **Catalog** | Not a resource noun: the models and tools lists derived from descriptors (D54). |
 | **Keys** | Not a resource noun: settings of kind `secret` (D54). |
 | **Runtime address file** | `<managed_dir>/run.json` `{pid, started_at, data, mcp, admin, version}` with the actual bound addresses (0600, written at boot, removed on clean shutdown); `atomic-router connect` and `service status` read it (D196). |

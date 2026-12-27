@@ -727,7 +727,7 @@ loss ends in reconnect; the callback is a public loopback route bound to state.
 encoding, discovery order, issuer/resource mismatch, DCR, callback parser, `slow_down`,
 refresh single-flight rotation); `p29_oauth` integration.
 
-### D288. OAuth implementation notes: remembered `oauth_configs` block, `%resource` WIT escape, client-auth from the remembered block
+### D280. OAuth implementation notes: remembered `oauth_configs` block, `%resource` WIT escape, client-auth from the remembered block
 
 *2026-12-27*
 

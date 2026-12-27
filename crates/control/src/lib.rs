@@ -1,4 +1,4 @@
-//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 25 admin
+//! Admin REST plane under `/api/v1/admin` (D63, D79): the `Control` state, all 39 admin
 //! operations as annotated functions, the bearer token check and the axum router.
 
 pub mod aliases;
@@ -625,6 +625,7 @@ impl Control {
                 {
                     Ok(()) => {
                         tighten_dir_tree(&data_dir);
+                        self.remember_install_oauth(&key, &descriptor_json)?;
                         // M-5: a dynamic plugin no longer blocks install on `sync()`; it is
                         // marked due (`synced_at = 0`) and the background sync loop is woken.
                         if plugin.catalog_ttl_s > 0 {
@@ -753,7 +754,7 @@ impl Control {
         Self::__admin_op_plugin_oauth_disconnect_route(router)
     }
 
-    /// Metadata of all 25 admin operations (data-shapes §6), in table order: the MCP
+    /// Metadata of all 39 admin operations (data-shapes §6), in table order: the MCP
     /// admin tool name, REST method/path, description (doc comment) and flat input schema.
     pub fn admin_ops() -> Vec<router::AdminOpMeta> {
         vec![

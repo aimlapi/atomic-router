@@ -23,7 +23,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   `required_keys_count`, `mcp_requires_token` and the token path — never the admin token
   or `data_tokens` values. Data-plane and MCP key states are reported separately: if
   `require_token` is off, `/mcp` is any-key even when `data_tokens` is set (D231).
-- **Anything reaching `/mcp` is admin.** All 25 `admin_*` tools (including
+- **Anything reaching `/mcp` is admin.** All 39 `admin_*` tools (including
   `admin_connect_info`) are callable over MCP; a local process or web page that can POST
   to `/mcp` can read settings (secrets masked; plaintext `reveal=true` only with the admin
   bearer on the request or `[mcp] reveal_secrets = true`) and change configuration
@@ -123,7 +123,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   allowed for tests), no redirects, 15 s timeout, 256 KiB body cap, single-flight refresh
   with rotation persisted, best-effort revocation on disconnect. MCP
   `admin_plugin_oauth_start` with `open_browser` may open a browser on the operator's
-  machine; step-up `insufficient_scope` surfaces as a reconnect (Q90).
+  machine; step-up `insufficient_scope` passes through as a provider error and Reconnect stays available (Q90).
 - **Self-update trust (D247).** The binary updater verifies an Ed25519 minisign
   signature over `SHA256SUMS` with the built-in public key and the trusted comment
   `atomic-router <tag>`, then the asset SHA-256, the GitHub asset digest when present and
@@ -137,6 +137,6 @@ description: atomic-router caveats and risks — client key rule (any key unless
   <= 2 KiB to a first-party collector (`https://api.aimlapi.com/v1/oss/telemetry`) with
   a public write-only token; neutral payload switchable to SigNoz/PostHog by config.
   Once shipped, opt out with `atomic-router telemetry off` (planned CLI — no `telemetry`
-  subcommand exists in v0.4.0), `[telemetry] enabled = false`, `DO_NOT_TRACK=1` or
+  subcommand exists in v0.5.0), `[telemetry] enabled = false`, `DO_NOT_TRACK=1` or
   `ATOMIC_ROUTER_NO_TELEMETRY=1`. `docs/privacy.md` is the plan; the GitHub-native
   baseline is also planned, not yet shipped (no client code, no PII).

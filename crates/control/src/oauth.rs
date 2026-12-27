@@ -92,6 +92,24 @@ impl Control {
         Ok(true)
     }
 
+    /// Remembers (or clears) a freshly installed/updated plugin's descriptor `oauth`
+    /// block so `status`/`disconnect` never read a stale remembered config (C10).
+    pub(crate) fn remember_install_oauth(
+        &self,
+        plugin_key: &str,
+        descriptor: &Value,
+    ) -> Result<(), RouterError> {
+        let Some(manager) = &self.oauth else {
+            return Ok(());
+        };
+        match descriptor.get("oauth").filter(|value| !value.is_null()) {
+            Some(oauth) => manager
+                .remember_config(plugin_key, &oauth.to_string())
+                .map_err(store_internal),
+            None => manager.clear_config(plugin_key).map_err(store_internal),
+        }
+    }
+
     #[admin_op(
         mcp = "admin_plugin_oauth_start",
         method = "POST",
@@ -105,7 +123,10 @@ impl Control {
             return Err(RouterError::new(
                 ErrorKind::InvalidRequest,
                 "plugin declares no oauth configuration",
-            ));
+            )
+            .with_field("plugin_id")
+            .with_hint("pick a plugin whose Settings tab shows Connect (it declares an oauth setting)")
+            .with_docs("https://github.com/aimlapi/atomic-router/blob/main/docs/usage.md#17-oauth-connections"));
         }
         let started = manager
             .start(

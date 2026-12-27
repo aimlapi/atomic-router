@@ -23,9 +23,9 @@ admin REST plane needs `Authorization: Bearer <token>` from `<managed_dir>/admin
 curl -fsSL https://raw.githubusercontent.com/aimlapi/atomic-router/main/install.sh | sh
 ```
 
-The same script is a release asset at
-`https://github.com/aimlapi/atomic-router/releases/latest/download/install.sh` — like
-any `curl | sh`, pin `ATOMIC_ROUTER_VERSION` or read it first. It detects Linux x86_64 or
+It is also a release asset
+(`https://github.com/aimlapi/atomic-router/releases/latest/download/install.sh`);
+pin `ATOMIC_ROUTER_VERSION` or read it first. It detects Linux x86_64 or
 macOS (x86_64/arm64), downloads the binary and `SHA256SUMS`, verifies the checksum,
 installs to `$HOME/.local/bin` (step lines, download progress bar on a terminal), then
 runs `atomic-router service install` by default so the router starts now and on every
@@ -39,30 +39,19 @@ registry `github:aimlapi/atomic-router-plugins` (8 more providers, contract 0.4.
 installed on demand with `registry:<id>`).
 
 - **Service (D197):** `atomic-router service install|status|start|stop|restart|uninstall`
-  (macOS LaunchAgent, Linux systemd user unit; `--config` is respected; `uninstall` stops,
-  removes the unit and keeps config and data). The launchd label
-  (`com.aimlapi.atomic-router.<8 hex sha256>`) and the systemd unit name
-  (`atomic-router-<8 hex sha256>.service`, D234) are unique per canonical config path so
-  parallel installs/HOMEs coexist; the unit carries install-time `HOME`/`PATH` and
-  `Umask 0077`; install is idempotent (bootout/poll/bootstrap/kickstart retries, failure
-  restores the previous unit), migrates a legacy fixed label/unit, and start/stop/restart
-  are idempotent. `status` reports `running` only from a live `run.json` + `/healthz`
-  probe, prints live addresses, warns on a foreign loaded job/unit and reports a
-  crash-looping service as `running: no` with log tail. With a syntactically invalid
-  config, `service status`/`install` warn and fall back to `$HOME/.atomic-router` instead
-  of exiting 1 (D242). Logs are
-  `~/.atomic-router/logs/` (0700 dir, 0600 files). `atomic-router --help` documents
-  config discovery, listeners, flags and the service commands.
+  (macOS LaunchAgent, Linux systemd user unit; `--config` respected; `uninstall` keeps
+  config and data). Label/unit names are unique per canonical config path (8 hex sha256,
+  D234); install is idempotent and migrates legacy names. `status` reports `running` only
+  from live `run.json` + `/healthz`, prints live addresses and flags a crash loop. An
+  invalid config falls back to `$HOME/.atomic-router` with a warning (D242). Logs are
+  `~/.atomic-router/logs/` (0700 dir, 0600 files).
 - **Ports and `run.json` (D196):** `[listen]` defaults `127.0.0.1:8787/8788/8789`; port
-  `0` is OS-assigned. If a configured address cannot be bound the router logs a WARN and
-  binds the same host on an OS-assigned port instead; boot fails only if that also fails.
-  Boot writes the actual bound addresses to `<managed_dir>/run.json` (0600, removed on
-  clean shutdown); the readiness line on stderr is
-  `listening data=<addr> mcp=<addr> admin=<addr>`. `connect`, `service status` and every
-  self-reference (prompt MCP URL, MCP Host allowlist) follow the bound addresses; on a
-  wildcard LAN bind set `[system_prompt] mcp_url` to the URL agents use. Per-run
-  overrides: `--data-addr host:port`, `--mcp-addr`, `--admin-addr` (validated like
-  `[listen]`, not written to config or the service unit).
+  `0` is OS-assigned. A busy address logs a WARN and falls back to an OS-assigned port.
+  Boot writes the bound addresses to `<managed_dir>/run.json` (0600, removed on clean
+  shutdown) and prints `listening data=<addr> mcp=<addr> admin=<addr>`. `connect`,
+  `service status` and self-references follow the bound addresses; on a wildcard LAN
+  bind set `[system_prompt] mcp_url`. Per-run overrides: `--data-addr`, `--mcp-addr`,
+  `--admin-addr` (validated like `[listen]`, not persisted).
 
 ## Connect a client
 
@@ -121,13 +110,11 @@ Records carry `missing_settings`, `models_count`, `entries_count`, `synced_at`,
    - realtime: `GET /v1/realtime?model=<name>` (WebSocket, OpenAI Realtime events)
 
 Every provider declaring the same model name joins one price-sorted fallback chain; the
-router fails over on any failure before the commit point (first response event written to
-the client) — error, timeout, trap, missing setting, or an in-band provider stream error
-event before commit (D56, D188) — and returns every response with `X-Request-Id`; after
-commit errors are in-protocol. `/v1/responses` takes `input` (string or array), not
-`messages`; missing required fields are a local 400 `invalid_request` (e.g. a chat-shaped
-body sent to `/v1/responses` names `input` and suggests `/v1/chat/completions`, and
-`/v1/messages` needs `max_tokens`).
+router fails over on any failure before commit (first response event written) — error,
+timeout, trap, missing setting, in-band stream error (D56, D188) — and returns
+`X-Request-Id`; after commit errors are in-protocol. `/v1/responses` takes `input`, not
+`messages`; missing fields are local 400 `invalid_request` naming the fix
+(`/v1/messages` needs `max_tokens`).
 
 ```sh
 curl -sS http://127.0.0.1:8787/v1/chat/completions -H 'Content-Type: application/json' \
@@ -136,24 +123,17 @@ curl -sS http://127.0.0.1:8787/v1/chat/completions -H 'Content-Type: application
 # takes {"model","max_tokens":16,"messages":[...]} plus header anthropic-version.
 ```
 
-Rate limiting is 429 `rate_limited` with `Retry-After` seconds; an upstream pass-through
-error is `provider_error` with `X-Atomic-Router-Provider: <plugin_id>` on data-plane
-responses and `details.provider` in admin/MCP JSON; the budget check validates `model`
-first (bad model still 400/404 even over budget), then 429 `budget_exceeded`; a missing
-setting error names the admin UI Plugins page and `admin_settings_set`.
+Rate limiting is 429 `rate_limited` with `Retry-After`; upstream errors are
+`provider_error` with `X-Atomic-Router-Provider` / `details.provider`; the budget check
+validates `model` first, then 429 `budget_exceeded`; a missing setting names the Plugins
+page and `admin_settings_set`.
 
-**Aliases (D72, D187, D200).** `admin_aliases_set {alias, target}` renames every model row
-declared `alias` to `target` in the same transaction, so requests for either name resolve
-to `target` and rows from different providers or model families join one price-sorted
-chain that fails over before commit — visible immediately, with no refresh. An alias may
-shadow a real model name (the alias wins; the shadowed name stops being canonical);
-`admin_aliases_remove` restores the rows' names and splits the chains immediately.
-`target` must be an existing canonical name that is not itself an alias key and
-`alias != target` (errors name the fix; unknown models point at `/v1/models` and
-`search_tool`); a dangling alias stays stored and returns 404 `unknown_model`. Alias
-names match `[A-Za-z0-9._:/-]{1,100}` — `/` lets you shadow a real model such as
-`openai/gpt-4o-mini → mistralai/mistral-nemo` (REST path `/aliases/openai%2Fgpt-4o-mini`,
-D200).
+**Aliases (D72, D187, D200).** `admin_aliases_set {alias, target}` renames matching model
+rows in place, so either name resolves to `target` and providers join one price-sorted
+chain immediately, no refresh. An alias may shadow a real model; `admin_aliases_remove`
+restores names and splits chains. `target` must be a canonical non-alias name,
+`alias != target`; a dangling alias returns 404 `unknown_model`. Alias names match
+`[A-Za-z0-9._:/-]{1,100}` (REST path percent-encodes `/`).
 
 ## Tools and media (MCP)
 
@@ -189,30 +169,21 @@ Opaque tools and media entries are MCP tools, not `/v1/models` rows:
   exists in aimlapi and fal) maps onto the catalog media entry, returns
   `{"created", "data": [{"url"}]}`, and records an `image` request with its `media`
   attempt row and cost. Only `response_format: "url"` is supported.
-- **fal media entries and prices.** Eight curated entries have static per-call estimates
-  (`image_generate` $0.003, `image_edit` $0.06, `video_generate` $0.225, `video_get` free,
-  `audio_tts` $0.004, `audio_stt` $0.004167, `upscale` $0.000575, `background_remove`
-  $0.000575); the dynamic catalog appears as `fal_<endpoint>` entries with unknown price
-  (`rules: []`); call `fal_schema` for an endpoint's input schema. Unknown price costs 0
-  from rules (`sort_price` sentinel 1e30) unless the plugin reports `measures.usd`.
+- **fal media entries and prices.** Eight curated entries carry static estimates (e.g.
+  `image_generate` $0.003, `video_generate` $0.225); dynamic `fal_<endpoint>` entries are
+  unpriced (`rules: []`), call `fal_schema` for a schema. Unknown price costs 0 unless
+  the plugin reports `measures.usd`.
 - **Media output on records.** Media invocations (`tools/call`, `/v1/images/generations`,
   chat tool loop) store the returned URLs/metadata (≤ 8 items, URL ≤ 2,048 chars) as
   `media_output`; `admin_records_get` returns it and the UI previews images/video/audio.
   Prompts are not stored.
 
-**Tool names.** A plugin entry's declared `manifest.name` (for example `hirebase_estimate`)
-is registered as a composite MCP name:
-- local install `/abs/atomic_router_provider_hirebase.wasm` → `local_atomic_router_provider_hirebase__hirebase_estimate`
-- GitHub install `github:org/repo:tag:asset.wasm` → `<org>_<repo>__<asset>__<declared name>`
-
-Registered names are lowercase, chars outside `[a-z0-9_-]` become `_`, and names over 64
-chars are truncated to 55 chars + `_` + 8 hex chars of sha256. `tools/list`, `search_tool`
-and the chat `tools` merge return the **registered** name. `tools/call` resolves, in
-order: the exact (or normalized) registered name, then the declared plugin-local name
-(`hirebase_estimate`, `monid_run`, `arxiv_search`) when exactly one installed entry has
-it. An ambiguous declared name returns an error listing every candidate registered name;
-an unknown name suggests the closest registered names. `search_tool` with a partial name
-is the reliable way to discover tools.
+**Tool names.** A declared `manifest.name` is registered as a composite MCP name:
+`local_<stem>__<name>` for local installs, `<org>_<repo>__<asset>__<name>` for GitHub
+installs (lowercase, non-`[a-z0-9_-]` → `_`, >64 chars truncated to 55 + `_` + 8 hex
+sha256). `tools/list`, `search_tool` and chat tools merge use the **registered** name;
+`tools/call` resolves it first, then a unique declared plugin-local name (ambiguous lists
+candidates). `search_tool` finds tools by partial name.
 
 **Plugin skills.** Provider plugins bring their own skills at
 `skill://<plugin-slug>/<skill>/SKILL.md` (`local_<wasm stem>` or

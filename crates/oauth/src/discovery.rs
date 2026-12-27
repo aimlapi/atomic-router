@@ -313,19 +313,24 @@ pub async fn resolve(http: &reqwest::Client, block: &OauthBlock) -> Result<Resol
                 "descriptor token_endpoint must be an https URL, got {token_endpoint:?}"
             ));
         }
-        if let Some(endpoint) = &block.authorization_endpoint
-            && !endpoint_url_ok(endpoint)
-        {
-            return Err(format!(
-                "descriptor authorization_endpoint must be an https URL, got {endpoint:?}"
-            ));
-        }
-        if let Some(issuer) = &block.issuer
-            && !endpoint_url_ok(issuer)
-        {
-            return Err(format!(
-                "descriptor issuer must be an https URL, got {issuer:?}"
-            ));
+        for (key, endpoint) in [
+            ("authorization_endpoint", &block.authorization_endpoint),
+            ("issuer", &block.issuer),
+            (
+                "device_authorization_endpoint",
+                &block.device_authorization_endpoint,
+            ),
+            ("revocation_endpoint", &block.revocation_endpoint),
+            ("registration_endpoint", &block.registration_endpoint),
+        ] {
+            if let Some(endpoint) = endpoint.as_deref()
+                && !endpoint.is_empty()
+                && !endpoint_url_ok(endpoint)
+            {
+                return Err(format!(
+                    "descriptor {key} must be an https URL, got {endpoint:?}"
+                ));
+            }
         }
         return Ok(Resolved {
             issuer: block.issuer.clone(),
@@ -346,12 +351,27 @@ pub async fn resolve(http: &reqwest::Client, block: &OauthBlock) -> Result<Resol
         .ok_or_else(|| {
             "oauth block has no static endpoints and no resource for discovery".to_string()
         })?;
+    if !endpoint_url_ok(resource) {
+        return Err(format!(
+            "oauth resource must be an https URL, got {resource:?}"
+        ));
+    }
     let servers = fetch_prm(http, resource).await?;
     let issuer = block
         .issuer
         .clone()
         .filter(|issuer| !issuer.is_empty())
         .unwrap_or_else(|| servers[0].clone());
+    if !endpoint_url_ok(&issuer) {
+        return Err(format!(
+            "authorization server issuer must be an https URL, got {issuer:?}"
+        ));
+    }
+    if !servers.iter().any(|server| server == &issuer) {
+        return Err(format!(
+            "configured issuer {issuer:?} is not listed in protected resource metadata authorization_servers"
+        ));
+    }
     let (resolved, _) = fetch_as_metadata(http, &issuer).await?;
     Ok(resolved)
 }

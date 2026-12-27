@@ -1,7 +1,7 @@
 # Data shapes — storage, config, routes, admin, MCP, errors
 
 The canonical shapes the architecture and flows refer to (D55, D62, D63, D67, D68, D71, D76,
-D79–D289). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
+D79–D281). Anything not here is in [`provider-contract.md`](./provider-contract.md). Every
 JSON surface is snake_case (D95, D105); the one exception is MCP content blocks passed
 verbatim (`mimeType`, D105).
 
@@ -338,7 +338,7 @@ and offline backoff (`failures`, `next_check_at`); `plugin_source_tags` caches t
 seen `/releases/latest` tag per `github:<org>/<repo>` so one check makes at most one
 request per repo.
 
-**Migration 0009 (D271, D288).** `0009_oauth.sql` adds the host-managed OAuth tables:
+**Migration 0009 (D271, D280).** `0009_oauth.sql` adds the host-managed OAuth tables:
 
 ```sql
 CREATE TABLE oauth_grants (
@@ -404,7 +404,7 @@ authorization (`authorization_code` | `device_code` | `client_credentials`) with
 `authorization_url` (device flows store `verification_uri_complete` there), device code
 fields and expiry; status `pending|connected|failed|expired`. `oauth_configs` remembers
 the plugin's descriptor `oauth` JSON from `describe()` so the manager can start flows
-without re-describing the wasm (D288). Grants and flows cascade on plugin removal; flows
+without re-describing the wasm (D280). Grants and flows cascade on plugin removal; flows
 older than 1 h are pruned at boot and on start; a new start deletes prior pending flows
 for `(plugin_key, name)`.
 
@@ -572,6 +572,12 @@ data_tokens = []           # [] = any key or none (D15); non-empty = Authorizati
 
 [cors]                     # opt-in data-plane CORS (D136)
 allowed_origins = []       # [] = no CORS headers (OPTIONS stays 405); entries: "*" or scheme://host[:port]
+
+[oauth]                    # host-managed OAuth for plugins (D271, D272)
+open_browser   = true      # false or env ATOMIC_ROUTER_NO_BROWSER=1: never launch a browser
+flow_timeout_s = 600       # pending authorization-code flow lifetime, 60..=3600
+refresh_skew_s = 60        # refresh when expires_at - now <= skew, 0..=600
+redirect_uri   = ""        # "" = http://127.0.0.1:<bound admin port>/oauth/callback
 ```
 
 **MCP Host allowlist (D135).** The MCP plane validates the `Host` header (rmcp's built-in
@@ -1014,15 +1020,7 @@ commands and log path.
 `<slug>`: `github_<org>_<repo>__<asset>` or `local_<stem>`, lowercased, chars outside
 `[a-z0-9._-]` → `_` (D77).
 
-`[oauth]` is part of `config.toml` (D271, D272):
-
-```toml
-[oauth]                    # host-managed OAuth for plugins (D271, D272)
-open_browser   = true      # false or env ATOMIC_ROUTER_NO_BROWSER=1: never launch a browser
-flow_timeout_s = 600       # pending authorization-code flow lifetime, 60..=3600
-refresh_skew_s = 60        # refresh when expires_at - now <= skew, 0..=600
-redirect_uri   = ""        # "" = http://127.0.0.1:<bound admin port>/oauth/callback
-```
+`[oauth]` is part of `config.toml` (D271, D272), shown in §2 above.
 
 `[oauth] redirect_uri`, when set, must be `https://` or loopback `http://`. The admin
 listener also serves `GET /oauth/callback` (no bearer): 200 `text/html` success
@@ -1274,7 +1272,7 @@ Realtime server `error` event + close 1011; the commit point is the first server
 Listener `[listen] admin`, default `127.0.0.1:8789`, prefix `/api/v1/admin`; every REST
 request carries `Authorization: Bearer <token>` from `<managed_dir>/admin.token` (D69,
 D79) — compared in constant time against the file re-read on each request, so
-`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 25
+`atomic-router rotate-admin-token` invalidates the old token immediately (D136). The 39
 `admin_*` MCP tools ride the MCP plane (D79): anything reaching `/mcp` can call all of
 them — any-key by default, or gated by `[mcp] require_token = true` + a configured
 `[auth] data_tokens` token (D211). Over MCP, `admin_settings_list {"reveal": true}` returns plaintext secrets
@@ -1657,7 +1655,7 @@ PluginUpdate {
   plugin_key, plugin_id, current_version, version, source,
   contract, compatible: bool, incompatibility?: string,
   requires_contract?, requires_router?, sha256, origin,
-  registry?, checked_at, last_error?: {kind, message}
+  registry?, verified: bool, checked_at, last_error?: {kind, message}
 }
 PluginsUpdates {
   enabled: bool, checked_at?: int, last_success_at?: int,
@@ -1677,7 +1675,8 @@ PluginUpdateAllResult {
 
 `origin` is `registry` (with `registry` = registry id) or `github`; `compatible` is
 contract equality plus `min_router_version <= current`; `incompatibility` names the failing
-gate. `PluginUpdateOutcome.reason` carries `incompatible`, `update_in_progress` or `null`.
+gate; `verified` is `sha256 != null` (GitHub candidates hash the downloaded asset at check
+time so apply verifies the checked bytes). `PluginUpdateOutcome.reason` carries `incompatible`, `update_in_progress` or `null`.
 
 **Registry shapes (D261).** `Registry` is `{id, kind: "default"|"custom", state:
 "active"|"removed", repo, synced_at, last_checked_at, plugin_count, index_sha256,

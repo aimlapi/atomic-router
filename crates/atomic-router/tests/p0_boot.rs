@@ -322,6 +322,72 @@ fn p0_store_migration_0003_adds_media_output_preserving_rows() {
 }
 
 #[test]
+fn p0_store_migration_from_0006_preserves_rows_and_accepts_newer_version() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("router.sqlite3");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        for sql in [
+            include_str!("../../store/migrations/0001_init.sql"),
+            include_str!("../../store/migrations/0002_prompt_breakdown.sql"),
+            include_str!("../../store/migrations/0003_media_output.sql"),
+            include_str!("../../store/migrations/0004_dynamic_catalogs_dependencies.sql"),
+            include_str!("../../store/migrations/0005_analytics.sql"),
+            include_str!("../../store/migrations/0006_timeout_ms.sql"),
+        ] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 6).unwrap();
+        conn.execute(
+            "INSERT INTO plugins (id, plugin_key, slug, source, source_ref, version, sha256, status, status_error, contract, hosts, installed_at, updated_at, described_at)
+             VALUES ('local:old', 'local:old', 'local_old', 'local', '/tmp/old.wasm', NULL, 'ab', 'active', NULL, 'atomic-router:provider@0.4.0', '[]', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO settings (plugin_key, name, kind, required, default_value, description, value, updated_at)
+             VALUES ('local:old', 'api_key', 'secret', 1, NULL, NULL, 'kept', 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO requests (id, started_at, finished_at, kind, wire_format, status, latency_ms)
+             VALUES ('old6', 1, 2, 'chat', 'openai_chat', 'ok', 1)",
+            [],
+        )
+        .unwrap();
+    }
+    let db = Db::open(&path).expect("open");
+    assert_eq!(db.user_version().unwrap(), 10);
+    assert_eq!(
+        db.get_plugin("local:old")
+            .unwrap()
+            .expect("plugin kept")
+            .sha256,
+        "ab"
+    );
+    assert_eq!(
+        db.get_setting("local:old", "api_key")
+            .unwrap()
+            .expect("setting kept")
+            .value
+            .as_deref(),
+        Some("kept")
+    );
+    assert!(db.get_record("old6").unwrap().is_some());
+    drop(db);
+
+    // A database from a newer router (user_version > 10) opens + migrates untouched.
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.pragma_update(None, "user_version", 11).unwrap();
+    drop(conn);
+    let db = Db::open(&path).expect("reopen newer");
+    assert_eq!(db.user_version().unwrap(), 11);
+    assert_eq!(db.migrate().unwrap(), 11);
+    assert!(db.get_plugin("local:old").unwrap().is_some());
+}
+
+#[test]
 fn p0_store_migrations_cascade() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("router.sqlite3");

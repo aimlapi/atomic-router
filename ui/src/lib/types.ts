@@ -72,6 +72,7 @@ export interface PluginUpdate {
   requires_contract: string | null;
   requires_router: string | null;
   sha256: string | null;
+  verified: boolean;
   origin: 'registry' | 'github';
   registry: string | null;
   checked_at: string;

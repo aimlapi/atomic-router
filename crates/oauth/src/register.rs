@@ -33,7 +33,17 @@ pub async fn register_client(
         .get("client_id")
         .and_then(Value::as_str)
         .filter(|id| !id.is_empty())
-        .map(str::to_string)
+        .map(|id| {
+            let mut id = id.to_string();
+            if id.len() > 4096 {
+                let mut end = 4096;
+                while end > 0 && !id.is_char_boundary(end) {
+                    end -= 1;
+                }
+                id.truncate(end);
+            }
+            id
+        })
         .ok_or_else(|| "client registration response has no client_id".to_string())
 }
 

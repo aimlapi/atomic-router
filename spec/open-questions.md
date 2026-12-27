@@ -35,7 +35,7 @@ telemetry design (D250, D255), usage analytics (D251), the admin UI kit (D252),
 presentation (D253), anti-slop gates (D254), integration (D256) and the review-wave
 fixes/docs sweep (D257) extend the existing answers.
 
-**State 2026-12-27 (v0.5.0 wave, D260–D289).** Four new open rows: **Q88** (a
+**State 2026-12-27 (v0.5.0 wave, D260–D281).** Four new open rows: **Q88** (a
 `/v1/3d/generations` route over `mesh_generate` media entries — v0.5 ships the media
 entry only, D278), **Q89** (minisign-signed registry indexes — v1 trust is sha256 in the
 index + GitHub owner, D261), **Q90** (OAuth step-up `insufficient_scope` auto
@@ -148,5 +148,5 @@ the reason.
 | Q87 | How are the repo's plugins distributed to users, and how do user docs reach the router? | `distribution`, `docs` | answered — repo public, release assets list the 8 plugin wasms (+ binaries, `install.sh`, `SHA256SUMS`), `[plugins] default` holds the aimlapi id only (D249), one-liner `install.sh` with checksum + `ATOMIC_ROUTER_GITHUB_TOKEN` for private forks, 4 router-bundled skills ≤ 64 KiB (D152, D153, D212, D238); updated 2026-12-27: the router repo keeps `aimlapi` only, the other 7 + `atomic-mail-agentic` live in `aimlapi/atomic-router-plugins` v0.1.0 (contract 0.4.0) and install through the registry `github:aimlapi/atomic-router-plugins` or `registry:<id>` (D260–D262, D273) |
 | Q88 | Should the router expose a `/v1/3d/generations` route (OpenRouter 3D alpha shape) over `mesh_generate` media entries, blocking or 202 async? | `ingress`, `provider-aimlapi` | open — v0.5 ships the `mesh_generate` media entry only (D278); the route shim is deferred |
 | Q89 | Should `registry.json` indices be minisign-signed by the registry owner? | `control`, `registries` | open — v1 trust is sha256 in the index + GitHub owner (D261) |
-| Q90 | Should custom-plugin OAuth step-up (`insufficient_scope`) re-authorize automatically in v0.5.x, or stay a Reconnect action? | `oauth`, admin UI | open — D271 surfaces `insufficient_scope` as an error with a Reconnect action (no auto step-up) |
+| Q90 | Should custom-plugin OAuth step-up (`insufficient_scope`) re-authorize automatically in v0.5.x, or stay a Reconnect action? | `oauth`, admin UI | open — D271 passes the guest `insufficient_scope` error through and keeps Reconnect available (no auto step-up) |
 | Q91 | Should `atomic-mail-agentic` replace API-key `atomic-mail` in `[plugins] default`? | `plugins`, distribution | open — v0.5 keeps `[plugins] default` = aimlapi only (D273) |

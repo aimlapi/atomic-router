@@ -1096,6 +1096,67 @@ async fn p27_registry_install_verify_sha_size_and_dependencies() {
 }
 
 #[tokio::test]
+async fn p27_registry_descriptor_dependency_must_be_an_index_entry() {
+    let stub = Stub::new();
+    let repo = "depmiss/repo";
+    let caller = build_registry_dep_wasm();
+    let dep = dep_plugin_wasm();
+    let caller_sha = naming::sha256_hex(&caller);
+    let dep_sha = naming::sha256_hex(&dep);
+    stub.set_asset(
+        repo,
+        "atomic_router_provider_registry_caller.wasm",
+        caller.clone(),
+    );
+    stub.set_asset(repo, DEP_ASSET, dep.clone());
+    stub.set_registry(
+        repo,
+        index_json(vec![
+            plugin_entry(
+                "registry_caller",
+                "atomic_router_provider_registry_caller.wasm",
+                "v0.2.0",
+                &caller_sha,
+                Some(caller.len() as u64),
+                "0.4.0",
+                Some("0.1.0"),
+                vec!["dep"],
+            ),
+            // The descriptor's dependency is `github:o/r:atomic_router_provider_dep.wasm`,
+            // while this index is `depmiss/repo`, so that dep key has no sha256 pin in the
+            // index → install rejects (S3).
+            plugin_entry(
+                "dep",
+                DEP_ASSET,
+                "v0.2.0",
+                &dep_sha,
+                Some(dep.len() as u64),
+                "0.4.0",
+                Some("0.1.0"),
+                vec![],
+            ),
+        ]),
+    );
+    let h = start(&stub, repo);
+    let (status, body) = install(
+        &h,
+        &format!("registry:{repo}:registry_caller"),
+        test_settings(&stub),
+    )
+    .await;
+    assert_eq!(status, 502, "{body}");
+    assert_eq!(body["error"]["code"], "install_failed");
+    assert_eq!(body["error"]["details"]["stage"], "dependency");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not in registry.json"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
 async fn p27_registry_replace_migrates_settings_and_operator_prices() {
     let stub = Stub::new();
     let repo = "migrate/repo";
@@ -1142,6 +1203,66 @@ async fn p27_registry_replace_migrates_settings_and_operator_prices() {
     .await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["price_source"], "operator");
+
+    // OAuth state on the old key (config + connected grant + flow) must survive replace (S5).
+    {
+        let db = harness::open_db(&h);
+        db.remember_oauth_config(
+            &old_key,
+            r#"{"name":"oauth","flow":"authorization_code"}"#,
+            1,
+        )
+        .unwrap();
+        db.upsert_oauth_grant(&atomic_router_store::oauth::OauthGrantRow {
+            plugin_key: old_key.clone(),
+            name: "oauth".to_string(),
+            issuer: Some("https://auth.example.test".to_string()),
+            token_endpoint: "https://auth.example.test/token".to_string(),
+            revocation_endpoint: None,
+            registration_endpoint: None,
+            client_id: "client-1".to_string(),
+            client_secret: None,
+            redirect_uri: "http://127.0.0.1/cb".to_string(),
+            resource: None,
+            scope: Some("read".to_string()),
+            token_type: "Bearer".to_string(),
+            access_token: Some("token-1".to_string()),
+            refresh_token: Some("refresh-1".to_string()),
+            expires_at: None,
+            status: "connected".to_string(),
+            connected_at: 1,
+            updated_at: 1,
+            last_error: None,
+        })
+        .unwrap();
+        db.insert_oauth_flow(&atomic_router_store::oauth::OauthFlowRow {
+            flow_id: "flow-1".to_string(),
+            plugin_key: old_key.clone(),
+            name: "oauth".to_string(),
+            flow: "authorization_code".to_string(),
+            state: Some("state-1".to_string()),
+            code_verifier: None,
+            redirect_uri: Some("http://127.0.0.1/cb".to_string()),
+            authorization_url: None,
+            issuer: Some("https://auth.example.test".to_string()),
+            token_endpoint: "https://auth.example.test/token".to_string(),
+            revocation_endpoint: None,
+            client_id: "client-1".to_string(),
+            client_secret: None,
+            resource: None,
+            scope: None,
+            device_code: None,
+            user_code: None,
+            verification_uri: None,
+            interval_s: None,
+            created_at: 1,
+            expires_at: 1_000_000,
+            status: "connected".to_string(),
+            next_poll_at: None,
+            error: None,
+        })
+        .unwrap();
+    }
 
     // Replace rejects a target with a different short name.
     let (status, body) = install(&h, &format!("registry:{repo}:dep"), test_settings(&stub)).await;
@@ -1196,6 +1317,31 @@ async fn p27_registry_replace_migrates_settings_and_operator_prices() {
         .find(|row| row["plugin_id"] == new_id && row["declared_name"] == "test-chat")
         .unwrap_or_else(|| panic!("model moved: {models}"));
     assert_eq!(model["price_source"], "operator", "{model}");
+
+    // Cross-key replace moved host-managed OAuth state (S5): config, grant and flow
+    // followed the new key instead of being cascade-deleted.
+    let db = harness::open_db(&h);
+    let new_key = format!("github:{repo}:{TEST_ASSET}");
+    assert_eq!(
+        db.oauth_config(&new_key).unwrap().as_deref(),
+        Some(r#"{"name":"oauth","flow":"authorization_code"}"#)
+    );
+    assert!(db.oauth_config(&old_key).unwrap().is_none());
+    assert_eq!(
+        db.get_oauth_grant(&new_key, "oauth")
+            .unwrap()
+            .expect("grant moved")
+            .client_id,
+        "client-1"
+    );
+    assert!(db.get_oauth_grant(&old_key, "oauth").unwrap().is_none());
+    assert_eq!(
+        db.get_oauth_flow("flow-1")
+            .unwrap()
+            .expect("flow moved")
+            .plugin_key,
+        new_key
+    );
 
     // Replace of the plugin being installed → 400 invalid_request.
     let (status, body) = admin(

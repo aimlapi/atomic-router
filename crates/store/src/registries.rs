@@ -250,6 +250,34 @@ impl Db {
                 params![to_key, kind, local_name, price, sort_price],
             )?;
         }
+        // Cross-key `replace` moves host-managed OAuth state: remembered descriptor block,
+        // grants (so a connected account survives the migration) and pending flows.
+        let oauth_config: Option<String> = tx
+            .query_row(
+                "SELECT oauth_json FROM oauth_configs WHERE plugin_key = ?1",
+                params![from_key],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(oauth_json) = oauth_config {
+            tx.execute(
+                "INSERT INTO oauth_configs (plugin_key, oauth_json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(plugin_key) DO UPDATE SET oauth_json = excluded.oauth_json, updated_at = excluded.updated_at",
+                params![to_key, oauth_json, now],
+            )?;
+            tx.execute(
+                "DELETE FROM oauth_configs WHERE plugin_key = ?1",
+                params![from_key],
+            )?;
+        }
+        tx.execute(
+            "UPDATE OR REPLACE oauth_grants SET plugin_key = ?2, updated_at = ?3 WHERE plugin_key = ?1",
+            params![from_key, to_key, now],
+        )?;
+        tx.execute(
+            "UPDATE oauth_flows SET plugin_key = ?2 WHERE plugin_key = ?1",
+            params![from_key, to_key],
+        )?;
         tx.commit()?;
         Ok(())
     }

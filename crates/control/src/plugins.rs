@@ -780,7 +780,7 @@ pub async fn resolve_latest_source(
     }
 }
 
-/// The host provider contract version (`0.3.0` for `atomic-router:provider@0.4.0`).
+/// The host provider contract version (`0.4.0` for `atomic-router:provider@0.4.0`).
 pub(crate) fn host_contract_version() -> &'static str {
     atomic_router_provider_host::bindings::CONTRACT
         .rsplit_once('@')
@@ -1512,6 +1512,7 @@ impl Control {
         {
             Ok(()) => {
                 crate::tighten_dir_tree(&data_dir);
+                self.remember_install_oauth(&node.key, &node.descriptor)?;
                 // M-5: dynamic dependency syncs in the background, not during install.
                 if plugin.catalog_ttl_s > 0 {
                     let _ = self.db.set_plugin_synced(&node.key, 0);
@@ -2014,6 +2015,7 @@ impl Control {
         let parsed = parse_source(source)?;
         let parsed = resolve_latest_source(parsed, deadline).await?;
         let mut registry_id: Option<String> = None;
+        let mut registry_index_keys: Option<HashSet<String>> = None;
         let mut expected_sha256: HashMap<String, String> = HashMap::new();
         let mut verify: Option<RegistryVerify> = None;
         let mut idempotent: Option<PluginRow> = None;
@@ -2093,14 +2095,16 @@ impl Control {
                 {
                     idempotent = Some(existing);
                 }
+                // S3: pin every index entry (any version) by dependency key, and keep
+                // the index id set so the installed descriptor's dependencies must all
+                // resolve from it.
+                let mut index_keys = HashSet::new();
                 for candidate in &index.plugins {
-                    if candidate.version == entry.version {
-                        expected_sha256.insert(
-                            format!("github:{}:{}", row.repo, candidate.asset),
-                            candidate.sha256.clone(),
-                        );
-                    }
+                    let dep_key = format!("github:{}:{}", row.repo, candidate.asset);
+                    index_keys.insert(dep_key.clone());
+                    expected_sha256.insert(dep_key, candidate.sha256.clone());
                 }
+                registry_index_keys = Some(index_keys);
                 verify = Some(RegistryVerify {
                     plugin_id: entry.id.clone(),
                     version: entry.version.clone(),
@@ -2271,7 +2275,12 @@ impl Control {
                     let _ = crate::create_private_dir(parent);
                 }
                 crate::write_private_file(&module_path, &bytes).map_err(|error| {
-                    RouterError::install_failed("fetch", format!("write module: {error}"))
+                    RouterError::install_failed_hint(
+                        "fetch",
+                        format!("write module: {error}"),
+                        "check free space and permissions on <managed_dir>/plugins",
+                    )
+                    .with_docs(RouterError::DOCS_INSTALL)
                 })?;
                 if !data_existed {
                     let _ = std::fs::remove_dir_all(&data_dir);
@@ -2307,6 +2316,30 @@ impl Control {
                 Ok(plugin_json_single(&self.db, &self.managed_dir, &plugin))
             }
             Ok(DescribeResult::Descriptor(descriptor_json)) => {
+                if let Some(index_keys) = &registry_index_keys {
+                    for declared in catalog::dependencies_from(&descriptor_json) {
+                        let Some(dep_key) =
+                            atomic_router_shared::validate::dependency_plugin_key(&declared)
+                        else {
+                            continue;
+                        };
+                        if !index_keys.contains(&dep_key) {
+                            cleanup_new_data(data_existed);
+                            return Err(RouterError::install_failed_hint(
+                                "dependency",
+                                format!(
+                                    "dependency {declared} is not in registry.json — every dependency must be an index entry with its sha256"
+                                ),
+                                "publish the dependency in the same registry index (registry-gen) and re-sync",
+                            )
+                            .with_details(json!({
+                                "stage": "dependency",
+                                "dependency": declared,
+                            }))
+                            .with_docs(RouterError::DOCS_INSTALL));
+                        }
+                    }
+                }
                 if let Err(error) = self
                     .ensure_dependencies_locked(
                         &parsed,
@@ -2397,15 +2430,22 @@ impl Control {
                 };
                 if let Some(parent) = module_path.parent() {
                     crate::create_private_dir(parent).map_err(|error| {
-                        RouterError::install_failed("fetch", format!("create plugin dir: {error}"))
+                        RouterError::install_failed_hint(
+                            "fetch",
+                            format!("create plugin dir: {error}"),
+                            "check permissions and free space on <managed_dir>/plugins",
+                        )
+                        .with_docs(RouterError::DOCS_INSTALL)
                     })?;
                 }
                 if let Err(error) = crate::write_private_file(&module_path, &bytes) {
                     cleanup_new_data(data_existed);
-                    return Err(RouterError::install_failed(
+                    return Err(RouterError::install_failed_hint(
                         "fetch",
                         format!("write module: {error}"),
-                    ));
+                        "check free space and permissions on <managed_dir>/plugins",
+                    )
+                    .with_docs(RouterError::DOCS_INSTALL));
                 }
                 if let Err(error) = self.db.apply_plugin_install(
                     &plugin,
@@ -2446,6 +2486,7 @@ impl Control {
                             let _ = self.db.set_plugin_synced(&key, 0);
                             self.wake_catalog_sync();
                         }
+                        self.remember_install_oauth(&key, &descriptor_json)?;
                         let current = self
                             .db
                             .get_plugin(&key)

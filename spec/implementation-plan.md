@@ -13,9 +13,9 @@ v0.5.0 design wave (plugin registries D261–D264, plugin updates D265–D266, r
 D267–D269, OAuth + contract 0.4.0 D270–D273, e2e smoke D274, admin UI IA D275–D277, 3D
 D278, design assets D279), its seven implementation streams (S1 plugins-core, S2
 plugin-updates, S3 OAuth, S4 runtime-scale, S5 e2e-smoke, S6 plugins repo, S7 UI), S8
-design assets, review notes (D288) and integration (D289) closed the tree.
-**ADR bound: D1–D289** (the ledger has no D163–D164 entries — numbering gap
-documented in D239; D1–D289 minus that gap is 287 entries).
+design assets, review notes (D280) and integration (D281) closed the tree.
+**ADR bound: D1–D281** (the ledger has no D163–D164 entries — numbering gap
+documented in D239; D1–D281 minus that gap is 279 entries).
 
 ## Workspace layout
 
@@ -444,7 +444,7 @@ opaque envelope; tool-call events suppressed; `tool_rounds = 1`); `p3_tool_loop_
 fed back); `p3_media_entry_uses_media_ms` (attempt `kind = media`, `surface = media`).
 
 **P4** `p4_admin_rest_auth` (no/wrong token 401, token ok); `p4_admin_all_ops_parity` (all
-25 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
+39 over REST and as MCP admin tools, same JSON, no token on MCP); `p4_mcp_pagination_order`
 (unit with synthetic entries: sorted by name, page 100, cursor stable); `p4_price_edit`
 (set operator price → survives refresh → reset restores plugin price; `sort_price`
 recomputed); `p4_search_tool_fts` (mapping, phrase quoting, empty query, limit clamp,
@@ -788,13 +788,13 @@ closed with the review-wave fixes (D257); the ADR ledger has no D163–D164 entr
 into `provider-load.md` / `mcp-admin.md` / `admin-ui.md`, and streaming keepalive/commit
 points (D248) into `llm-chat-request.md` (see `docs/architecture.md` §8).
 
-**v0.5.0 implementation addendum (D260–D289).** Files added: `crates/oauth/**`
+**v0.5.0 implementation addendum (D260–D281).** Files added: `crates/oauth/**`
 (`atomic-router-oauth`), `crates/store/migrations/0007_registries.sql`,
 `0008_plugin_updates.sql`, `0009_oauth.sql`, `0010_descriptor_snapshot.sql` (+
 `store/src/{registries,plugin_updates,oauth}.rs`),
 `crates/control/src/{registries,plugin_updates,oauth}.rs`,
 `crates/provider-host/src/pool.rs` + `engine.rs` changes, `scripts/e2e-smoke.sh`,
-`scripts/e2e_smoke_stub.py`, `scripts/bench-plugins.sh`, `scripts/e2e_smoke_stub.py`,
+`scripts/e2e_smoke_stub.py`, `scripts/bench-plugins.sh`,
 `docs/registry.md`, `docs/research/2026-12-27-3d-generation-api.md`; tests
 `crates/atomic-router/tests/{p27_registries,p28_plugin_updates,p29_oauth,p30_plugin_scale}.rs`
 + `scale_plugins.rs` (`#[ignore]` N=1000 bench), UI tests (`docs.test.ts`,
@@ -806,7 +806,7 @@ moved `skills/{atomic-mail,jobs}` copies; `DEFAULT_PROVIDER_ASSETS` is aimlapi-o
 0.5.0`): 8 provider crates + `sdk/` + `wit/` vendored + `registry-gen` + `registry.json`
 + `registry.schema.json` + CI (`verify`, `drift` against the router's pinned tag,
 `conformance`) and release workflow. **Phase history:** the v0.5.0 design wave
-(D260–D279), the seven streams (S1–S7) + S8 design assets, review notes (D288) and
-integration (D289); ADR bound D1–D289 (no D163–D164; 287 entries). **Flows:** no new
+(D260–D279), the seven streams (S1–S7) + S8 design assets, review notes (D280) and
+integration (D281); ADR bound D1–D281 (no D163–D164; 279 entries). **Flows:** no new
 `spec/L3-flows/` files — registry install, plugin update, lazy boot and OAuth are folded
 into `provider-load.md` and `admin-ui.md` (best-effort, D51).

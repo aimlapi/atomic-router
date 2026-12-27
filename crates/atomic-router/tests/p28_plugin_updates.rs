@@ -541,7 +541,10 @@ async fn p28_registry_check_offers_and_applies_preserving_settings_prices_data()
     assert_eq!(check["available_count"], 1, "{check}");
     assert_eq!(check["incompatible_count"], 0);
     assert!(check["checked_at"].is_string(), "{check}");
-    assert!(check["next_check_at"].is_null(), "{check}");
+    let next = check["next_check_at"]
+        .as_str()
+        .expect("next_check_at on success");
+    assert!(next > check["checked_at"].as_str().unwrap(), "{check}");
     assert!(check["last_error"].is_null(), "{check}");
     let item = &check["items"][0];
     assert_eq!(item["plugin_key"], key.as_str());
@@ -1196,7 +1199,7 @@ async fn p28_concurrency_disabled_and_offline_backoff() {
         .await;
     assert_eq!(status, 200, "{ok}");
     assert!(ok["last_error"].is_null(), "{ok}");
-    assert!(ok["next_check_at"].is_null(), "{ok}");
+    assert!(ok["next_check_at"].is_string(), "{ok}");
     let meta = offline.control.db.get_plugin_update_meta().unwrap();
     assert_eq!(meta.failures, 0);
 }
@@ -1347,7 +1350,12 @@ async fn p28_binary_github_fallback_preserves_state_and_mcp_parity() {
     assert_eq!(item["origin"], "github", "{check}");
     assert_eq!(item["version"], "v2.0.0");
     assert_eq!(item["contract"], Value::Null);
-    assert_eq!(item["sha256"], Value::Null);
+    assert_eq!(
+        item["sha256"],
+        naming::sha256_hex(&support::test_plugin_wasm_bytes()),
+        "GitHub candidates pin the downloaded asset sha256 (S4)"
+    );
+    assert_eq!(item["verified"], true);
     assert_eq!(item["compatible"], true);
     assert_eq!(item["requires_router"], Value::Null);
     assert_eq!(
@@ -1561,7 +1569,7 @@ async fn p28_binary_github_fallback_etag_like_reuse_and_shared_repo_request() {
 }
 
 /// The boot wiring uses the real `StoreRegistryIndex` over the `registries` table (S1
-/// seam, D265/D289): a synced registry row feeds candidates without any mock trait.
+/// seam, D265/D281): a synced registry row feeds candidates without any mock trait.
 #[tokio::test]
 async fn p28_store_registry_index_reads_real_registry_rows() {
     init_shared();

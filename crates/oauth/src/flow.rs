@@ -197,6 +197,35 @@ pub struct TokenResponse {
     pub error_description: Option<String>,
 }
 
+/// Maximum accepted length for a token string (access/refresh).
+pub const MAX_TOKEN_BYTES: usize = 16 * 1024;
+/// Maximum accepted length for a scope string.
+pub const MAX_SCOPE_BYTES: usize = 8 * 1024;
+
+fn bound_string(value: &mut Option<String>, max: usize) {
+    if let Some(text) = value
+        && text.len() > max
+    {
+        let mut end = max;
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+    }
+}
+
+impl TokenResponse {
+    /// Caps hostile/unbounded AS strings at parse time (S8).
+    pub fn bound(&mut self) {
+        bound_string(&mut self.access_token, MAX_TOKEN_BYTES);
+        bound_string(&mut self.refresh_token, MAX_TOKEN_BYTES);
+        bound_string(&mut self.scope, MAX_SCOPE_BYTES);
+        bound_string(&mut self.token_type, 64);
+        bound_string(&mut self.error, 256);
+        bound_string(&mut self.error_description, 1024);
+    }
+}
+
 /// Device authorization response (RFC 8628 §3.2).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DeviceAuthorization {
@@ -213,6 +242,35 @@ pub struct DeviceAuthorization {
     pub error: Option<String>,
     #[serde(default)]
     pub error_description: Option<String>,
+}
+
+impl DeviceAuthorization {
+    /// Caps hostile/unbounded AS strings at parse time (S8).
+    pub fn bound(&mut self) {
+        fn cap(text: &mut String, max: usize) {
+            if text.len() > max {
+                let mut end = max;
+                while end > 0 && !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+            }
+        }
+        cap(&mut self.device_code, MAX_TOKEN_BYTES);
+        cap(&mut self.user_code, 512);
+        cap(&mut self.verification_uri, 4096);
+        bound_string(&mut self.verification_uri_complete, 4096);
+        bound_string(&mut self.error, 256);
+        bound_string(&mut self.error_description, 1024);
+    }
+}
+
+/// Clamps a token lifetime in seconds to 0..=1 year and computes `expires_at` with
+/// saturating arithmetic (S8).
+pub fn expires_at_from(now_ms: i64, seconds: Option<i64>) -> Option<i64> {
+    seconds.map(|seconds| {
+        now_ms.saturating_add(seconds.clamp(0, 365 * 24 * 3600).saturating_mul(1000))
+    })
 }
 
 /// Truncates and flattens an error string for `last_error` (≤ 512 chars, no newlines).

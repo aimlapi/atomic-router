@@ -310,19 +310,29 @@ impl ProviderHost {
     }
 
     /// Returns the plugin's wasm module bytes and sha256 from the in-memory cache, reading
-    /// and hashing `module_path` only on a miss. Invalidated by [`Self::unload`].
+    /// and hashing `module_path` only on a miss or when the file was replaced (S2: the
+    /// cache validates the file identity, so a concurrent load that raced an update's atomic
+    /// rename cannot leave the superseded module cached). Invalidated by [`Self::unload`].
     pub fn load_module(
         &self,
         plugin_key: &str,
         module_path: &Path,
     ) -> Result<Arc<WasmModule>, String> {
-        if let Some(module) = self.wasm.get(plugin_key) {
+        let current_id = file_id(module_path)
+            .map_err(|error| format!("stat {}: {error}", module_path.display()))?;
+        if let Some(module) = self.wasm.get(plugin_key)
+            && module.file_id == current_id
+        {
             return Ok(module);
         }
-        let bytes = std::fs::read(module_path)
+        let (bytes, file_id) = read_with_file_id(module_path)
             .map_err(|error| format!("read {}: {error}", module_path.display()))?;
         let sha256 = atomic_router_shared::naming::sha256_hex(&bytes);
-        let module = Arc::new(WasmModule { bytes, sha256 });
+        let module = Arc::new(WasmModule {
+            bytes,
+            sha256,
+            file_id,
+        });
         self.wasm.insert(plugin_key.to_string(), module.clone());
         Ok(module)
     }
@@ -347,6 +357,40 @@ impl ProviderHost {
     pub fn config(&self) -> &HostConfig {
         &self.config
     }
+}
+
+fn wasm_file_id(metadata: &std::fs::Metadata) -> pool::WasmFileId {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        pool::WasmFileId {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+            dev: metadata.dev(),
+            ino: metadata.ino(),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        pool::WasmFileId {
+            len: metadata.len(),
+            modified: metadata.modified().ok(),
+        }
+    }
+}
+
+fn file_id(path: &Path) -> std::io::Result<pool::WasmFileId> {
+    Ok(wasm_file_id(&std::fs::metadata(path)?))
+}
+
+fn read_with_file_id(path: &Path) -> std::io::Result<(Vec<u8>, pool::WasmFileId)> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    let id = wasm_file_id(&metadata);
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, id))
 }
 
 /// Helper shared by callers: the plugin's data dir path is `<managed_dir>/plugins/<slug>/data`.
@@ -416,5 +460,40 @@ mod tests {
         assert_eq!(host.connect_ms, 0);
         let host = make_host(config()).with_connect_ms(2_500);
         assert_eq!(host.connect_ms, 2_500);
+    }
+
+    #[test]
+    fn load_module_reloads_after_atomic_replace_without_unload() {
+        let host = make_host(config());
+        let dir = std::env::temp_dir().join(format!(
+            "atomic-router-wasm-id-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("module.wasm");
+        let tmp = dir.join("module.tmp");
+        std::fs::write(&path, b"old-bytes").unwrap();
+        let old = host.load_module("local:a", &path).unwrap();
+        assert_eq!(old.bytes, b"old-bytes");
+        assert_eq!(
+            old.sha256,
+            atomic_router_shared::naming::sha256_hex(b"old-bytes")
+        );
+        // Atomic rename replaces the file with a new inode; a cached old module must not
+        // be returned even if an unload never ran (S2).
+        std::fs::write(&tmp, b"new-bytes-longer").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        let new = host.load_module("local:a", &path).unwrap();
+        assert_eq!(new.bytes, b"new-bytes-longer");
+        assert_eq!(
+            new.sha256,
+            atomic_router_shared::naming::sha256_hex(b"new-bytes-longer")
+        );
+        assert_ne!(old.sha256, new.sha256);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

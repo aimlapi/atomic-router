@@ -113,6 +113,44 @@ describe('OauthSettingControl (D272)', () => {
     dispose();
   });
 
+  it('does a final refetch at expiry and unlocks Connect with Start over (F1)', async () => {
+    const expiredAt = Math.floor(Date.now() / 1000) + 2;
+    const soonPending: OauthStatus = {
+      configured: true,
+      connected: false,
+      status: 'pending',
+      flow: {
+        flow_id: 'f-exp',
+        flow: 'authorization_code',
+        authorization_url: 'https://auth.example.com/authorize?state=s2',
+        expires_at: expiredAt,
+      },
+    };
+    const expired: OauthStatus = {
+      configured: true,
+      connected: false,
+      status: 'expired',
+      last_error: 'expired',
+    };
+    api.status.mockResolvedValue(soonPending);
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const dispose = render(() => <OauthSettingControl pluginId="local:p" />, host);
+    await flush();
+    expect(host.textContent).toContain('pending');
+    const connect = Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes('Connect'))!;
+    expect(connect.disabled).toBe(true);
+    api.status.mockResolvedValue(expired);
+    await vi.advanceTimersByTimeAsync(2200);
+    await flush();
+    expect(api.status.mock.calls.length).toBeGreaterThan(1);
+    expect(host.textContent).toContain('expired');
+    const buttons = Array.from(host.querySelectorAll('button'));
+    const unlocked = buttons.find((b) => b.textContent?.includes('Start over') || b.textContent?.includes('Connect'))!;
+    expect(unlocked.disabled).toBe(false);
+    dispose();
+  });
+
   it('renders a device code and its verification link when the flow has one', async () => {
     api.status.mockResolvedValue({
       configured: true,

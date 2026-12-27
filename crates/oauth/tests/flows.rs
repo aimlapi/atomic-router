@@ -876,3 +876,121 @@ async fn client_credentials_completes_in_start_and_repeats_on_expiry() {
         .count();
     assert_eq!(calls, 2, "client_credentials repeats the grant on expiry");
 }
+
+#[tokio::test]
+async fn discovery_rejects_non_https_and_unlisted_issuer() {
+    let (base, _state) = spawn_mock().await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let mut block = atomic_router_oauth::OauthBlock {
+        name: "oauth".to_string(),
+        flow: "authorization_code".to_string(),
+        resource: Some(format!("{base}/mcp")),
+        issuer: Some("https://not-listed.example.test".to_string()),
+        ..atomic_router_oauth::OauthBlock::default()
+    };
+    let error = discovery::resolve(&http, &block).await.unwrap_err();
+    assert!(error.contains("not listed"), "{error}");
+    // A non-HTTPS non-loopback issuer is rejected before any metadata fetch.
+    block.issuer = Some("http://auth.example.test".to_string());
+    let error = discovery::resolve(&http, &block).await.unwrap_err();
+    assert!(error.contains("https URL"), "{error}");
+    // Resource scheme is validated too.
+    block.issuer = None;
+    block.resource = Some("ftp://mcp.example.test/mcp".to_string());
+    let error = discovery::resolve(&http, &block).await.unwrap_err();
+    assert!(error.contains("resource must be an https URL"), "{error}");
+}
+
+#[tokio::test]
+async fn callback_is_single_flight_and_client_id_survives_dcr_retries() {
+    let (base, state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    mgr.remember_config(PLUGIN, &block_json(&base, json!({})))
+        .unwrap();
+
+    // Two starts while pending reuse the same registered client_id (F4).
+    let _first = start_auth_code(&mgr).await;
+    let second = start_auth_code(&mgr).await;
+    assert_eq!(
+        state.lock().unwrap().registrations.len(),
+        1,
+        "pending retry must reuse the registered client"
+    );
+
+    // Two concurrent callbacks with the same state call the token endpoint once (S7).
+    let good = authorize_redirect(&second).await;
+    let (a, b) = tokio::join!(mgr.complete_callback(&good), mgr.complete_callback(&good));
+    assert_eq!(
+        [a.status, b.status].iter().filter(|s| **s == 200).count(),
+        1
+    );
+    let token_calls = state
+        .lock()
+        .unwrap()
+        .token_calls
+        .iter()
+        .filter(|call| call.get("grant_type").map(String::as_str) == Some("authorization_code"))
+        .count();
+    assert_eq!(token_calls, 1);
+
+    // Disconnect then reconnect reuses the client_id (S9).
+    assert!(mgr.disconnect(PLUGIN).await.unwrap());
+    let registrations = state.lock().unwrap().registrations.len();
+    let auth_url = start_auth_code(&mgr).await;
+    let query = authorize_redirect(&auth_url).await;
+    assert_eq!(mgr.complete_callback(&query).await.status, 200);
+    assert_eq!(
+        state.lock().unwrap().registrations.len(),
+        registrations,
+        "disconnect must not force a new DCR registration"
+    );
+}
+
+#[tokio::test]
+async fn static_flow_without_issuer_rejects_an_iss_parameter() {
+    let (base, _state) = spawn_mock().await;
+    let (_dir, db) = test_db();
+    let mgr = manager(db.clone(), REDIRECT);
+    let block = json!({
+        "name": "oauth",
+        "flow": "authorization_code",
+        "scopes": ["read"],
+        "token_endpoint": format!("{base}/token"),
+        "authorization_endpoint": format!("{base}/authorize"),
+        "client_id": "static-client",
+        "client_auth": "none",
+    });
+    mgr.remember_config(PLUGIN, &block.to_string()).unwrap();
+    let auth_url = start_auth_code(&mgr).await;
+    let query = authorize_redirect(&auth_url).await;
+    assert!(query.contains("iss="), "{query}");
+    let outcome = mgr.complete_callback(&query).await;
+    assert_eq!(outcome.status, 400, "{}", outcome.html);
+    let status = mgr.status(PLUGIN).await.unwrap();
+    assert_eq!(status.status, "failed");
+    assert!(
+        status
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("declares no issuer"),
+        "{status:?}"
+    );
+}
+
+#[tokio::test]
+async fn expires_in_is_clamped_and_overflow_safe() {
+    use atomic_router_oauth::flow::expires_at_from;
+    let now = 1_700_000_000_000i64;
+    assert_eq!(expires_at_from(now, None), None);
+    assert_eq!(
+        expires_at_from(now, Some(i64::MAX)),
+        Some(now + 365 * 24 * 3600 * 1000)
+    );
+    assert_eq!(expires_at_from(now, Some(-5)), Some(now));
+    assert_eq!(expires_at_from(i64::MAX - 10, Some(1)), Some(i64::MAX));
+}

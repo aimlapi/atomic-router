@@ -849,3 +849,52 @@ async fn p29_oauth_old_contract_wasm_is_incompatible() {
     let (status, body) = admin_get(&h, &format!("/plugins/{PID}/oauth")).await;
     assert_eq!(status, 404, "{body}");
 }
+
+#[tokio::test]
+async fn p29_oauth_host_check_dcr_reuse_and_install_remembers_config() {
+    let (base, state) = spawn_mock().await;
+    let h = start_harness().await;
+    install_oauth_plugin(&h, &base).await;
+    // C10: installing a plugin with a descriptor oauth block remembers the config.
+    let db = harness::open_db(&h);
+    assert!(
+        db.oauth_config(KEY).unwrap().is_some(),
+        "install must remember the oauth block"
+    );
+
+    // S6: a non-loopback Host is rejected before any flow lookup.
+    let response = reqwest::Client::new()
+        .get(h.admin_url("/oauth/callback?state=wrong"))
+        .header("Host", "evil.example.test")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status().as_u16(), 400);
+    let body = response.text().await.unwrap();
+    assert!(body.contains("Unexpected Host"), "{body}");
+
+    // F4: retrying start while pending reuses the registered client_id.
+    let (_url, first) = start_flow(&h).await;
+    let _ = first;
+    let _ = start_flow(&h).await;
+    let _ = start_flow(&h).await;
+    assert_eq!(
+        state.lock().unwrap().registrations.len(),
+        1,
+        "pending retries must not re-register"
+    );
+
+    // S9: disconnect then reconnect reuses the client_id.
+    let registrations = state.lock().unwrap().registrations.len();
+    let (status, _) = admin_delete(&h, &format!("/plugins/{PID}/oauth")).await;
+    assert_eq!(status, 200);
+    let (auth_url, _) = start_flow(&h).await;
+    let good = authorize_query(&auth_url).await;
+    let (status, _, _) = callback_get(&h, &good).await;
+    assert_eq!(status, 200);
+    assert_eq!(
+        state.lock().unwrap().registrations.len(),
+        registrations,
+        "reconnect after disconnect must not re-register"
+    );
+}

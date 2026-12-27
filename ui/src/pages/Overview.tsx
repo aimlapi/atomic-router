@@ -179,6 +179,11 @@ export function Overview() {
           const s = () => stats()!;
           const connected = () => value().records.length > 0;
           const hasKey = () => value().plugins.length > 0 && s().unsavedSettings === 0;
+          const missingRequired = () => value().settings.filter((setting) => setting.required && setting.value === null);
+          const oauthOnlyMissing = () => {
+            const missing = missingRequired();
+            return missing.length > 0 && missing.every((setting) => setting.kind === 'oauth');
+          };
           const missingPlugins = () => value().plugins.filter((plugin) => plugin.missing_settings.length > 0);
           const step2Href = () => {
             const missing = missingPlugins();
@@ -231,13 +236,19 @@ export function Overview() {
                               <Icon name="ph:check" class="size-3" />
                             </Show>
                           </span>
-                          {value().plugins.length === 0 ? '2. Add a provider plugin' : '2. Set a provider key'}
+                          {value().plugins.length === 0
+                            ? '2. Add a provider plugin'
+                            : oauthOnlyMissing()
+                              ? '2. Connect an account'
+                              : '2. Set a provider key'}
                         </div>
                         <span class="text-xs text-muted-foreground">
                           {value().plugins.length === 0
                             ? 'Install a provider plugin to add chat models, tools and media entries. The default install ships the AI/ML API plugin; install more providers from Plugins.'
                             : s().unsavedSettings > 0
-                              ? `${s().unsavedSettings} required setting${s().unsavedSettings === 1 ? '' : 's'} still unset. Each plugin page says what it does, what it costs and where to get its key.`
+                              ? oauthOnlyMissing()
+                                ? `${s().unsavedSettings} OAuth connection${s().unsavedSettings === 1 ? '' : 's'} still not connected. Open the plugin's Settings tab and click Connect.`
+                                : `${s().unsavedSettings} required setting${s().unsavedSettings === 1 ? '' : 's'} still unset. Each plugin page says what it does, what it costs and where to get its key.`
                               : 'All required plugin keys are set.'}{' '}
                           <DocsLink to="pluginsKeys">Plugins &amp; keys →</DocsLink>
                         </span>

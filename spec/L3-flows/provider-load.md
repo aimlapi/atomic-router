@@ -160,7 +160,7 @@ sequenceDiagram
 
     Note over Ctl: [update] plugin_check_interval_s (6 h, 0 manual, enabled=false disables): registry index is the version source (1 ETag GET), github: → /releases/latest cached in plugin_source_tags, local: never; offered when newer + exact contract + min_router_version <= current
     Ad->>Ctl: admin_plugins_updates_check → rows in plugin_updates (compatible, incompatibility) · admin_plugins_update(id) / update_all (DTO order, rollback on failure; Plugin.update)
-    Ad->>Ctl: admin_plugin_oauth_start(id) — descriptor.oauth (oauth_configs, D288) → discovery (9728→8414) → DCR (7591) → PKCE S256 + state
+    Ad->>Ctl: admin_plugin_oauth_start(id) — descriptor.oauth (oauth_configs, D280) → discovery (9728→8414) → DCR (7591) → PKCE S256 + state
     Ctl->>O: start flow (oauth_flows) · browser open (unless ATOMIC_ROUTER_NO_BROWSER=1 / [oauth] open_browser=false)
     O->>S: pending flow (state, code_verifier, expires_at)
     Note over O: GET /oauth/callback on admin listener (no bearer): state + iss check → token exchange → oauth_grants (access/refresh/expires_at) → HTML only

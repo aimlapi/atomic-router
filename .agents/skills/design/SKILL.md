@@ -18,7 +18,7 @@ true for the current release tag; every visual comes from the tokens below.
 
 ## Brand tokens (never invent colors)
 
-Copy from `ui/src/styles/tokens.css` (identical to aimlapi-front); the banner SVGs use the
+Copy from `ui/src/uikit/tokens.css` (identical to aimlapi-front); the banner SVGs use the
 same palette.
 
 - brand (light) / tile / stroke accent `#2463EB`; brand accent (dark) `#3C83F6`
@@ -42,7 +42,7 @@ same palette.
   dark 1280×640 render → upload to Settings → Social preview.
 - `docs/assets/banner/banner-readme.{dark,light}.svg` → `banner-readme.{dark,light}.png`
   (1200×320) → README `<picture>` (`width="1200" height="320"`).
-- `docs/assets/admin-ui.png` — admin UI screenshot (1800×852), retaken after UI changes.
+- `docs/assets/admin-ui.png` — admin UI screenshot (1800×708), retaken after UI changes.
 - `docs/assets/fonts/Inter-{Regular,Medium,SemiBold,Bold}.ttf` + `Inter-OFL.txt`.
 - `scripts/render-banner.mjs` + `scripts/package.json` — SVG → PNG render + assertions.
 

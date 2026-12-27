@@ -1015,9 +1015,26 @@ fn validate_oauth(settings: Option<&Value>, value: Option<&Value>, errors: &mut 
                     let pair = item.as_array().filter(|pair| {
                         pair.len() == 2 && pair.iter().all(|part| part.as_str().is_some())
                     });
-                    if pair.is_none() {
+                    let Some(pair) = pair else {
                         errors.descriptor.push(format!(
                             "oauth.extra_authorize_params[{i}]: must be a [name, value] string pair"
+                        ));
+                        continue;
+                    };
+                    if let Some(name) = pair[0].as_str()
+                        && matches!(
+                            name,
+                            "response_type"
+                                | "client_id"
+                                | "redirect_uri"
+                                | "state"
+                                | "code_challenge"
+                                | "code_challenge_method"
+                                | "resource"
+                        )
+                    {
+                        errors.descriptor.push(format!(
+                            "oauth.extra_authorize_params[{i}]: {name:?} is set by the router and cannot be overridden"
                         ));
                     }
                 }

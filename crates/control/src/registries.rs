@@ -24,7 +24,7 @@ fn store_internal(error: impl std::fmt::Display) -> RouterError {
     RouterError::new(ErrorKind::Internal, format!("store: {error}"))
 }
 
-/// The host provider contract version (`0.3.0` for `atomic-router:provider@0.4.0`).
+/// The host provider contract version (`0.4.0` for `atomic-router:provider@0.4.0`).
 pub fn host_contract_version() -> &'static str {
     CONTRACT
         .rsplit_once('@')
