@@ -117,12 +117,12 @@ One Wasmtime host, one SQLite store, three loopback listeners. Design and contra
 | [`docs/registry.md`](docs/registry.md) | Registry index schema 1, publishing a registry, install sources, `admin_registries_*`, caching/offline/trust |
 | [`docs/self-hosting.md`](docs/self-hosting.md) | Install flags, service mode, ports, connect, exposure, Docker, backups, logs, registries/updates/OAuth config, uninstall |
 | [`docs/keys-needed.md`](docs/keys-needed.md) | Keys and credentials each workflow needs (OAuth needs no key) |
-| [`docs/privacy.md`](docs/privacy.md) | Anonymous usage telemetry: design, planned payload, opt-out (nothing is sent in v0.5.0) |
+| [`docs/privacy.md`](docs/privacy.md) | Anonymous usage telemetry: design, planned payload, opt-out (nothing is sent in v0.6.0) |
 | [`docs/architecture.md`](docs/architecture.md) · [`docs/vision.md`](docs/vision.md) · [`docs/decisions.md`](docs/decisions.md) · [`docs/decisions/`](docs/decisions/) | Design, target picture, generated ADR index and cluster files |
 | [`spec/README.md`](spec/README.md) | Layered spec, provider contract, data shapes, security, implementation plan |
 | [`llms.txt`](llms.txt) · [`AGENTS.md`](AGENTS.md) · [`CONTRIBUTING.md`](CONTRIBUTING.md) | LLM index, coding-agent rules, dev setup |
 
-**No telemetry is sent in v0.5.0.** Anonymous usage telemetry is design-only this release; the planned daily snapshot and its opt-out (`DO_NOT_TRACK=1`) are in [`docs/privacy.md`](docs/privacy.md).
+**No telemetry is sent in v0.6.0.** Anonymous usage telemetry is design-only this release; the planned daily snapshot and its opt-out (`DO_NOT_TRACK=1`) are in [`docs/privacy.md`](docs/privacy.md).
 
 ## Community
 
