@@ -184,8 +184,8 @@ The same picture, as the best-effort system-context layer:
 - **An app embeds or transcribes.** It calls `/v1/embeddings` or `/v1/audio/transcriptions`;
   a provider module that declares an embedding or audio model answers in the OpenAI shape (D36).
 - **An app generates an image.** It calls `POST /v1/images/generations` (OpenAI Images
-  shape); the router resolves `model` to the catalog media entry (`image_generate` on
-  fal/aimlapi), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
+  shape); the router resolves `model` to the catalog media entry (`aimlapi_image_generate_flux_schnell`
+  on aimlapi, `fal_fal-ai_flux_schnell` on fal), invokes it on the media path, returns `{created, data: [{url}]}`, and keeps
   the output URL/metadata on the record (`media_output`) for the admin UI preview (D143).
 - **An agent edits the router.** `admin_plugins_install`, `admin_settings_set`,
   `admin_aliases_set` … are MCP admin tools — the same 39 operations as `/api/v1/admin` (D37,

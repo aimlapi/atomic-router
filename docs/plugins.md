@@ -28,19 +28,19 @@ Two places hold plugins (D260–D262, D273):
 
 | Plugin | Where | Surfaces / catalog | Credentials |
 | --- | --- | --- | --- |
-| aimlapi (`atomic_router_provider_aimlapi.wasm`) | this repo | chat, embedding, decision, audio, realtime; full dynamic catalog: ~448 models across all six surfaces, 371 per-model media entries (image/video/audio/OCR/masks/3D), 968 per-tool entries, 9 generic entries; snapshot v2 | `api_key` |
+| aimlapi (`atomic_router_provider_aimlapi.wasm`) | this repo | chat, embedding, decision, audio, realtime; full dynamic catalog: 448 models across all six surfaces, 1,348 entries (371 per-model media incl. 3D + 968 per-tool + 9 generic baseline; own schema, listed price + `usd`); hosts `api.aimlapi.com`, `tools.aimlapi.com`, `files.aimlapi.com` (TTS audio, D311); snapshot v2 | `api_key` |
 | openrouter | registry | chat, embedding, decision, audio_tts, audio_stt, realtime + 133 entries (70 image, 37 video, 1 3D, 13 rerank, 11 server tools, `or_video_get`); 625 models; snapshot v2 | `api_key` |
-| fal | registry | 1,497 per-model entries (62 tool + 1,435 media, own schema + unit price) + `fal_schema` + `fal_request_get`; snapshot v2 | `api_key` |
-| monid | registry | 5,292 pinned entries (own inspect schema + listed price + actual `usd`; generators are `media`) + 8 static entries + 9 `embedding` models + `monid` skill; snapshot v2 | `api_key` |
+| fal | registry | 1,499 entries: 1,497 per-model entries (62 tool + 1,435 media, own schema + unit price) + `fal_schema` + `fal_request_get`; 1,497 models; snapshot v2 | `api_key` |
+| monid | registry | 5,300 entries (5,292 pinned, own inspect schema + listed price + actual `usd`, generators are `media`; 8 static; 7 documented `schema_unavailable`) + 9 `embedding` models + `monid` skill; snapshot v2; first sync budget-sliced at 43 min (D325) | `api_key` |
 | hirebase | registry | 16 static job-market tools + `hirebase` skill | `api_key` |
-| atomic-mail-agentic | registry | the hosted Atomic Mail MCP's 14 `mail_*` tools with **OAuth sign-in** + `atomic-mail-agentic` skill; the only Atomic Mail plugin (API-key `atomic-mail` removed in v0.6, D301) | `oauth` setting (no key; §OAuth settings) |
+| atomic-mail-agentic | registry | the hosted Atomic Mail MCP's 14 `mail_*` tools with **OAuth sign-in** + `atomic-mail` skill; the only Atomic Mail plugin (API-key `atomic-mail` removed in v0.6, D301) | `oauth` setting (no key; §OAuth settings) |
 | jev | registry | decision (TypeSafe System One: `noul`/`choice`/`score`/`box`), dynamic models | `api_key` |
 | jobs | registry | six `jobs_*` workflow tools + `jobs` skill; depends on `hirebase`, `atomic-mail-agentic`, `jev` | none (dependencies) |
 
 Catalog sizes drift with the upstream; the admin UI shows live counts. Full catalogs mean
-first syncs are longer (aimlapi ~8–12 min, fal ~6 min, monid up to ~30 min sequential via
-its 200/min inspect limit; `sync_ms` 45 min, D297) and entries load in paged/summary
-responses (D299). Keys and credentials each workflow needs are tracked in
+first syncs are longer (aimlapi ~10 min, fal ~17 min, openrouter ~17 s, monid first sync
+~43 min budget-sliced with the next sync completing the rest, D325; `sync_ms` 45 min,
+D297) and entries load in paged/summary responses (D299). Keys and credentials each workflow needs are tracked in
 [`keys-needed.md`](./keys-needed.md).
 The `jobs` combo chains Hirebase job data, Atomic Mail and Jev: interview → profile →
 anti-slop resume → estimate → search → match → contacts → confirmed send. Its tools
@@ -199,8 +199,8 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
 
 - `descriptor.catalog_ttl_s` (seconds; 0 = static) declares when the snapshot is stale;
   the dynamic plugins use 86400 s. `sync()` pulls the provider's live list and
-  rewrites the snapshot under the plugin's private `/data`; `sync_ms` (default 180 s)
-  bounds one sync.
+  rewrites the snapshot under the plugin's private `/data`; `sync_ms` (default 2700000,
+  45 min, D297) bounds one sync.
 - With a required setting (API key) unset, `sync()` is a no-op and the plugin's
   `synced_at` stays 0 — it stays due, the admin UI shows **"Needs api_key — set the key
   to sync the full catalog"**, and the admin `Plugin` JSON lists the names in
@@ -220,8 +220,8 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
   `status = active`; a describe failure keeps the last good catalog and sets
   `status = error` (D99, D109). Removed provider entries disappear on the next ingest;
   operator price edits on surviving rows are kept.
-- Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16
-  dependencies, ≤ 16 MiB descriptor.
+- Caps: ≤ 8192 models, ≤ 8192 entries, ≤ 16 KiB entry `input_schema`, ≤ 16 tags (≤ 64
+  chars), ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills, ≤ 16 dependencies, ≤ 64 MiB descriptor.
 - Large catalogs: `tools/list` is 100 per page (`search_tool` first, then the 39 admin
   tools sorted by name, then catalog entries sorted by `mcp_name`, D204); `search_tool`
   splits the query into OR-ed terms (4+ chars prefix, shorter tokens exact), drops
@@ -233,7 +233,7 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
 - **Tool name qualification.** The provider short name is the `local:<stem>` stem or the
   GitHub asset stem without `.wasm` and without a leading `atomic_router_provider_`
   (e.g. `fal`, `aimlapi`, `monid`); `tools/call` and `/v1/images/generations` accept
-  `<short>:<local_name>` such as `fal:image_generate` to disambiguate (D201). Ambiguous
+  `<short>:<local_name>` such as `fal:fal_fal-ai_flux_schnell` to disambiguate (D201). Ambiguous
   names list priced/curated candidates first and a resolvable example.
 
 ## Dependencies and combo plugins
@@ -297,7 +297,7 @@ through `POST /api/v1/admin/plugins` as above. The complete walkthrough is the a
   sha256 is recorded and shown by `admin_plugins_get`, and registry installs verify the
   index's `sha256`/`size_bytes` before install (no minisign on the index in v1, Q89;
   trust is the GitHub owner). A plugin runs sandboxed (default-deny WASI, one `/data`
-  preopen, host allowlist, `cpu_budget_ms` 5 s cumulative per invocation, 256 MiB linear
+  preopen, host allowlist, `cpu_budget_ms` 120 s cumulative per invocation (D297), 512 MiB linear
   memory plus table/instance limits, 64-chunk stream channels, 64 MiB nested-stream cap,
   8 KiB guest log cap, deadlines on every call — D223/D224). The Wasmtime precompiled
   cache lives under `<managed_dir>/cache/wasmtime` (0700 managed tree).

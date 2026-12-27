@@ -128,6 +128,14 @@ Rules:
 - [D304](decisions/05-provider-openrouter-fal-monid.md#d304-provider-fal-full-catalog-1499-per-model-entries-with-own-schemapricing-curated-entries-retired) — `provider-fal` full catalog: 1,499 per-model entries with own schema/pricing, curated entries retired
 - [D305](decisions/05-provider-openrouter-fal-monid.md#d305-provider-openrouter-full-catalog-625-models-across-six-surfaces--133-entries) — `provider-openrouter` full catalog: 625 models across six surfaces + 133 entries
 - [D306](decisions/05-provider-openrouter-fal-monid.md#d306-provider-monid-full-catalog-5300-entries-with-per-endpoint-schemasprices-9-embedding-models-incremental-schema-cache) — `provider-monid` full catalog: 5,300 entries with per-endpoint schemas/prices, 9 embedding models, incremental schema cache
+- [D315](decisions/05-provider-openrouter-fal-monid.md#d315-provider-sync-retrypacing-sleeps-use-stdthreadsleep-not-wit_bindgenblock_on) — Provider `sync()` retry/pacing sleeps use `std::thread::sleep`, not `wit_bindgen::block_on`
+- [D316](decisions/05-provider-openrouter-fal-monid.md#d316-provider-fal-pricing-404-handling-batch-split-to-8-then-single-id-probes) — `provider-fal` pricing 404 handling: batch split to 8, then single-id probes
+- [D317](decisions/05-provider-openrouter-fal-monid.md#d317-provider-fal-category--timeout_ms-mapping-details-left-implicit-by-d304) — `provider-fal` category → `timeout_ms` mapping (details left implicit by D304)
+- [D320](decisions/05-provider-openrouter-fal-monid.md#d320-provider-openrouter-ttsstt-sort_price-finite-rule-rows-1e30-sentinel-for-seconds-canonical-rows) — `provider-openrouter` TTS/STT `sort_price`: finite-rule rows, 1e30 sentinel for seconds-canonical rows
+- [D321](decisions/05-provider-openrouter-fal-monid.md#d321-provider-openrouter-realtime-pricing-units-inferred-from-catalog-rates--billing-docs) — `provider-openrouter` realtime pricing units inferred from catalog rates + billing docs
+- [D322](decisions/05-provider-openrouter-fal-monid.md#d322-provider-openrouter-native-realtime-protocols-are-best-effort) — `provider-openrouter` native realtime protocols are best-effort
+- [D325](decisions/05-provider-openrouter-fal-monid.md#d325-provider-monid-first-sync-is-budget-sliced-43-minute-inspect-budget) — `provider-monid` first sync is budget-sliced: 43-minute inspect budget
+- [D326](decisions/05-provider-openrouter-fal-monid.md#d326-provider-monid-pending-attempts-bill-the-listed-calls-floor-terminal-monid_run_get-bills-actual-usd-once) — `provider-monid` pending attempts bill the listed `calls` floor; terminal `monid_run_get` bills actual `usd` once
 
 ## Providers: Atomic Mail and Jev
 

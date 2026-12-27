@@ -172,7 +172,7 @@ mod tests {
 
     #[test]
     fn no_matching_rule_is_the_sentinel() {
-        let p = price(&[("input_tokens", 1.0, 1000.0)]);
+        let p = price(&[("images", 1.0, 1.0)]);
         assert_eq!(sort_price(Surface::Decision, &p), SORT_PRICE_NONE);
         assert_eq!(sort_price(Surface::Chat, &price(&[])), SORT_PRICE_NONE);
         // A zero rate that matches is still a matching rule.

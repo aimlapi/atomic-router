@@ -14,7 +14,7 @@ pub mod registries;
 pub mod rows;
 pub mod settings;
 
-pub use catalog::EntryMeta;
+pub use catalog::{CatalogTimeoutDigest, EntryMeta};
 pub use db::Db;
 
 /// Errors surfaced by `store`.

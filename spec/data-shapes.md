@@ -257,7 +257,9 @@ decimal places; `REAL` sums drift). The rollups are exact at all times (no water
 refresh task). Analytics reads run on a dedicated read-only WAL reader connection
 (`SQLITE_OPEN_READ_ONLY`, `PRAGMA query_only=ON`, `busy_timeout`), never the single
 `Mutex<Connection>` writer; `PRAGMA optimize`/`ANALYZE` after the migration and
-backfill.
+backfill. The writer opens with `PRAGMA journal_size_limit = 67108864` (64 MiB) and runs
+`PRAGMA wal_checkpoint(TRUNCATE)` best-effort after a catalog-ingest commit so the WAL
+stays bounded under 5,000-entry reloads (D298).
 
 Retention: `[telemetry] retention_days = 30` (0 = keep forever); delete `requests` older
 than the window (attempts cascade) at boot and every 24 h (D68). The rollups do not
@@ -420,8 +422,25 @@ CREATE INDEX IF NOT EXISTS plugins_due_sync ON plugins(status, catalog_ttl_s, sy
 
 The snapshot is trusted on boot when its canonical hash equals `descriptor_hash`, the
 module file sha256 equals `plugins.sha256` and the contract equals the host contract; boot
-then restores the catalog without compiling wasm. `PRAGMA user_version` is **10** after
-all v0.5 migrations (0007–0010).
+then restores the catalog without compiling wasm.
+
+**Migration 0011 (D298).** `0011_fts_meta.sql` adds a small key/value `meta` table and
+seeds `fts_schema_version = 1`:
+
+```sql
+CREATE TABLE IF NOT EXISTS meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+INSERT OR IGNORE INTO meta (key, value) VALUES ('fts_schema_version', '1');
+```
+
+Boot rebuilds `entries_fts` only when `meta.fts_schema_version` differs from the writer's
+version or the FTS row count differs from `entries` (writers bump the version on an FTS
+schema change). The admin descriptor view rebuilt from catalog rows carries each model
+and entry `timeout_ms` (number or `null`) and the unchanged-snapshot fast path re-writes
+the catalog when the stored row counts or `timeout_ms` columns differ from the descriptor
+(D297, D298). `PRAGMA user_version` is **11** after the v0.6 migration (0011).
 
 ## 2. Boot config (`config.toml`)
 
@@ -870,7 +889,7 @@ the open); `total_ms` and `idle_ms` do not apply. Pool: `max_instances` is a glo
 wasm instances across all plugins; extra invocations wait in one global FIFO queue;
 realtime sessions pin one instance and are capped at `max_realtime_sessions` (a 17th is 503
 `overloaded` before upgrade); boot requires `max_realtime_sessions <= max_instances` (D101).
-Bounded by 64 × 256 MiB of guest linear memory (= 16 GiB arithmetic; not a separate
+Bounded by 64 × 512 MiB of guest linear memory (= 32 GiB arithmetic; not a separate
 enforced cap). Host-side limits (D223): guest `table_elements = memory_mib × 1024`
 (instances 16, tables 16, memories 8, trap on grow failure); stream pipe channels hold 64
 chunks with backpressure; a nested `call-plugin` stream is collected up to 64 MiB
@@ -1253,7 +1272,7 @@ Valid bodies decode as before.
 **`POST /v1/images/generations` wire (D143)** — OpenAI Images request
 `{"model","prompt","n"?,"size"?,"response_format"?}`. `model` resolves like `tools/call`
 (D137, D201: exact registered `mcp_name`, then the provider-qualified `<short>:<local_name>`
-form such as `fal:image_generate`, else a unique declared entry name; one lazy refresh on a
+form such as `fal:fal_fal-ai_flux_schnell`, else a unique declared entry name; one lazy refresh on a
 miss) and must be a catalog `media` entry; tool entries, missing `model`/`prompt` and bad
 fields → 400 `invalid_request` (message naming the field; `RouterError.details.field` is
 set but no data-plane envelope carries `details`, D114), unknown name → 404
@@ -1908,7 +1927,7 @@ name when no other installed entry has it (D137, D201).
   the list can be thousands of entries (monid ~5,300 → ~53 pages); clients that need one
   tool use `search_tool` rather than walking every page. `tools/call` resolves an entry
   by registered `mcp_name`, else a normalized registered name, else a provider-qualified
-  `<short>:<local_name>` (`fal:image_generate`, D201), else the declared plugin-local
+  `<short>:<local_name>` (`fal:fal_fal-ai_flux_schnell`, D201), else the declared plugin-local
   `manifest.name` when exactly one installed entry has it (D137), and runs it
   (`surface = entry.kind`, `entry = manifest.name`, full opaque envelope, D90). An
   ambiguous declared name → JSON-RPC `-32602` listing the candidate registered names

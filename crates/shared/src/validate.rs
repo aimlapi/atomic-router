@@ -1590,7 +1590,7 @@ mod tests {
         assert_eq!(err.kind(), Some(ErrorKind::InvalidDescriptor));
         assert!(
             err.descriptor.iter().any(|message| message.contains(
-                "entries[0] (echo): manifest.input_schema: at most 16384 bytes, got 16385"
+                "entries[0] (echo).manifest.input_schema: at most 16384 bytes, got 16385"
             )),
             "{err:?}"
         );
@@ -1603,7 +1603,10 @@ mod tests {
         let mut d = valid_descriptor();
         d["entries"][0]["manifest"]["tags"] = json!(
             (0..MAX_TAGS)
-                .map(|i| format!("{i}-{}", "x".repeat(MAX_TAG_CHARS - 2)))
+                .map(|i| {
+                    let prefix = format!("{i}-");
+                    format!("{prefix}{}", "x".repeat(MAX_TAG_CHARS - prefix.len()))
+                })
                 .collect::<Vec<_>>()
         );
         assert_eq!(validate("local:demo", &d), Ok(()));

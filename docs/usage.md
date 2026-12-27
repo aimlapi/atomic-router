@@ -376,7 +376,7 @@ and the chat `tools` merge return the **registered** name. `tools/call` (and
 `/v1/images/generations`) resolves, in order: the exact (or normalized) registered name,
 then a provider-qualified `<short>:<local_name>` (or `<plugin_key>:<local_name>`), where
 `short` is the `local:<stem>` stem or the GitHub asset stem without `.wasm` and without
-`atomic_router_provider_` — e.g. `fal:image_generate` resolves unambiguously — then the
+`atomic_router_provider_` — e.g. `fal:fal_fal-ai_flux_schnell` resolves unambiguously — then the
 declared plugin-local name (`hirebase_estimate`, `monid_run`, `arxiv_search`) when exactly
 one installed entry has it. Ambiguous candidates are ranked priced/curated first
 (cheapest first), and the error lists them plus a resolvable example; an unknown name
@@ -410,12 +410,11 @@ changed content is `invalid_request`, D229). See [`keys-needed.md`](./keys-neede
 ## 6. Images and fal media entries
 
 `POST /v1/images/generations` accepts the OpenAI Images shape
-`{"model": "fal:image_generate", "prompt": "…", "n": 1, "size": "1024x1024", "response_format": "url"}`
+`{"model": "fal_fal-ai_flux_schnell", "prompt": "…", "n": 1, "size": "1024x1024", "response_format": "url"}`
 and maps it onto the catalog media entry named by `model` (registered `mcp_name`,
-provider-qualified `<short>:<local_name>` such as `fal:image_generate`, or a unique
-declared name; one lazy catalog refresh on a miss). `image_generate` is declared by more
-than one plugin (aimlapi + fal), so on a default install the qualified example resolves
-unambiguously — an ambiguous name returns the priced-first candidates and a resolvable
+provider-qualified `<short>:<local_name>` such as `fal_fal-ai_flux_schnell`, or a unique
+declared name; one lazy catalog refresh on a miss). Per-model entries (`fal_fal-ai_flux_schnell`, `aimlapi_image_generate_flux_schnell`, …) are
+plugin-local; an ambiguous name returns the priced-first candidates and a resolvable
 example (D201):
 `n` → `n`/`num_images` (whichever the entry schema declares, bounded by its schema
 `maximum` when present; default 10 for `n` / 4 for `num_images`), `size` → `image_size`
@@ -428,30 +427,24 @@ example (D201):
 ```sh
 curl -sS http://127.0.0.1:8787/v1/images/generations \
   -H 'Content-Type: application/json' \
-  -d '{"model":"fal:image_generate","prompt":"a red bicycle on a white background","size":"1024x1024"}'
+  -d '{"model":"fal_fal-ai_flux_schnell","prompt":"a red bicycle on a white background","size":"1024x1024"}'
 ```
 
-The fal plugin (`aimlapi/atomic-router-plugins` `crates/provider-fal`) is media-only: the eight curated `media` entries
-below with static per-call price estimates, plus the full endpoint catalog synced from
-`api.fal.ai/v1/models` (about 1,500 endpoints) as `fal_<endpoint>` media entries with
-unknown price (`rules: []`), fal.ai pricing prose in the description when available, and
-a `fal_schema` helper for per-endpoint input schemas. Settings `api_base_url` (default
+The fal plugin (`aimlapi/atomic-router-plugins` `crates/provider-fal`) exposes the full
+endpoint catalog synced from `api.fal.ai/v1/models`: 1,497 per-model entries named
+`fal_<slug(endpoint_id)>` (e.g. `fal_fal-ai_flux_schnell`; 62 `tool`, 1,435 `media`),
+each with its own compacted input schema, per-entry `timeout_ms` by category (60 s tool,
+120 s speech/realtime, 180 s image/text/audio, 300 s 3D/audio-to-video, 900 s video)
+and listed unit price + `usd 1/1` (the old 7 curated generative entries are retired;
+`video_get` is superseded by `fal_request_get`). Helpers: `fal_schema` (free, fetch a
+model's Queue OpenAPI input schema) and `fal_request_get` (free read of a queued job by
+`request_id`). Entries poll the queue inside `timeout_ms − 30 s`; a 504 carries
+`request_id`/`status_url`/`response_url`. Settings `api_base_url` (default
 `https://api.fal.ai`) and `fal_base_url` (default `https://fal.ai`) point the listing and
 schema/pricing calls at overrides; hosts are `queue.fal.run`, `api.fal.ai`, `fal.ai`.
 Effective `price` and `sort_price` are in `search_tool`, `admin_tools_search` and the
 admin UI Tools page; operator overrides work like any entry. Unknown price means cost 0
 from rules unless the plugin reports `measures.usd`; `sort_price` sentinel 1e30.
-
-| fal entry | What it does | Estimate / call |
-| --- | --- | --- |
-| `image_generate` | Text → image (`fal-ai/flux/schnell`), `prompt`; `image_size`, `num_images` (1..4) | $0.003 (1 MP minimum) |
-| `image_edit` | Text + `image_url` → edited image (`ideogram/v4.6/edit`) | $0.06 |
-| `video_generate` | Text → video, polls the queue (`fal-ai/pixverse/v6/text-to-video`); on timeout call `video_get` with the id | $0.225 (5 s, 720p, no audio) |
-| `video_get` | Free read of a queued video job by `id` | free |
-| `audio_tts` | Text → speech (`heygen/heygen-voice/turbo`) | $0.004 (1,000 chars) |
-| `audio_stt` | Audio URL → text (`fal-ai/cohere-transcribe`) | $0.004167 (60 s clip) |
-| `upscale` | Image URL → upscaled image (`fal-ai/esrgan`) | $0.000575 |
-| `background_remove` | Image URL → background removed (`fal-ai/imageutils/rembg`) | $0.000575 |
 
 ## 7. Plugins and keys
 
@@ -520,7 +513,9 @@ true`, then a configured data token) with the same JSON bodies and responses:
 `admin_models_list`, `admin_models_set_price`, `admin_models_reset_price`;
 `admin_tools_list`, `admin_tools_search`, `admin_tools_set_price`,
 `admin_tools_reset_price` (`admin_tools_list` is paged/summarised: `limit`, `cursor`,
-`fields=summary|full`, `q`; `admin_plugins_get` takes `descriptor=full|summary|none`; D299);
+`fields=summary|full`, `q` → `{items, next_cursor, total}`; `admin_models_list` returns
+all models (the Models page slices 100 rows client-side); `admin_plugins_get` takes
+`descriptor=full|summary|none`; D299);
 `admin_records_list`, `admin_records_get`;
 `admin_connect_info` (`GET /api/v1/admin/connect`); `admin_update_info`,
 `admin_update_check`, `admin_update_apply`, `admin_update_ignore` (§14);
@@ -577,7 +572,11 @@ URLs/metadata (`media_output`).
 
 Every model and tool has operator-editable prices (`admin_models_set_price`,
 `admin_tools_set_price`, or the admin UI); `GET /v1/models?include=pricing` publishes
-effective per-million-token rates. `[limits] budget_usd` + `budget_period`
+effective per-million-token rates. When the effective price has a `usd` rule and an
+attempt reports `measures.usd` (even 0), only the `usd` rule is billed (`usd × rate /
+per`; no `calls` + `usd` double count, D294); otherwise cost is Σ over all matching
+rules. `sort_price` for tool/media rows uses `calls` rules first, else a `usd` rule's
+`rate / per` (1e30 sentinel when neither matches). `[limits] budget_usd` + `budget_period`
 (`day`/`month`/`total`, 0 = unlimited) returns 429 `budget_exceeded` before upstream
 spend, after the model is validated; MCP catalog `tools/call` entries enforce the same
 cap (tool error `code = budget_exceeded`; admin ops and `search_tool` are free, D215);

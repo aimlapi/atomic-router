@@ -35,6 +35,17 @@ pub struct EntryMeta {
     pub tags: Vec<String>,
 }
 
+/// Catalog row counts and per-row `timeout_ms` totals for one plugin (D298).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CatalogTimeoutDigest {
+    pub models: i64,
+    pub model_timeouts: i64,
+    pub model_timeout_sum: i64,
+    pub entries: i64,
+    pub entry_timeouts: i64,
+    pub entry_timeout_sum: i64,
+}
+
 impl Db {
     /// Replaces a plugin's whole catalog in one transaction: models, entries, skills and
     /// the FTS index.
@@ -568,6 +579,92 @@ impl Db {
         )?;
         self.bump_catalog_generation();
         Ok(updated > 0)
+    }
+
+    /// Per-model `timeout_ms` overrides of one plugin as `(surface, declared_name, timeout_ms)`
+    /// for rebuilding the admin descriptor view from catalog rows (D299).
+    pub fn list_model_timeouts(
+        &self,
+        plugin_key: &str,
+    ) -> Result<Vec<(Surface, String, Option<i64>)>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT surface, declared_name, timeout_ms FROM models WHERE plugin_key = ?1",
+        )?;
+        let rows = stmt.query_map(params![plugin_key], |row| {
+            let surface: String = row.get(0)?;
+            let declared_name: String = row.get(1)?;
+            let timeout_ms: Option<i64> = row.get(2)?;
+            Ok((surface, declared_name, timeout_ms))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (surface, declared_name, timeout_ms) = row?;
+            out.push((
+                surface.parse().map_err(StoreError::Data)?,
+                declared_name,
+                timeout_ms,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Per-entry `timeout_ms` overrides of one plugin as `(kind, local_name, timeout_ms)`
+    /// for rebuilding the admin descriptor view from catalog rows (D299).
+    pub fn list_entry_timeouts(
+        &self,
+        plugin_key: &str,
+    ) -> Result<Vec<(EntryKind, String, Option<i64>)>> {
+        let conn = self.lock();
+        let mut stmt =
+            conn.prepare("SELECT kind, local_name, timeout_ms FROM entries WHERE plugin_key = ?1")?;
+        let rows = stmt.query_map(params![plugin_key], |row| {
+            let kind: String = row.get(0)?;
+            let local_name: String = row.get(1)?;
+            let timeout_ms: Option<i64> = row.get(2)?;
+            Ok((kind, local_name, timeout_ms))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (kind, local_name, timeout_ms) = row?;
+            out.push((
+                kind.parse().map_err(StoreError::Data)?,
+                local_name,
+                timeout_ms,
+            ));
+        }
+        Ok(out)
+    }
+
+    /// Row counts and per-row `timeout_ms` totals of one plugin's catalog (D298): lets the
+    /// idempotent re-describe fast path detect rows the old host wrote without timeout
+    /// columns and rewrite them, while still skipping the full write when they match.
+    pub fn catalog_timeout_digest(&self, plugin_key: &str) -> Result<CatalogTimeoutDigest> {
+        let conn = self.lock();
+        let (models, model_timeouts, model_timeout_sum): (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN timeout_ms IS NOT NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(COALESCE(timeout_ms, 0)), 0)
+             FROM models WHERE plugin_key = ?1",
+            params![plugin_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        let (entries, entry_timeouts, entry_timeout_sum): (i64, i64, i64) = conn.query_row(
+            "SELECT COUNT(*),
+                    COALESCE(SUM(CASE WHEN timeout_ms IS NOT NULL THEN 1 ELSE 0 END), 0),
+                    COALESCE(SUM(COALESCE(timeout_ms, 0)), 0)
+             FROM entries WHERE plugin_key = ?1",
+            params![plugin_key],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        Ok(CatalogTimeoutDigest {
+            models,
+            model_timeouts,
+            model_timeout_sum,
+            entries,
+            entry_timeouts,
+            entry_timeout_sum,
+        })
     }
 
     /// One entry's per-entry `timeout_ms` override (D248); `None` = absent.

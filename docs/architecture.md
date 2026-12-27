@@ -74,7 +74,7 @@ required of any client. Diagram: [`spec/L0-context.md`](../spec/L0-context.md).
   D261, D263). This repository ships the `aimlapi` plugin; the other seven plugins
   (openrouter, fal, monid, hirebase, atomic-mail-agentic, jev, jobs) live in the default
   registry repo `aimlapi/atomic-router-plugins`
-  (v0.1.0, contract 0.4.0, vendored SDK + WIT, D260–D262, D273).
+  (v0.2.0, contract 0.4.0, vendored SDK + WIT, D260–D262, D273).
 - **Plugin registries** — a registry is a GitHub repo with a `registry.json` index
   (schema 1: per-entry `version`, `contract`, `min_router_version`, `asset`, `sha256`,
   `size_bytes`, `dependencies`) and the release assets it describes (D261); the default
@@ -290,9 +290,9 @@ dependency's installed state and catalog entry/model, runs the nested invoke in 
 dependency's own sandbox (settings, hosts, `/data`, budgets) with the dependency's surface
 deadline capped by the outer deadline, a depth limit of 8, and records a nested attempt on
 the caller's request. Every `describe()`, `install()` and `invoke()`
-runs with a cumulative `cpu_budget_ms = 5000` on Wasmtime epochs (one absolute count per
+runs with a cumulative `cpu_budget_ms = 120000` (120 s; `describe()`/`sync()` arm `max(cpu_budget_ms, deadline)`, D297) on Wasmtime epochs (one absolute count per
 store, never refilled per streamed item or realtime event — D224; structured abort) and
-`memory_mib = 256` linear memory per instance with `table_elements = memory_mib × 1024`,
+`memory_mib = 512` linear memory per instance with `table_elements = memory_mib × 1024`,
 instances 16, tables 16, memories 8 and trap-on-grow-failure (D223), bounded by
 `describe_ms` / `install_ms` (one install operation incl. the GitHub fetch, D109) / the
 surface deadline (D82). Host-side caps: stream channels hold 64 chunks with backpressure,
@@ -303,7 +303,7 @@ guest `log` messages at 8 KiB (D223).
 extra invocations wait in one global FIFO queue (queue wait counts only against `total_ms`; a realtime open is the exception: `first_event_ms` starts at the invoke call and includes queue wait, D100)
 and `max_realtime_sessions = 16` sessions pin an instance each (boot validation:
 `max_realtime_sessions <= max_instances`, D101) — the 17th gets 503 `overloaded` before
-upgrade (D31, D59, D82). The 64 × 256 MiB arithmetic (16 GiB) is a linear-memory ceiling,
+upgrade (D31, D59, D82). The 64 × 512 MiB arithmetic (32 GiB) is a linear-memory ceiling,
 not an enforced aggregate RSS cap; host-side buffers are bounded separately (D223).
 
 ## 6. Surfaces — two faces to agents (D26, D27)
@@ -334,8 +334,8 @@ each is an opaque entry routed **synchronously, single request in → single res
 within the surface deadline (`tool_run_ms` for `surface = tool`, `media_ms` for `surface =
 media`). The manifest becomes the MCP tool definition under the registered composite name
 (D30, D64). Catalogs are dynamic by default (D147): a plugin's `sync()` pulls the
-provider's live list (fal ~1,497 per-model entries, aimlapi ~448 models + ~1,340 entries,
-openrouter 625 models + 133 entries, monid ~5,300 entries + 9 embedding models, Atomic
+provider's live list (fal 1,497 per-model entries + 2 helpers, aimlapi 448 models + 1,348
+entries, openrouter 625 models + 133 entries, monid 5,300 entries + 9 embedding models, Atomic
 Mail's 14 MCP tools, Jev's models) into a `/data`
 snapshot that `describe()` returns. Plugins compose: `provider-hirebase` (D130, D172) bundles
 sixteen `hirebase_*` tools over Hirebase's live job index; `provider-atomic-mail-agentic`
@@ -390,7 +390,7 @@ and the removed D128 plugin).
   `admin_connect_info` JSON text, and the four `admin_update_*` tools (D247).
   `tools/call` resolves a
   registered `mcp_name`, then a provider-qualified `<short>:<local_name>` (e.g.
-  `fal:image_generate`), then an unambiguous declared plugin-local tool name; ambiguity
+  `fal:fal_fal-ai_flux_schnell`), then an unambiguous declared plugin-local tool name; ambiguity
   lists priced-first candidates and a resolvable example, unknown names suggest the
   closest (D137, D201).
 - **System-prompt injection** (D129): with `[system_prompt] enabled` (the default),

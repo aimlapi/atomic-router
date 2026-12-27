@@ -28,7 +28,7 @@ Workspace members: the **21 crates** below — 11 host crates (`atomic-router`, 
 `test-dep-plugin`, `admin-ui`. The seven moved providers (`provider-openrouter`,
 `provider-fal`, `provider-monid`, `provider-hirebase`, `provider-jev`, `provider-jobs`)
 and `provider-atomic-mail-agentic` live in the plugins
-repo `aimlapi/atomic-router-plugins` v0.1.0 (D260–D262, D273). The `telemetry-report`
+repo `aimlapi/atomic-router-plugins` v0.2.0 (D260–D262, D273, D302). The `telemetry-report`
 crate is deferred with the rest of anonymous usage telemetry (design-only in v0.5.0,
 D255); resolver = 3; edition 2024; exact `=x.y.z` pins (D75, D106); `Cargo.lock`
 committed. Verification excludes 4 crates (`provider-sdk` + the 3 wasm guest crates),
@@ -53,7 +53,7 @@ builds 3 wasm guests and runs 1 provider `--lib` test (`provider-aimlapi`).
 | `crates/provider-sdk` | `atomic-router-provider-sdk` | guest-side re-export of the `wit-bindgen` bindings for plugin authors | guest SDK |
 | `crates/conformance` | `atomic-router-conformance` | provider conformance kit: runs the contract matrix against any `.wasm` plugin | tests |
 | `crates/test-plugin` | `atomic-router-test-plugin` | a small Rust wasm provider module used by integration tests (behavior matrix and `incompatible` feature below) | test double |
-| `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`, the only provider crate in this repo): chat, embedding, decision, audio_tts, audio_stt, realtime, opaque tool/media entries incl. the `mesh_generate` 3D media entry (D278) + dynamic catalog (~450 models + ~980 `aimlapi_tools_*` entries), static 12-model baseline, settings (`api_key`, `base_url`, `tools_base_url`) | provider module |
+| `crates/provider-aimlapi` | `atomic-router-provider-aimlapi` | AI/ML API wasm provider module (`aimlapi`, the only provider crate in this repo): chat, embedding, decision, audio_tts, audio_stt, realtime, opaque tool/media entries incl. the `mesh_generate` 3D media entry (D278) + dynamic catalog (448 models + 371 per-model media entries + 968 `aimlapi_tools_*` entries + 9 generic baseline; snapshot v2), settings (`api_key`, `base_url`, `tools_base_url`) | provider module |
 | `crates/test-dep-plugin` | `atomic-router-test-dep-plugin` | tiny wasm dependency fixture (`dep_echo`) used by `test-plugin`'s `dep-caller` feature and the conformance kit (D148) | test double |
 | `crates/oauth` | `atomic-router-oauth` | host-managed OAuth manager (D271): discovery (RFC 9728 → RFC 8414/OIDC), DCR (RFC 7591), PKCE S256 + state + `iss` checks, flows (authorization code / device code / client credentials), single-flight refresh with rotation, revocation, browser opener (`open`, `ATOMIC_ROUTER_NO_BROWSER=1`), descriptor `oauth` block | `oauth` |
 | `crates/admin-ui` | `atomic-router-admin-ui` | the embedded admin SPA (`include_dir!` of committed `ui/dist`, D131; v0.5 IA/Connect tabs/popovers/docs links D275–D277) and the admin-listener dispatch: `/api/v1/admin/*` → `control`, `GET /oauth/callback` (D271), every other path → the SPA with cache headers (D132) | `admin_ui` |
@@ -582,7 +582,7 @@ before sync, snapshot entries after, install/admin-refresh/background TTL sync, 
 failure keeps the snapshot and sets `sync_error`, missing settings no-op leaves
 `synced_at = 0` and lists `missing_settings`, setting the key wakes the loop immediately
 (3600 s tick) and fills the catalog without `admin_plugins_refresh`, `admin_plugins_refresh`
-still syncs; caps 8192/8192/16 MiB; merge default `matching`, `merge_max` cap and
+still syncs; caps 8192/8192/64 MiB + 16 KiB entry schema; merge default `matching`, `merge_max` cap and
 `merged_tools`; empty price rules null pricing);
 `p12_dependencies` (closure over the loopback GitHub stub: pinned id, same-repo key → same
 tag, `/releases/latest` redirect, already installed, missing local dep, dependency failure
@@ -652,7 +652,7 @@ run.json, `connect --admin-addr` probes the override before `[listen].admin`).
 **D200–D205** `p15_alias_fallback` (alias keys with `/`: `p15_alias_with_slash_shadows_canonical_model_and_merges_chain`
 — `openai/gpt-4o-mini → mistralai/mistral-nemo` shadows, merges the chain and removal
 restores the canonical row); `p18_api_fixes`: `p18_media_qualified_names_and_ambiguous_errors`
-(provider-qualified `fal:image_generate`, priced-first ambiguity, resolvable example),
+(provider-qualified `fal:fal_fal-ai_flux_schnell`, priced-first ambiguity, resolvable example),
 `p18_models_surface_filter` (`?surface=` filter and invalid value), `p18_upstream_attribution_and_missing_setting_hint`
 (`X-Atomic-Router-Provider` + `details.provider`, missing-setting remediation),
 `p18_budget_validates_model_before_budget`, `p18_admin_plugin_short_refs_and_empty_body_content_type`,
@@ -698,8 +698,8 @@ node scripts/render-banner.mjs --check
 ```
 
 `cargo build --release -p atomic-router` is required before `scripts/e2e-smoke.sh`.
-Plugins repo CI (v0.1.0): fmt, clippy `--workspace --all-targets`, `cargo test --workspace`,
-8 wasm builds, `registry-gen --check --tag v0.1.0`, `registry.schema.json` validation of
+Plugins repo CI (v0.2.0): fmt, clippy `--workspace --all-targets`, `cargo test --workspace`,
+7 wasm builds, `registry-gen --check --tag v0.2.0`, `registry.schema.json` validation of
 `registry.json`, conformance CLI on every wasm, WIT drift diff, machete, deny.
 
 Coverage and UI checks (not part of the ordering gate; run when touching coverage or `ui/`):
@@ -723,7 +723,7 @@ sources), though the second clippy line lints the 3 guest crates on the host tar
 (D235) and `cargo test -p atomic-router-provider-aimlapi --lib` is the one provider `--lib`
 test line (48 unit tests). `test-dep-plugin` is built before the workspace tests because
 the conformance kit's dependency fixture reads it; the network-plugin conformance test
-aims at `provider-aimlapi` only (the other eight providers are tested in the plugins repo
+aims at `provider-aimlapi` only (the other seven providers are tested in the plugins repo
 CI, D260–D262). Per phase: **P0** runs steps 1–3 and the
 workspace test (p0 tests only); **P1–P6** run the test-plugin build before the workspace
 test (integration tests and the kit read the built wasm); **P6** runs the six P0–P6 steps
@@ -802,8 +802,8 @@ points (D248) into `llm-chat-request.md` (see `docs/architecture.md` §8).
 `DropdownMenu.test.tsx`, `ErrorState.test.tsx`, `OauthSettingControl.test.tsx`). Schema
 `user_version = 10` (migrations 0007–0010). Removed: the 7 moved provider crates and the
 moved `skills/{atomic-mail,jobs}` copies; `DEFAULT_PROVIDER_ASSETS` is aimlapi-only.
-**Plugins repo** (`aimlapi/atomic-router-plugins` v0.1.0, contract 0.4.0, `min_router_version
-0.5.0`): 8 provider crates + `sdk/` + `wit/` vendored + `registry-gen` + `registry.json`
+**Plugins repo** (`aimlapi/atomic-router-plugins` v0.2.0, contract 0.4.0, `min_router_version
+0.6.0`): 7 provider crates + `sdk/` + `wit/` vendored + `registry-gen` + `registry.json`
 + `registry.schema.json` + CI (`verify`, `drift` against the router's pinned tag,
 `conformance`) and release workflow. **Phase history:** the v0.5.0 design wave
 (D260–D279), the seven streams (S1–S7) + S8 design assets, review notes (D280) and

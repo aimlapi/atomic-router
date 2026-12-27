@@ -47,16 +47,19 @@ capabilities `tools`, `resources`, extension `io.modelcontextprotocol/skills`, a
 `instructions` field.
 
 Shipped provider modules: `provider-aimlapi` (D117, D121, D147 — all surfaces plus opaque
-entries incl. the `mesh_generate` 3D media entry, D278; dynamic models + Agent Tools) is
-the only provider crate in this repository. The other eight live in the default registry
-repo `aimlapi/atomic-router-plugins` v0.1.0 (contract 0.4.0, vendored `sdk/` + `wit/`,
-`registry-gen`, `registry.json`, `registry.schema.json`, CI/release; D260–D262, D273):
-`provider-openrouter` (D125, D147 — chat, embedding; dynamic ~530 chat + ~40 embedding
-models, D156), `provider-fal` (D126, D147, D157 — the full ~1,500-endpoint catalog as
-dynamic `media` entries plus the 8 curated ones and `fal_schema` on the fal Queue API;
-hosts `queue.fal.run`, `api.fal.ai`, `fal.ai`), `provider-monid` (D127, D147 — eight
-static `tool` entries plus the ~5,300-endpoint dynamic catalog and a bundled `monid` skill
-on `https://api.monid.ai`; run cost as `measures.usd`), `provider-hirebase` (D130, D151 —
+entries incl. the `mesh_generate` 3D media entry, D278; dynamic catalog 448 models + 1,348
+entries (371 per-model media + 968 tools + 9 generic), D303; hosts `api.aimlapi.com`,
+`tools.aimlapi.com`, `files.aimlapi.com`) is
+the only provider crate in this repository. The other seven live in the default registry
+repo `aimlapi/atomic-router-plugins` v0.2.0 (contract 0.4.0, vendored `sdk/` + `wit/`,
+`registry-gen`, `registry.json`, `registry.schema.json`, CI/release; D260–D262, D273,
+D302):
+`provider-openrouter` (D125, D147 — 625 models across six surfaces + 133 entries, D305),
+`provider-fal` (D126, D147 — 1,499 entries: 1,497 per-model media/tool entries + `fal_schema`
++ `fal_request_get` on the fal Queue API; 1,497 models; hosts `queue.fal.run`, `api.fal.ai`,
+`fal.ai`, D304), `provider-monid` (D127, D147 — 5,300 entries (5,292 pinned + 8 static) and 9
+`embedding` models plus a bundled `monid` skill on `https://api.monid.ai`; run cost as
+`measures.usd`, D306), `provider-hirebase` (D130, D151 —
 sixteen static `tool` entries (`hirebase_contacts`, D172) and the bundled `hirebase` skill
 on `https://api.hirebase.org`; cost as `measures.usd`), `provider-atomic-mail-agentic` (D273,
 D301 — the hosted Atomic Mail MCP's 14 tools as dynamic `mail_*` entries on

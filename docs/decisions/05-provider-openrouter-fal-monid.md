@@ -737,3 +737,188 @@ free run `sft /free/youtube/search`; cheap paid pinned invoke `monid_litescrape_
 or `monid_crawl4ai_indeed_jobs` ≤ $0.0002; optional heygen TTS media probe ~$0.004 and
 embedding probe ≤ $0.01; assert per-entry analytics and no `calls`+`usd` double count.
 Budget ≤ $0.02.
+
+---
+
+### D315. Provider `sync()` retry/pacing sleeps use `std::thread::sleep`, not `wit_bindgen::block_on`
+
+*2026-12-27*
+
+**Decision.** Provider plugins that sleep during `sync()` (rate-limit pacing and 429/5xx
+retry backoff) call `std::thread::sleep` (wasm atomic wait) on `wasm32-wasip2`. The
+`sync()` export is synchronous in the 0.4.0 WIT world while WASI 0.3
+`monotonic_clock.wait-for` is async; driving `wait_for` inside `sync()` with
+`wit_bindgen::block_on` traps in wasmtime (`wasm trap` in
+`wit_bindgen::rt::async_support::block_on::<… sleep_ms>`, observed on the first fal 429).
+`invoke()` stays async and keeps `wait_for` for its backoff.
+
+**Why.** Sync sleeps are load-bearing for every full-catalog provider (fal pricing crawl,
+aimlapi 429 retries, monid inspect pacing); the block_on trap turned a normal 429 response
+into a sync failure.
+
+**Refs.** D292, D304; `crates/provider-fal/src/{lib,schemas}.rs`, aimlapi/monid sync retry
+loops (plugins repo).
+
+**Tests.** Live fal sync completed with 429 retries; provider unit tests exercise the
+retry loops; the conformance/workspace sync tests call `sync()` on the same runtime.
+
+---
+
+### D316. `provider-fal` pricing 404 handling: batch split to 8, then single-id probes
+
+*2026-12-27*
+
+**Decision.** When `/v1/models/pricing` answers 404 for a whole batch, a batch larger than
+8 ids is first split into chunks of 8; a still-404 chunk is narrowed by probing each id
+individually. The pricing pass has a 1,800,000 ms budget; 404 is treated as "no listed
+price" (entry keeps `[calls 1 + usd 1/1]`-style usable pricing only where listed, and
+unpriced rows are skipped), other failures are best-effort per batch.
+
+**Why.** D304 called for bisecting pricing 404s; recursive halving costs up to `2n−1`
+requests for an all-unknown batch, and the pricing endpoint is 429-rate-limited. Chunk-8
+then per-id bounds an all-unknown batch to ≤ ~1.13 × n requests while still isolating
+unknown ids. Live fal sync: 1,481 priced / 16 unpriced in ~800 s (total sync 999 s).
+
+**Refs.** D294, D304; `crates/provider-fal/src/lib.rs`.
+
+**Tests.** Offline fixtures for whole-batch 404, partial-batch 404, 429 and the pricing
+budget (plugins repo).
+
+---
+
+### D317. `provider-fal` category → `timeout_ms` mapping (details left implicit by D304)
+
+*2026-12-27*
+
+**Decision.** Per-entry `timeout_ms` for fal entries: tool 60,000; text-to-speech /
+speech-to-text / speech-to-speech 120,000; no-POST realtime endpoints 120,000 (also tagged
+`realtime` with `schema_unavailable` and the generic schema); text-to-image,
+image-to-image, video-to-image, worlds, workflow, text-to-audio, audio-to-audio 180,000;
+image-to-3d, text-to-3d, 3d-to-3d, audio-to-video 300,000; text-to-video, image-to-video,
+video-to-video, video-to-audio, training 900,000. `training` is `kind: media` with tag
+`training`; unknown categories are `kind: tool`.
+
+**Why.** D304/D295 require a per-entry `timeout_ms` derived from the category but did not
+name the value per category; the queue poll budget is `timeout_ms − 30 s`, so the mapping
+also sets the longest job the plugin will wait for.
+
+**Refs.** D291, D295, D304; `crates/provider-fal/src/lib.rs`.
+
+**Tests.** Unit tests assert the per-category `timeout_ms`/`kind`/tags and the poll budget
+per entry (plugins repo).
+
+---
+
+### D320. `provider-openrouter` TTS/STT `sort_price`: finite-rule rows, 1e30 sentinel for seconds-canonical rows
+
+*2026-12-27*
+
+**Decision.** D294 maps character-priced TTS to `input_characters`/1 and token-priced
+TTS/STT to tokens/1M, while the canonical sort usage of `audio_tts`/`audio_stt` is
+`seconds: 60`. Those rows (47 char TTS, 7 token TTS, 5 token STT) keep the `1e30`
+sentinel `sort_price`; runtime cost is correct because the response measures report
+`input_characters`/tokens (plus the required `seconds`). Realtime rows are seconds-priced
+and sort finite. No seconds-estimate rule was added deliberately: rules sum per measure, so
+an extra `seconds` rule would double count alongside the character/token rule.
+
+**Why.** A finite `sort_price` is only meaningful if canonical usage shares the priced
+measure; inventing a seconds estimate would make sort order and cost disagree or double
+charge.
+
+**Refs.** D294, D305; `crates/provider-openrouter/src/catalog.rs`.
+
+**Tests.** Pricing unit fixtures per unit class + `sort_price` fixture for the sentinel
+rows (plugins repo).
+
+---
+
+### D321. `provider-openrouter` realtime pricing units inferred from catalog rates + billing docs
+
+*2026-12-27*
+
+**Decision.** OpenRouter's realtime catalog lists rates without a unit; pricing rules are
+inferred: token models use `(max input rate + max output rate) × 30 tok/s` (documented
+blend); audio→text non-token models and values ≥ $0.5 (Fish Audio) are treated per
+session-hour (`/3600`: Scribe 0.22, Inworld STT 0.1, Mistral 0.008); other session voice
+models per minute (`/60`); Inworld TTS per character is converted to seconds at 15
+chars/s. The host measures `seconds` for realtime, so only the seconds rule bills;
+`usage.cost` is not available on realtime (host-measured).
+
+**Why.** Realtime rows need a nonzero, roughly accurate `sort_price` and runtime cost;
+the catalog does not carry units, so the conversion is documented and centralized.
+
+**Refs.** D294, D305; `crates/provider-openrouter/src/catalog.rs`.
+
+**Tests.** Unit fixtures for each inference branch; live free realtime probes record
+`seconds` and cost (plugins repo).
+
+---
+
+### D322. `provider-openrouter` native realtime protocols are best-effort
+
+*2026-12-27*
+
+**Decision.** `openai_realtime` (16 models) and `inworld_tts` (4) native realtime
+endpoints are translated to/from the OpenAI Realtime relay and verified live (inworld
+handles the nested `{"result":{…}}` frames). `mistral_stt` (2), `elevenlabs_scribe` (2)
+and `gpt_live` (2) are implemented from the OpenRouter realtime guide and unit-tested but
+not live-probed (no free endpoint); `inworld_stt` (2, free) opened but sent no frames in a
+15 s probe. Unknown event schemas return 400 `unsupported_protocol` with a clear message.
+
+**Why.** The host `ws_connect` relay is verbatim OpenAI Realtime; non-OpenAI native
+protocols differ in event shapes and cannot all be paid-probed within budget. A clear
+`unsupported_protocol` error is preferable to silently mistranslated sessions.
+
+**Refs.** D294, D305; `crates/provider-openrouter/src/stream.rs` (plugins repo).
+
+**Tests.** Event-relay and translation unit tests for each protocol; live
+`openai_realtime` / `inworld_tts` probes.
+
+---
+
+### D325. `provider-monid` first sync is budget-sliced: 43-minute inspect budget
+
+*2026-12-27*
+
+**Decision.** `sync()` caps the per-sync `/v1/inspect` hydration phase at
+`SYNC_INSPECT_BUDGET_MS = 2_580_000` (43 min, 2 min margin under `sync_ms` 45 min). The
+first sync persists the list plus the schemas hydrated within the budget (5,035 of 5,292
+live) and leaves the rest with the cached/generic schema + `schema_unavailable`; the next
+sync hydrates the remainder (4:42 live), steady-state syncs run 2:30–3:20 with the schema
+cache (D306).
+
+**Why.** D306 assumed the 200/min rate limit bounded the sweep, but sequential
+`POST /v1/inspect` latency measured ~0.51 s from the host HTTP client (5,035 in 43 min);
+`http_fetch` is synchronous in the 0.4.0 WIT contract, so the guest cannot parallelize
+inspect. A full single-sync hydration needs `sync_ms` ~55–65 min for monid or a
+parallel/batch fetch in a future contract; the budget keeps every sync inside the global
+45-minute limit without parser/validation risk.
+
+**Refs.** D292, D297, D306; `crates/provider-monid/src/catalog.rs`.
+
+**Tests.** Offline fixture asserts the inspect budget cut and next-sync resume; live two
+syncs hydrate all 5,292 (plugins repo).
+
+---
+
+### D326. `provider-monid` pending attempts bill the listed `calls` floor; terminal `monid_run_get` bills actual `usd` once
+
+*2026-12-27*
+
+**Decision.** A pending media call returns `calls: 1` only (no `usd`), per D294/D306 "usd
+only when upstream reports it", so the host bills the listed `calls` headline price on
+that attempt (heygen default variant floor $0.000015). The terminal `monid_run_get`
+reports the actual upstream `usd` once (`run.cost` / `billing.reportedCost`), billed with
+the `usd`-authoritative rule. Single-attempt completed calls bill actual `usd` only
+(crawl4ai $0.00009, heygen sync $0.00010).
+
+**Why.** Reporting `usd: 0.0` on pending would make the call free until the terminal poll
+and conflict with D294's "usd when upstream reports it"; this keeps the listed floor as a
+small hold and never double counts the actual `usd`. If pending should cost 0, the plugin
+would report `usd: 0.0` on pending.
+
+**Refs.** D294, D296, D306; `crates/provider-monid/src/opaque.rs`.
+
+**Tests.** Offline tests assert pending measures `{calls: 1}` (no `usd`), terminal
+`monid_run_get` `usd` reported exactly once, and no `calls`+`usd` double count (plugins
+repo).

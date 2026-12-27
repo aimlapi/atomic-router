@@ -63,7 +63,7 @@ description: atomic-router caveats and risks — client key rule (any key unless
   to the descriptor's `hosts` (a bare `host[:port]` matches any scheme and any port unless
   one is given; `http://`/`https://`/`ws://`/`wss://host[:port]` requires that scheme,
   D225; redirects re-checked, responses capped at 64 MiB while streaming; any path),
-  cumulative CPU budget 5 s per invocation, 256 MiB linear memory with table/instance
+  cumulative CPU budget 120 s per invocation, 512 MiB linear memory with table/instance
   limits, 64-chunk stream channels, 64 MiB nested-stream cap, 8 KiB guest log cap,
   deadlines on every call (D223, D224). A combo plugin can call only its declared
   dependencies through `call-plugin` (host validates the entry/model, dependency's own

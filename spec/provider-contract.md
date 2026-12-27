@@ -202,9 +202,9 @@ world provider-world {
   the breaking bump from 0.2.0: `record model` and `record manifest` gained
   `timeout-ms: option<u64>` (D248); component-model records are positional, so a 0.2.0
   wasm does not type-check against the 0.4.0 host and is recorded `incompatible`. The
-  v0.5.0 release rebuilds the in-repo `aimlapi` provider from the new WIT; the other eight
+  v0.5.0 release rebuilds the in-repo `aimlapi` provider from the new WIT; the other seven
   providers were rebuilt against contract 0.4.0 in the plugins repo
-  `aimlapi/atomic-router-plugins` v0.1.0 (D260–D262, D273). `[update] update_plugins`
+  `aimlapi/atomic-router-plugins` v0.2.0 (D260–D262, D273, D302). `[update] update_plugins`
   refreshes the default `aimlapi` plugin pinned to this repo's old tag, and plugin
   updates / reinstall from the registry refresh the rest (0.3.0-contract plugins must be
   reinstalled or refreshed; D247, D257, D265, D266). Third-party providers rebuild against
@@ -227,7 +227,7 @@ world provider-world {
   `oauth` field on `descriptor`, no `oauth` setting kind) no longer type-checks against
   the 0.4.0 host and is recorded `status = 'incompatible'` with an actionable
   `status_error` (rebuild/refresh the plugin); the v0.5.0 release rebuilt the in-repo
-  `aimlapi` provider and the plugins repo rebuilt the other eight at v0.1.0, and
+  `aimlapi` provider and the plugins repo rebuilt the other seven at v0.2.0, and
   `[update] update_plugins` refreshes the default plugin from this repo's old tag while
   registry plugin updates / reinstall refresh the rest (0.3.0 plugins must be refreshed;
   D247, D257, D265, D266, D273).

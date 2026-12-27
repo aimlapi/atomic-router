@@ -45,15 +45,30 @@ pub fn descriptor_json(
     }
     let summary = mode == DescriptorMode::Summary;
     let key = &plugin.plugin_key;
+    let model_timeouts: std::collections::HashMap<_, _> = db
+        .list_model_timeouts(key)?
+        .into_iter()
+        .map(|(surface, declared_name, timeout_ms)| ((surface, declared_name), timeout_ms))
+        .collect();
+    let entry_timeouts: std::collections::HashMap<_, _> = db
+        .list_entry_timeouts(key)?
+        .into_iter()
+        .map(|(kind, local_name, timeout_ms)| ((kind, local_name), timeout_ms))
+        .collect();
     let models: Vec<Value> = db
         .list_models_for_plugin(key)?
         .into_iter()
         .map(|row| {
+            let timeout_ms = model_timeouts
+                .get(&(row.surface, row.declared_name.clone()))
+                .copied()
+                .flatten();
             json!({
                 "declared_name": row.declared_name,
                 "surface": row.surface.as_str(),
                 "capabilities": row.capabilities,
                 "price": serde_json::to_value(&row.plugin_price).unwrap_or(Value::Null),
+                "timeout_ms": timeout_ms,
             })
         })
         .collect();
@@ -61,11 +76,16 @@ pub fn descriptor_json(
         .list_entries_for_plugin(key)?
         .into_iter()
         .map(|row| {
+            let timeout_ms = entry_timeouts
+                .get(&(row.kind, row.local_name.clone()))
+                .copied()
+                .flatten();
             let mut manifest = json!({
                 "name": row.local_name,
                 "description": row.description,
                 "tags": row.tags,
                 "price": serde_json::to_value(&row.plugin_price).unwrap_or(Value::Null),
+                "timeout_ms": timeout_ms,
             });
             if !summary && let Some(object) = manifest.as_object_mut() {
                 object.insert("input_schema".to_string(), row.input_schema);

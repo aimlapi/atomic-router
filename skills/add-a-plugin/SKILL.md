@@ -76,12 +76,13 @@ bundled wasm-component-ld and produces the same component.)
   = any port, bare host = any scheme) or scheme-qualified `http://`/`https://`/`ws://`/
   `wss://host[:port]` entries that require that scheme (D225)
 
-Limits: ≤ 8192 models, ≤ 8192 entries, ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills (≤ 32 files,
-≤ 128 KiB each), ≤ 16 dependencies, ≤ 16 MiB serialized descriptor (monid's ~5,300-entry
-catalog is the measured worst case). Host caps: `http-fetch` response 64 MiB (streamed
+Limits: ≤ 8192 models, ≤ 8192 entries, ≤ 16 KiB entry `input_schema`, ≤ 16 tags (≤ 64
+chars), ≤ 64 settings, ≤ 64 hosts, ≤ 16 skills (≤ 32 files, ≤ 128 KiB each), ≤ 16
+dependencies, ≤ 64 MiB serialized descriptor (monid's 5,300-entry catalog is the measured
+worst case, 9.26 MiB). Host caps: `http-fetch` response 64 MiB (streamed
 cap), nested `call-plugin` stream 64 MiB, stream pipe channel 64 chunks with backpressure,
-guest `log` 8 KiB, `cpu_budget_ms` cumulative per invocation, 256 MiB linear memory with
-table/instance limits (D223, D224). Prices are USD: `{"currency":"USD","rules":[{"measure":
+guest `log` 8 KiB, `cpu_budget_ms` 120 s cumulative per invocation, 512 MiB linear memory with
+table/instance limits (D223, D224, D297). Prices are USD: `{"currency":"USD","rules":[{"measure":
 "input_tokens","rate":1.0,"per":1000000}]}`, with `per > 0`, `rate >= 0`, ≤ 64 rules.
 An empty `rules: []` is valid and means unknown/unavailable price (cost 0 unless the
 module reports `measures.usd`, sorts last); a free service uses a zero-rate `calls` rule.
@@ -241,8 +242,8 @@ required fields" note means the plugin does not validate its input.
 
 ## Ship it
 
-**The plugins repo (default).** The eight non-aimlapi providers live in
-`aimlapi/atomic-router-plugins` (v0.1.0, contract 0.4.0: vendored `sdk/` + `wit/`,
+**The plugins repo (default).** The seven non-aimlapi providers live in
+`aimlapi/atomic-router-plugins` (v0.2.0, contract 0.4.0, `min_router_version 0.6.0`: vendored `sdk/` + `wit/`,
 per-crate `[package.metadata.atomic-router]`, `registry-gen`, `registry.json`,
 `registry.schema.json`, CI `verify`/`drift`/`conformance`, release workflow; follow its
 `AGENTS.md`). To add a provider there:

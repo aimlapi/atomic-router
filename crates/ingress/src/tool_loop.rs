@@ -2178,7 +2178,9 @@ mod merge_cap_tests {
         let mcp_names: Vec<String> = (0..5000)
             .map(|index| format!("local_big_tool{index:05}"))
             .collect();
-        let local_names: Vec<String> = (0..5000).map(|index| format!("tool{index:05}")).collect();
+        let local_names: Vec<String> = (0..5000)
+            .map(|index| format!("synthetic_entry_{index:05}"))
+            .collect();
         let refs: Vec<atomic_router_translation::CatalogToolRef<'_>> = (0..5000)
             .map(|index| atomic_router_translation::CatalogToolRef {
                 mcp_name: &mcp_names[index],

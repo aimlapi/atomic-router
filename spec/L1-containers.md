@@ -74,7 +74,7 @@ flowchart TB
   plugins and call their entries/models through `call-plugin` (D148); catalogs are dynamic by
   default — a plugin's `sync()` writes a JSON snapshot under `/data` and `describe()` returns
   it (D147). The `aimlapi` plugin ships in this repository and installs at boot from `[plugins]
-  default` (D152, D249); the other eight providers live in the default plugin registry
+  default` (D152, D249); the other seven providers live in the default plugin registry
   `github:aimlapi/atomic-router-plugins` (D260–D263, D273) and install from it. Plugin
   updates come from the registry index or the GitHub `/releases/latest` fallback (D265,
   D266); OAuth settings are host-managed by `crates/oauth` (D270–D272).
