@@ -63,15 +63,16 @@ async fn p0_boot_first_run() {
     );
     assert_eq!(resolved.config_path, absent);
 
-    // The database exists at the configured path with user_version 11 (0005 analytics,
+    // The database exists at the configured path with user_version 12 (0005 analytics,
     // 0006 timeout_ms, 0007 registries, 0008 plugin_updates, 0009 oauth,
-    // 0010 descriptor_snapshot, 0011 fts_meta; D147/D148/D248/D251/D261/D265/D271/D268/D298).
+    // 0010 descriptor_snapshot, 0011 fts_meta, 0012 plugin_source_tags asset;
+    // D147/D148/D248/D251/D261/D265/D271/D268/D298/D344).
     assert!(h.database_path.is_file());
     let conn = rusqlite::Connection::open(&h.database_path).expect("open database");
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .expect("read user_version");
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     drop(conn);
 
     // admin.token: 64 hex chars, mode 0600, matches what the harness read.
@@ -285,7 +286,7 @@ fn p0_config_paths_bootstrap() {
     let version: u32 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 11);
+    assert_eq!(version, 12);
     // The existing --config file is not overwritten with the default.
     assert!(
         std::fs::read_to_string(&h.config_path)
@@ -315,7 +316,7 @@ fn p0_store_migration_0003_adds_media_output_preserving_rows() {
         .unwrap();
     }
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 11);
+    assert_eq!(db.user_version().unwrap(), 12);
     let old = db.get_record("old").unwrap().expect("pre-0003 row kept");
     assert_eq!(old.media_output, None);
     assert_eq!(old.prompt_tokens_router, None);
@@ -358,7 +359,7 @@ fn p0_store_migration_from_0006_preserves_rows_and_accepts_newer_version() {
         .unwrap();
     }
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 11);
+    assert_eq!(db.user_version().unwrap(), 12);
     assert_eq!(
         db.get_plugin("local:old")
             .unwrap()
@@ -377,13 +378,13 @@ fn p0_store_migration_from_0006_preserves_rows_and_accepts_newer_version() {
     assert!(db.get_record("old6").unwrap().is_some());
     drop(db);
 
-    // A database from a newer router (user_version > 11) opens + migrates untouched.
+    // A database from a newer router (user_version > 12) opens + migrates untouched.
     let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.pragma_update(None, "user_version", 12).unwrap();
+    conn.pragma_update(None, "user_version", 13).unwrap();
     drop(conn);
     let db = Db::open(&path).expect("reopen newer");
-    assert_eq!(db.user_version().unwrap(), 12);
-    assert_eq!(db.migrate().unwrap(), 12);
+    assert_eq!(db.user_version().unwrap(), 13);
+    assert_eq!(db.migrate().unwrap(), 13);
     assert!(db.get_plugin("local:old").unwrap().is_some());
 }
 
@@ -393,13 +394,13 @@ fn p0_store_migrations_cascade() {
     let path = dir.path().join("router.sqlite3");
 
     let db = Db::open(&path).expect("open");
-    assert_eq!(db.user_version().unwrap(), 11);
+    assert_eq!(db.user_version().unwrap(), 12);
     drop(db);
     // Migrations are idempotent.
     let db = Db::open(&path).expect("reopen");
-    assert_eq!(db.user_version().unwrap(), 11);
-    assert_eq!(db.migrate().unwrap(), 11);
-    assert_eq!(db.user_version().unwrap(), 11);
+    assert_eq!(db.user_version().unwrap(), 12);
+    assert_eq!(db.migrate().unwrap(), 12);
+    assert_eq!(db.user_version().unwrap(), 12);
 
     let demo = PluginRow {
         id: "local:demo".to_string(),

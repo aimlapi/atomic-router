@@ -21,7 +21,7 @@ Two places hold plugins (D260–D262, D273):
   `[plugins] default` and installed at first boot (D249). It ships as a release asset of
   `aimlapi/atomic-router` (`atomic_router_provider_aimlapi.wasm`).
 - **The default plugin registry** `github:aimlapi/atomic-router-plugins` (separate public
-  repo, v0.2.0, contract 0.4.0, `min_router_version 0.6.0`) holds the other seven:
+  repo, per-plugin releases `<id>-v<X.Y.Z>` (D344), contract 0.4.0, `min_router_version 0.7.0`) holds the other eight:
   `openrouter`, `fal`, `monid`, `hirebase`, `atomic-mail-agentic`, `jev`, `jobs`. Install
   any of them with `registry:<id>`, the Admin UI Plugins → Discover tab, or `[plugins]
   default`.

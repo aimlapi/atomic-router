@@ -64,11 +64,12 @@ pub struct PluginUpdateMeta {
     pub last_error: Option<String>,
 }
 
-/// One cached GitHub fallback tag (`plugin_source_tags`).
+/// One cached GitHub fallback tag (`plugin_source_tags`), per release asset (D344).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginSourceTag {
     pub org: String,
     pub repo: String,
+    pub asset: String,
     pub tag: String,
     pub checked_at: i64,
 }
@@ -210,38 +211,45 @@ impl Db {
         Ok(())
     }
 
-    /// Reads the cached GitHub fallback tag for `(org, repo)`.
-    pub fn get_plugin_source_tag(&self, org: &str, repo: &str) -> Result<Option<PluginSourceTag>> {
+    /// Reads the cached GitHub fallback tag for `(org, repo, asset)`.
+    pub fn get_plugin_source_tag(
+        &self,
+        org: &str,
+        repo: &str,
+        asset: &str,
+    ) -> Result<Option<PluginSourceTag>> {
         let conn = self.lock();
         Ok(conn
             .query_row(
-                "SELECT org, repo, tag, checked_at FROM plugin_source_tags WHERE org = ?1 AND repo = ?2",
-                params![org, repo],
+                "SELECT org, repo, asset, tag, checked_at FROM plugin_source_tags WHERE org = ?1 AND repo = ?2 AND asset = ?3",
+                params![org, repo, asset],
                 |row| {
                     Ok(PluginSourceTag {
                         org: row.get(0)?,
                         repo: row.get(1)?,
-                        tag: row.get(2)?,
-                        checked_at: row.get(3)?,
+                        asset: row.get(2)?,
+                        tag: row.get(3)?,
+                        checked_at: row.get(4)?,
                     })
                 },
             )
             .optional()?)
     }
 
-    /// Upserts the cached GitHub fallback tag for `(org, repo)`.
+    /// Upserts the cached GitHub fallback tag for `(org, repo, asset)`.
     pub fn upsert_plugin_source_tag(
         &self,
         org: &str,
         repo: &str,
+        asset: &str,
         tag: &str,
         checked_at: i64,
     ) -> Result<()> {
         let conn = self.lock();
         conn.execute(
-            "INSERT INTO plugin_source_tags (org, repo, tag, checked_at) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(org, repo) DO UPDATE SET tag = excluded.tag, checked_at = excluded.checked_at",
-            params![org, repo, tag, checked_at],
+            "INSERT INTO plugin_source_tags (org, repo, asset, tag, checked_at) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(org, repo, asset) DO UPDATE SET tag = excluded.tag, checked_at = excluded.checked_at",
+            params![org, repo, asset, tag, checked_at],
         )?;
         Ok(())
     }
@@ -410,10 +418,33 @@ mod tests {
         db.save_plugin_update_meta(&failed).unwrap();
         assert_eq!(db.get_plugin_update_meta().unwrap(), failed);
 
-        assert_eq!(db.get_plugin_source_tag("org", "repo").unwrap(), None);
-        db.upsert_plugin_source_tag("org", "repo", "v1", 5).unwrap();
-        db.upsert_plugin_source_tag("org", "repo", "v2", 9).unwrap();
-        let tag = db.get_plugin_source_tag("org", "repo").unwrap().unwrap();
+        assert_eq!(
+            db.get_plugin_source_tag("org", "repo", "asset.wasm")
+                .unwrap(),
+            None
+        );
+        db.upsert_plugin_source_tag("org", "repo", "asset.wasm", "v1", 5)
+            .unwrap();
+        db.upsert_plugin_source_tag("org", "repo", "asset.wasm", "v2", 9)
+            .unwrap();
+        let tag = db
+            .get_plugin_source_tag("org", "repo", "asset.wasm")
+            .unwrap()
+            .unwrap();
         assert_eq!((tag.tag.as_str(), tag.checked_at), ("v2", 9));
+        assert_eq!(tag.asset, "asset.wasm");
+        // The cache is per asset (D344): another asset of the same repo is independent.
+        assert_eq!(
+            db.get_plugin_source_tag("org", "repo", "other.wasm")
+                .unwrap(),
+            None
+        );
+        db.upsert_plugin_source_tag("org", "repo", "other.wasm", "other-v0.1.0", 7)
+            .unwrap();
+        let other = db
+            .get_plugin_source_tag("org", "repo", "other.wasm")
+            .unwrap()
+            .unwrap();
+        assert_eq!(other.tag, "other-v0.1.0");
     }
 }

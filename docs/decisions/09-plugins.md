@@ -853,3 +853,88 @@ handling; the API-key plugin still covers CI and single-inbox setups.
 **Tests.** plugin unit (descriptor carries oauth block + kind-oauth setting + base_url;
 bearer from `get_setting("oauth")`; missing → `missing_setting`; mock transport sync/invoke);
 `p29_oauth` integration; conformance per wasm.
+
+---
+
+### D344. Per-plugin release tags `<id>-v<X.Y.Z>`; router accepts prefixed version tags and resolves the latest release per asset
+
+*2026-12-28*
+
+**Decision.** The plugins registry moves from one repo-wide release per release train to
+one release per plugin. Every provider crate in `aimlapi/atomic-router-plugins` owns its
+`[package].version`; a release is the tag `<id>-v<X.Y.Z>` (e.g. `exa-v0.1.0`), builds
+and uploads only `atomic_router_provider_<id>.wasm` + `SHA256SUMS`, and updates only
+that entry in `registry.json`, whose `version` is the tag (`<id>-v<X.Y.Z>`; a legacy
+plain `vX.Y.Z` stays valid). `registry-gen` derives each entry's `version` from the
+crate version, `--plugin <id>` updates one entry (merged into the existing index),
+`--tag <tag>` asserts the generated version and `--check-metadata` / `--check` compare
+all entries or just the one. The release workflow triggers on tags `*-v*` (GitHub
+Actions does not evaluate `paths:` on tag pushes), parses `<id>` and `X.Y.Z`, checks the
+crate version, builds only that crate and commits `registry: <tag>`. The router accepts
+per-plugin tags: `is_version_tag` (registry parse) accepts `<id>-vX.Y.Z` whose prefix
+equals the entry id, plus legacy `vX.Y.Z`; `parse_tag_version` and
+`parse_installed_version` strip the prefix; `github_latest_tag(org, repo, asset, budget)`
+reads `releases.atom` once per repo per check and picks the newest tag for the asset —
+its own `<id>-v…` tag, else the newest legacy `v…` tag; `plugin_source_tags` is keyed
+`(org, repo, asset)` (migration 0012). `min_router_version` becomes `0.7.0`, the router
+release that understands prefixed versions.
+
+**Why.** One repo-wide tag rebuilt all eight wasms on every release (compute) and
+coupled every plugin's version to the release train. Per-package prefixed tags are the
+monorepo convention (release-please `<component>-vX`, cargo-smart-release / Go
+`<crate>/vX`, changesets `pkg@X`); a slash-free prefix keeps
+`/releases/download/<tag>/<asset>` unambiguous.
+
+**Cost.** A router release (0.7.0) must ship before the new registry parses (0.6.0
+rejects prefixed versions), and the GitHub fallback for `github:` sources now reads the
+atom feed (one request per repo per check) instead of the `/releases/latest` redirect.
+
+**Refs.** `aimlapi/atomic-router-plugins` `crates/registry-gen`, `.github/workflows/{ci,release}.yml`,
+`registry.schema.json`, `RELEASING.md`; `crates/control/src/{registries,plugins,plugin_updates}.rs`,
+`crates/update/src/lib.rs`, `crates/store/migrations/0012_plugin_source_tags_asset.sql`,
+`crates/conformance/src/matrix.rs`, `docs/registry.md`, D261, D265, D302.
+
+**Tests.** `update` parse tests; `control` unit (registry version prefix, atom tags /
+per-asset latest selection); `p0_boot`/`p11`/`p25` user_version 12; `p12_dependencies`,
+`p27_registries`, `p28_plugin_updates`; registry-gen unit tests; plugins repo
+`cargo test --workspace`.
+
+---
+
+### D345. Exa plugin (`exa`) — six opaque search tools plus the `exa` skill
+
+*2026-12-28*
+
+**Decision.** Add `exa` to `aimlapi/atomic-router-plugins` (`crates/provider-exa`,
+asset `atomic_router_provider_exa.wasm`, `exa-v0.1.0`): six static opaque `tool`
+entries over `https://api.exa.ai` (`x-api-key`) — `exa_search` (POST /search: query,
+type auto/lite/deep-lite/deep, num_results, domain/date filters, category, text /
+highlights / summary options, max_age_hours, moderation, additional_queries, objective,
+system_prompt), `exa_answer` (POST /answer with citations), `exa_contents` (POST
+/contents for URLs or search result ids), `exa_find_similar` (POST /findSimilar),
+`exa_agent_run` (POST /agent/runs, polls up to `wait_ms` 55 s) and `exa_agent_run_get`
+(GET /agent/runs/{id}) — plus the `exa` skill. Settings `api_key` (secret, required)
+and `base_url` (url, default `https://api.exa.ai`), host `api.exa.ai`,
+`catalog_ttl_s = 0`. Responses return Exa's JSON as one text content block;
+`measures.usd` is `costDollars.total` (a terminal agent run / terminal read reports
+it once, a pending run reports no usd). Exa error bodies `{requestId, error, tag}` map
+to `provider_error{status, tag.lowercase, error}`. Arguments are snake_case, mapped to
+Exa's camelCase body; unknown arguments are rejected, and the required/typed fields
+are validated before the call.
+
+**Why.** The person asked for an Exa plugin so the agent can search; the Exa API is a
+fixed protocol (no per-model catalog), so a static entry list like Hirebase's is
+right. The surface mirrors Exa's hosted MCP tools (`web_search`, `web_fetch`,
+`agent_run`) plus `/answer` and `/findSimilar`, and the `exa` skill tells the model
+which tool to pick and what each costs.
+
+**Cost.** Six tools add ~1 entry schema set; every `exa_*` call bills Exa per request
+(recorded as `measures.usd`). The conformance kit's fake upstream gained Exa routes
+(`/search`, `/answer`, `/contents`, `/findSimilar`, `/agent/runs[/{id}]`).
+
+**Refs.** `aimlapi/atomic-router-plugins/crates/provider-exa` (`SKILL.md`, `src/lib.rs`,
+`src/tools.rs`), `crates/conformance/src/matrix.rs`, `docs/keys-needed.md` (EXA_API_KEY).
+
+**Tests.** 25 provider unit tests (descriptor, settings, request mapping, error mapping
+`costDollars.total` → `measures.usd`, pending→terminal run reads); conformance kit on
+the built wasm (describe/contract/descriptor/sync/install/opaque_tool_call ok).

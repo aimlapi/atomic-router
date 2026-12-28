@@ -382,10 +382,10 @@ async fn p25_update_info_reflects_config_and_store_schema_is_6() {
     assert!(info["latest"].is_null(), "{info}");
     assert_eq!(info["staged"], false);
 
-    // Schema: user_version 11 (0005 analytics + 0006 timeout_ms + 0007 registries
+    // Schema: user_version 12 (0005 analytics + 0006 timeout_ms + 0007 registries
     // + 0008 plugin_updates + 0009 oauth + 0010 descriptor_snapshot + 0011 fts_meta).
     let db = harness::open_db(&h);
-    assert_eq!(db.user_version().unwrap(), 11);
+    assert_eq!(db.user_version().unwrap(), 12);
     drop(db);
     let conn = rusqlite::Connection::open(&h.database_path).expect("open db");
     let model_timeout: i64 = conn

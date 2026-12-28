@@ -531,7 +531,7 @@ all models (the Models page slices 100 rows client-side); `admin_plugins_get` ta
 `admin_registries_remove`, `admin_registries_sync`, `admin_registries_plugins`
 ([`registry.md`](./registry.md#admin-ops));
 `admin_plugin_oauth_start`, `admin_plugin_oauth_status`, `admin_plugin_oauth_complete`,
-`admin_plugin_oauth_disconnect`, `admin_plugin_oauth_cancel` (§17, D336). Anonymous usage telemetry is design-only in v0.6.0
+`admin_plugin_oauth_disconnect`, `admin_plugin_oauth_cancel` (§17, D336). Anonymous usage telemetry is design-only in v0.7.0
 (no `admin_telemetry_*` ops; §16, D255). Lists are `{"items": [...]}`; `SearchItem`
 carries `price` and `sort_price`; `Record` carries `media_output` and `entry` (the
 plugin-local tool name for `kind = "mcp_tool"` rows, `null` otherwise, D208); errors are
@@ -830,7 +830,7 @@ curl -sS -X POST -H "Authorization: Bearer $TOKEN" http://127.0.0.1:8789/api/v1/
   whose source is this repo's previous release tag
   (`github:aimlapi/atomic-router:v<old>:<asset>`) is reinstalled from the new tag right
   after the binary comes back (a plugin built for the old 0.3.0 contract is incompatible
-  with the v0.6.0 host's `atomic-router:provider@0.4.0` contract and is refreshed this
+  with the v0.7.0 host's `atomic-router:provider@0.4.0` contract and is refreshed this
   way); a failure is
   recorded as `plugin_error` and never rolls the binary back.
 - `[update] enabled = false` disables checks and downloads, and `POST /update/apply`
@@ -943,7 +943,7 @@ curl -sS -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8789/api/v1/admin/a
 
 ## 16. Telemetry (planned, D255)
 
-**No telemetry is sent in v0.6.0.** Anonymous usage telemetry is design-only (D255):
+**No telemetry is sent in v0.7.0.** Anonymous usage telemetry is design-only (D255):
 there is no client, no endpoint, no `[telemetry]` usage keys and no admin ops yet. The
 planned design sends one anonymous snapshot a day (`atomic_router.usage/1`, ≤ 2 KiB:
 version, OS/arch, run mode, request/error counts, surface and feature booleans — no

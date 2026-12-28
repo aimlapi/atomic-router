@@ -33,6 +33,10 @@ const MIGRATIONS: &[(u32, &str)] = &[
         include_str!("../migrations/0010_descriptor_snapshot.sql"),
     ),
     (11, include_str!("../migrations/0011_fts_meta.sql")),
+    (
+        12,
+        include_str!("../migrations/0012_plugin_source_tags_asset.sql"),
+    ),
 ];
 
 /// WAL size bound set on open (D298): 64 MiB; a checkpoint truncates it to 0 after a

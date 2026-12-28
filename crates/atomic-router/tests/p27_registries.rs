@@ -76,6 +76,7 @@ impl Stub {
             .route("/{org}/{repo}/raw/HEAD/registry.json", get(raw_index))
             .route("/{org}/{repo}/releases/download/{tag}/{asset}", get(asset))
             .route("/{org}/{repo}/releases/latest", get(latest))
+            .route("/{org}/{repo}/releases.atom", get(atom))
             .route("/{org}/{repo}/releases/tag/{tag}", get(tag_page))
             .route("/foreign/{asset}", get(foreign_asset))
             .route("/install", get(|| async { axum::Json(json!({})) }))
@@ -267,6 +268,27 @@ async fn latest(
 ) -> Response {
     let tag = state.latest_tag.lock().unwrap().clone();
     Redirect::temporary(&format!("/{org}/{repo}/releases/tag/{tag}")).into_response()
+}
+
+/// The repo's `releases.atom` feed: one release for the latest tag (the per-plugin
+/// lookup reads this feed).
+async fn atom(
+    State(state): State<Arc<GhState>>,
+    AxPath((org, repo)): AxPath<(String, String)>,
+) -> Response {
+    let tag = state.latest_tag.lock().unwrap().clone();
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/{org}/{repo}/releases/tag/{tag}\"/><title>{tag}</title></entry></feed>"
+    );
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/atom+xml; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 async fn tag_page() -> Response {
