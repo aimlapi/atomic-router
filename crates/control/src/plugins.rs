@@ -771,7 +771,9 @@ pub async fn resolve_latest_source(
     match parsed {
         ParsedSource::GithubLatest { org, repo, asset } => {
             let remaining = deadline.saturating_duration_since(Instant::now());
-            match github_latest_tag(&org, &repo, remaining.max(Duration::from_millis(1))).await {
+            match github_latest_tag(&org, &repo, &asset, remaining.max(Duration::from_millis(1)))
+                .await
+            {
                 Ok(tag) => Ok(github_source(org, repo, tag, asset)),
                 Err(reason) => Err(RouterError::install_failed_hint(
                     "fetch",
@@ -984,27 +986,73 @@ pub fn github_status_message(url: &str, status: u16) -> String {
 /// Resolves `/releases/latest` to its release tag by following the redirect to
 /// `/releases/tag/<tag>` (no API rate limit, D148). The caller maps the error to its
 /// install stage.
-pub async fn github_latest_tag(org: &str, repo: &str, budget: Duration) -> Result<String, String> {
-    let url = format!("{}/{org}/{repo}/releases/latest", github_base_url());
+pub async fn github_latest_tag(
+    org: &str,
+    repo: &str,
+    asset: &str,
+    budget: Duration,
+) -> Result<String, String> {
+    let tags = github_release_tags(org, repo, budget).await?;
+    latest_tag_for_asset(asset, &tags)
+        .ok_or_else(|| format!("no release for {asset} in {org}/{repo}"))
+}
+
+/// The release tags in a repo's `releases.atom` feed, newest first (D344): one feed read
+/// lists every plugin's per-plugin `<id>-v<X.Y.Z>` tags (plus legacy repo-wide `vX.Y.Z`
+/// tags).
+pub async fn github_release_tags(
+    org: &str,
+    repo: &str,
+    budget: Duration,
+) -> Result<Vec<String>, String> {
+    let url = format!("{}/{org}/{repo}/releases.atom", github_base_url());
     let response = github_fetch(&url, budget, GITHUB_METADATA_MAX_BYTES).await?;
-    if !(200..300).contains(&response.status) && !(300..400).contains(&response.status) {
+    if !(200..300).contains(&response.status) {
         return Err(github_status_message(&url, response.status));
     }
-    let path = reqwest::Url::parse(&response.final_url)
-        .map(|url| url.path().to_string())
-        .unwrap_or_default();
-    let tag = path
-        .rsplit("/releases/tag/")
-        .next()
-        .filter(|tag| *tag != path.as_str() && !tag.is_empty())
-        .map(str::to_string)
-        .ok_or_else(|| {
-            format!(
-                "/releases/latest did not redirect to a tag: {}",
-                response.final_url
-            )
-        })?;
-    Ok(tag)
+    let body = String::from_utf8_lossy(&response.body);
+    Ok(atom_release_tags(&body))
+}
+
+/// The release tags in a GitHub `releases.atom` feed (`/releases/tag/<tag>` links), in
+/// feed order (newest first).
+fn atom_release_tags(body: &str) -> Vec<String> {
+    const NEEDLE: &str = "/releases/tag/";
+    let mut tags = Vec::new();
+    let mut rest = body;
+    while let Some(index) = rest.find(NEEDLE) {
+        rest = &rest[index + NEEDLE.len()..];
+        let end = rest
+            .find(|c: char| c == '"' || c == '<' || c == '&' || c.is_whitespace())
+            .unwrap_or(rest.len());
+        let tag = &rest[..end];
+        if !tag.is_empty() && !tags.iter().any(|seen| seen == tag) {
+            tags.push(tag.to_string());
+        }
+        rest = &rest[end..];
+    }
+    tags
+}
+
+/// Picks the release tag for one plugin asset from a release feed (newest first):
+/// per-plugin tags `<id>-v<X.Y.Z>` (D344) win; a legacy repo-wide `v<X.Y.Z>` tag (the old
+/// releases carried every plugin's asset) is the fallback when the plugin has no tag of
+/// its own or the asset name is not a `atomic_router_provider_<id>.wasm` name.
+pub(crate) fn latest_tag_for_asset(asset: &str, tags: &[String]) -> Option<String> {
+    if let Some(id) = asset
+        .strip_prefix("atomic_router_provider_")
+        .and_then(|rest| rest.strip_suffix(".wasm"))
+    {
+        let prefix = format!("{id}-v");
+        for tag in tags {
+            if let Some(version) = tag.strip_prefix(&prefix)
+                && version.starts_with(|c: char| c.is_ascii_digit())
+            {
+                return Some(tag.clone());
+            }
+        }
+    }
+    tags.iter().find(|tag| tag.starts_with('v')).cloned()
 }
 
 /// Store-backed [`DependencyProvider`] for `call-plugin` (D148): reads the calling
@@ -1189,7 +1237,7 @@ impl Control {
             return Ok(format!("github:{org}/{repo}:{tag}:{asset}"));
         }
         let remaining = deadline.saturating_duration_since(Instant::now());
-        let tag = github_latest_tag(org, repo, remaining.max(Duration::from_millis(1)))
+        let tag = github_latest_tag(org, repo, asset, remaining.max(Duration::from_millis(1)))
             .await
             .map_err(|error| {
                 format!("could not resolve the latest release of {org}/{repo}: {error}")
@@ -1864,7 +1912,7 @@ impl Control {
             let latest = if remaining.is_zero() {
                 None
             } else {
-                github_latest_tag(org, repo, remaining).await.ok()
+                github_latest_tag(org, repo, asset, remaining).await.ok()
             };
             let (clause, example) = match latest {
                 Some(latest) if latest != tag => {
@@ -3406,5 +3454,45 @@ mod tools_descriptor_tests {
         plugin.descriptor_hash = naming::sha256_hex(b"not json at all");
         std::fs::write(module_dir.join("module.wasm"), b"changed").unwrap();
         assert!(!control.snapshot_valid(&plugin));
+    }
+
+    #[test]
+    fn atom_feed_tags_and_per_plugin_latest_selection() {
+        let feed = r#"<feed><entry><link rel="alternate" type="text/html" href="https://github.com/o/r/releases/tag/hirebase-v0.2.1"/></entry><entry><link rel="alternate" type="text/html" href="https://github.com/o/r/releases/tag/hirebase-v0.2.0"/></entry><entry><link href="https://github.com/o/r/releases/tag/exa-v0.1.0"/></entry><entry><link href="https://github.com/o/r/releases/tag/v0.2.0"/></entry></feed>"#;
+        let tags = atom_release_tags(feed);
+        assert_eq!(
+            tags,
+            vec!["hirebase-v0.2.1", "hirebase-v0.2.0", "exa-v0.1.0", "v0.2.0"]
+        );
+        // Per-plugin tags (D344) win for their own asset; a legacy repo-wide tag is the
+        // fallback only when the plugin has no tag of its own.
+        assert_eq!(
+            latest_tag_for_asset("atomic_router_provider_hirebase.wasm", &tags).as_deref(),
+            Some("hirebase-v0.2.1")
+        );
+        assert_eq!(
+            latest_tag_for_asset("atomic_router_provider_exa.wasm", &tags).as_deref(),
+            Some("exa-v0.1.0")
+        );
+        assert_eq!(
+            latest_tag_for_asset("atomic_router_provider_jobs.wasm", &tags).as_deref(),
+            Some("v0.2.0")
+        );
+        // Empty feed → no candidate; a non-provider asset name only gets a legacy tag.
+        assert_eq!(
+            latest_tag_for_asset("atomic_router_provider_exa.wasm", &[]),
+            None
+        );
+        assert_eq!(
+            latest_tag_for_asset("not-an-asset", &tags).as_deref(),
+            Some("v0.2.0")
+        );
+        assert_eq!(
+            latest_tag_for_asset(
+                "atomic_router_provider_exa.wasm",
+                &["exa-0.1.0".to_string()]
+            ),
+            None
+        );
     }
 }

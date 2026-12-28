@@ -28,7 +28,7 @@ The JSON Schema 2020-12 contract is `registry.schema.json` in the registry repo.
       "tags": ["chat", "embedding"],
       "version": "v0.2.0",
       "contract": "0.4.0",
-      "min_router_version": "0.6.0",
+      "min_router_version": "0.7.0",
       "asset": "atomic_router_provider_openrouter.wasm",
       "sha256": "279ee44a580a8bf60d2b8c48c8c2be395abf91a7353d746e054cda5551e8900c",
       "size_bytes": 503891,
@@ -48,7 +48,7 @@ The JSON Schema 2020-12 contract is `registry.schema.json` in the registry repo.
 | `homepage` | optional `https://` URL ≤ 256 |
 | `category` | optional `^[a-z0-9-]{1,32}$` |
 | `tags` | at most 8 × `^[a-z0-9-]{1,24}$` |
-| `version` | required release tag `^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$` |
+| `version` | required release tag `^(?:[a-z0-9][a-z0-9_]{0,31}-)?v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`: the per-plugin tag `<id>-v<X.Y.Z>` (D344, the prefix must equal `id`) or a legacy plain `vX.Y.Z`; the release whose asset is downloaded |
 | `contract` | required provider contract version `^\d+\.\d+\.\d+$` |
 | `min_router_version` | optional SemVer 2.0.0 |
 | `asset` | required `^atomic_router_provider_[a-z0-9_]+\.wasm$` |
@@ -67,22 +67,23 @@ update offers (`Plugin.update` carries `compatible` and `incompatibility`).
 The default `aimlapi/atomic-router-plugins` repository is the reference implementation
 (its `AGENTS.md` and `RELEASING.md` document the full checklist):
 
-1. Build the provider `.wasm` assets
-   (`atomic_router_provider_<id>.wasm`, one per crate) and publish them as GitHub
-   release assets under an exact immutable tag (`vX.Y.Z`), together with a
-   `SHA256SUMS`. Give each crate `[package.metadata.atomic-router]` (`display_name`,
-   `description`, `category`, `tags`, optional `dependencies` ids) and the workspace
-   `[workspace.metadata.atomic-router] contract = "0.4.0"`, `min_router_version = "0.6.0"`.
-2. Generate `registry.json` with `registry-gen --tag vX.Y.Z --wasm-dir <dir> --out
-   registry.json` (in the plugins repo): it reads `cargo metadata`, requires the
-   matching `atomic_router_provider_<id>.wasm`, derives `id`, and records the asset's
-   `sha256` and `size_bytes`. `registry-gen --validate registry.json` and
+1. Build a provider's `.wasm` asset (`atomic_router_provider_<id>.wasm`, one per crate)
+   and publish it as a GitHub release asset under that plugin's own immutable tag
+   `<id>-v<X.Y.Z>` (D344), together with a `SHA256SUMS`. Each crate owns its
+   `[package].version`, `[package.metadata.atomic-router]` (`display_name`, `description`,
+   `category`, `tags`, optional `dependencies` ids) and the workspace
+   `[workspace.metadata.atomic-router] contract = "0.4.0"`, `min_router_version = "0.7.0"`.
+2. Generate the entry with `registry-gen --plugin <id> --tag <id>-v<X.Y.Z> --wasm-dir
+   <dir> --out registry.json` (in the plugins repo): it reads `cargo metadata`, requires
+   the matching `atomic_router_provider_<id>.wasm`, derives `id`, sets `version` to
+   `<id>-v<crate version>`, merges the entry into the existing index and records the
+   asset's `sha256` and `size_bytes`. `registry-gen --validate registry.json` and
    `registry.schema.json` (JSON Schema 2020-12) check the same schema-1 rules the router
    enforces.
-3. Release-workflow order: upload the `.wasm` assets first (optional minisign
-   `SHA256SUMS.minisig`), then regenerate `registry.json` against the uploaded files,
-   assert every entry's `version`/`sha256`/`size_bytes`, and commit `registry.json` to
-   the default branch (`registry: vX.Y.Z`). Tags are immutable: an index committed earlier
+3. Release-workflow order: the tag `<id>-v<X.Y.Z>` builds only that plugin's wasm, uploads
+   the asset first (optional minisign `SHA256SUMS.minisig`), then updates that entry in
+   `registry.json` against the uploaded file, asserts its `version`/`sha256`/`size_bytes`,
+   and commits `registry.json` to the default branch (`registry: <tag>`). Tags are immutable: an index committed earlier
    keeps listing its tag, and the router reads `raw/HEAD/registry.json` (or a pinned
    `raw/<tag>/registry.json` via `ATOMIC_ROUTER_GITHUB_BASE_URL` in tests).
 4. CI in the registry repo: fmt, clippy, tests, wasm builds, `registry-gen --check`,
@@ -95,7 +96,8 @@ The default `aimlapi/atomic-router-plugins` repository is the reference implemen
   and `file:/abs/path.wasm` (also `file:///abs/path.wasm`,
   `file://localhost/abs/path.wasm`).
 - `https://github.com/<owner>/<repo>/releases/latest/download/<asset>` resolves
-  the latest release tag at install and pins it in `source_ref`.
+  the latest release tag that carries `<asset>` (its `<id>-v<X.Y.Z>` tag, else the newest
+  legacy `v<X.Y.Z>` tag in the repo `releases.atom` feed) and pins it in `source_ref`.
 - Aliases: `github:<owner>/<repo>:<tag>:<asset>` and `/abs/path.wasm`.
 - Registry installs: `registry:<plugin-id>` (the default registry,
   `[registries] default[0]`) or `registry:<owner>/<repo>:<plugin-id>`.

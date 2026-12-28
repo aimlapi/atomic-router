@@ -6,7 +6,7 @@
 //! and dependency-first update-all.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -28,7 +28,8 @@ use tokio::sync::watch;
 
 use crate::Control;
 use crate::plugins::{
-    github_base_url, github_fetch, github_latest_tag, github_status_message, now_ms, parse_source,
+    github_base_url, github_fetch, github_release_tags, github_status_message,
+    latest_tag_for_asset, now_ms, parse_source,
 };
 
 /// One registry-declared plugin candidate (plan §2.6 boundary shape; consumed from S1).
@@ -415,43 +416,75 @@ impl PluginUpdates {
             }
         }
 
-        // GitHub fallback: one `/releases/latest` redirect per distinct (org, repo) per
-        // check, cached in `plugin_source_tags` for non-manual checks.
-        let mut repos: BTreeSet<(String, String)> = BTreeSet::new();
-        for (_, org, repo, _) in &fallback {
-            repos.insert((org.clone(), repo.clone()));
+        // GitHub fallback: one `releases.atom` read per distinct (org, repo) per check —
+        // the feed lists every release, so each plugin asset picks its own tag (D344) —
+        // cached per (org, repo, asset) in `plugin_source_tags` for non-manual checks.
+        let mut repos: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        for (_, org, repo, asset) in &fallback {
+            let assets = repos.entry((org.clone(), repo.clone())).or_default();
+            if !assets.contains(asset) {
+                assets.push(asset.clone());
+            }
         }
-        let mut repo_results: HashMap<(String, String), Result<String, String>> = HashMap::new();
+        let mut asset_results: HashMap<(String, String, String), Result<String, String>> =
+            HashMap::new();
         let install_ms = control.host.config().install_ms.max(1);
-        for (org, repo) in repos {
-            let cached = control.db.get_plugin_source_tag(&org, &repo).ok().flatten();
-            let fresh = cached.as_ref().is_some_and(|tag| {
-                self.interval_s > 0
-                    && now.saturating_sub(tag.checked_at) < self.interval_s.saturating_mul(1000)
-            });
-            if !manual
-                && fresh
-                && let Some(tag) = cached
-            {
-                repo_results.insert((org, repo), Ok(tag.tag));
+        for ((org, repo), assets) in repos {
+            let mut stale = Vec::new();
+            for asset in &assets {
+                let cached = control
+                    .db
+                    .get_plugin_source_tag(&org, &repo, asset)
+                    .ok()
+                    .flatten();
+                let fresh = cached.as_ref().is_some_and(|tag| {
+                    self.interval_s > 0
+                        && now.saturating_sub(tag.checked_at) < self.interval_s.saturating_mul(1000)
+                });
+                match cached {
+                    Some(tag) if !manual && fresh => {
+                        asset_results
+                            .insert((org.clone(), repo.clone(), asset.clone()), Ok(tag.tag));
+                    }
+                    _ => stale.push(asset.clone()),
+                }
+            }
+            if stale.is_empty() {
                 continue;
             }
-            match github_latest_tag(&org, &repo, Duration::from_millis(install_ms)).await {
-                Ok(tag) => {
-                    if let Err(error) = control.db.upsert_plugin_source_tag(&org, &repo, &tag, now)
-                    {
-                        tracing::warn!(error = %error, "plugin source tag cache write failed");
+            match github_release_tags(&org, &repo, Duration::from_millis(install_ms)).await {
+                Ok(tags) => {
+                    for asset in stale {
+                        match latest_tag_for_asset(&asset, &tags) {
+                            Some(tag) => {
+                                if let Err(error) = control
+                                    .db
+                                    .upsert_plugin_source_tag(&org, &repo, &asset, &tag, now)
+                                {
+                                    tracing::warn!(error = %error, "plugin source tag cache write failed");
+                                }
+                                asset_results.insert((org.clone(), repo.clone(), asset), Ok(tag));
+                            }
+                            None => {
+                                let message = format!("no release for {asset} in {org}/{repo}");
+                                errors.push((check_error_kind("", &message), message.clone()));
+                                asset_results
+                                    .insert((org.clone(), repo.clone(), asset), Err(message));
+                            }
+                        }
                     }
-                    repo_results.insert((org, repo), Ok(tag));
                 }
                 Err(message) => {
-                    errors.push((check_error_kind("", &message), message.clone()));
-                    repo_results.insert((org, repo), Err(message));
+                    for asset in stale {
+                        errors.push((check_error_kind("", &message), message.clone()));
+                        asset_results
+                            .insert((org.clone(), repo.clone(), asset), Err(message.clone()));
+                    }
                 }
             }
         }
         for (plugin, org, repo, asset) in &fallback {
-            match repo_results.get(&(org.clone(), repo.clone())) {
+            match asset_results.get(&(org.clone(), repo.clone(), asset.clone())) {
                 Some(Ok(tag)) => {
                     if let Some(mut row) = github_row(plugin, org, repo, asset, tag, now) {
                         // S4: pin the candidate bytes: hash the downloaded asset at check

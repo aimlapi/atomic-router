@@ -2448,8 +2448,8 @@ mod tests {
         let db = Db::open(&path).expect("open migrated");
         // 0005 analytics + 0006 timeout_ms + 0007 registries + 0008 plugin_updates
         // + 0009 oauth + 0010 descriptor_snapshot + 0011 fts_meta
-        // (D248, D251, D261, D265, D271, D268, D298).
-        assert_eq!(db.user_version().unwrap(), 11);
+        // + 0012 plugin_source_tags asset (D248, D251, D261, D265, D271, D268, D298, D344).
+        assert_eq!(db.user_version().unwrap(), 12);
         let base = 1_798_243_200_000i64;
 
         let requests = run(&db, &{

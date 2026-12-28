@@ -57,14 +57,29 @@ pub fn current_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
-/// Parses a release tag (`v0.4.0` or `0.4.0`) into a semver version. `None` for
-/// non-semver tags (ignored when choosing a release).
+/// Parses a release tag into a semver version: `v0.4.0`, `0.4.0` or a per-plugin tag
+/// `<plugin-id>-v0.4.0` (e.g. `exa-v0.1.0`, D344). `None` for non-semver tags (ignored
+/// when choosing a release).
 pub fn parse_tag_version(tag: &str) -> Option<Version> {
     let trimmed = tag.trim();
     if trimmed.is_empty() || trimmed != tag {
         return None;
     }
-    let stripped = trimmed.strip_prefix('v').unwrap_or(trimmed);
+    let stripped = match trimmed.strip_prefix('v') {
+        Some(rest) => rest,
+        None => match trimmed.split_once("-v") {
+            Some((prefix, rest))
+                if !prefix.is_empty()
+                    && prefix
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') =>
+            {
+                rest
+            }
+            _ if trimmed.starts_with(|c: char| c.is_ascii_digit()) => trimmed,
+            _ => return None,
+        },
+    };
     if stripped.is_empty() || stripped.starts_with('v') {
         return None;
     }
@@ -73,7 +88,7 @@ pub fn parse_tag_version(tag: &str) -> Option<Version> {
 
 /// `true` when `candidate_tag` is a valid semver release newer than `current_version`.
 pub fn is_newer_version(current_version: &str, candidate_tag: &str) -> bool {
-    let Some(current) = Version::parse(current_version.trim_start_matches('v')).ok() else {
+    let Some(current) = parse_tag_version(current_version) else {
         return false;
     };
     parse_tag_version(candidate_tag)
@@ -794,6 +809,23 @@ mod tests {
         assert!(parse_tag_version("vv1.0.0").is_none());
         assert!(parse_tag_version(" v1.0.0").is_none());
         assert!(parse_tag_version("").is_none());
+        // Per-plugin release tags (<id>-vX.Y.Z, D344).
+        assert_eq!(
+            parse_tag_version("exa-v0.1.0").unwrap().to_string(),
+            "0.1.0"
+        );
+        assert_eq!(
+            parse_tag_version("atomic_mail_agentic-v1.2.3-rc.1")
+                .unwrap()
+                .to_string(),
+            "1.2.3-rc.1"
+        );
+        assert!(parse_tag_version("exa-0.1.0").is_none());
+        assert!(parse_tag_version("-v0.1.0").is_none());
+        assert!(parse_tag_version("Exa-v0.1.0").is_none());
+        assert!(parse_tag_version("exa-v0.1").is_none());
+        assert!(is_newer_version("exa-v0.1.0", "exa-v0.2.0"));
+        assert!(!is_newer_version("exa-v0.2.0", "exa-v0.2.0"));
         assert!(is_newer_version("0.3.1", "v0.4.0"));
         assert!(!is_newer_version("0.3.1", "v0.3.1"));
         assert!(!is_newer_version("0.3.1", "v0.3.0"));

@@ -79,6 +79,7 @@ fn server() -> &'static (String, Arc<ServerState>) {
                 get(github_asset),
             )
             .route("/{org}/{repo}/releases/latest", get(github_latest))
+            .route("/{org}/{repo}/releases.atom", get(github_atom))
             .route("/{org}/{repo}/releases/tag/{tag}", get(github_tag_page))
             .with_state(state.clone());
         let std_listener =
@@ -543,6 +544,31 @@ async fn github_latest(
             axum::http::header::LOCATION,
             format!("/{org}/{repo}/releases/tag/{tag}"),
         )],
+    )
+        .into_response()
+}
+
+async fn github_atom(
+    State(state): State<Arc<ServerState>>,
+    AxumPath((org, repo)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let auth = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    state.github_auth.lock().unwrap().push(auth);
+    let tag = state.github_latest_tag.lock().unwrap().clone();
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><id>tag:github.com,2008:Repository/1/{tag}</id><link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/{org}/{repo}/releases/tag/{tag}\"/><title>{tag}</title></entry></feed>"
+    );
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/atom+xml; charset=utf-8",
+        )],
+        body,
     )
         .into_response()
 }

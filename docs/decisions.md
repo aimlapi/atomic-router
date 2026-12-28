@@ -197,6 +197,8 @@ Rules:
 - [D263](decisions/09-plugins.md#d263-plugin-install-source-grammar-release-asset-url-and-file-primary-githubabsolute-path-aliases) — Plugin install source grammar: release asset URL and `file:` primary; `github:`/absolute-path aliases
 - [D265](decisions/09-plugins.md#d265-plugin-auto-updates-registry-first-candidates-compatibility-gate-manual-apply-sqlite-state) — Plugin auto-updates: registry-first candidates, compatibility gate, manual apply, SQLite state
 - [D273](decisions/09-plugins.md#d273-atomic-mail-agentic-plugin-and-the-contract-040-rebuild-of-all-plugins) — `atomic-mail-agentic` plugin and the contract 0.4.0 rebuild of all plugins
+- [D344](decisions/09-plugins.md#d344-per-plugin-release-tags-id-vxyz-router-accepts-prefixed-version-tags-and-resolves-the-latest-release-per-asset) — Per-plugin release tags `<id>-v<X.Y.Z>`; router accepts prefixed version tags and resolves the latest release per asset
+- [D345](decisions/09-plugins.md#d345-exa-plugin-exa--six-opaque-search-tools-plus-the-exa-skill) — Exa plugin (`exa`) — six opaque search tools plus the `exa` skill
 
 ## Plugin dependencies, tool naming, and dynamic catalogs
 

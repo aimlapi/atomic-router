@@ -56,6 +56,7 @@ mod mock {
             let state = Arc::new(Mutex::new(MockState::default()));
             let app: Router = Router::new()
                 .route("/{org}/{repo}/releases/latest", get(latest))
+                .route("/{org}/{repo}/releases.atom", get(atom))
                 .route("/{org}/{repo}/releases/tag/{tag}", get(tag_page))
                 .route(
                     "/{org}/{repo}/releases/download/{tag}/{asset}",
@@ -171,6 +172,35 @@ mod mock {
                 axum::http::header::LOCATION,
                 format!("/{org}/{repo}/releases/tag/{tag}"),
             )],
+        )
+            .into_response()
+    }
+
+    /// The per-plugin latest-tag lookup reads the repo's `releases.atom` feed.
+    async fn atom(
+        AxumState(state): AxumState<Arc<Mutex<MockState>>>,
+        AxumPath((org, repo)): AxumPath<(String, String)>,
+    ) -> Response {
+        let mut guard = state.lock().unwrap();
+        *guard
+            .latest_hits
+            .entry((org.clone(), repo.clone()))
+            .or_default() += 1;
+        let tag = guard
+            .latest
+            .get(&(org.clone(), repo.clone()))
+            .cloned()
+            .unwrap_or_else(|| "v1".to_string());
+        let body = format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/{org}/{repo}/releases/tag/{tag}\"/><title>{tag}</title></entry></feed>"
+        );
+        (
+            StatusCode::OK,
+            [(
+                axum::http::header::CONTENT_TYPE,
+                "application/atom+xml; charset=utf-8",
+            )],
+            body,
         )
             .into_response()
     }

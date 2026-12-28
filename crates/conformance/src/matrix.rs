@@ -1942,6 +1942,73 @@ async fn path_stub(
         // monid simple reads (`/v1/discover/endpoints`, `/v1/wallet/balance`, ...).
         return axum::Json(json!({})).into_response();
     }
+    if path == "search" {
+        // exa search: results + costDollars (reported as measures.usd).
+        return axum::Json(json!({
+            "requestId": "conformance",
+            "results": [{
+                "title": "Conformance",
+                "url": "https://stub.invalid/conformance",
+                "id": "https://stub.invalid/conformance",
+                "publishedDate": "2026-01-01T00:00:00.000Z"
+            }],
+            "costDollars": {"total": 0.007}
+        }))
+        .into_response();
+    }
+    if path == "answer" {
+        return axum::Json(json!({
+            "requestId": "conformance",
+            "answer": "conformance",
+            "citations": [{"title": "Conformance", "url": "https://stub.invalid/conformance"}],
+            "costDollars": {"total": 0.005}
+        }))
+        .into_response();
+    }
+    if path == "contents" {
+        return axum::Json(json!({
+            "requestId": "conformance",
+            "results": [{
+                "title": "Conformance",
+                "url": "https://stub.invalid/conformance",
+                "text": "conformance"
+            }],
+            "statuses": [{"id": "https://stub.invalid/conformance", "status": "success"}],
+            "costDollars": {"total": 0.001}
+        }))
+        .into_response();
+    }
+    if path == "findSimilar" {
+        return axum::Json(json!({
+            "requestId": "conformance",
+            "results": [{"title": "Conformance", "url": "https://stub.invalid/conformance"}],
+            "costDollars": {"total": 0.004}
+        }))
+        .into_response();
+    }
+    if path == "agent/runs" || path.starts_with("agent/runs/") {
+        // exa agent: a terminal run object.
+        return axum::Json(json!({
+            "id": "agent_run_conformance",
+            "object": "agent_run",
+            "status": "completed",
+            "stopReason": "schema_satisfied",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "completedAt": "2026-01-01T00:00:01Z",
+            "request": {"query": "conformance"},
+            "error": null,
+            "output": {"text": "conformance", "structured": null, "grounding": []},
+            "usage": {"agentComputeUnits": 0, "searches": 1, "emails": 0, "phoneNumbers": 0},
+            "costDollars": {
+                "total": 0.012,
+                "agentCompute": 0,
+                "search": 0.012,
+                "emails": 0,
+                "phoneNumbers": 0
+            }
+        }))
+        .into_response();
+    }
     if let Some(rest) = path.strip_prefix("videos/") {
         // openrouter video lookup (`or_video_get`) and media video poll.
         if rest.ends_with("/content") {

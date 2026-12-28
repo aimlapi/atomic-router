@@ -91,10 +91,26 @@ fn string_field(
     }
 }
 
-fn is_version_tag(text: &str) -> bool {
-    let Some(rest) = text.strip_prefix('v') else {
+/// Splits a registry release tag into `(plugin id prefix, version after the v)`:
+/// `<id>-vX.Y.Z` has a prefix (the per-plugin releases, D344); a legacy plain `vX.Y.Z`
+/// has none.
+fn tag_parts(text: &str) -> Option<(Option<&str>, &str)> {
+    if let Some(rest) = text.strip_prefix('v') {
+        return Some((None, rest));
+    }
+    let (prefix, rest) = text.split_once("-v")?;
+    Some((Some(prefix), rest))
+}
+
+fn is_version_tag(text: &str, id: &str) -> bool {
+    let Some((prefix, rest)) = tag_parts(text) else {
         return false;
     };
+    if let Some(prefix) = prefix
+        && prefix != id
+    {
+        return false;
+    }
     let (core, pre) = match rest.split_once('-') {
         Some((core, pre)) => (core, Some(pre)),
         None => (rest, None),
@@ -309,9 +325,9 @@ impl RegistryIndex {
                 Some(_) => return Err(format!("{path}.tags must be an array")),
             };
             let version = required_string(obj, "version", &format!("{path}.version"))?;
-            if !is_version_tag(&version) {
+            if !is_version_tag(&version, &id) {
                 return Err(format!(
-                    "{path}.version must be a release tag like v1.2.3, got {version:?}"
+                    "{path}.version must be a release tag {id}-v1.2.3 (or a legacy v1.2.3), got {version:?}"
                 ));
             }
             let contract = required_string(obj, "contract", &format!("{path}.contract"))?;
@@ -459,7 +475,21 @@ fn installed_key(row: &RegistryRow, entry: &RegistryPlugin) -> String {
 
 fn parse_installed_version(version: Option<&str>) -> Option<semver::Version> {
     let version = version?.trim();
-    let stripped = version.strip_prefix('v').unwrap_or(version);
+    // `<id>-vX.Y.Z` (per-plugin release tag, D344) or a legacy `vX.Y.Z` / `X.Y.Z` version.
+    let stripped = match version.strip_prefix('v') {
+        Some(rest) => rest,
+        None => match version.split_once("-v") {
+            Some((prefix, rest))
+                if !prefix.is_empty()
+                    && prefix
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_') =>
+            {
+                rest
+            }
+            _ => version,
+        },
+    };
     semver::Version::parse(stripped).ok()
 }
 
@@ -1193,6 +1223,46 @@ mod tests {
         let mut dep = valid_index();
         dep["plugins"][0]["dependencies"] = json!(["jobs"]);
         assert!(parse_err(&dep).contains("unknown plugin id \"jobs\""));
+    }
+
+    #[test]
+    fn per_plugin_tag_versions_parse_and_match_the_plugin_id() {
+        let mut index = valid_index();
+        index["plugins"][0]["version"] = json!("openrouter-v0.2.0");
+        index["plugins"][0]["min_router_version"] = json!("0.7.0");
+        let parsed = parse_ok(&index);
+        assert_eq!(parsed.plugins[0].version, "openrouter-v0.2.0");
+        assert_eq!(
+            parse_installed_version(Some("openrouter-v0.2.0"))
+                .unwrap()
+                .to_string(),
+            "0.2.0"
+        );
+
+        // The prefix must be this entry's plugin id.
+        let mut mismatched = valid_index();
+        mismatched["plugins"][0]["version"] = json!("fal-v0.2.0");
+        let error = parse_err(&mismatched);
+        assert!(
+            error.contains(".version must be a release tag openrouter-v1.2.3"),
+            "{error:?}"
+        );
+
+        // Legacy plain vX.Y.Z tags still parse; garbage still does not.
+        assert!(parse_ok(&valid_index()).plugins[0].version == "v0.1.0");
+        assert_eq!(
+            parse_installed_version(Some("v0.2.0-rc.1"))
+                .unwrap()
+                .to_string(),
+            "0.2.0-rc.1"
+        );
+        assert_eq!(
+            parse_installed_version(Some("0.2.0")).unwrap().to_string(),
+            "0.2.0"
+        );
+        assert!(parse_installed_version(Some("openrouter-0.2.0")).is_none());
+        assert!(parse_installed_version(None).is_none());
+        assert!(parse_installed_version(Some("not a version")).is_none());
     }
 
     #[test]

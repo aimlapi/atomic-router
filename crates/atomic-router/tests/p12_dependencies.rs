@@ -216,6 +216,7 @@ impl Stub {
                 get(asset_handler),
             )
             .route("/{org}/{repo}/releases/latest", get(latest_handler))
+            .route("/{org}/{repo}/releases.atom", get(atom_handler))
             .route("/{org}/{repo}/releases/tag/{tag}", get(tag_handler))
             .route("/install", get(|| async { Json(json!({})) }))
             .fallback(fallback_handler)
@@ -310,6 +311,35 @@ async fn latest_handler(
         .cloned()
         .unwrap_or_else(|| "v1".to_string());
     Redirect::to(&format!("/{org}/{repo}/releases/tag/{tag}")).into_response()
+}
+
+/// The repo's `releases.atom` feed: one release for the per-repo latest tag (the
+/// per-plugin lookup reads this feed).
+async fn atom_handler(
+    State(state): State<Arc<StubState>>,
+    AxPath((org, repo)): AxPath<(String, String)>,
+) -> Response {
+    let repo_path = format!("{org}/{repo}");
+    state.latest_hits.lock().unwrap().push(repo_path.clone());
+    let tag = state
+        .latest
+        .lock()
+        .unwrap()
+        .get(&repo_path)
+        .cloned()
+        .unwrap_or_else(|| "v1".to_string());
+    let body = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><feed xmlns=\"http://www.w3.org/2005/Atom\"><entry><link rel=\"alternate\" type=\"text/html\" href=\"https://github.com/{org}/{repo}/releases/tag/{tag}\"/><title>{tag}</title></entry></feed>"
+    );
+    (
+        StatusCode::OK,
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "application/atom+xml; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
 }
 
 async fn tag_handler(AxPath((org, repo, tag)): AxPath<(String, String, String)>) -> Response {
