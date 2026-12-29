@@ -244,7 +244,8 @@ handling and security: `usage.md#17-oauth-connections`, `spec/provider-contract.
   providers depend on the plugins repo ids, e.g.
   `github:aimlapi/atomic-router-plugins:atomic_router_provider_hirebase.wasm` (`jobs`).
 - Install resolves missing dependencies recursively (key form: same repo → the dependent's
-  tag, else that repository's latest release via `/releases/latest`) and installs them
+  tag only when it is a legacy repo-wide `vX.Y.Z` tag; otherwise the dependency's own
+  per-plugin tag from the repository's `releases.atom` feed — D346, D344) and installs them
   first; if one fails the
   dependent is rolled back with `install_failed` (`details.stage = "dependency"`,
   `details.dependency`) while already-installed dependencies stay. A missing `local:<stem>`

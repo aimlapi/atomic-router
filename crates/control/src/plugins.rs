@@ -1233,6 +1233,11 @@ impl Control {
         } = dependent
             && dep_org == org
             && dep_repo == repo
+            // D344: only a legacy repo-wide `vX.Y.Z` release carries every plugin's
+            // asset. A per-plugin tag (`<id>-vX.Y.Z`) carries one plugin's asset, so a
+            // dependency in the same repository resolves its own tag from the feed
+            // instead of reusing the dependent's tag.
+            && tag.starts_with('v')
         {
             return Ok(format!("github:{org}/{repo}:{tag}:{asset}"));
         }

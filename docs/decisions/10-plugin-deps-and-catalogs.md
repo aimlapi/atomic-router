@@ -255,7 +255,7 @@ reports `null` for empty rules; config validation for `merge_max`, `sync_ms`,
 
 ---
 
-### D148. Plugin dependencies: `descriptor.dependencies`, the `call-plugin` host import, resolution, attribution and the uninstall guard
+### D148. Plugin dependencies: `descriptor.dependencies`, the `call-plugin` host import, resolution, attribution and the uninstall guard *(same-repo dependency tag for per-plugin tags superseded by D346)*
 
 *2026-12-24*
 

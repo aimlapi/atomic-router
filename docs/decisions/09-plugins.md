@@ -938,3 +938,36 @@ which tool to pick and what each costs.
 **Tests.** 25 provider unit tests (descriptor, settings, request mapping, error mapping
 `costDollars.total` → `measures.usd`, pending→terminal run reads); conformance kit on
 the built wasm (describe/contract/descriptor/sync/install/opaque_tool_call ok).
+
+---
+
+### D346. Dependency tag resolution with per-plugin tags: the same-repo shortcut applies only to legacy repo-wide `vX.Y.Z` tags
+
+*2026-12-29*
+
+**Decision.** In `resolve_dependency_source` (`crates/control/src/plugins.rs`) a key-form
+dependency `github:<org>/<repo>:<asset>` uses the dependent's own release tag only when
+that tag is a legacy repo-wide `vX.Y.Z` release (starts with `v`). When the dependent is
+installed from a per-plugin tag (`<id>-v<X.Y.Z>`, D344), the dependency resolves its own
+tag from the repo's `releases.atom` feed (`github_latest_tag` → `latest_tag_for_asset`) —
+the same path already used for another repository. This supersedes the "same repo → the
+dependent's tag" parenthetical of D148 for per-plugin tags.
+
+**Why.** Per-plugin releases (D344) carry one plugin's asset per release. Installing
+`registry:jobs` (`github:aimlapi/atomic-router-plugins:jobs-v0.3.0:atomic_router_provider_jobs.wasm`)
+resolved its `anyapi` / `apollo` dependencies to the dependent's tag →
+`releases/download/jobs-v0.3.0/atomic_router_provider_anyapi.wasm` 404 → `install_failed`
+(stage `dependency`); the dependencies only installed when fetched first by their own
+`registry:anyapi` / `registry:apollo` entries. Legacy repo-wide `v0.2.0` releases carried
+every asset, so the shortcut stays valid for those tags.
+
+**Cost.** One `releases.atom` read per repo per install closure when a same-repo
+dependency comes from a per-plugin tag. `docs/plugins.md`, `spec/provider-contract.md`
+and Q81 wording updated to the new rule.
+
+**Refs.** `crates/control/src/plugins.rs` (`resolve_dependency_source`),
+`crates/atomic-router/tests/p12_dependencies.rs`, D148, D344.
+
+**Tests.** `p12_dependencies::p12_install_resolution_pinned_key_latest_installed` — new
+per-plugin-tag case: dependent tag `caller-v7` → the dependency installs at the feed tag
+(`v1`) and the atom read is recorded; the legacy `v7` case still reuses the dependent tag.

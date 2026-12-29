@@ -573,6 +573,31 @@ async fn p12_install_resolution_pinned_key_latest_installed() {
         hit.0 == "acme" && hit.1 == "deps" && hit.2 == "v7" && hit.3 == asset_of(&keyed)
     }));
 
+    // Per-plugin tag on the dependent (`caller-v7`, not a legacy `vX.Y.Z`): the
+    // dependency must not reuse the dependent's tag — per-plugin releases carry one
+    // plugin's asset (D344), so it resolves its own tag from the repo's releases.atom.
+    let per_plugin = dep_id("github:acme/deps:", "perplug");
+    stub.set_asset(&asset_of(&per_plugin), dep_bytes.clone());
+    let per_plugin_caller = patch_dependency(&caller, &per_plugin);
+    stub.set_asset("caller_per_plugin.wasm", per_plugin_caller.clone());
+    let hits_before = stub.latest_hits().len();
+    let (status, body) = install(
+        &h,
+        "github:acme/deps:caller-v7:caller_per_plugin.wasm",
+        caller_settings(&stub),
+    )
+    .await;
+    assert_eq!(status, 200, "per-plugin tag install: {body}");
+    let dep = wait_for_plugin(&h, &format!("github:acme/deps:{}", asset_of(&per_plugin))).await;
+    assert_eq!(
+        dep["id"],
+        format!("github:acme/deps:v1:{}", asset_of(&per_plugin))
+    );
+    assert!(
+        stub.latest_hits().len() > hits_before,
+        "per-plugin dependent tag: the dependency resolves its own tag from releases.atom"
+    );
+
     // Key form, different repository -> `/releases/latest` redirect tag.
     let (status, body) = install_local(
         &h,

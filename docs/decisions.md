@@ -199,13 +199,14 @@ Rules:
 - [D273](decisions/09-plugins.md#d273-atomic-mail-agentic-plugin-and-the-contract-040-rebuild-of-all-plugins) — `atomic-mail-agentic` plugin and the contract 0.4.0 rebuild of all plugins
 - [D344](decisions/09-plugins.md#d344-per-plugin-release-tags-id-vxyz-router-accepts-prefixed-version-tags-and-resolves-the-latest-release-per-asset) — Per-plugin release tags `<id>-v<X.Y.Z>`; router accepts prefixed version tags and resolves the latest release per asset
 - [D345](decisions/09-plugins.md#d345-exa-plugin-exa--six-opaque-search-tools-plus-the-exa-skill) — Exa plugin (`exa`) — six opaque search tools plus the `exa` skill
+- [D346](decisions/09-plugins.md#d346-dependency-tag-resolution-with-per-plugin-tags-the-same-repo-shortcut-applies-only-to-legacy-repo-wide-vxyz-tags) — Dependency tag resolution with per-plugin tags: the same-repo shortcut applies only to legacy repo-wide `vX.Y.Z` tags
 
 ## Plugin dependencies, tool naming, and dynamic catalogs
 
 - [D137](decisions/10-plugin-deps-and-catalogs.md#d137-mcp-tool-and-skill-name-resolution-short-names-and-uris) — MCP tool and skill name resolution (short names and URIs)
 - [D138](decisions/10-plugin-deps-and-catalogs.md#d138-opaque-tool-authoring-example-name-rule-and-conformance-verdict) — Opaque-tool authoring example, name rule and conformance verdict
 - [D147](decisions/10-plugin-deps-and-catalogs.md#d147-provider-contract-020-dynamic-catalogs-sync-catalog_ttl_s-raised-caps-unknown-prices-and-the-merge-cap-supersedes-d119) — Provider contract 0.2.0: dynamic catalogs (`sync`, `catalog_ttl_s`), raised caps, unknown prices and the merge cap (supersedes D119)
-- [D148](decisions/10-plugin-deps-and-catalogs.md#d148-plugin-dependencies-descriptordependencies-the-call-plugin-host-import-resolution-attribution-and-the-uninstall-guard) — Plugin dependencies: `descriptor.dependencies`, the `call-plugin` host import, resolution, attribution and the uninstall guard
+- [D148](decisions/10-plugin-deps-and-catalogs.md#d148-plugin-dependencies-descriptordependencies-the-call-plugin-host-import-resolution-attribution-and-the-uninstall-guard-same-repo-dependency-tag-for-per-plugin-tags-superseded-by-d346) — Plugin dependencies: `descriptor.dependencies`, the `call-plugin` host import, resolution, attribution and the uninstall guard — *status: same-repo dependency tag for per-plugin tags superseded by D346*
 - [D160](decisions/10-plugin-deps-and-catalogs.md#d160-call-plugin-host-details-and-nested-attempt-attribution-stream-3-of-d148) — `call-plugin` host details and nested attempt attribution (Stream 3 of D148)
 - [D161](decisions/10-plugin-deps-and-catalogs.md#d161-dependency-install-resolution-cycle-validation-and-boot-repair-stream-3) — Dependency install resolution, cycle validation and boot repair (Stream 3)
 - [D162](decisions/10-plugin-deps-and-catalogs.md#d162-remove-guard-admin-args-conformance-dependency-map-and-fixtures-stream-3) — Remove guard, admin args, conformance dependency map and fixtures (Stream 3)
