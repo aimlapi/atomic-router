@@ -282,8 +282,9 @@ world provider-world {
 
 - **`descriptor.dependencies: list<string>`** (static, ≤ 16, unique): each entry is
   `github:<org>/<repo>:<tag>:<asset>` (pinned plugin id), `github:<org>/<repo>:<asset>`
-  (plugin key; resolved at install time — same repo as the dependent → the dependent's
-  tag, else the repository's latest release tag via the `/releases/latest` redirect), or
+  (plugin key; resolved at install time — same repo as the dependent AND a legacy
+  repo-wide `vX.Y.Z` dependent tag → the dependent's tag, otherwise the dependency's own
+  latest tag from the repository's `releases.atom` feed, D344/D346), or
   `local:<stem>` (must already be installed). The moved providers declare their
   dependencies on the plugins repo, e.g. `jobs` →
   `github:aimlapi/atomic-router-plugins:atomic_router_provider_hirebase.wasm`,
