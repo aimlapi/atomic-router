@@ -764,3 +764,36 @@ size/time caps, issuer/resource validation).
 
 **Tests.** `p29_oauth` flow + token injection; descriptor validation unit;
 conformance contract check; 0.3.0 wasm incompatible message.
+
+
+---
+
+### D348. `http-stream`: a streaming host HTTP response; provider-aimlapi chat streams incrementally
+
+*2026-12-30*
+
+**Decision.** Add the `http-stream` interface to the provider WIT package (same contract
+`atomic-router:provider@0.4.0`, additive): `open(request: http-request) -> result<tuple<http-stream-head, http-stream-handle>, string>`,
+`http-stream-head {status, headers}`, `http-stream-handle { next: async func() -> result<option<list<u8>>, string>; close: func(); }`.
+The host (`crates/provider-host`) implements `open` (same allowlist and redirect rules as
+`http-fetch`) plus a `next` fed by a task reading the reqwest response body chunk by
+chunk. `provider-aimlapi` chat with `stream:true` opens an `http-stream` and writes each
+completed SSE event into the returned WIT stream as it arrives (incremental
+`StreamParser`); the non-stream path keeps `http-fetch`. Existing plugins are unchanged
+(they import only `host-api@0.4.0`), so no contract bump or plugin releases.
+
+**Why.** `http-fetch` returns the whole body (`list<u8>`), so provider-aimlapi read the
+entire SSE response before parsing it and the router replayed all chat events at once:
+measured direct aimlapi streaming delivered 13 chunks from 1.29 s to 1.71 s while through
+the router 25 lines arrived together at 2.19 s (`first == total`); non-streaming was equal
+(2.09 vs 2.20 s). The lag was buffering, not per-request work.
+
+**Cost.** A new interface in the WIT world and linker; the host holds one mpsc receiver per
+open stream; provider-aimlapi's SSE parsing is incremental (the tests keep `stream_events`
+as a cfg(test) wrapper over the parser).
+
+**Refs.** `wit/provider.wit`, `crates/provider-host/src/{bindings,host_api,invoke}.rs`,
+`crates/provider-aimlapi/src/lib.rs`, D85, D248.
+
+**Tests.** provider-aimlapi lib tests (104), provider-host lib tests; conformance on the
+provider-aimlapi wasm (`chat_stream: 3 events, first in 10 ms`) and on an old plugin (exa).

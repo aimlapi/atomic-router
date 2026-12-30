@@ -48,6 +48,8 @@ interface host-api {
 
   get-setting: func(name: string) -> option<string>;
   http-fetch: func(request: http-request) -> result<http-response, string>;
+  // http-stream: open(request) -> (http-stream-head, http-stream-handle { next: async -> option<list<u8>>, close })
+  // (D348) a response body read chunk by chunk; additive, same contract 0.4.0.
   ws-connect: func(url: string, headers: list<tuple<string, string>>) -> result<ws-handle, string>;
   call-plugin: async func(call: plugin-call) -> result<call-result, provider-error>;
   log: func(level: log-level, message: string);

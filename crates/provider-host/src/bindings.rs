@@ -12,12 +12,22 @@ pub struct WsHandle {
     >,
 }
 
+/// Host-side state of one `http-stream-handle` resource: an mpsc receiver fed by a task
+/// that reads the still-open reqwest response body chunk by chunk.
+pub type HttpStreamReceiver =
+    std::sync::Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Result<Vec<u8>, String>>>>;
+
+pub struct HttpStreamHandle {
+    pub receiver: HttpStreamReceiver,
+}
+
 bindgen!({
     path: "../../wit",
     world: "provider-world",
     with: {
         "wasi": wasmtime_wasi::p3::bindings,
         "atomic-router:provider/host-api@0.4.0.ws-handle": WsHandle,
+        "atomic-router:provider/http-stream@0.4.0.http-stream-handle": HttpStreamHandle,
     },
     imports: { default: async },
     exports: { default: async | store },

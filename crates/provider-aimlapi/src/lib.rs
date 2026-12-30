@@ -47,6 +47,7 @@ use std::collections::BTreeMap;
 use base64::Engine as _;
 
 use atomic_router_provider_sdk::atomic_router::provider::host_api;
+use atomic_router_provider_sdk::atomic_router::provider::http_stream;
 use atomic_router_provider_sdk::atomic_router::provider::types::*;
 use serde_json::{Map, Value, json};
 
@@ -574,14 +575,14 @@ fn truncate(text: &str, max_chars: usize) -> String {
 // Upstream request mapping
 // ---------------------------------------------------------------------------------------
 
-fn http_request(
+fn build_http_request(
     method: &str,
     url: &str,
     api_key: &str,
     accept: &str,
     content_type: Option<&str>,
     body: Option<&[u8]>,
-) -> Result<host_api::HttpResponse, ProviderError> {
+) -> host_api::HttpRequest {
     let mut headers = Vec::new();
     if !api_key.is_empty() {
         headers.push(("authorization".to_string(), format!("Bearer {api_key}")));
@@ -590,12 +591,23 @@ fn http_request(
     if let Some(content_type) = content_type {
         headers.push(("content-type".to_string(), content_type.to_string()));
     }
-    let request = host_api::HttpRequest {
+    host_api::HttpRequest {
         method: method.to_string(),
         url: url.to_string(),
         headers,
         body: body.map(<[u8]>::to_vec),
-    };
+    }
+}
+
+fn http_request(
+    method: &str,
+    url: &str,
+    api_key: &str,
+    accept: &str,
+    content_type: Option<&str>,
+    body: Option<&[u8]>,
+) -> Result<host_api::HttpResponse, ProviderError> {
+    let request = build_http_request(method, url, api_key, accept, content_type, body);
     host_api::http_fetch(&request).map_err(|error| provider_error(502, "upstream_error", error))
 }
 
@@ -1605,99 +1617,174 @@ fn consume_completion_as_stream(value: &Value, state: &mut StreamState) {
     }
 }
 
+#[cfg(test)]
 fn stream_events(body: &[u8]) -> Vec<Vec<u8>> {
-    let text = String::from_utf8_lossy(body);
-    let mut state = StreamState::default();
-    let mut data_lines: Vec<String> = Vec::new();
-    for raw_line in text.split('\n') {
-        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        if line.is_empty() {
-            if !data_lines.is_empty() {
-                let payload = data_lines.join("\n");
-                data_lines.clear();
-                dispatch_stream_data(&payload, &mut state);
-                if state.done {
-                    break;
-                }
-            }
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix("data:") {
-            data_lines.push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
-        }
-    }
-    if !state.done && !data_lines.is_empty() {
-        let payload = data_lines.join("\n");
-        dispatch_stream_data(&payload, &mut state);
-    }
-    if !state.saw_data && !state.done {
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            state.stream_error = Some((
-                "upstream_error".to_string(),
-                "upstream returned an empty stream".to_string(),
-            ));
-        } else {
-            match serde_json::from_str::<Value>(trimmed) {
-                Ok(value)
-                    if value.get("error").is_some_and(|error| !error.is_null())
-                        && value.get("choices").is_none() =>
-                {
-                    state.stream_error = Some(extract_error(&value));
-                }
-                Ok(value) if value.get("choices").is_some() => {
-                    consume_completion_as_stream(&value, &mut state);
-                }
-                Ok(_) => {
-                    state.stream_error = Some((
-                        "upstream_error".to_string(),
-                        "upstream returned a non-SSE stream".to_string(),
-                    ));
-                }
-                Err(_) => {
-                    state.stream_error = Some((
-                        "upstream_error".to_string(),
-                        "upstream returned a non-SSE stream".to_string(),
-                    ));
-                }
-            }
-        }
-    }
-    if let Some(usage) = state.usage.take() {
-        let mut usage_object = match usage {
-            Value::Object(object) => object,
-            _ => Map::new(),
-        };
-        usage_object.insert(
-            "schema".to_string(),
-            Value::String(CHAT_EVENT_SCHEMA.to_string()),
-        );
-        usage_object.insert("type".to_string(), Value::String("usage".to_string()));
-        push_event(&mut state, Value::Object(usage_object));
-    }
-    let finish = if let Some((code, message)) = state.stream_error.take() {
-        json!({
-            "schema": CHAT_EVENT_SCHEMA,
-            "type": "finish",
-            "reason": "error",
-            "error": {"code": code, "message": message},
-        })
-    } else {
-        let reason = normalized_finish_reason(state.finish_reason.as_deref(), state.had_tool_calls);
-        json!({
-            "schema": CHAT_EVENT_SCHEMA,
-            "type": "finish",
-            "reason": reason,
-        })
-    };
-    push_event(&mut state, finish);
-    state.items
+    let mut parser = StreamParser::new();
+    let mut items = parser.feed(body);
+    items.extend(parser.finish());
+    items
 }
 
-fn spawn_stream(items: Vec<Vec<u8>>) -> CallResult {
+struct StreamParser {
+    state: StreamState,
+    buffer: Vec<u8>,
+    raw: Vec<u8>,
+    data_lines: Vec<String>,
+}
+
+impl StreamParser {
+    fn new() -> Self {
+        Self {
+            state: StreamState::default(),
+            buffer: Vec::new(),
+            raw: Vec::new(),
+            data_lines: Vec::new(),
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.state.done
+    }
+
+    /// Feeds one upstream body chunk and returns the chat events it completed (D348).
+    fn feed(&mut self, chunk: &[u8]) -> Vec<Vec<u8>> {
+        self.raw.extend_from_slice(chunk);
+        self.buffer.extend_from_slice(chunk);
+        while let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=position).collect();
+            let text = String::from_utf8_lossy(&line[..line.len().saturating_sub(1)]).into_owned();
+            self.line(text.strip_suffix('\r').unwrap_or(&text));
+            if self.state.done {
+                break;
+            }
+        }
+        std::mem::take(&mut self.state.items)
+    }
+
+    fn line(&mut self, line: &str) {
+        if line.is_empty() {
+            if !self.data_lines.is_empty() {
+                let payload = self.data_lines.join("\n");
+                self.data_lines.clear();
+                dispatch_stream_data(&payload, &mut self.state);
+            }
+            return;
+        }
+        if let Some(rest) = line.strip_prefix("data:") {
+            self.data_lines
+                .push(rest.strip_prefix(' ').unwrap_or(rest).to_string());
+        }
+    }
+
+    /// Ends the stream: flush the last line, the non-SSE fallback, usage and finish.
+    fn finish(mut self) -> Vec<Vec<u8>> {
+        if !self.state.done && !self.buffer.is_empty() {
+            let text = String::from_utf8_lossy(&self.buffer).into_owned();
+            self.buffer.clear();
+            if !text.is_empty() {
+                self.line(text.strip_suffix('\r').unwrap_or(&text));
+            }
+        }
+        if !self.state.done && !self.data_lines.is_empty() {
+            let payload = self.data_lines.join("\n");
+            self.data_lines.clear();
+            dispatch_stream_data(&payload, &mut self.state);
+        }
+        if !self.state.saw_data && !self.state.done {
+            let text = String::from_utf8_lossy(&self.raw).into_owned();
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                self.state.stream_error = Some((
+                    "upstream_error".to_string(),
+                    "upstream returned an empty stream".to_string(),
+                ));
+            } else {
+                match serde_json::from_str::<Value>(trimmed) {
+                    Ok(value)
+                        if value.get("error").is_some_and(|error| !error.is_null())
+                            && value.get("choices").is_none() =>
+                    {
+                        self.state.stream_error = Some(extract_error(&value));
+                    }
+                    Ok(value) if value.get("choices").is_some() => {
+                        consume_completion_as_stream(&value, &mut self.state);
+                    }
+                    Ok(_) => {
+                        self.state.stream_error = Some((
+                            "upstream_error".to_string(),
+                            "upstream returned a non-SSE stream".to_string(),
+                        ));
+                    }
+                    Err(_) => {
+                        self.state.stream_error = Some((
+                            "upstream_error".to_string(),
+                            "upstream returned a non-SSE stream".to_string(),
+                        ));
+                    }
+                }
+            }
+        }
+        if let Some(usage) = self.state.usage.take() {
+            let mut usage_object = match usage {
+                Value::Object(object) => object,
+                _ => Map::new(),
+            };
+            usage_object.insert(
+                "schema".to_string(),
+                Value::String(CHAT_EVENT_SCHEMA.to_string()),
+            );
+            usage_object.insert("type".to_string(), Value::String("usage".to_string()));
+            push_event(&mut self.state, Value::Object(usage_object));
+        }
+        let finish = if let Some((code, message)) = self.state.stream_error.take() {
+            json!({
+                "schema": CHAT_EVENT_SCHEMA,
+                "type": "finish",
+                "reason": "error",
+                "error": {"code": code, "message": message},
+            })
+        } else {
+            let reason = normalized_finish_reason(
+                self.state.finish_reason.as_deref(),
+                self.state.had_tool_calls,
+            );
+            json!({
+                "schema": CHAT_EVENT_SCHEMA,
+                "type": "finish",
+                "reason": reason,
+            })
+        };
+        push_event(&mut self.state, finish);
+        self.state.items
+    }
+}
+
+/// Streams a chat response as the upstream body arrives (D348): each completed SSE event
+/// is written to the returned WIT stream immediately instead of after the body closes.
+fn spawn_http_stream(handle: http_stream::HttpStreamHandle) -> CallResult {
     let (mut writer, reader) = atomic_router_provider_sdk::wit_stream::new::<Vec<u8>>();
     atomic_router_provider_sdk::wit_bindgen::rt::async_support::spawn_local(async move {
-        let _ = writer.write_all(items).await;
+        let mut parser = StreamParser::new();
+        loop {
+            match handle.next().await {
+                Ok(Some(chunk)) => {
+                    let items = parser.feed(&chunk);
+                    if !items.is_empty() && !writer.write_all(items).await.is_empty() {
+                        break;
+                    }
+                    if parser.done() {
+                        break;
+                    }
+                }
+                Ok(None) => break,
+                Err(_) => break,
+            }
+        }
+        let tail = parser.finish();
+        if !tail.is_empty() {
+            let _ = writer.write_all(tail).await;
+        }
+        handle.close();
     });
     CallResult::Stream(reader)
 }
@@ -1706,7 +1793,11 @@ fn spawn_stream(items: Vec<Vec<u8>>) -> CallResult {
 // Surface handlers
 // ---------------------------------------------------------------------------------------
 
-fn chat(call: &Invocation, api_key: &str, base_url: &str) -> Result<CallResult, ProviderError> {
+async fn chat(
+    call: &Invocation,
+    api_key: &str,
+    base_url: &str,
+) -> Result<CallResult, ProviderError> {
     let payload: Value = serde_json::from_slice(&call.payload).map_err(|error| {
         provider_error(
             400,
@@ -1751,6 +1842,30 @@ fn chat(call: &Invocation, api_key: &str, base_url: &str) -> Result<CallResult, 
         .and_then(Value::as_bool)
         .unwrap_or(false);
     let body = build_chat_request(request, &model, stream)?;
+    if stream {
+        let bytes = serde_json::to_vec(&body).map_err(|error| {
+            provider_error(500, "internal", format!("serialize request: {error}"))
+        })?;
+        let request = build_http_request(
+            "POST",
+            &format!("{base_url}/chat/completions"),
+            api_key,
+            "text/event-stream",
+            Some("application/json"),
+            Some(&bytes),
+        );
+        let (head, handle) = http_stream::open(&request)
+            .map_err(|error| provider_error(502, "upstream_error", error))?;
+        if !(200..300).contains(&head.status) {
+            let mut response_body = Vec::new();
+            while let Ok(Some(chunk)) = handle.next().await {
+                response_body.extend_from_slice(&chunk);
+            }
+            handle.close();
+            return Err(upstream_http_error(head.status, &response_body));
+        }
+        return Ok(spawn_http_stream(handle));
+    }
     let response = http_post_json(
         &format!("{base_url}/chat/completions"),
         api_key,
@@ -1760,11 +1875,7 @@ fn chat(call: &Invocation, api_key: &str, base_url: &str) -> Result<CallResult, 
     if !(200..300).contains(&response.status) {
         return Err(upstream_http_error(response.status, &response.body));
     }
-    if stream {
-        Ok(spawn_stream(stream_events(&response.body)))
-    } else {
-        Ok(CallResult::Complete(complete_response(&response.body)?))
-    }
+    Ok(CallResult::Complete(complete_response(&response.body)?))
 }
 
 fn embedding(
@@ -1949,7 +2060,7 @@ impl atomic_router_provider_sdk::exports::atomic_router::provider::provider::Gue
             .trim_end_matches('/')
             .to_string();
         match call.surface {
-            Surface::Chat => chat(&call, &api_key, &base_url),
+            Surface::Chat => chat(&call, &api_key, &base_url).await,
             Surface::Embedding => embedding(&call, &api_key, &base_url),
             Surface::Decision => decision::decision(&call, &api_key, &base_url),
             Surface::AudioTts => audio::audio_tts(&call, &api_key, &base_url).await,

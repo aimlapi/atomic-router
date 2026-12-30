@@ -52,6 +52,7 @@ Rules:
 - [D154](decisions/01-foundations-and-provider-contract.md#d154-contract-020-host-core-caps-validation-migration-0004-sync-loop-token-helper-and-conformance-stream-1-of-d147d148) — Contract 0.2.0 host core: caps, validation, migration 0004, sync loop, token helper and conformance (Stream 1 of D147/D148)
 - [D155](decisions/01-foundations-and-provider-contract.md#d155-dynamic-sync-trigger-details-merge-cap-counting-and-token-scope-stream-1-completion) — Dynamic sync trigger details, merge cap counting and token scope (Stream 1 completion)
 - [D270](decisions/01-foundations-and-provider-contract.md#d270-provider-contract-040-host-owned-oauth-setting-kind-oauth-descriptor-oauth-config-token-via-get_setting) — Provider contract 0.4.0: host-owned OAuth, `setting-kind oauth`, descriptor `oauth-config`, token via `get_setting`
+- [D348](decisions/01-foundations-and-provider-contract.md#d348-http-stream-a-streaming-host-http-response-provider-aimlapi-chat-streams-incrementally) — `http-stream`: a streaming host HTTP response; provider-aimlapi chat streams incrementally
 
 ## Surfaces, wire formats, and realtime
 
