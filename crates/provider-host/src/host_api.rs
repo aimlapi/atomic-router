@@ -10,12 +10,15 @@ use wasmtime::component::{Accessor, HasSelf, Resource, ResourceTable};
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use crate::ProviderHost;
-use crate::bindings::WsHandle;
 use crate::bindings::atomic_router::provider::host_api::{
     Host, HostWithStore, HostWsHandle, HostWsHandleWithStore, HttpRequest, HttpResponse, LogLevel,
     PluginCall, WsMessage,
 };
+use crate::bindings::atomic_router::provider::http_stream::{
+    Host as HttpStreamHost, HostHttpStreamHandle, HostHttpStreamHandleWithStore, HttpStreamHead,
+};
 use crate::bindings::atomic_router::provider::types::{CallResult, ProviderError};
+use crate::bindings::{HttpStreamHandle, WsHandle};
 use crate::invoke::{CallContext, NestedResult};
 
 /// Per-call store data: the settings snapshot taken at the call start, the WASI context,
@@ -464,6 +467,141 @@ impl HostWsHandleWithStore<HostState> for HasSelf<HostState> {
                 }
             })
             .await
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// http-stream: a response body read chunk by chunk (D348)
+// ---------------------------------------------------------------------------------------
+
+impl HttpStreamHost for HostState {
+    fn open(
+        &mut self,
+        request: HttpRequest,
+    ) -> impl Future<Output = Result<(HttpStreamHead, Resource<HttpStreamHandle>), String>> + Send
+    {
+        let hosts = self.hosts.clone();
+        let client = self.host.http_client();
+        let table = &mut self.table;
+        async move {
+            url_allowed(&request.url, &hosts)?;
+            let mut method = reqwest::Method::from_bytes(request.method.as_bytes())
+                .map_err(|error| format!("invalid method: {error}"))?;
+            let mut body = request.body;
+            let mut current = request.url;
+            let mut headers = request.headers;
+            let mut origin = url_origin(&current);
+            let mut redirects = 0usize;
+            loop {
+                let mut builder = client.request(method.clone(), &current);
+                for (name, value) in &headers {
+                    builder = builder.header(name.as_str(), value.as_str());
+                }
+                if let Some(body) = &body {
+                    builder = builder.body(body.clone());
+                }
+                let mut response = builder.send().await.map_err(|error| error.to_string())?;
+                let status = response.status();
+                if status.is_redirection() && status.as_u16() != 304 {
+                    if redirects >= 10 {
+                        return Err("too many redirects".to_string());
+                    }
+                    let Some(location) = response.headers().get(reqwest::header::LOCATION) else {
+                        return Err(format!("redirect {} without Location", status.as_u16()));
+                    };
+                    let location = location.to_str().map_err(|error| error.to_string())?;
+                    let next = reqwest::Url::parse(&current)
+                        .and_then(|base| base.join(location))
+                        .map_err(|error| format!("invalid redirect from {current}: {error}"))?;
+                    url_allowed(next.as_str(), &hosts).map_err(|error| {
+                        format!("redirect target is not in the plugin's allowlist: {error}")
+                    })?;
+                    let next_origin = url_origin(next.as_str());
+                    if next_origin != origin {
+                        headers.retain(|(name, _)| {
+                            !name.eq_ignore_ascii_case("authorization")
+                                && !name.eq_ignore_ascii_case("x-api-key")
+                        });
+                        origin = next_origin;
+                    }
+                    if matches!(status.as_u16(), 301..=303) && method != reqwest::Method::HEAD {
+                        method = reqwest::Method::GET;
+                        body = None;
+                    }
+                    current = next.to_string();
+                    redirects += 1;
+                    continue;
+                }
+                let head = HttpStreamHead {
+                    status: status.as_u16(),
+                    headers: header_pairs(response.headers()),
+                };
+                let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, String>>(16);
+                tokio::spawn(async move {
+                    loop {
+                        match response.chunk().await {
+                            Ok(Some(chunk)) => {
+                                if tx.send(Ok(chunk.to_vec())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            Ok(None) => break,
+                            Err(error) => {
+                                let _ = tx.send(Err(error.to_string())).await;
+                                break;
+                            }
+                        }
+                    }
+                });
+                let handle = table
+                    .push(HttpStreamHandle {
+                        receiver: std::sync::Arc::new(tokio::sync::Mutex::new(rx)),
+                    })
+                    .map_err(|error| error.to_string())?;
+                return Ok((head, handle));
+            }
+        }
+    }
+}
+
+impl HostHttpStreamHandle for HostState {
+    async fn close(&mut self, _handle: Resource<HttpStreamHandle>) {}
+
+    fn drop(
+        &mut self,
+        rep: Resource<HttpStreamHandle>,
+    ) -> impl Future<Output = wasmtime::Result<()>> + Send {
+        let result = self
+            .table
+            .delete(rep)
+            .map(|_| ())
+            .map_err(wasmtime::Error::from);
+        async move { result }
+    }
+}
+
+impl HostHttpStreamHandleWithStore<HostState> for HasSelf<HostState> {
+    fn next(
+        accessor: &Accessor<HostState>,
+        handle: Resource<HttpStreamHandle>,
+    ) -> impl Future<Output = Result<Option<Vec<u8>>, String>> + Send {
+        let receiver = accessor.with(|mut view| {
+            let state = view.get();
+            state
+                .table
+                .get(&handle)
+                .map(|handle| handle.receiver.clone())
+                .map_err(|error| error.to_string())
+        });
+        async move {
+            let receiver = receiver?;
+            let mut rx = receiver.lock().await;
+            match rx.recv().await {
+                Some(Ok(bytes)) => Ok(Some(bytes)),
+                Some(Err(error)) => Err(error),
+                None => Ok(None),
+            }
         }
     }
 }

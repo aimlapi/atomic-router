@@ -172,7 +172,7 @@ Full contract: [`spec/provider-contract.md`](../spec/provider-contract.md) (D57,
 A module is a WebAssembly component typed by the WIT world `provider-world` in package
 `atomic-router:provider@0.4.0` (`wit/provider.wit`, D111, D147, D148, D257). It exports
 **`describe()`**, **`install()`**, **`sync()`** and **`invoke(call)`** (an `async func`) and
-imports `host-api` (`get-setting`, `http-fetch`, `ws-connect`, `call-plugin`, `log`,
+imports `host-api` (`get-setting`, `http-fetch`, `http-stream`, `ws-connect`, `call-plugin`, `log`,
 `now-ms`) plus WASI clocks, random and filesystem (D85). `invocation` is `{surface, model?, entry?, payload, inbound?}`: `payload`
 is a UTF-8 JSON envelope and `inbound` is the optional host-created client→module
 `stream<list<u8>>` (realtime only, `none` for other surfaces). `invoke` returns `call-result`

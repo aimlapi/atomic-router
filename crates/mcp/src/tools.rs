@@ -303,21 +303,22 @@ pub fn host_error(
             message,
         } => {
             if status == 400 && code == "missing_setting" {
+                let (plugin, setting) = missing_setting_target(plugin_id, &message);
                 (
                     RouterError::new(
                         ErrorKind::ConfigurationError,
                         format!(
-                            "missing required setting `{message}` for plugin {plugin_id}; set it in the admin UI (Plugins) or PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
-                            percent_encode(plugin_id),
-                            percent_encode(&message),
+                            "missing required setting `{setting}` for plugin {plugin}; set it in the admin UI (Plugins) or PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
+                            percent_encode(&plugin),
+                            percent_encode(&setting),
                         ),
                     )
-                    .with_details(json!({ "plugin_id": plugin_id, "setting": message }))
+                    .with_details(json!({ "plugin_id": plugin, "setting": setting }))
                     .with_hint("set the key on Plugins → the plugin → Settings, or call admin_settings_set")
                     .with_example(format!(
                         "PUT /api/v1/admin/settings/{}/{} with {{\"value\":\"<your key>\"}}",
-                        percent_encode(plugin_id),
-                        percent_encode(&message),
+                        percent_encode(&plugin),
+                        percent_encode(&setting),
                     )),
                     AttemptStatus::Error,
                     Some(400),
@@ -408,6 +409,19 @@ pub fn search_results_json(rows: &[atomic_router_catalog::search::SearchItem]) -
             }))
             .collect::<Vec<_>>(),
     })
+}
+
+/// Splits a dependency-qualified missing-setting message (`"api_key (dependency <plugin
+/// key>)"`, D347) into the plugin that declares the setting and the setting name; an
+/// unqualified message keeps the called plugin.
+fn missing_setting_target(plugin_id: &str, message: &str) -> (String, String) {
+    if let Some((setting, rest)) = message.split_once(" (dependency ")
+        && let Some(dependency) = rest.strip_suffix(')')
+        && !dependency.is_empty()
+    {
+        return (dependency.to_string(), setting.to_string());
+    }
+    (plugin_id.to_string(), message.to_string())
 }
 
 #[cfg(test)]

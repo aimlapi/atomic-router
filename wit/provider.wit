@@ -142,8 +142,25 @@ interface provider {
   invoke: async func(call: invocation) -> result<call-result, provider-error>;
 }
 
+interface http-stream {
+  use host-api.{http-request};
+
+  record http-stream-head {
+    status: u16,
+    headers: list<tuple<string, string>>,
+  }
+
+  resource http-stream-handle {
+    next: async func() -> result<option<list<u8>>, string>;
+    close: func();
+  }
+
+  open: func(request: http-request) -> result<tuple<http-stream-head, http-stream-handle>, string>;
+}
+
 world provider-world {
   import host-api;
+  import http-stream;
   include wasi:clocks/imports@0.3.0;
   include wasi:random/imports@0.3.0;
   include wasi:filesystem/imports@0.3.0;

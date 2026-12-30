@@ -1035,6 +1035,11 @@ fn build_linker(
         wasmtime::component::HasSelf<_>,
     >(&mut linker, |state| state)
     .map_err(|error| error.to_string())?;
+    crate::bindings::atomic_router::provider::http_stream::add_to_linker::<
+        _,
+        wasmtime::component::HasSelf<_>,
+    >(&mut linker, |state| state)
+    .map_err(|error| error.to_string())?;
     Ok(linker)
 }
 

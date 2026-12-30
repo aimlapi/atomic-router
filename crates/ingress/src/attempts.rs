@@ -148,9 +148,10 @@ pub fn classify_host_error_with_deadline(
             message,
         } => {
             if status == 400 && code == "missing_setting" {
+                let (plugin, setting) = missing_setting_target(plugin_id, &message);
                 AttemptFailure::MissingSetting {
-                    plugin_id: plugin_id.to_string(),
-                    setting: message,
+                    plugin_id: plugin,
+                    setting,
                 }
             } else {
                 AttemptFailure::Provider(
@@ -163,6 +164,19 @@ pub fn classify_host_error_with_deadline(
             AttemptFailure::Protocol(message)
         }
     }
+}
+
+/// Splits a dependency-qualified missing-setting message (`"api_key (dependency <plugin
+/// key>)"`, D347) into the plugin that declares the setting and the setting name; an
+/// unqualified message keeps the called plugin.
+fn missing_setting_target(plugin_id: &str, message: &str) -> (String, String) {
+    if let Some((setting, rest)) = message.split_once(" (dependency ")
+        && let Some(dependency) = rest.strip_suffix(')')
+        && !dependency.is_empty()
+    {
+        return (dependency.to_string(), setting.to_string());
+    }
+    (plugin_id.to_string(), message.to_string())
 }
 
 #[cfg(test)]
