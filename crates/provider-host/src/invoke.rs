@@ -666,7 +666,8 @@ impl ProviderHost {
                         Ok(NestedResult::Stream(items))
                     }
                     Some(error) => {
-                        let (provider_error, status, code, message) = map_nested_error(error);
+                        let (provider_error, status, code, message) =
+                            map_nested_error(error, &dep.plugin_key);
                         record(
                             status,
                             provider_error_status(&provider_error),
@@ -709,7 +710,8 @@ impl ProviderHost {
                 Err(call_plugin_error(504, "timeout", "dependency timed out"))
             }
             Err(error) => {
-                let (provider_error, status, code, message) = map_nested_error(error);
+                let (provider_error, status, code, message) =
+                    map_nested_error(error, &dep.plugin_key);
                 record(
                     status,
                     provider_error_status(&provider_error),
@@ -727,23 +729,35 @@ impl ProviderHost {
 }
 
 /// Maps a nested host error to the `provider-error` returned to the caller (D148): the
-/// dependency's own `provider-error` verbatim, host timeouts `{504, timeout}`.
-fn map_nested_error(error: HostError) -> (wit::ProviderError, AttemptStatus, String, String) {
+/// dependency's own `provider-error` verbatim, host timeouts `{504, timeout}`. A
+/// `missing_setting` from a dependency names the dependency's plugin key in its message
+/// (D347): the router's configuration_error message blames the called plugin otherwise.
+fn map_nested_error(
+    error: HostError,
+    dependency: &str,
+) -> (wit::ProviderError, AttemptStatus, String, String) {
     match error {
         HostError::Provider {
             status,
             code,
             message,
-        } => (
-            wit::ProviderError {
-                status,
-                code: code.clone(),
-                message: message.clone(),
-            },
-            AttemptStatus::Error,
-            code,
-            message,
-        ),
+        } => {
+            let message = if status == 400 && code == "missing_setting" {
+                format!("{message} (dependency {dependency})")
+            } else {
+                message
+            };
+            (
+                wit::ProviderError {
+                    status,
+                    code: code.clone(),
+                    message: message.clone(),
+                },
+                AttemptStatus::Error,
+                code,
+                message,
+            )
+        }
         HostError::Timeout => (
             call_plugin_error(504, "timeout", "dependency timed out"),
             AttemptStatus::Timeout,
@@ -1625,6 +1639,34 @@ mod tests {
 
         // install/invoke keep the plain CPU budget.
         assert_eq!(op_cpu_budget_ms(120_000, 120_000), 120_000);
+    }
+
+    #[test]
+    fn missing_setting_from_a_dependency_names_the_dependency() {
+        let (error, _, code, message) = map_nested_error(
+            HostError::Provider {
+                status: 400,
+                code: "missing_setting".to_string(),
+                message: "api_key".to_string(),
+            },
+            "github:org/repo:atomic_router_provider_apollo.wasm",
+        );
+        assert_eq!(code, "missing_setting");
+        assert_eq!(
+            message,
+            "api_key (dependency github:org/repo:atomic_router_provider_apollo.wasm)"
+        );
+        assert_eq!(error.message, message);
+        // Other dependency provider errors pass through verbatim.
+        let (_, _, _, other) = map_nested_error(
+            HostError::Provider {
+                status: 500,
+                code: "upstream_error".to_string(),
+                message: "boom".to_string(),
+            },
+            "dep",
+        );
+        assert_eq!(other, "boom");
     }
 
     #[test]

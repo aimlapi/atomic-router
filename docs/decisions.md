@@ -200,6 +200,7 @@ Rules:
 - [D344](decisions/09-plugins.md#d344-per-plugin-release-tags-id-vxyz-router-accepts-prefixed-version-tags-and-resolves-the-latest-release-per-asset) — Per-plugin release tags `<id>-v<X.Y.Z>`; router accepts prefixed version tags and resolves the latest release per asset
 - [D345](decisions/09-plugins.md#d345-exa-plugin-exa--six-opaque-search-tools-plus-the-exa-skill) — Exa plugin (`exa`) — six opaque search tools plus the `exa` skill
 - [D346](decisions/09-plugins.md#d346-dependency-tag-resolution-with-per-plugin-tags-the-same-repo-shortcut-applies-only-to-legacy-repo-wide-vxyz-tags) — Dependency tag resolution with per-plugin tags: the same-repo shortcut applies only to legacy repo-wide `vX.Y.Z` tags
+- [D347](decisions/09-plugins.md#d347-a-dependencys-missing_setting-names-the-dependency-plugin-in-its-message) — A dependency's `missing_setting` names the dependency plugin in its message
 
 ## Plugin dependencies, tool naming, and dynamic catalogs
 
