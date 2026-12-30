@@ -971,3 +971,34 @@ and Q81 wording updated to the new rule.
 **Tests.** `p12_dependencies::p12_install_resolution_pinned_key_latest_installed` — new
 per-plugin-tag case: dependent tag `caller-v7` → the dependency installs at the feed tag
 (`v1`) and the atom read is recorded; the legacy `v7` case still reuses the dependent tag.
+
+
+---
+
+### D347. A dependency's `missing_setting` names the dependency plugin in its message
+
+*2026-12-30*
+
+**Decision.** `map_nested_error` (`crates/provider-host/src/invoke.rs`) rewrites a nested
+`provider-error` with `status 400` and `code "missing_setting"` to
+`"<setting> (dependency <plugin_key>)"` before returning it to the caller. The router's
+existing `configuration_error` rewrite keeps the message as the setting part, so the
+error now reads "missing required setting `api_key (dependency
+github:aimlapi/atomic-router-plugins:atomic_router_provider_apollo.wasm)` for plugin
+…jobs.wasm" instead of blaming the calling plugin (`jobs` has no settings).
+
+**Why.** Probing a missing dependency key through `jobs_get_contacts` (apollo api_key
+cleared) produced "missing required setting `api_key` for plugin …jobs.wasm; … PUT
+…/jobs…/api_key" — the jobs plugin declares no settings, so the message misdirected the
+fix to the wrong plugin. `HostError::Provider` carries no plugin field, so the dependency
+key is added at the one place that knows it (the `call-plugin` boundary).
+
+**Cost.** A nested `missing_setting` message changes shape (the `details.setting` and
+`details.plugin_id` still name the caller and the bare setting word); other provider
+errors pass through verbatim.
+
+**Refs.** `crates/provider-host/src/invoke.rs` (`map_nested_error`),
+`crates/ingress/src/attempts.rs`, `crates/mcp/src/tools.rs`, D148, D203, D346.
+
+**Tests.** `atomic-router-provider-host` unit
+`invoke::tests::missing_setting_from_a_dependency_names_the_dependency`.

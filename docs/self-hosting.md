@@ -448,7 +448,7 @@ version's stage; `POST /update/ignore {"version": null}` clears `ignored_version
 
 ## Usage telemetry (planned, D255)
 
-**v0.7.1 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
+**v0.7.2 sends no telemetry.** Anonymous usage telemetry is design-only: no client code,
 no endpoint, no token, no `[telemetry]` usage keys, no admin ops and no `telemetry` CLI
 subcommand. When it ships it will be opt-out, one snapshot per install per 24 h, to a
 first-party collector
@@ -461,7 +461,7 @@ first-party collector
 `ATOMIC_ROUTER_TELEMETRY_ENDPOINT|KEY|FORMAT`; kill switches `DO_NOT_TRACK=1` and
 `ATOMIC_ROUTER_NO_TELEMETRY=1`; state `<managed_dir>/telemetry.json` (0600); planned CLI
 `atomic-router telemetry status|preview|send [--dry-run]|off|on|rotate-id|reset` (no
-`telemetry` subcommand exists in v0.7.1; the CLI has only `rotate-admin-token`, `connect`, `auth`
+`telemetry` subcommand exists in v0.7.2; the CLI has only `rotate-admin-token`, `connect`, `auth`
 and `service`). The planned GitHub-native baseline — release asset download counts and a
 periodic snapshot of the GitHub 14-day traffic API — is also not yet shipped (no client
 code, no personal data).
@@ -500,7 +500,7 @@ default (the N=1000 benchmark decides; see `scripts/bench-plugins.sh`).
 ## Default plugins
 
 First boot installs only the aimlapi provider
-(`github:aimlapi/atomic-router:v0.7.1:atomic_router_provider_aimlapi.wasm`, D249) and
+(`github:aimlapi/atomic-router:v0.7.2:atomic_router_provider_aimlapi.wasm`, D249) and
 boot-seeds the default plugin registry `github:aimlapi/atomic-router-plugins` (D261). The
 other seven plugins (openrouter, fal, monid, hirebase, atomic-mail-agentic, jev, jobs)
 live in that registry (contract 0.4.0, per-plugin releases `<id>-v<X.Y.Z>` (D344), `min_router_version 0.7.0`) and are installed
