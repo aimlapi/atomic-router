@@ -24,7 +24,7 @@
     "clsx": "2.1.1",
     "solid-js": "1.9.21",
     "tailwind-merge": "3.7.3",
-    "tailwind-variants": "3.1.1"
+    "tailwind-variants": "4.2.1"
   },
   "devDependencies": {
     "@iconify-json/lucide": "1.2.169",
