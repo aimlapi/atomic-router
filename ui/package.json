@@ -18,7 +18,7 @@
   },
   "dependencies": {
     "@floating-ui/dom": "1.7.4",
-    "@kobalte/core": "0.13.15",
+    "@kobalte/core": "2.1.2",
     "@solidjs/router": "0.16.3",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
